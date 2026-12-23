@@ -137,7 +137,7 @@ test("the trigger counts active facets and every applied value has a removable c
     "Remove tag: Receipts",
     "Remove needs attention filter",
     "Remove unidentifiable filter",
-    "Remove legacy token: Acme",
+    "Remove token: Acme",
   ]) {
     expect(screen.getByRole("button", { name })).toBeInTheDocument();
   }
@@ -177,7 +177,7 @@ test.each([
     expected: prefs(),
   },
   {
-    name: "Remove legacy token: Acme",
+    name: "Remove token: Acme",
     initial: prefs({ tokens: ["Acme", "Bob"], tokenMatch: "any" }),
     expected: prefs({ tokens: ["Bob"], tokenMatch: "any" }),
   },
@@ -337,6 +337,57 @@ test("stale suggestions and IME Enter cannot select a value", async () => {
   fireEvent.keyDown(query, { key: "Escape" });
   expect(query).toHaveValue("ab");
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+});
+
+
+test("duplicate tokens are idempotent and removal resets match mode and focus", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      new Response(JSON.stringify([{ value: "Acme", document_count: 4 }]), { status: 200 }),
+    ),
+  );
+  const { onChange } = renderControls(
+    prefs({ query: "Ac", tokens: ["acme"], tokenMatch: "any" }),
+  );
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+  fireEvent.change(query, { target: { value: "Acme" } });
+  fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
+  expect(screen.getAllByRole("button", { name: "Remove token: acme" })).toHaveLength(1);
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove token: acme" }));
+  expect(onChange).toHaveBeenLastCalledWith(prefs({ query: "Ac" }));
+  expect(query).toHaveFocus();
+  expect(query).toHaveValue("Acme");
+});
+
+test("mobile token chips stay in the draft until Apply", async () => {
+  mobile();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      new Response(JSON.stringify([{ value: "Acme", document_count: 4 }]), { status: 200 }),
+    ),
+  );
+  const { onChange } = renderControls();
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+  fireEvent.change(query, { target: { value: "Ac" } });
+  fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
+  expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
+  expect(onChange).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(onChange).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  expect(screen.queryByRole("button", { name: "Remove token: Acme" })).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Search documents" }), {
+    target: { value: "Ac" },
+  });
+  fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show 3 documents" }));
+  expect(onChange).toHaveBeenCalledWith(prefs({ query: "Ac", tokens: ["Acme"], tokenMatch: "all" }));
 });
 
 

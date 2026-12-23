@@ -413,15 +413,6 @@ export function DocumentsFilterControls({
     update((current) => ({ ...current, tagMatch }));
   }
 
-  function removeLegacyToken(token: string) {
-    const tokens = legacyTokens.filter((item) => item !== token);
-    commit({
-      ...prefs,
-      tokens,
-      tokenMatch: tokens.length > 0 ? (prefs.tokenMatch ?? "all") : "all",
-    });
-  }
-
   const tagName = (id: string) => tags.find((tag) => tag.id === id)?.name ?? id;
   const chips = [
     ...(prefs.query
@@ -454,12 +445,6 @@ export function DocumentsFilterControls({
     ...(prefs.unidentifiable
       ? [{ id: "unidentifiable", label: "Unidentifiable", removeLabel: "Remove unidentifiable filter", remove: () => commit({ ...prefs, unidentifiable: false }) }]
       : []),
-    ...legacyTokens.map((token) => ({
-      id: `token:${token}`,
-      label: `Legacy token: ${token}`,
-      removeLabel: `Remove legacy token: ${token}`,
-      remove: () => removeLegacyToken(token),
-    })),
   ];
 
   const current = mobile ? draft : prefs;
@@ -581,7 +566,7 @@ export function DocumentsFilterControls({
           aria-haspopup="dialog"
           onClick={mobile ? openMobile : toggleDesktop}
         >
-          Filters{chips.length > 0 ? ` (${chips.length})` : ""}
+          Filters{chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}
         </button>
         {!mobile && (
           <div
@@ -604,7 +589,7 @@ export function DocumentsFilterControls({
         )}
       </div>
 
-      {chips.length > 0 && (
+      {chips.length + legacyTokens.length > 0 && (
         <div className="docs-applied-filters">
           <ul aria-label="Applied filters">
             {chips.map((chip) => (

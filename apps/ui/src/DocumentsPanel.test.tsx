@@ -503,7 +503,7 @@ test("a restored legacy token still narrows the query without adding a token inp
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
 
   expect(screen.queryByLabelText("Filter by token")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Remove legacy token: Acme" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
   await waitFor(() => {
     const calledWithToken = fetchMock.mock.calls.some((call) => {
       const url = String(call[0]);
@@ -1723,6 +1723,27 @@ test("the list and select-all-matching requests use the same unified multi-value
     expect(params.getAll("token")).toEqual(["Acme"]);
     expect(params.get("token_match")).toBe("any");
   }
+});
+
+test("q and selected tokens compose in list and select-all requests", async () => {
+  localStorage.setItem(
+    "doktok.docs.ui",
+    JSON.stringify({ query: "Ac", tokens: ["Acme"], tokenMatch: "all" }),
+  );
+  const { fetchMock } = mockSelectAll({
+    pageDocs: [doc({ id: "d0", original_filename: "d0.pdf" })],
+    total: 2,
+    ids: ["d0", "d1"],
+  });
+  render(<DocumentsPanel />);
+  await screen.findByText("d0.pdf");
+  fireEvent.click(screen.getByLabelText("Select all"));
+  fireEvent.click(screen.getByRole("button", { name: "Select all 2 matching" }));
+  await screen.findByText("All 2 matching are selected.");
+
+  const calls = fetchMock.mock.calls.map(([input]) => String(input));
+  expect(calls.some((url) => url.includes("q=Ac") && url.includes("token=Acme") && url.includes("token_match=all"))).toBe(true);
+  expect(calls.some((url) => url.includes("/documents/ids") && url.includes("q=Ac") && url.includes("token=Acme"))).toBe(true);
 });
 
 test("zero filtered results offer a working Clear filters recovery", async () => {

@@ -312,7 +312,12 @@ export function DataTable<T>({
       <span className="visually-hidden" role="status">{columnAnnouncement}</span>
 
       <div className="datatable-scroll" role="region" aria-label={label} tabIndex={0}>
-        <table className="jobs datatable-table" style={{ width: table.getTotalSize() }}>
+        <table
+          className="jobs datatable-table"
+          style={density === "compact"
+            ? { width: "100%", minWidth: table.getTotalSize() }
+            : { width: table.getTotalSize() }}
+        >
           <thead>
             {table.getHeaderGroups().map((group) => (
               <tr key={group.id}>
@@ -326,6 +331,7 @@ export function DataTable<T>({
                   return (
                     <th
                       key={header.id}
+                      data-column={header.column.id}
                       style={{ width: header.getSize() }}
                       className={
                         [

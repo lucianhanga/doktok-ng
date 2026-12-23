@@ -3914,6 +3914,7 @@ tr.row-selected {
 /* Fixed layout so per-column widths are honoured and over-long cells truncate (not wrap). */
 .datatable-scroll {
   overflow-x: auto;
+  container-type: inline-size;
 }
 
 .datatable-table {
@@ -4073,6 +4074,11 @@ tr.row-selected {
   padding: 0;
 }
 .doc-inline-details {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  inline-size: 100cqi;
   display: grid;
   grid-template-columns: minmax(16rem, 1.7fr) minmax(11rem, 1fr) minmax(11rem, 1fr);
   gap: 1.25rem;
@@ -4155,6 +4161,29 @@ tr.row-selected {
   .doc-inline-summary,
   .doc-inline-processing {
     grid-column: auto;
+  }
+}
+@media (pointer: coarse) {
+  .datatable-sort-button,
+  .datatable-drag-handle,
+  .datatable-expander,
+  .datatable-cols-toggle,
+  .datatable-col-move button,
+  .doc-inline-processing > button,
+  .datatable tbody .link-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .datatable-col-option > label,
+  .datatable tbody input[type="checkbox"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .datatable-resizer::before {
+    content: "";
+    position: absolute;
+    inset-inline: -19px;
+    inset-block: 0;
   }
 }
 

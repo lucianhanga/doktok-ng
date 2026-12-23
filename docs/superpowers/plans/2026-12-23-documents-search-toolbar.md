@@ -1,175 +1,210 @@
-# Documents Compact Multi-Value Search Toolbar Implementation Plan
+# Documents Compact Search and List Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Correct the Documents search interaction and consolidate its visually inconsistent controls into a compact responsive interface.
+**Goal:** Implement the final mockup selections: compact utility toolbar, continuous multi-value search, compact title-only rows, Rich inspection expansion, and Everyday compact configurable columns.
 
-**Architecture:** Keep filter state and API behavior in the existing components. Refactor `QueryInput` into an inline multi-value combobox, then pass Documents-only actions into `DocumentsFilterControls` through one optional React node so sorting, thumbnail controls, and reprocessing keep their current state owners.
+**Architecture:** Preserve existing filter state and APIs. Refactor the existing combobox and filter controls, then extend the existing TanStack `DataTable` with compact density and controlled single expansion. Reuse its visibility, sizing, drag order, sorting, and persistence infrastructure rather than adding a second table implementation.
 
-**Tech Stack:** React 18, TypeScript, Vitest, Testing Library, CSS, pnpm, existing Chrome/CDP layout checks.
+**Tech Stack:** React 18, TypeScript, TanStack Table v8, Vitest, Testing Library, CSS, pnpm, Chrome/CDP layout checks.
 
 **Spec:** `docs/superpowers/specs/2026-12-23-documents-search-toolbar-design.md`
 
 ## Global Constraints
 
-- Reuse existing React components, API helpers, design tokens, and native controls; add no dependency or backend/schema change.
-- Preserve free-text search, scoped suggestions, list/select-all filters, mobile draft/Cancel/Apply behavior, keyboard navigation, IME handling, and live announcements.
-- Show non-token applied filters separately without duplicating token chips.
-- Use existing theme variables, at least 24px desktop targets and 44px coarse-pointer targets, visible `:focus-visible` states, and no horizontal overflow at 320px.
-- Keep the existing `QueryInput` callback types and `suggestTokens(prefix, selected, signal)` API.
+- Add no dependency, backend sort field, API/schema change, or production preset-selection UI.
+- Preserve free text, scoped suggestions, list/select-all filters, mobile drafts, bulk operations, thumbnails, and full Document detail navigation.
+- Match the selected Everyday compact defaults: Document, Category, Entities, Imported, Status; 38px title-only rows; one Rich inspection row open at a time.
+- Keep Selection optional and hidden by default in Advanced mode. Use `documents-table-v2` for new Advanced defaults.
+- Only Title, Category, Document date, and Imported are server-sortable. Other columns are display-only.
+- Use existing theme tokens, at least 24px desktop targets and 44px coarse-pointer targets, visible focus, and no page overflow at 320px.
 
 ## Review Focus
 
-- A pending free-text debounce must not restore the old query after a suggestion clears it; pin this in Task 1.
-- Chip removal buttons must not activate the surrounding input label or submit the search form; pin structure and behavior in Task 1.
-- Backspace and IME composition must not remove tokens accidentally; pin this in Task 1.
-- Long or numerous chips and wrapped controls must remain inside a 320px viewport with touch-safe targets; pin this in Task 3.
-- Moving Sort/Reprocess must preserve their request behavior and Simple/Advanced visibility; pin this in Task 2.
+- A pending free-text debounce must not restore an old query after suggestion selection; pin in Task 1.
+- Title/chevron expansion must stay synchronized and survive sorting without losing focus or opening full detail accidentally; pin in Tasks 3 and 5.
+- Hiding Selection must not remove bulk behavior when the user restores it; pin in Task 4.
+- Existing persisted table state must not force the old layout onto the new version, while new custom order/visibility must survive reload; pin in Task 4.
+- Long chips, expanded metadata, and reordered columns must remain usable at 320px with touch-safe controls; pin in Task 5.
 
 ---
 
-### Task 1: Inline Multi-Value Combobox
+### Task 1: Continuous Inline Multi-Value Combobox
 
 **Files:**
-- Modify: `apps/ui/src/DocumentsFilterControls.tsx:55-271`
+- Modify: `apps/ui/src/DocumentsFilterControls.tsx:55-271,576-638`
 - Test: `apps/ui/src/DocumentsFilterControls.test.tsx`
+- Test: `apps/ui/src/DocumentsPanel.test.tsx`
 
 **Interfaces:**
 - Consumes: existing `value`, `tokens`, `immediate`, `onChange`, `onSelectToken(value, query)`, and `onRemoveToken(value)` props.
-- Produces: `.docs-query-control` containing `.docs-query-tokens` and the combobox input; selection commits `onSelectToken(suggestion.value, "")` and empties the input. No prop signature changes.
+- Produces: `.docs-query-control` containing `.docs-query-tokens` and the input; selection commits `onSelectToken(suggestion.value, "")`. No callback type changes.
 
-- [ ] **Step 1: Write failing selection-flow tests**
+- [ ] **Step 1: Write failing selection-flow regressions**
 
-Add tests proving that a selected suggestion produces an inline chip inside `.docs-query-control`, commits `query: ""` with the new token, clears and focuses the input, and lets the next typed prefix request suggestions with the selected `token` parameter. Assert that clicking non-interactive space in the control focuses the input and that token-only state does not render an empty secondary `.docs-applied-filters` row. Use fake timers to prove a pending 300ms free-text update cannot restore the pre-selection query. Update the previous atomic-selection expectation, which intentionally preserved `q`.
+Prove inline chip containment, `query: ""`, cleared/focused input, consecutive scoped suggestion requests, and no empty secondary `.docs-applied-filters` row for token-only state. Use fake timers to prove a pending 300ms free-text update cannot restore the pre-selection query. Keep list and select-all request assertions for tokens and remaining free text.
 
-- [ ] **Step 2: Run the selection tests and verify the old behavior fails**
+- [ ] **Step 2: Verify the old interaction fails**
 
-Run: `pnpm --filter @doktok/ui test -- DocumentsFilterControls.test.tsx`
-Expected: FAIL because selection retains `input.trim()` and chips are below the form.
+Run: `pnpm --filter @doktok/ui test -- DocumentsFilterControls.test.tsx DocumentsPanel.test.tsx`
+Expected: FAIL because selection preserves `input.trim()` and chips render below the form.
 
-- [ ] **Step 3: Implement inline chips and atomic query clearing**
+- [ ] **Step 3: Implement inline chips and query clearing**
 
-Replace the wrapping input label with an explicit `label htmlFor` and a bordered `.docs-query-control`; keep interactive chip buttons outside that label and focus the input when non-interactive space in the control is clicked. Move `.docs-query-tokens` before the flexible input inside the control. In `select`, call `onSelectToken(suggestion.value, "")`, `setInput("")`, close the popup, and preserve focus. Render the secondary applied-filter area only for non-token chips; token-only state keeps its inline chips and Filters count without an empty secondary row. Retain existing deduplication, scoped fetching, keyboard, and mobile behavior.
+Use an explicit `label htmlFor`; keep chip buttons outside that label. Move chips before the flexible input inside `.docs-query-control`, focus the input from non-interactive surface clicks, and call `onSelectToken(suggestion.value, "")` plus `setInput("")` on selection. Render secondary applied filters only for non-token chips. Preserve deduplication, scoped fetching, keyboard behavior, and mobile drafts.
 
-- [ ] **Step 4: Run the selection tests**
+- [ ] **Step 4: Add and satisfy removal regressions**
 
-Run: `pnpm --filter @doktok/ui test -- DocumentsFilterControls.test.tsx`
-Expected: PASS, including the debounce-race regression.
+Test chip removal without form submission or suggestion opening, broader requests after removal, empty-input Backspace, and no removal for non-empty input or IME composition. Implement only empty non-composing Backspace removal with focus and announcement. Run the Task 1 suites; expected PASS.
 
-- [ ] **Step 5: Add failing chip-removal keyboard tests**
-
-Prove that clicking a chip removes exactly one token without submitting or opening suggestions and that the next suggestion request omits the removed token, restoring broader results. Prove that Backspace in an empty non-composing input removes the last token and announces the removal. Prove Backspace with text or active IME composition changes no tokens.
-
-- [ ] **Step 6: Implement the removal behavior and rerun Task 1 tests**
-
-Handle only empty-input, non-composing Backspace; delegate removal to `onRemoveToken`, announce it, and return focus. Run the Task 1 command; expected PASS.
-
-- [ ] **Step 7: Commit the combobox correction**
+- [ ] **Step 5: Commit the combobox correction**
 
 ```bash
-git add apps/ui/src/DocumentsFilterControls.tsx apps/ui/src/DocumentsFilterControls.test.tsx
+git add apps/ui/src/DocumentsFilterControls.tsx apps/ui/src/DocumentsFilterControls.test.tsx apps/ui/src/DocumentsPanel.test.tsx
 git commit -m "fix(documents): make value selection continuous (#886)"
 ```
 
-### Task 2: Consolidate Documents Actions
+### Task 2: Compact Utility Toolbar and Visual System
 
 **Files:**
-- Modify: `apps/ui/src/DocumentsFilterControls.tsx:277-686`
+- Modify: `apps/ui/src/DocumentsFilterControls.tsx`
 - Modify: `apps/ui/src/DocumentsPanel.tsx:877-902,2027-2110`
-- Test: `apps/ui/src/DocumentsPanel.test.tsx`
+- Modify: `apps/ui/src/styles.css:2317-2588`
 - Test: `apps/ui/src/DocumentsFilterControls.test.tsx`
+- Test: `apps/ui/src/DocumentsPanel.test.tsx`
 
 **Interfaces:**
-- Consumes: the existing `SortControl`, thumbnail controls, and reprocess-all state/handlers in `DocumentsPanel`.
-- Produces: optional `actions?: ReactNode` on `DocumentsFilterControls`, rendered in `.docs-filter-actions` after the Filters disclosure and before secondary applied-filter chips. Existing component callback signatures remain unchanged.
+- Produces: optional `actions?: ReactNode` on `DocumentsFilterControls`, rendered in `.docs-filter-actions`; `.docs-reprocess-control` wraps the existing Reprocess-all controls.
 
 - [ ] **Step 1: Write failing composition tests**
 
-Assert that Sort and the advanced Reprocess-all controls are inside `.docs-filter-actions` within `.docs-filter-controls`. Retain assertions for their accessible names and region label, Simple-mode absence of Reprocess-all, and thumbnail-only controls. Keep existing sort-request and reprocess-confirmation tests as behavior checks.
+Assert Sort and Advanced Reprocess-all are inside `.docs-filter-actions`, with their existing accessible names, disabled states, handlers, and Simple/Advanced visibility. Assert compact utility controls retain accessible names when visible text becomes icon-led.
 
-- [ ] **Step 2: Run the composition tests and verify failure**
+- [ ] **Step 2: Add the actions slot and consolidate controls**
 
-Run: `pnpm --filter @doktok/ui test -- DocumentsPanel.test.tsx DocumentsFilterControls.test.tsx`
-Expected: FAIL because Sort and Reprocess-all are still separate siblings.
+Pass Sort, thumbnail controls when applicable, and the existing Reprocess-all block through `actions`. Remove the standalone `.docs-toolbar` and full-width Reprocess `.bulk-bar`; preserve `role="region"` and `aria-label="Reprocess all documents"` on `.docs-reprocess-control`.
 
-- [ ] **Step 3: Add the actions slot and move the existing controls**
+- [ ] **Step 3: Implement the selected compact styling**
 
-Render the optional actions slot in `DocumentsFilterControls`. In `DocumentsPanel`, pass Sort, thumbnail controls when applicable, and the advanced Reprocess-all block through that slot. Remove the standalone `.docs-toolbar` and the full-width Reprocess `.bulk-bar`; use `.docs-reprocess-control` while preserving `role="region"`, `aria-label="Reprocess all documents"`, both control labels, disabled states, and handlers.
+Use 36px comfortable desktop controls, soft-rectangle chips, small muted search label, icon-led Filters with count, consistent Sort/Reprocess surfaces, visible focus, theme tokens, and wrapping action rows. Keep coarse-pointer targets at least 44px and secondary applied filters below the primary controls.
 
-- [ ] **Step 4: Run composition and behavior tests**
+- [ ] **Step 4: Run focused suites and commit**
 
-Run: `pnpm --filter @doktok/ui test -- DocumentsPanel.test.tsx DocumentsFilterControls.test.tsx`
-Expected: PASS, with unchanged sort and reprocess requests and Simple/Advanced visibility.
-
-- [ ] **Step 5: Commit the control consolidation**
+Run: `pnpm --filter @doktok/ui test -- DocumentsFilterControls.test.tsx DocumentsPanel.test.tsx`
+Expected: PASS, including unchanged sort/reprocess requests and Simple-mode behavior.
 
 ```bash
-git add apps/ui/src/DocumentsFilterControls.tsx apps/ui/src/DocumentsFilterControls.test.tsx apps/ui/src/DocumentsPanel.tsx apps/ui/src/DocumentsPanel.test.tsx
-git commit -m "feat(documents): group search and document actions (#886)"
+git add apps/ui/src/DocumentsFilterControls.tsx apps/ui/src/DocumentsFilterControls.test.tsx apps/ui/src/DocumentsPanel.tsx apps/ui/src/DocumentsPanel.test.tsx apps/ui/src/styles.css
+git commit -m "feat(documents): add compact utility search toolbar (#886)"
 ```
 
-### Task 3: Compact Theme and Responsive Layout
+### Task 3: Compact Rows and Rich Inspection Expansion
 
 **Files:**
-- Modify: `apps/ui/src/styles.css:2317-2588`
-- Modify: `apps/ui/scripts/check-documents-layout.mjs`
+- Modify: `apps/ui/src/DataTable.tsx`
+- Modify: `apps/ui/src/DocumentsPanel.tsx`
+- Modify: `apps/ui/src/styles.css`
+- Test: `apps/ui/src/DataTable.persist.test.tsx`
+- Test: `apps/ui/src/DocumentsPanel.test.tsx`
 
 **Interfaces:**
-- Consumes: `.docs-query-control`, `.docs-filter-actions`, and `.docs-reprocess-control` from Tasks 1–2.
-- Produces: consistent token-based surfaces for search, Filters, Sort, Reprocess, and chips; the existing layout-check command also covers inline chips, control alignment, and 320px overflow.
+- `DataTable` gains `density?: "comfortable" | "compact"`, `expanded?: Record<string, boolean>`, `onExpandedChange?: (next: Record<string, boolean>) => void`, `singleExpansion?: boolean`, and `detailIdPrefix?: string`.
+- Existing `renderDetail(row)` remains the expansion renderer. Uncontrolled tables retain independent multi-row expansion by default.
+- `DocumentsPanel` owns `expandedDocumentId: string | null`, passes a one-entry controlled map, and uses `detailIdPrefix="document-inline"`; title and chevron call the same toggle.
 
-- [ ] **Step 1: Add failing real-browser layout assertions**
+- [ ] **Step 1: Write failing DataTable expansion tests**
 
-Extend the existing Chrome/CDP scenario to restore representative long token values from the Documents URL. Assert chips are inside `.docs-query-control`, desktop control bottoms align, the mostly empty Reprocess `.bulk-bar` is absent, controls have positive non-overlapping bounds, and document/app-main widths do not overflow at 1280px, 390px, or 320px. Under coarse pointer emulation, assert applicable controls and chip removal targets are at least 44px. Add an optional `DOKTOK_LAYOUT_SCREENSHOT_DIR` that saves desktop dark, desktop light, and 320px PNGs through `Page.captureScreenshot` without changing the default check. Preserve all current table, thumbnail, filter-dialog, and history checks.
+Prove compact density markup, controlled expansion callbacks, single-row behavior, and `aria-expanded`/`aria-controls` with a stable detail row id. Preserve the existing uncontrolled expansion contract and persistence tests.
 
-- [ ] **Step 2: Run the browser check and verify styling failure**
+- [ ] **Step 2: Implement DataTable density and controlled expansion**
 
-Run: `pnpm --filter @doktok/ui test:documents-layout`
-Expected: FAIL on the new inline-control, alignment, target-size, or overflow assertions while existing behavior remains operational.
+Rename internal expansion state where needed, derive controlled versus uncontrolled state, and implement single-expansion toggling. Add the density data attribute and detail row id/aria relationships without changing existing callers.
 
-- [ ] **Step 3: Implement scoped Documents styling**
+- [ ] **Step 3: Write failing Documents Rich inspection tests**
 
-Style `.docs-query-control` as a flex-wrapping field using `--surface`, `--border`, `--text`, and `--selected-fill`; give its input a flexible minimum width and no duplicate border. Align top-level controls by their control-box bottoms and make `.docs-filter-actions` wrap with consistent gaps. Apply shared sizing, padding, border radius, hover, disabled, and `:focus-visible` treatment to Filters, Sort, and Reprocess without altering global buttons. Keep chips compact, allow long values to wrap, and make secondary applied filters full-width. Add coarse-pointer target rules and narrow-container wrapping down to 320px.
+Prove Advanced title-only rows, chevron/title parity, one expanded row, summary, filename, tags, document date, processing badges, and Open details calling `onOpenDocument`. Prove sorting/filtering removes an expansion whose row disappeared and Simple title behavior remains unchanged.
 
-- [ ] **Step 4: Run the browser check and capture actual output**
+- [ ] **Step 4: Implement Rich inspection and compact rows**
+
+Add an inline-details renderer in `DocumentsPanel` using existing `FeatureChips` and tag helpers in display-only mode. Advanced title buttons toggle inline expansion; Simple title buttons keep opening full detail. Clear stale expansion when its document leaves the loaded rows. Style the selected 38px rows and three-part Rich inspection panel responsively.
+
+- [ ] **Step 5: Run focused suites and commit**
+
+Run: `pnpm --filter @doktok/ui test -- DataTable.persist.test.tsx DocumentsPanel.test.tsx`
+Expected: PASS.
+
+```bash
+git add apps/ui/src/DataTable.tsx apps/ui/src/DataTable.persist.test.tsx apps/ui/src/DocumentsPanel.tsx apps/ui/src/DocumentsPanel.test.tsx apps/ui/src/styles.css
+git commit -m "feat(documents): add rich inline document inspection (#886)"
+```
+
+### Task 4: Everyday Columns, Sorting, and Reordering
+
+**Files:**
+- Modify: `apps/ui/src/DataTable.tsx`
+- Modify: `apps/ui/src/DataTable.persist.test.tsx`
+- Modify: `apps/ui/src/DocumentsPanel.tsx:207-221,1719-2025,2305-2322`
+- Modify: `apps/ui/src/DocumentsPanel.test.tsx`
+- Modify: `apps/ui/src/styles.css`
+
+**Interfaces:**
+- Advanced visible defaults are `name`, `category`, `entities`, `ingested`, `status`; optional IDs are `select`, `file`, `type`, `authored`, `tags`, `processing`.
+- New `entities` displays `state.stats[doc.id]?.entity_count` and is non-sortable. `category` joins the existing controlled sort mapping.
+- DataTable sorting uses real buttons and `aria-sort` only on the active header. Dedicated drag handles coexist with visible Move left/right controls and polite position announcements.
+
+- [ ] **Step 1: Write failing default-column and behavior tests**
+
+Assert the exact visible order and title-only cells, entity counts, Imported descending, optional Selection/Filename/File type/Document date/Tags/Processing, and restored Selection bulk operations. Assert Category header sorting maps to `sort=category` with the correct direction.
+
+- [ ] **Step 2: Implement the selected column defaults**
+
+Add Entities, make Selection and Processing hideable, update initial visibility, use `documents-table-v2`, and preserve all existing cell renderers. Keep Document required and other columns reorderable/hideable. Do not add entity sorting.
+
+- [ ] **Step 3: Write failing accessible sort/reorder/persistence tests**
+
+Cover sort buttons and active-only `aria-sort`, dedicated drag handles, keyboard left/right movement including boundary focus, announcements, new-key persistence across remount, and non-interference from the old `documents-table` key.
+
+- [ ] **Step 4: Implement accessible header and column controls**
+
+Replace clickable header labels with sort buttons and dedicated drag handles. Add Move left/right actions to the column configuration, using before/after placement so both directions work. Retain focus and announce changed positions. Keep existing drag order, resize, and visibility persistence.
+
+- [ ] **Step 5: Run focused suites and commit**
+
+Run: `pnpm --filter @doktok/ui test -- DataTable.persist.test.tsx DocumentsPanel.test.tsx documentsState.test.ts`
+Expected: PASS.
+
+```bash
+git add apps/ui/src/DataTable.tsx apps/ui/src/DataTable.persist.test.tsx apps/ui/src/DocumentsPanel.tsx apps/ui/src/DocumentsPanel.test.tsx apps/ui/src/styles.css
+git commit -m "feat(documents): configure compact list columns (#886)"
+```
+
+### Task 5: Browser Validation, Independent UX Review, and Full Verification
+
+**Files:**
+- Modify: `apps/ui/scripts/check-documents-layout.mjs`
+- Modify only for demonstrated findings: Tasks 1–4 files and tests.
+
+**Interfaces:**
+- Consumes: all final behavior and the selected mockup configuration.
+- Produces: review-ready implementation with matching desktop/narrow screenshots and complete verification evidence.
+
+- [ ] **Step 1: Extend real-browser checks for the selected design**
+
+Add compact toolbar alignment, inline chip containment, 38px rows, exact default column order, Rich inspection expansion, title/chevron parity, sort controls, keyboard column movement, restored Selection, and 1280px/390px/320px overflow assertions. Add optional `DOKTOK_LAYOUT_SCREENSHOT_DIR` captures for desktop dark, desktop light, and 320px.
+
+- [ ] **Step 2: Run browser checks and inspect screenshots**
 
 Run: `DOKTOK_LAYOUT_SCREENSHOT_DIR="${TMPDIR:-/tmp}/doktok-toolbar-886" pnpm --filter @doktok/ui test:documents-layout`
-Expected: `Documents layout and real-App checks passed.` The screenshot directory contains desktop dark, desktop light, and 320px PNGs.
+Expected: `Documents layout and real-App checks passed.` Inspect all captured images against the selected mockup; fix demonstrated visual mismatches with focused regressions and rerun.
 
-- [ ] **Step 5: Inspect the screenshots and correct visual defects**
+- [ ] **Step 3: Request independent UI/UX review**
 
-Read the captured desktop and narrow images and check spacing, dark/light theme consistency, chip wrapping, and popup placement. For each visual defect, correct the scoped CSS and rerun Step 4 until the automated check and captured output agree with the approved design.
+Have a fresh UI/UX reviewer compare code and screenshots with the spec, final mockup selections, and accessible combobox/table guidance. Add a failing regression for every accepted finding before its fix and rerun the affected browser/focused checks.
 
-- [ ] **Step 6: Commit the visual correction**
+- [ ] **Step 4: Run complete verification**
 
-```bash
-git add apps/ui/src/styles.css apps/ui/scripts/check-documents-layout.mjs
-git commit -m "style(documents): polish compact search controls (#886)"
-```
+From repository root run `pnpm test`, `pnpm typecheck`, `pnpm lint`, `pnpm build`, and `uv run pytest`. Expected: all commands exit 0; record test counts and skips exactly. Check `git status --short` for generated artifacts and remove only those created by verification that are not deliverables.
 
-### Task 4: Independent UX Review and Full Verification
+- [ ] **Step 5: Commit remaining fixes and open the review PR**
 
-**Files:**
-- Modify only for demonstrated review or test findings: the Task 1–3 files and their tests.
-
-**Interfaces:**
-- Consumes: all Task 1–3 behavior and the approved spec.
-- Produces: a review-ready branch with no unverified UX findings.
-
-- [ ] **Step 1: Request an independent UI/UX review**
-
-Have a fresh reviewer compare the implementation and desktop/narrow output against the spec, the production screenshot feedback, and accessible multi-value combobox behavior. For every accepted finding, add a failing regression before the smallest fix and rerun its focused suite.
-
-- [ ] **Step 2: Run the complete web verification**
-
-Run from the repository root: `pnpm test`, `pnpm typecheck`, `pnpm lint`, and `pnpm build`.
-Expected: every workspace test passes and all commands exit 0.
-
-- [ ] **Step 3: Run shared-state/backend compatibility verification**
-
-Run from the repository root: `uv run pytest`.
-Expected: all applicable tests pass; record skips exactly. Run `pnpm --filter @doktok/ui test:documents-layout` again if Task 4 changed layout or interaction code.
-
-- [ ] **Step 4: Commit review fixes and update the ticket**
-
-Commit any review corrections separately with `fix(documents): address toolbar review findings (#886)`. Comment on #886 with the verification results and PR link after opening it; use `Closes #886` and `Refs #848` in the PR and leave the PR unmerged for user review.
+Commit any review/browser corrections separately with `fix(documents): address compact list review findings (#886)`. Open the PR with `Closes #886` and `Refs #848`, include final choices and verification, comment on the ticket and epic, and leave it unmerged for user review.

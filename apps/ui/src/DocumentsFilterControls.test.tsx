@@ -649,12 +649,11 @@ test("mobile fallback Cancel restores focus to the Filters trigger", async () =>
 });
 
 
-test("desktop search has a visible label and an associated scope hint", () => {
+test("compact desktop search has a visible label and an accessible scope hint", () => {
   renderControls();
 
   const input = screen.getByLabelText("Search documents");
   expect(screen.getByText("Search documents", { selector: "label span" })).toBeVisible();
-  expect(screen.getByText("Title, filename, or entities")).toBeVisible();
   expect(input).toHaveAccessibleDescription("Title, filename, or entities");
 });
 

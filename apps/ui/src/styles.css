@@ -358,6 +358,17 @@ table.jobs td.cell-truncate {
 section[aria-label="Documents"] > .result-head {
   margin-bottom: 1rem;
 }
+@media (max-width: 30rem) {
+  section[aria-label="Documents"] > .result-head {
+    flex-wrap: wrap;
+  }
+  section[aria-label="Documents"] > .result-head h2 {
+    flex-basis: 100%;
+  }
+  section[aria-label="Documents"] > .result-head .docs-subtabs {
+    margin-left: 0;
+  }
+}
 
 .result-head .page,
 .result-head .score {
@@ -2398,9 +2409,15 @@ tr.row-selected {
   display: block;
 }
 .docs-query-hint {
-  margin-top: 0.2rem;
-  color: var(--muted);
-  font-size: 0.75rem;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+  white-space: nowrap;
 }
 .docs-query-label {
   color: var(--muted);
@@ -4046,6 +4063,7 @@ tr.row-selected {
   padding: 0.75rem 1rem;
 }
 .datatable[data-density="compact"] .datatable-table :where(th, td) {
+  box-sizing: border-box;
   height: 38px;
   padding-top: 0.3rem;
   padding-bottom: 0.3rem;
@@ -4087,6 +4105,9 @@ tr.row-selected {
   margin: 0;
   font-size: 0.75rem;
   overflow-wrap: anywhere;
+}
+[data-theme="light"] .doc-inline-details .tag-chip {
+  color: var(--text) !important;
 }
 .doc-inline-processing {
   padding-left: 1rem;
@@ -5409,6 +5430,15 @@ tr.row-selected {
 
 .app-backend-dot-label {
   font-size: 0.78rem;
+}
+@media (max-width: 30rem) {
+  .app-header-end {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .app-backend-dot-label {
+    display: none;
+  }
 }
 
 .theme-toggle {

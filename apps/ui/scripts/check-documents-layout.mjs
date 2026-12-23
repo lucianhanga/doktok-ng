@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -375,7 +375,7 @@ try {
   };
   const clickButton = async (label) => {
     const clicked = await evaluate(`(() => {
-      const button = [...document.querySelectorAll('button')].find((item) => item.textContent === ${JSON.stringify(label)});
+      const button = [...document.querySelectorAll('button')].find((item) => item.getAttribute('aria-label') === ${JSON.stringify(label)} || item.textContent.trim() === ${JSON.stringify(label)} || item.textContent.trim().endsWith(${JSON.stringify(label)}));
       if (!button) return false;
       button.click();
       return true;
@@ -398,6 +398,13 @@ try {
     const text = key === "Enter" ? "\r" : undefined;
     await send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: virtualKey, nativeVirtualKeyCode, text });
     await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: virtualKey, nativeVirtualKeyCode });
+  };
+  const capture = async (name) => {
+    const directory = process.env.DOKTOK_LAYOUT_SCREENSHOT_DIR;
+    if (!directory) return;
+    await mkdir(directory, { recursive: true });
+    const screenshot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+    await writeFile(join(directory, `${name}.png`), Buffer.from(screenshot.data, "base64"));
   };
 
   await send("Page.enable");
@@ -456,6 +463,12 @@ try {
     results.push({ mode, view: "list", horizontalKeyboardScroll: true, ...listMetrics });
 
     if (mode === "advanced") {
+      await clickButton("Columns");
+      await evaluate(`(() => {
+        const option = [...document.querySelectorAll('.datatable-cols-menu label')].find((item) => item.textContent.trim() === 'select');
+        option.querySelector('input').click();
+      })()`);
+      await clickButton("Columns");
       await evaluate(`document.querySelector('.datatable tbody input[aria-label^="Select "]').click()`);
       await waitFor("document.querySelector('[aria-label=\"Bulk actions\"]')", "Advanced mobile bulk actions");
       const bulkOverflow = await evaluate("document.documentElement.scrollWidth");
@@ -724,11 +737,19 @@ try {
   assert.ok(await evaluate("document.querySelector('.chip-legend')?.textContent.includes('semantic index') && document.querySelector('.chip-legend')?.textContent.includes('entities/keywords')"), "full Processing explanations");
   e2eChecks.push("Advanced DataTable customization and Processing explanations");
 
+  await clickButton("Columns");
+  await evaluate(`(() => {
+    const option = [...document.querySelectorAll('.datatable-cols-menu label')].find((item) => item.textContent.trim() === 'select');
+    option.querySelector('input').click();
+  })()`);
+  await clickButton("Columns");
+  await waitFor("document.querySelector('.datatable thead input[aria-label=\"Select all\"]')", "optional Selection column");
   await evaluate("document.querySelector('.datatable thead input[aria-label=\"Select all\"]').click()");
   await clickButton("Select all 60 matching");
   await waitFor("document.querySelector('.select-all-banner')?.textContent.includes('All 60 matching are selected.')", "Advanced select-all-matching");
   await clickButton("Tags…");
   await waitFor("document.querySelector('.bulk-tag-dialog')", "bulk tag dialog");
+  await waitFor("document.querySelector('.bulk-tag-list input')", "bulk tag options");
   await evaluate("document.querySelector('.bulk-tag-list input').click()");
   await clickButton("Apply");
   const bulkDeadline = Date.now() + 10000;
@@ -759,7 +780,7 @@ try {
     mobile: true,
   });
   await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-  await waitFor("!document.querySelector('.docs-filter-controls > .docs-query')", "mobile filter controls after resize");
+  await waitFor("!document.querySelector('.docs-filter-controls > .docs-query-combobox')", "mobile filter controls after resize");
   await clickButton("Filters");
   await waitFor("document.querySelector('.docs-filter-dialog[open]')", "mobile draft Filters");
   await setControlValue('.docs-filter-dialog input[aria-label="Search documents"]', "report");
@@ -778,8 +799,8 @@ try {
     mobile: false,
   });
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
-  await waitFor("document.querySelector('.docs-filter-controls > .docs-query')", "desktop filters after resize");
-  await evaluate("document.querySelector('.docs-filter-controls > .docs-query input').focus()");
+  await waitFor("document.querySelector('.docs-filter-controls > .docs-query-combobox')", "desktop filters after resize");
+  await evaluate("document.querySelector('.docs-filter-controls .docs-query-control input').focus()");
   await pressKey("Tab", "Tab", 9);
   assert.equal(await evaluate("document.activeElement === document.querySelector('.docs-filter-disclosure > button')"), true, "Tab reaches Filters");
   await pressKey("Enter", "Enter", 13);
@@ -788,6 +809,107 @@ try {
   await waitFor("!document.querySelector('.docs-filter-popover:popover-open')", "keyboard Escape closes Filters");
   assert.equal(await evaluate("document.activeElement === document.querySelector('.docs-filter-disclosure > button')"), true, "native popover returns keyboard focus");
   e2eChecks.push("keyboard-only desktop popover and native focus return");
+
+  await evaluate(`localStorage.removeItem('documents-table-v2'); location.hash = '#/documents?view=list&order=newest&token=Acme&token=Very%20long%20entity%20value'`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor("[...document.querySelectorAll('button')].some((item) => item.textContent === 'Advanced')", "loaded mode switch");
+  await clickButton("Advanced");
+  await waitFor("document.querySelector('.panel[data-mode=\"advanced\"]')", "Advanced selected-design panel");
+  await waitFor("document.querySelectorAll('.docs-query-control .docs-applied-chip').length === 2", "inline selected value chips");
+  const selectedDesign = await evaluate(`(() => {
+    const query = document.querySelector('.docs-query-control').getBoundingClientRect();
+    const filters = document.querySelector('.docs-filter-disclosure > button').getBoundingClientRect();
+    const sort = document.querySelector('select[aria-label="Sort by"]').getBoundingClientRect();
+    const rowElement = document.querySelector('.datatable tbody tr');
+    const row = rowElement.getBoundingClientRect();
+    const cell = rowElement.querySelector('td');
+    const cellStyle = getComputedStyle(cell);
+    return {
+      density: document.querySelector('.datatable').dataset.density,
+      hintWidth: document.querySelector('.docs-query-hint').getBoundingClientRect().width,
+      hintHeight: document.querySelector('.docs-query-hint').getBoundingClientRect().height,
+      cellHeight: cellStyle.height,
+      cellPaddingTop: cellStyle.paddingTop,
+      cellPaddingBottom: cellStyle.paddingBottom,
+      cellLineHeight: cellStyle.lineHeight,
+      cellBounds: [...rowElement.cells].map((item) => ({ height: item.getBoundingClientRect().height, text: item.textContent.slice(0, 40) })),
+      rowTag: rowElement.outerHTML.slice(0, 300),
+      tallContent: [...rowElement.querySelectorAll('*')].map((item) => ({ tag: item.tagName, className: item.className, height: item.getBoundingClientRect().height })).filter((item) => item.height > 38),
+      rowDisplay: getComputedStyle(rowElement).display,
+      rowComputedHeight: getComputedStyle(rowElement).height,
+      expanderHeight: getComputedStyle(rowElement.querySelector('.datatable-expander')).height,
+      queryBottom: query.bottom,
+      filtersBottom: filters.bottom,
+      sortBottom: sort.bottom,
+      rowHeight: row.height,
+      headers: [...document.querySelectorAll('.datatable thead th')].map((item) => item.textContent.trim()),
+      documentWidth: document.documentElement.scrollWidth,
+      reprocessStrip: Boolean(document.querySelector('.bulk-bar[aria-label="Reprocess all documents"]')),
+    };
+  })()`);
+  assert.ok(selectedDesign.hintWidth <= 1 && selectedDesign.hintHeight <= 1, "Compact utility helper is visually hidden");
+  assert.ok(Math.abs(selectedDesign.queryBottom - selectedDesign.filtersBottom) <= 1, `search/Filters bottom alignment ${JSON.stringify(selectedDesign)}`);
+  assert.ok(Math.abs(selectedDesign.filtersBottom - selectedDesign.sortBottom) <= 1, `Filters/Sort bottom alignment ${JSON.stringify(selectedDesign)}`);
+  assert.ok(Math.abs(selectedDesign.rowHeight - 38) <= 1, `compact row height ${JSON.stringify(selectedDesign)}`);
+  assert.deepEqual(selectedDesign.headers, ["", "Document", "Category", "Entities", "Imported ↓", "Status"], "Everyday compact columns");
+  assert.ok(selectedDesign.documentWidth <= 1280, "desktop has no page overflow");
+  assert.equal(selectedDesign.reprocessStrip, false, "empty Reprocess strip removed");
+  e2eChecks.push("compact toolbar, inline chips, 38px rows, and Everyday columns");
+
+  await clickButton("Columns");
+  await clickButton("Move Category right");
+  assert.equal(await evaluate("document.querySelector('.datatable [role=\"status\"]').textContent"), "Category moved to position 3 of 5");
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.datatable thead th')].map((item) => item.textContent.trim())`), ["", "Document", "Entities", "Category", "Imported ↓", "Status"], "keyboard column reorder");
+  await clickButton("Move Category left");
+  await clickButton("Columns");
+  e2eChecks.push("keyboard column reorder with live announcement");
+
+  const expansionId = await evaluate("document.querySelector('.datatable tbody .link-button').getAttribute('aria-controls')");
+  await evaluate("document.querySelector('.datatable tbody .link-button').click()");
+  await waitFor(`document.getElementById(${JSON.stringify(expansionId)})`, "Rich inspection title expansion");
+  const richInspection = await evaluate(`(() => {
+    const detail = document.getElementById(${JSON.stringify(expansionId)});
+    return {
+      summary: detail.querySelector('.doc-inline-summary')?.textContent,
+      filename: detail.querySelector('.doc-inline-metadata')?.textContent,
+      processing: detail.querySelector('.doc-inline-processing')?.textContent,
+      expanded: document.querySelector('.datatable tbody .link-button').getAttribute('aria-expanded'),
+      detailId: detail.id,
+    };
+  })()`);
+  assert.ok(richInspection.summary.includes("Brief summary"), "Rich inspection summary");
+  assert.ok(richInspection.filename.includes("Filename") && richInspection.filename.includes("Document date"), "Rich inspection metadata");
+  assert.ok(richInspection.processing.includes("Processing") && richInspection.processing.includes("Open details"), "Rich inspection processing and action");
+  assert.equal(richInspection.expanded, "true", "title aria-expanded");
+  await evaluate("document.querySelector('.datatable-expander').click()");
+  await waitFor(`!document.getElementById(${JSON.stringify(expansionId)})`, "chevron collapses Rich inspection");
+  await evaluate("document.querySelector('.datatable tbody .link-button').click()");
+  await waitFor(`document.getElementById(${JSON.stringify(expansionId)})`, "title reopens Rich inspection");
+  assert.equal(await evaluate("document.querySelectorAll('.datatable-detail-row').length"), 1, "one Rich inspection row open");
+  e2eChecks.push("Rich inspection title/chevron parity and metadata");
+
+  await capture("documents-desktop-dark");
+  await evaluate("document.documentElement.dataset.theme = 'light'");
+  await capture("documents-desktop-light");
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.doc-inline-details .tag-chip')).color"), "rgb(43, 47, 54)", "light-theme tag text uses the readable theme foreground");
+  await evaluate("document.documentElement.dataset.theme = 'dark'");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 760, deviceScaleFactor: 1, mobile: true });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await delay(250);
+  const narrowMetrics = await evaluate(`(() => {
+    const main = document.querySelector('.app-main');
+    return {
+      documentWidth: document.documentElement.scrollWidth,
+      mainClientWidth: main.clientWidth,
+      mainScrollWidth: main.scrollWidth,
+      offenders: [...document.querySelectorAll('body *')].map((item) => ({ tag: item.tagName, className: item.className, text: item.textContent.trim().slice(0, 40), parent: item.parentElement?.className, left: item.getBoundingClientRect().left, right: item.getBoundingClientRect().right, width: item.getBoundingClientRect().width })).filter((item) => item.right > 321 || item.left < -1).slice(0, 12),
+    };
+  })()`);
+  assert.ok(narrowMetrics.documentWidth <= 320, `320px document overflow ${JSON.stringify(narrowMetrics)}`);
+  assert.ok(narrowMetrics.mainScrollWidth <= narrowMetrics.mainClientWidth, `320px app-main overflow ${JSON.stringify(narrowMetrics)}`);
+  await capture("documents-mobile-320");
+  e2eChecks.push("dark/light screenshots and 320px overflow check");
 
   console.log(JSON.stringify({ viewport: 390, checks: results, paddedLabelSelection: true, overlayFocus: true, e2eChecks }, null, 2));
   console.log("Documents layout and real-App checks passed.");

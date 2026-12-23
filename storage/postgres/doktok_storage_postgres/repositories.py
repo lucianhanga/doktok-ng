@@ -2639,9 +2639,7 @@ class PostgresFeatureRepository:
             # five extract claims in 9ms with a lane of 2). Claims are millisecond-cheap, so
             # serialization costs nothing. Session (not xact) lock because connections are
             # autocommit; unlocked in finally before the connection returns to the pool.
-            conn.execute(
-                "SELECT pg_advisory_lock(hashtext(%s))", (f"feature-claim:{tenant_id}",)
-            )
+            conn.execute("SELECT pg_advisory_lock(hashtext(%s))", (f"feature-claim:{tenant_id}",))
             try:
                 # Crash-bound the reclaim loop first: a 'running' row that was never marked
                 # done/failed means the worker process died mid-attempt (SIGKILL/OOM - no handler
@@ -2658,54 +2656,58 @@ class PostgresFeatureRepository:
                 )
                 cur = conn.cursor(row_factory=dict_row)
                 row = cur.execute(
-                # ``deps`` is the (feature, prerequisite) edge set. A row is only claimable when
-                # none of its prerequisites is still missing a 'done' row on the same document - so
-                # a stage waits for its inputs. Empty deps -> no gating (backward compatible).
-                "WITH deps(feature, prereq) AS ("
-                "  SELECT * FROM unnest(%(dep_features)s::text[], %(dep_prereqs)s::text[])"
-                "    AS t(feature, prereq)"
-                "), lanes(feature, lim) AS ("
-                "  SELECT * FROM unnest(%(lane_features)s::text[], %(lane_maxes)s::int[])"
-                "), groups(feature, grp) AS ("
-                "  SELECT * FROM unnest(%(group_features)s::text[], %(group_names)s::text[])"
-                "), gcaps(grp, lim) AS ("
-                "  SELECT * FROM unnest(%(gcap_names)s::text[], %(gcap_maxes)s::int[])"
-                "), due AS ("
-                "  SELECT f.id FROM document_features f WHERE f.tenant_id=%(tenant)s AND ("
-                "    f.status='pending'"
-                "    OR (f.status='failed' AND f.attempts < f.max_attempts "
-                "        AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= %(now)s))"
-                "    OR (f.status='running' AND f.attempts < f.max_attempts "
-                "        AND f.last_attempt_at < %(reclaim_before)s))"
-                # Lane gating (#848): each stage is its own queue with its own WIP limit; a full
-                # lane blocks only that feature, never the others.
-                "  AND (SELECT count(*) FROM document_features r WHERE r.tenant_id=f.tenant_id "
-                "       AND r.feature=f.feature AND r.status='running')"
-                "       < COALESCE((SELECT lim FROM lanes WHERE lanes.feature=f.feature),"
-                "                  2147483647)"
-                # Shared group budget (e.g. all LLM-backed features share one 'llm' cap bounding
-                # external API concurrency); rows without a group are uncapped here.
-                "  AND COALESCE((SELECT count(*) FROM document_features r JOIN groups g0"
-                "       ON g0.feature=r.feature"
-                "       WHERE r.tenant_id=f.tenant_id AND r.status='running'"
-                "       AND g0.grp = (SELECT grp FROM groups WHERE groups.feature=f.feature)), 0)"
-                "       < COALESCE((SELECT lim FROM gcaps WHERE gcaps.grp ="
-                "           (SELECT grp FROM groups WHERE groups.feature=f.feature)), 2147483647)"
-                "  AND NOT EXISTS ("
-                "    SELECT 1 FROM deps d WHERE d.feature = f.feature AND NOT EXISTS ("
-                "      SELECT 1 FROM document_features p WHERE p.tenant_id = f.tenant_id"
-                "        AND p.document_id = f.document_id AND p.feature = d.prereq"
-                "        AND p.status = 'done'))"
-                # Prerequisite stages first: a row whose feature other rows depend on (extract for
-                # every enrichment stage) unblocks the most downstream work. Strict FIFO parked a
-                # fresh document's extract behind the whole older backlog, idling OCR (2026-10-25).
-                "  ORDER BY (EXISTS (SELECT 1 FROM deps dp WHERE dp.prereq = f.feature)) DESC, "
-                "  f.created_at FOR UPDATE SKIP LOCKED LIMIT 1) "
-                "UPDATE document_features f SET status='running', attempts=f.attempts+1, "
-                "last_attempt_at=%(now)s, updated_at=now() FROM due WHERE f.id=due.id "
-                f"RETURNING {_FEATURE_COLUMNS_F}",
-                params,
-            ).fetchone()
+                    # ``deps`` is the (feature, prerequisite) edge set. A row is only claimable
+                    # when none of its prerequisites is still missing a 'done' row on the same
+                    # document - so a stage waits for its inputs. Empty deps means no gating
+                    # (backward compatible).
+                    "WITH deps(feature, prereq) AS ("
+                    "  SELECT * FROM unnest(%(dep_features)s::text[], %(dep_prereqs)s::text[])"
+                    "    AS t(feature, prereq)"
+                    "), lanes(feature, lim) AS ("
+                    "  SELECT * FROM unnest(%(lane_features)s::text[], %(lane_maxes)s::int[])"
+                    "), groups(feature, grp) AS ("
+                    "  SELECT * FROM unnest(%(group_features)s::text[], %(group_names)s::text[])"
+                    "), gcaps(grp, lim) AS ("
+                    "  SELECT * FROM unnest(%(gcap_names)s::text[], %(gcap_maxes)s::int[])"
+                    "), due AS ("
+                    "  SELECT f.id FROM document_features f WHERE f.tenant_id=%(tenant)s AND ("
+                    "    f.status='pending'"
+                    "    OR (f.status='failed' AND f.attempts < f.max_attempts "
+                    "        AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= %(now)s))"
+                    "    OR (f.status='running' AND f.attempts < f.max_attempts "
+                    "        AND f.last_attempt_at < %(reclaim_before)s))"
+                    # Lane gating (#848): each stage is its own queue with its own WIP limit; a full
+                    # lane blocks only that feature, never the others.
+                    "  AND (SELECT count(*) FROM document_features r WHERE r.tenant_id=f.tenant_id "
+                    "       AND r.feature=f.feature AND r.status='running')"
+                    "       < COALESCE((SELECT lim FROM lanes WHERE lanes.feature=f.feature),"
+                    "                  2147483647)"
+                    # Shared group budget (e.g. all LLM-backed features share one 'llm' cap bounding
+                    # external API concurrency); rows without a group are uncapped here.
+                    "  AND COALESCE((SELECT count(*) FROM document_features r JOIN groups g0"
+                    "       ON g0.feature=r.feature"
+                    "       WHERE r.tenant_id=f.tenant_id AND r.status='running'"
+                    "       AND g0.grp = (SELECT grp FROM groups WHERE "
+                    "       groups.feature=f.feature)), 0)"
+                    "       < COALESCE((SELECT lim FROM gcaps WHERE gcaps.grp ="
+                    "           (SELECT grp FROM groups WHERE "
+                    "           groups.feature=f.feature)), 2147483647)"
+                    "  AND NOT EXISTS ("
+                    "    SELECT 1 FROM deps d WHERE d.feature = f.feature AND NOT EXISTS ("
+                    "      SELECT 1 FROM document_features p WHERE p.tenant_id = f.tenant_id"
+                    "        AND p.document_id = f.document_id AND p.feature = d.prereq"
+                    "        AND p.status = 'done'))"
+                    # Prerequisite stages first: a row whose feature other rows depend on
+                    # (extract for every enrichment stage) unblocks the most downstream work.
+                    # Strict FIFO parked a fresh document's extract behind the whole older backlog,
+                    # idling OCR (2026-10-25).
+                    "  ORDER BY (EXISTS (SELECT 1 FROM deps dp WHERE dp.prereq = f.feature)) DESC, "
+                    "  f.created_at FOR UPDATE SKIP LOCKED LIMIT 1) "
+                    "UPDATE document_features f SET status='running', attempts=f.attempts+1, "
+                    "last_attempt_at=%(now)s, updated_at=now() FROM due WHERE f.id=due.id "
+                    f"RETURNING {_FEATURE_COLUMNS_F}",
+                    params,
+                ).fetchone()
             finally:
                 conn.execute(
                     "SELECT pg_advisory_unlock(hashtext(%s))", (f"feature-claim:{tenant_id}",)

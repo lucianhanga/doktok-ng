@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type SyntheticEvent,
 } from "react";
 
@@ -13,6 +14,7 @@ import {
   type CategorySummary,
   type TagOut,
   type TokenMatch,
+  type TokenSuggestion,
 } from "./api";
 import {
   migrateDocumentsUiPrefs,
@@ -52,17 +54,27 @@ function useMobileFilters(): boolean {
 
 function QueryInput({
   value,
-  legacyTokens,
+  tokens,
   immediate,
   onChange,
+  onSelectToken,
+  onRemoveToken,
 }: {
   value: string;
-  legacyTokens: string[];
+  tokens: string[];
   immediate: boolean;
   onChange: (query: string) => void;
+  onSelectToken: (value: string, query: string) => void;
+  onRemoveToken: (value: string) => void;
 }) {
   const [input, setInput] = useState(value);
-  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [suggestions, setSuggestions] = useState<TokenSuggestion[]>([]);
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [status, setStatus] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const requestRef = useRef<AbortController | null>(null);
   const listId = useId();
   const hintId = useId();
   const onChangeRef = useRef(onChange);
@@ -78,54 +90,183 @@ function QueryInput({
     return () => clearTimeout(timer);
   }, [immediate, input, value]);
 
+  const visibleSuggestions = suggestions.slice(0, 8);
+
+  function close(message?: string) {
+    requestRef.current?.abort();
+    requestRef.current = null;
+    setSuggestions([]);
+    setOpen(false);
+    setActiveIndex(null);
+    setStatus(message ?? (open ? "Suggestions closed" : ""));
+  }
+
   useEffect(() => {
     const prefix = input.trim();
-    if (!prefix) {
-      setSuggestions([]);
-      return;
-    }
+    close();
+    if (!prefix) return;
     const controller = new AbortController();
+    requestRef.current = controller;
     const timer = setTimeout(() => {
-      suggestTokens(prefix, legacyTokens, controller.signal)
+      suggestTokens(prefix, tokens, controller.signal)
         .then((items) => {
-          if (!controller.signal.aborted) setSuggestions(items.map((item) => item.value));
+          if (controller.signal.aborted || requestRef.current !== controller) return;
+          const nextItems = Array.isArray(items) ? items : [];
+          setSuggestions(nextItems);
+          setOpen(nextItems.length > 0);
+          setStatus(
+            nextItems.length === 0
+              ? "No suggestions"
+              : `${nextItems.length} suggestion${nextItems.length === 1 ? "" : "s"} available`,
+          );
         })
         .catch(() => {
-          if (!controller.signal.aborted) setSuggestions([]);
+          if (controller.signal.aborted || requestRef.current !== controller) return;
+          setSuggestions([]);
+          setOpen(false);
+          setStatus("No suggestions");
         });
     }, 180);
     return () => {
       clearTimeout(timer);
       controller.abort();
+      if (requestRef.current === controller) requestRef.current = null;
     };
-  }, [input, legacyTokens]);
+  }, [input, tokens]);
+
+  useEffect(() => {
+    if (activeIndex === null) return;
+    const option = document.getElementById(`${listId}-option-${activeIndex}`);
+    option?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex, listId]);
 
   function update(next: string) {
     setInput(next);
     if (immediate) onChangeRef.current(next.trim());
   }
 
+  function select(suggestion: TokenSuggestion) {
+    onSelectToken(suggestion.value, input.trim());
+    close(`Token added: ${suggestion.value}`);
+  }
+
+  function keydown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (composing || event.nativeEvent.isComposing) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (visibleSuggestions.length === 0) return;
+      event.preventDefault();
+      setOpen(true);
+      setActiveIndex((current) => {
+        if (current === null) return event.key === "ArrowDown" ? 0 : visibleSuggestions.length - 1;
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        return Math.max(0, Math.min(visibleSuggestions.length - 1, current + delta));
+      });
+      return;
+    }
+    if (event.key === "Home" && open && visibleSuggestions.length > 0) {
+      event.preventDefault();
+      setActiveIndex(0);
+      return;
+    }
+    if (event.key === "End" && open && visibleSuggestions.length > 0) {
+      event.preventDefault();
+      setActiveIndex(visibleSuggestions.length - 1);
+      return;
+    }
+    if (event.key === "Enter" && open && activeIndex !== null) {
+      event.preventDefault();
+      select(visibleSuggestions[activeIndex]);
+      return;
+    }
+    if (event.key === "Escape" && open) {
+      event.preventDefault();
+      close();
+      return;
+    }
+    if (event.key === "Tab") {
+      close();
+    }
+  }
+
   return (
-    <form className="docs-query" role="search" onSubmit={(event) => event.preventDefault()}>
-      <label>
-        <span className="docs-query-label">Search documents</span>
-        <span id={hintId} className="muted docs-query-hint">Title, filename, or entities</span>
-        <input
-          type="search"
-          aria-label="Search documents"
-          aria-describedby={hintId}
-          placeholder="Search documents…"
-          list={listId}
-          value={input}
-          onChange={(event) => update(event.target.value)}
-        />
-      </label>
-      <datalist id={listId}>
-        {suggestions.slice(0, 8).map((suggestion) => (
-          <option key={suggestion} value={suggestion} />
-        ))}
-      </datalist>
-    </form>
+    <div className="docs-query-combobox">
+      <form className="docs-query" role="search" onSubmit={(event) => event.preventDefault()}>
+        <label>
+          <span className="docs-query-label">Search documents</span>
+          <span id={hintId} className="muted docs-query-hint">Title, filename, or entities</span>
+          <input
+            ref={inputRef}
+            type="search"
+            role="combobox"
+            aria-label="Search documents"
+            aria-describedby={hintId}
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={listId}
+            aria-activedescendant={activeIndex === null ? undefined : `${listId}-option-${activeIndex}`}
+            placeholder="Search documents…"
+            value={input}
+            onChange={(event) => update(event.target.value)}
+            onKeyDown={keydown}
+            onBlur={() => close()}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+          />
+        </label>
+        {open && (
+          <ul id={listId} role="listbox" className="docs-query-suggestions">
+            {visibleSuggestions.map((suggestion, index) => (
+              <li
+                id={`${listId}-option-${index}`}
+                key={suggestion.value}
+                role="option"
+                aria-label={`${suggestion.value}, ${suggestion.document_count === 1 ? "1 matching document" : `${suggestion.document_count} matching documents`}`}
+                aria-selected={activeIndex === index}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => select(suggestion)}
+              >
+                <span>
+                  {input.trim() && suggestion.value.toLowerCase().startsWith(input.trim().toLowerCase()) ? (
+                    <>
+                      <mark>{suggestion.value.slice(0, input.trim().length)}</mark>
+                      {suggestion.value.slice(input.trim().length)}
+                    </>
+                  ) : (
+                    suggestion.value
+                  )}
+                </span>
+                <span className="muted">
+                  {suggestion.document_count === 1
+                    ? "1 matching document"
+                    : `${suggestion.document_count} matching documents`}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </form>
+      <span className="visually-hidden" aria-live="polite">{status}</span>
+      {tokens.length > 0 && (
+        <ul className="docs-query-tokens" aria-label="Selected tokens">
+          {tokens.map((token) => (
+            <li key={token}>
+              <button
+                type="button"
+                className="docs-applied-chip"
+                aria-label={`Remove token: ${token}`}
+                onClick={() => {
+                  onRemoveToken(token);
+                  setStatus(`Token removed: ${token}`);
+                  inputRef.current?.focus({ preventScroll: true });
+                }}
+              >
+                {token} <span aria-hidden="true">×</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -273,17 +414,31 @@ export function DocumentsFilterControls({
     update((current) => ({ ...current, query }));
   }
 
-  function toggleTagMatch(tagMatch: TokenMatch) {
-    update((current) => ({ ...current, tagMatch }));
+  function selectToken(token: string, query: string) {
+    update((current) => ({
+      ...current,
+      query,
+      tokens: [
+        ...(current.tokens ?? []).filter((item) => item.toLowerCase() !== token.toLowerCase()),
+        token,
+      ],
+      tokenMatch: current.tokenMatch ?? "all",
+    }));
   }
 
-  function removeLegacyToken(token: string) {
-    const tokens = legacyTokens.filter((item) => item !== token);
-    commit({
-      ...prefs,
-      tokens,
-      tokenMatch: tokens.length > 0 ? (prefs.tokenMatch ?? "all") : "all",
+  function removeToken(token: string) {
+    update((current) => {
+      const tokens = (current.tokens ?? []).filter((item) => item !== token);
+      return {
+        ...current,
+        tokens,
+        tokenMatch: tokens.length > 0 ? (current.tokenMatch ?? "all") : "all",
+      };
     });
+  }
+
+  function toggleTagMatch(tagMatch: TokenMatch) {
+    update((current) => ({ ...current, tagMatch }));
   }
 
   const tagName = (id: string) => tags.find((tag) => tag.id === id)?.name ?? id;
@@ -318,12 +473,6 @@ export function DocumentsFilterControls({
     ...(prefs.unidentifiable
       ? [{ id: "unidentifiable", label: "Unidentifiable", removeLabel: "Remove unidentifiable filter", remove: () => commit({ ...prefs, unidentifiable: false }) }]
       : []),
-    ...legacyTokens.map((token) => ({
-      id: `token:${token}`,
-      label: `Legacy token: ${token}`,
-      removeLabel: `Remove legacy token: ${token}`,
-      remove: () => removeLegacyToken(token),
-    })),
   ];
 
   const current = mobile ? draft : prefs;
@@ -429,9 +578,11 @@ export function DocumentsFilterControls({
       {!mobile && (
         <QueryInput
           value={prefs.query}
-          legacyTokens={legacyTokens}
+          tokens={legacyTokens}
           immediate={false}
           onChange={updateQuery}
+          onSelectToken={selectToken}
+          onRemoveToken={removeToken}
         />
       )}
 
@@ -443,7 +594,7 @@ export function DocumentsFilterControls({
           aria-haspopup="dialog"
           onClick={mobile ? openMobile : toggleDesktop}
         >
-          Filters{chips.length > 0 ? ` (${chips.length})` : ""}
+          Filters{chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}
         </button>
         {!mobile && (
           <div
@@ -466,7 +617,7 @@ export function DocumentsFilterControls({
         )}
       </div>
 
-      {chips.length > 0 && (
+      {chips.length + legacyTokens.length > 0 && (
         <div className="docs-applied-filters">
           <ul aria-label="Applied filters">
             {chips.map((chip) => (
@@ -506,9 +657,11 @@ export function DocumentsFilterControls({
               <div className="docs-filter-dialog-body">
                 <QueryInput
                   value={draft.query}
-                  legacyTokens={draft.tokens ?? EMPTY_TOKENS}
+                  tokens={draft.tokens ?? EMPTY_TOKENS}
                   immediate
                   onChange={updateQuery}
+                  onSelectToken={selectToken}
+                  onRemoveToken={removeToken}
                 />
                 {fields}
               </div>

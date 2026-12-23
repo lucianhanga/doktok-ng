@@ -2344,6 +2344,49 @@ tr.row-selected {
 .docs-query-hint {
   font-size: 0.85rem;
 }
+.docs-query-combobox {
+  position: relative;
+  flex: 1 1 18rem;
+  max-width: 36rem;
+}
+.docs-query-suggestions {
+  position: absolute;
+  z-index: 30;
+  top: 100%;
+  left: 0;
+  right: 0;
+  max-height: 18rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid rgba(127, 127, 127, 0.4);
+  background: var(--surface);
+  color: inherit;
+  list-style: none;
+}
+.docs-query-suggestions li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.6rem;
+  cursor: pointer;
+}
+.docs-query-suggestions li[aria-selected="true"],
+.docs-query-suggestions li:hover {
+  background: rgba(80, 130, 255, 0.18);
+}
+.docs-query-suggestions li .muted {
+  flex: 0 0 auto;
+  font-size: 0.8rem;
+}
+.docs-query-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  list-style: none;
+}
 .docs-filter-disclosure {
   position: relative;
 }
@@ -2495,6 +2538,16 @@ tr.row-selected {
   .docs-filter-fields input[type="radio"] {
     min-width: 24px;
     min-height: 24px;
+  }
+  .docs-query-suggestions li {
+    min-height: 44px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.2rem;
+  }
+  .docs-query-suggestions li > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 }
 .sort-control {

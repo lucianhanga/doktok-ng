@@ -432,7 +432,5 @@ def test_repeated_status_and_category_filters_match_list_and_ids() -> None:
     assert sorted(selection["ids"]) == ["active", "failed"]
     assert selection["total"] == 2 and selection["truncated"] is False
 
-    legacy = client.get(
-        "/api/v1/documents?status=active&category=Invoices", headers=AUTH
-    ).json()
+    legacy = client.get("/api/v1/documents?status=active&category=Invoices", headers=AUTH).json()
     assert {d["id"] for d in legacy["items"]} == {"active", "other"}

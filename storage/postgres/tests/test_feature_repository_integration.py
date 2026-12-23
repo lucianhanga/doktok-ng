@@ -176,9 +176,7 @@ def test_crashed_running_feature_is_failed_after_max_attempts(db: Database) -> N
         # no mark_done / mark_failed: the worker process died mid-run
 
     later = t0 + timedelta(minutes=16 * 4)
-    assert (
-        repo.claim_next(TENANT, now=later, reclaim_before=later - timedelta(minutes=15)) is None
-    )
+    assert repo.claim_next(TENANT, now=later, reclaim_before=later - timedelta(minutes=15)) is None
     row = next(r for r in repo.list_for_document(TENANT, "d1") if r.feature == "relations")
     assert row.status is FeatureStatus.FAILED
     assert row.last_error  # explains the crash loop instead of sitting silent

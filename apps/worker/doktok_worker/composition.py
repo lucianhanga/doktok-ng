@@ -820,8 +820,14 @@ def build_services(
         "doc_classify": llm_cap,
         "structured_records": llm_cap,
     }
-    llm_features = ("entities", "ner", "relations", "doc_metadata", "doc_classify",
-                    "structured_records")
+    llm_features = (
+        "entities",
+        "ner",
+        "relations",
+        "doc_metadata",
+        "doc_classify",
+        "structured_records",
+    )
     lane_groups = dict.fromkeys(llm_features, "llm")
     lane_group_limits = {"llm": llm_cap}
     reconcile_concurrency = (

@@ -158,5 +158,6 @@ def test_resumes_when_a_killed_attempt_already_moved_the_source(tmp_path: Path) 
     doc = repo.get("t1", "d1")
     assert doc is not None
     assert doc.status is DocumentStatus.ACTIVE
+    assert doc.storage_path is not None
     # The re-extracted original is back in the canonical directory.
     assert (Path(doc.storage_path) / "original.pdf").is_file()

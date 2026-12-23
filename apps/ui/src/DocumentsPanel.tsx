@@ -203,22 +203,40 @@ function orderFor(sort: DocumentSort, dir: SortDir): DocumentOrder {
 }
 
 // Maps parent DocumentSort keys <-> TanStack column ids for controlled sort.
-// Category sorting uses the named SortControl rather than a sortable header.
 const SORT_TO_COLUMN: Partial<Record<DocumentSort, string>> = {
   title: "name",
   created: "authored",
   acquired: "ingested",
+  category: "category",
 };
 const COLUMN_TO_SORT: Partial<Record<string, DocumentSort>> = {
   name: "title",
   authored: "created",
   ingested: "acquired",
+  category: "category",
 };
 
 const DOCS_INITIAL_VISIBILITY: Record<string, boolean> = {
+  select: false,
   file: false,
-  ingested: false,
+  type: false,
+  authored: false,
+  tags: false,
+  processing: false,
 };
+const DOCS_INITIAL_COLUMN_ORDER = [
+  "name",
+  "category",
+  "entities",
+  "ingested",
+  "status",
+  "select",
+  "file",
+  "type",
+  "authored",
+  "tags",
+  "processing",
+];
 
 function formatDate(iso: string | null | undefined): string {
   if (!iso) return "-";
@@ -430,6 +448,48 @@ function FeatureChips({
         );
       })}
     </span>
+  );
+}
+
+function DocumentInlineDetails({
+  doc,
+  features,
+  rollup,
+  tags,
+  onOpen,
+}: {
+  doc: DokDocument;
+  features: DocumentFeature[];
+  rollup?: string | null;
+  tags: { id: string; name: string; color: string }[];
+  onOpen?: (id: string) => void;
+}) {
+  return (
+    <div className="doc-inline-details">
+      <section className="doc-inline-summary">
+        <h3>Brief summary</h3>
+        <p>{doc.summary || "No summary available."}</p>
+      </section>
+      <dl className="doc-inline-metadata">
+        <div>
+          <dt>Filename</dt>
+          <dd>{doc.original_filename}</dd>
+        </div>
+        <div>
+          <dt>Tags</dt>
+          <dd>{tags.length > 0 ? <TagChipList tags={tags} cap={4} /> : "-"}</dd>
+        </div>
+        <div>
+          <dt>Document date</dt>
+          <dd>{doc.document_date ? formatDate(doc.document_date) : "-"}</dd>
+        </div>
+      </dl>
+      <section className="doc-inline-processing">
+        <h3>Processing</h3>
+        <FeatureChips features={features} rollup={rollup} />
+        <button type="button" onClick={() => onOpen?.(doc.id)}>Open details</button>
+      </section>
+    </div>
   );
 }
 
@@ -884,7 +944,7 @@ function SortControl({
   return (
     <span className="sort-control">
       <label>
-        Sort{" "}
+        <span className="docs-action-label">Sort</span>{" "}
         <select
           aria-label="Sort by"
           value={order}
@@ -1069,6 +1129,9 @@ export function DocumentsPanel({
   const [tileFields, setTileFields] = useState<TileFields>(() => readTileFields());
   const [windowSize, setWindowSize] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [expandedDocumentId, setExpandedDocumentId] = useState<string | null>(null);
+  const expandedDocumentIdRef = useRef<string | null>(null);
+  expandedDocumentIdRef.current = expandedDocumentId;
   const [selectionMode, setSelectionMode] = useState<SelectionMode>("manual");
   const [loading, setLoading] = useState(true);
   // When the snapshot was truncated at the cap, the banner must say "first N of total", not "all".
@@ -1318,6 +1381,21 @@ export function DocumentsPanel({
   }, []);
 
   const docs = state.kind === "ok" ? state.docs : [];
+  useEffect(() => {
+    if (expandedDocumentId && !docs.some((doc) => doc.id === expandedDocumentId)) {
+      setExpandedDocumentId(null);
+    }
+  }, [docs, expandedDocumentId]);
+  const toggleInlineDocument = useCallback((id: string) => {
+    setExpandedDocumentId((current) => current === id ? null : id);
+  }, []);
+  const expandedDocuments = useMemo(
+    () => expandedDocumentId ? { [expandedDocumentId]: true } : {},
+    [expandedDocumentId],
+  );
+  const changeExpandedDocuments = useCallback((next: Record<string, boolean>) => {
+    setExpandedDocumentId(Object.keys(next).find((id) => next[id]) ?? null);
+  }, []);
   const total = state.kind === "ok" ? state.total : 0;
   const hasMore = state.kind === "ok" && state.hasMore;
   const hasSearch = Boolean(uiPrefs.query);
@@ -1700,7 +1778,6 @@ export function DocumentsPanel({
 
   // --- DataTable controlled sort wiring ---------------------------------------------------------
   // Derive a TanStack SortingState from the parent's sort/dir (which also drives the fetch).
-  // Category has no sortable header; the named select owns it and the table shows no indicator.
   const tableSorting = useMemo((): SortingState => {
     const colId = SORT_TO_COLUMN[sort];
     if (!colId) return [];
@@ -1725,7 +1802,7 @@ export function DocumentsPanel({
       {
         id: "select",
         enableSorting: false,
-        enableHiding: false,
+        enableHiding: true,
         size: 40,
         minSize: 40,
         maxSize: 40,
@@ -1756,7 +1833,7 @@ export function DocumentsPanel({
       // 2. Name — not hideable, sortable -> title
       {
         id: "name",
-        header: "Name",
+        header: "Document",
         enableHiding: false,
         enableSorting: true,
         size: 240,
@@ -1777,7 +1854,9 @@ export function DocumentsPanel({
               <button
                 type="button"
                 className="link-button"
-                onClick={() => onOpenDocument?.(d.id)}
+                aria-expanded={expandedDocumentIdRef.current === d.id}
+                aria-controls={`document-inline-${d.id}`}
+                onClick={() => toggleInlineDocument(d.id)}
               >
                 {d.title ?? d.original_filename}
               </button>
@@ -1842,12 +1921,12 @@ export function DocumentsPanel({
           <span title={row.original.detected_mime ?? undefined}>{getValue<string>()}</span>
         ),
       },
-      // 6. Category — hideable; sorting stays in the named select
+      // 6. Category — hideable, sortable -> category
       {
         id: "category",
         header: "Category",
         enableHiding: true,
-        enableSorting: false,
+        enableSorting: true,
         size: 140,
         minSize: 90,
         accessorFn: (d) => (state.kind === "ok" ? state.stats[d.id]?.category : null) ?? "",
@@ -1884,10 +1963,23 @@ export function DocumentsPanel({
           );
         },
       },
-      // 8. Ingested — hideable, hidden by default, sortable -> acquired
+      {
+        id: "entities",
+        header: "Entities",
+        enableHiding: true,
+        enableSorting: false,
+        size: 100,
+        minSize: 70,
+        accessorFn: (d) => state.kind === "ok" ? state.stats[d.id]?.entity_count : null,
+        cell: ({ getValue }) => {
+          const count = getValue<number | null>();
+          return count === null || count === undefined ? <span className="muted">-</span> : count;
+        },
+      },
+      // 8. Ingested — hideable, sortable -> acquired
       {
         id: "ingested",
-        header: "Ingested",
+        header: "Imported",
         enableHiding: true,
         enableSorting: true,
         size: 130,
@@ -1909,11 +2001,11 @@ export function DocumentsPanel({
           return <TagChipList tags={docTags} onClickTag={filterByTag} />;
         },
       },
-      // 10. Processing chips — not hideable, not sortable
+      // 10. Processing chips — hideable, not sortable
       {
         id: "processing",
         header: "Processing",
-        enableHiding: false,
+        enableHiding: true,
         enableSorting: false,
         size: 280,
         minSize: 120,
@@ -1936,7 +2028,7 @@ export function DocumentsPanel({
         },
       },
     ],
-    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, state, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups],
+    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, state, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups, toggleInlineDocument],
   );
 
   const simpleColumns = useMemo<ColumnDef<DokDocument, unknown>[]>(
@@ -2059,55 +2151,57 @@ export function DocumentsPanel({
         onChange={commitFilters}
         onClearAll={clearAllFilters}
         count={countDocuments}
-      />
-
-      <div className="docs-toolbar">
-        <SortControl order={orderFor(sort, dir)} onChange={setOrder} />
-        {view === "thumbnails" && (
+        actions={(
           <>
-            <ThumbSizeControl size={thumbSize} onChange={setThumbSize} />
-            {mode === "advanced" && (
-              <FieldsControl fields={tileFields} onChange={setTileFields} />
+            <SortControl order={orderFor(sort, dir)} onChange={setOrder} />
+            {view === "thumbnails" && (
+              <>
+                <ThumbSizeControl size={thumbSize} onChange={setThumbSize} />
+                {mode === "advanced" && (
+                  <FieldsControl fields={tileFields} onChange={setTileFields} />
+                )}
+              </>
+            )}
+            {mode === "advanced" && (featureGroups.length > 0 || catalog.length > 0) && (
+              <div className="docs-reprocess-control" role="region" aria-label="Reprocess all documents">
+                <span className="bulk-reprocess">
+                  <select
+                    aria-label="Group or feature to reprocess for all documents"
+                    value={reprocessAllFeatureValue}
+                    disabled={busy}
+                    onChange={(e) => setReprocessAllFeatureValue(e.target.value)}
+                  >
+                    <option value="">Reprocess…</option>
+                    {featureGroups.map((g) => (
+                      <option
+                        key={g.id}
+                        value={`group:${g.id}`}
+                        title={`Re-runs ${g.badge_members.join(", ")} (and dependents)`}
+                      >
+                        {g.label}
+                      </option>
+                    ))}
+                    {nonGroupedCatalog.map((c) => (
+                      <option key={c.name} value={c.name} title={c.description}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    aria-label="Reprocess all"
+                    disabled={busy || reprocessAllFeatureValue === ""}
+                    onClick={reprocessAllSelection}
+                  >
+                    <span aria-hidden="true">↻</span>
+                    <span className="docs-action-label">Reprocess all</span>
+                  </button>
+                </span>
+              </div>
             )}
           </>
         )}
-      </div>
-
-      {mode === "advanced" && (featureGroups.length > 0 || catalog.length > 0) && (
-        <div className="bulk-bar" role="region" aria-label="Reprocess all documents">
-          <span className="bulk-reprocess">
-            <select
-              aria-label="Group or feature to reprocess for all documents"
-              value={reprocessAllFeatureValue}
-              disabled={busy}
-              onChange={(e) => setReprocessAllFeatureValue(e.target.value)}
-            >
-              <option value="">Reprocess all: pick...</option>
-              {featureGroups.map((g) => (
-                <option
-                  key={g.id}
-                  value={`group:${g.id}`}
-                  title={`Re-runs ${g.badge_members.join(", ")} (and dependents)`}
-                >
-                  {g.label}
-                </option>
-              ))}
-              {nonGroupedCatalog.map((c) => (
-                <option key={c.name} value={c.name} title={c.description}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={busy || reprocessAllFeatureValue === ""}
-              onClick={reprocessAllSelection}
-            >
-              Reprocess all
-            </button>
-          </span>
-        </div>
-      )}
+      />
 
       {mode === "advanced" && selected.size > 0 && (
         <div className="bulk-bar" role="region" aria-label="Bulk actions">
@@ -2309,11 +2403,26 @@ export function DocumentsPanel({
           columns={mode === "simple" ? simpleColumns : columns}
           getRowId={(doc) => doc.id}
           label="Documents table"
-          persistKey={mode === "simple" ? "documents-table-simple" : "documents-table"}
+          persistKey={mode === "simple" ? "documents-table-simple" : "documents-table-v2"}
           initialVisibility={mode === "simple" ? {} : DOCS_INITIAL_VISIBILITY}
+          initialColumnOrder={mode === "advanced" ? DOCS_INITIAL_COLUMN_ORDER : undefined}
           sorting={mode === "simple" ? [] : tableSorting}
           onSortingChange={mode === "simple" ? undefined : handleTableSortingChange}
           manualSorting
+          density={mode === "advanced" ? "compact" : "comfortable"}
+          expanded={mode === "advanced" ? expandedDocuments : undefined}
+          onExpandedChange={mode === "advanced" ? changeExpandedDocuments : undefined}
+          singleExpansion
+          detailIdPrefix="document-inline"
+          renderDetail={mode === "advanced" ? (doc) => (
+            <DocumentInlineDetails
+              doc={doc}
+              features={state.kind === "ok" ? (state.features.get(doc.id) ?? []) : []}
+              rollup={state.kind === "ok" ? processingRollup(state.processing[doc.id]) : undefined}
+              tags={state.kind === "ok" ? (state.tags[doc.id] ?? []) : []}
+              onOpen={onOpenDocument}
+            />
+          ) : undefined}
           showColumnControls={mode === "advanced"}
           rowClassName={(doc) =>
             mode === "advanced" && selected.has(doc.id) ? "row-selected" : undefined

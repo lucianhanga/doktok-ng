@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type SyntheticEvent,
 } from "react";
 
@@ -33,6 +34,7 @@ type DocumentsFilterControlsProps = {
   onChange: (prefs: DocumentsUiPrefs) => void;
   onClearAll: () => void;
   count: (draft: DocumentsUiPrefs, signal: AbortSignal) => Promise<number>;
+  actions?: ReactNode;
 };
 
 function useMobileFilters(): boolean {
@@ -75,7 +77,9 @@ function QueryInput({
   const [status, setStatus] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const requestRef = useRef<AbortController | null>(null);
+  const previousTokensRef = useRef(tokens);
   const listId = useId();
+  const inputId = useId();
   const hintId = useId();
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -92,18 +96,20 @@ function QueryInput({
 
   const visibleSuggestions = suggestions.slice(0, 8);
 
-  function close(message?: string) {
+  function close(message?: string, preserveStatus = false) {
     requestRef.current?.abort();
     requestRef.current = null;
     setSuggestions([]);
     setOpen(false);
     setActiveIndex(null);
-    setStatus(message ?? (open ? "Suggestions closed" : ""));
+    if (!preserveStatus) setStatus(message ?? (open ? "Suggestions closed" : ""));
   }
 
   useEffect(() => {
     const prefix = input.trim();
-    close();
+    const tokensChanged = previousTokensRef.current !== tokens;
+    previousTokensRef.current = tokens;
+    close(undefined, tokensChanged);
     if (!prefix) return;
     const controller = new AbortController();
     requestRef.current = controller;
@@ -146,8 +152,10 @@ function QueryInput({
   }
 
   function select(suggestion: TokenSuggestion) {
-    onSelectToken(suggestion.value, input.trim());
+    onSelectToken(suggestion.value, "");
+    setInput("");
     close(`Token added: ${suggestion.value}`);
+    inputRef.current?.focus({ preventScroll: true });
   }
 
   function keydown(event: ReactKeyboardEvent<HTMLInputElement>) {
@@ -183,6 +191,14 @@ function QueryInput({
       close();
       return;
     }
+    if (event.key === "Backspace" && input === "" && tokens.length > 0) {
+      event.preventDefault();
+      const token = tokens[tokens.length - 1];
+      onRemoveToken(token);
+      setStatus(`Token removed: ${token}`);
+      inputRef.current?.focus({ preventScroll: true });
+      return;
+    }
     if (event.key === "Tab") {
       close();
     }
@@ -191,10 +207,40 @@ function QueryInput({
   return (
     <div className="docs-query-combobox">
       <form className="docs-query" role="search" onSubmit={(event) => event.preventDefault()}>
-        <label>
+        <label htmlFor={inputId}>
           <span className="docs-query-label">Search documents</span>
-          <span id={hintId} className="muted docs-query-hint">Title, filename, or entities</span>
+        </label>
+        <span id={hintId} className="muted docs-query-hint">Title, filename, or entities</span>
+        <div
+          className="docs-query-control"
+          onClick={(event) => {
+            if (!(event.target as HTMLElement).closest("button, input")) {
+              inputRef.current?.focus({ preventScroll: true });
+            }
+          }}
+        >
+          {tokens.length > 0 && (
+            <ul className="docs-query-tokens" aria-label="Selected tokens">
+              {tokens.map((token) => (
+                <li key={token}>
+                  <button
+                    type="button"
+                    className="docs-applied-chip"
+                    aria-label={`Remove token: ${token}`}
+                    onClick={() => {
+                      onRemoveToken(token);
+                      setStatus(`Token removed: ${token}`);
+                      inputRef.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    {token} <span aria-hidden="true">×</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           <input
+            id={inputId}
             ref={inputRef}
             type="search"
             role="combobox"
@@ -204,7 +250,7 @@ function QueryInput({
             aria-expanded={open}
             aria-controls={listId}
             aria-activedescendant={activeIndex === null ? undefined : `${listId}-option-${activeIndex}`}
-            placeholder="Search documents…"
+            placeholder={tokens.length > 0 ? "Type to add a value…" : "Search documents…"}
             value={input}
             onChange={(event) => update(event.target.value)}
             onKeyDown={keydown}
@@ -212,7 +258,7 @@ function QueryInput({
             onCompositionStart={() => setComposing(true)}
             onCompositionEnd={() => setComposing(false)}
           />
-        </label>
+        </div>
         {open && (
           <ul id={listId} role="listbox" className="docs-query-suggestions">
             {visibleSuggestions.map((suggestion, index) => (
@@ -246,26 +292,6 @@ function QueryInput({
         )}
       </form>
       <span className="visually-hidden" aria-live="polite">{status}</span>
-      {tokens.length > 0 && (
-        <ul className="docs-query-tokens" aria-label="Selected tokens">
-          {tokens.map((token) => (
-            <li key={token}>
-              <button
-                type="button"
-                className="docs-applied-chip"
-                aria-label={`Remove token: ${token}`}
-                onClick={() => {
-                  onRemoveToken(token);
-                  setStatus(`Token removed: ${token}`);
-                  inputRef.current?.focus({ preventScroll: true });
-                }}
-              >
-                {token} <span aria-hidden="true">×</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }
@@ -282,6 +308,7 @@ export function DocumentsFilterControls({
   onChange,
   onClearAll,
   count,
+  actions,
 }: DocumentsFilterControlsProps) {
   const mobile = useMobileFilters();
   const [desktopOpen, setDesktopOpen] = useState(false);
@@ -592,9 +619,12 @@ export function DocumentsFilterControls({
           type="button"
           aria-expanded={mobile ? mobileOpen : desktopOpen}
           aria-haspopup="dialog"
+          aria-label={`Filters${chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}`}
           onClick={mobile ? openMobile : toggleDesktop}
         >
-          Filters{chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}
+          <span aria-hidden="true">⚙</span>
+          <span className="docs-action-label">Filters</span>
+          {chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}
         </button>
         {!mobile && (
           <div
@@ -617,7 +647,9 @@ export function DocumentsFilterControls({
         )}
       </div>
 
-      {chips.length + legacyTokens.length > 0 && (
+      {actions && <div className="docs-filter-actions">{actions}</div>}
+
+      {chips.length > 0 && (
         <div className="docs-applied-filters">
           <ul aria-label="Applied filters">
             {chips.map((chip) => (

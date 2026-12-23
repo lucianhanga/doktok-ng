@@ -265,6 +265,7 @@ test("opening and closing DocumentDetail preserves every loaded Documents page",
   const listCalls = fetchMock.mock.calls.filter(([input]) => String(input).startsWith("/api/v1/documents?")).length;
 
   fireEvent.click(screen.getByRole("button", { name: "d0.pdf" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open details" }));
   await screen.findByRole("heading", { name: /d0\.pdf/ });
   fireEvent.click(await screen.findByRole("button", { name: /Back to documents/ }));
 
@@ -305,6 +306,8 @@ test("a resized Documents column survives navigating to Chat and back (#522)", a
   );
   render(<App />);
   window.location.hash = "#/documents";
+  fireEvent.click(await screen.findByRole("button", { name: "Columns" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Processing" }));
   const procHeader = await screen.findByRole("columnheader", { name: /Processing/ });
   const before = procHeader.style.width;
   const resizer = within(procHeader).getByRole("separator");

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { StrictMode } from "react";
+import { StrictMode, useState } from "react";
 import { afterEach, expect, test } from "vitest";
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
 
@@ -68,7 +68,7 @@ test("column order survives an unmount+remount (#522)", () => {
   // Drag "Size" onto "Name" to reorder. jsdom has no DataTransfer: stub it on the event init
   // (browsers always provide one; the app code is correct as-is).
   const dt = { effectAllowed: "", dropEffect: "" };
-  const sizeLabel = within(screen.getByRole("columnheader", { name: /Size/ })).getByText("Size");
+  const sizeLabel = within(screen.getByRole("columnheader", { name: /Size/ })).getByRole("button", { name: "Drag to reorder Size" });
   fireEvent.dragStart(sizeLabel, { dataTransfer: dt });
   fireEvent.drop(nameHeader(), { dataTransfer: dt });
   fireEvent.dragEnd(sizeLabel, { dataTransfer: dt });
@@ -132,4 +132,106 @@ test("the horizontal scroll region has a caller-provided name and is keyboard fo
   expect(region).toHaveAttribute("tabindex", "0");
   region.focus();
   expect(region).toHaveFocus();
+});
+
+
+test("controlled compact expansion keeps one row open with stable detail relationships", () => {
+  function Controlled() {
+    const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+    return (
+      <DataTable<Row>
+        data={DATA}
+        columns={COLS}
+        getRowId={(row) => row.id}
+        density="compact"
+        expanded={expanded}
+        onExpandedChange={setExpanded}
+        singleExpansion
+        detailIdPrefix="inventory-detail"
+        renderDetail={(row) => <p>Details for {row.name}</p>}
+      />
+    );
+  }
+  const { container } = render(<Controlled />);
+  expect(container.querySelector(".datatable")).toHaveAttribute("data-density", "compact");
+  const triggers = screen.getAllByRole("button", { name: "Expand details" });
+  expect(triggers[0]).toHaveAttribute("aria-controls", "inventory-detail-r1");
+
+  fireEvent.click(triggers[0]);
+  expect(document.getElementById("inventory-detail-r1")).toHaveTextContent("Details for alpha");
+  expect(screen.getAllByRole("button", { name: "Collapse details" })).toHaveLength(1);
+
+  fireEvent.click(triggers[1]);
+  expect(document.getElementById("inventory-detail-r2")).toHaveTextContent("Details for beta");
+  expect(document.getElementById("inventory-detail-r1")).not.toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Collapse details" })).toHaveLength(1);
+});
+
+test("uncontrolled expansion still allows multiple open rows", () => {
+  render(
+    <DataTable<Row>
+      data={DATA}
+      columns={COLS}
+      getRowId={(row) => row.id}
+      renderDetail={(row) => <p>Details for {row.name}</p>}
+    />,
+  );
+  const triggers = screen.getAllByRole("button", { name: "Expand details" });
+  fireEvent.click(triggers[0]);
+  fireEvent.click(triggers[1]);
+
+  expect(screen.getByText("Details for alpha")).toBeInTheDocument();
+  expect(screen.getByText("Details for beta")).toBeInTheDocument();
+});
+
+
+test("sort headers use buttons with active-only aria-sort and dedicated drag handles", () => {
+  function Controlled() {
+    const [sorting, setSorting] = useState<SortingState>([{ id: "size", desc: true }]);
+    return (
+      <DataTable<Row>
+        data={DATA}
+        columns={COLS}
+        getRowId={(row) => row.id}
+        sorting={sorting}
+        onSortingChange={setSorting}
+        manualSorting
+      />
+    );
+  }
+  render(<Controlled />);
+  expect(nameHeader()).not.toHaveAttribute("aria-sort");
+  expect(screen.getByRole("columnheader", { name: /Size/ })).toHaveAttribute("aria-sort", "descending");
+  expect(within(nameHeader()).getByRole("button", { name: "Name" })).toHaveAttribute("aria-description", "Sortable");
+  expect(within(screen.getByRole("columnheader", { name: /Size/ })).getByRole("button", { name: "Drag to reorder Size" })).toBeInTheDocument();
+
+  fireEvent.click(within(nameHeader()).getByRole("button", { name: "Name" }));
+  expect(nameHeader()).toHaveAttribute("aria-sort", "ascending");
+  expect(screen.getByRole("columnheader", { name: /Size/ })).not.toHaveAttribute("aria-sort");
+});
+
+test("keyboard column movement reorders, announces, and preserves usable focus", () => {
+  render(<DataTable<Row> data={DATA} columns={COLS} />);
+  fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+  const moveLeft = screen.getByRole("button", { name: "Move Size left" });
+  fireEvent.click(moveLeft);
+
+  expect(screen.getAllByRole("columnheader").map((header) => header.textContent)[0]).toMatch(/Size/);
+  expect(screen.getByRole("status")).toHaveTextContent("Size moved to position 1 of 2");
+  expect(screen.getByRole("button", { name: "Move Size right" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Move Size left" })).toBeDisabled();
+});
+
+test("the v2 persistence key restores new choices without reading the old key", () => {
+  localStorage.setItem("documents-table", JSON.stringify({ columnVisibility: { name: false } }));
+  const first = render(<DataTable<Row> data={DATA} columns={COLS} persistKey="documents-table-v2" />);
+  expect(nameHeader()).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Size" }));
+  first.unmount();
+
+  render(<DataTable<Row> data={DATA} columns={COLS} persistKey="documents-table-v2" />);
+  expect(nameHeader()).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: /Size/ })).not.toBeInTheDocument();
+  expect(JSON.parse(localStorage.getItem("documents-table") ?? "{}")).toEqual({ columnVisibility: { name: false } });
 });

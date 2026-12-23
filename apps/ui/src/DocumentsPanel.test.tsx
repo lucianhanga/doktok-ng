@@ -93,6 +93,11 @@ function mockDocs(
   return fetchMock;
 }
 
+async function showColumn(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: "Columns" }));
+  fireEvent.click(screen.getByRole("checkbox", { name }));
+}
+
 function doc(overrides: Partial<DokDocument>): DokDocument {
   return {
     id: "d1",
@@ -117,6 +122,7 @@ test("renders documents", async () => {
   render(<DocumentsPanel />);
   // title is null so original_filename appears in the Name column
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
+  await showColumn("Type");
   // Type column shows a friendly label; raw mime is in the cell title attribute
   expect(screen.getByText("PDF")).toBeInTheDocument();
 });
@@ -152,6 +158,7 @@ test("shows per-feature processing chips per document", async () => {
   );
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
+  await showColumn("Processing");
   // chips use short labels + a status glyph (chunk_embed done -> "rag ✓", entities failed -> "ents ✗")
   expect(screen.getByText("rag ✓")).toBeInTheDocument();
   expect(screen.getByText("ents ✗")).toBeInTheDocument();
@@ -161,6 +168,7 @@ test("selecting a failed document shows reingest + delete bulk actions", async (
   mockDocs([doc({ id: "f1", status: "failed", original_filename: "broken.pdf" })]);
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("broken.pdf")).toBeInTheDocument());
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select broken.pdf"));
   expect(screen.getByText("1 selected")).toBeInTheDocument();
   expect(screen.getByText("Reingest selected")).toBeInTheDocument();
@@ -171,6 +179,7 @@ test("selecting an active document offers both reingest and delete", async () =>
   mockDocs([doc({ id: "a1", status: "active", original_filename: "ok.pdf" })]);
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("ok.pdf")).toBeInTheDocument());
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select ok.pdf"));
   expect(screen.getByText("Reingest selected")).toBeInTheDocument(); // any status, not just failed
   expect(screen.getByText("Delete selected")).toBeInTheDocument();
@@ -185,6 +194,7 @@ test("reprocess dropdown re-queues the chosen feature for selected documents", a
   vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("ok.pdf")).toBeInTheDocument());
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select ok.pdf"));
 
   // The dropdown is populated from the catalog; choosing a feature + Reprocess posts the retry.
@@ -221,6 +231,7 @@ test("preselects the failing feature when selecting documents that need attentio
   );
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("stmt.pdf")).toBeInTheDocument());
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select stmt.pdf"));
 
   const select = screen.getByLabelText("Group or feature to reprocess") as HTMLSelectElement;
@@ -250,6 +261,7 @@ test("clicking a feature badge re-queues that feature for that document", async 
   vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("stmt.pdf")).toBeInTheDocument());
+  await showColumn("Processing");
 
   // The badge is a button (short label "names"); clicking posts the retry for that doc + feature.
   fireEvent.click(screen.getByRole("button", { name: /names/ }));
@@ -337,6 +349,49 @@ test("Thumbnails subtab shows a thumbnail grid for the same documents", async ()
   ).toBe(true);
 });
 
+test("Advanced defaults show Everyday compact columns and restore optional Selection for bulk actions", async () => {
+  mockDocs(
+    [doc({ id: "a", title: "Report", original_filename: "a.pdf" })],
+    [],
+    [],
+    [],
+    {},
+    { stats: { a: { entity_count: 7, chunk_count: 3, category: "Invoices" } } },
+  );
+  render(<DocumentsPanel />);
+  await screen.findByRole("button", { name: "Report" });
+
+  const headers = document.querySelectorAll(".datatable thead th");
+  expect([...headers].map((header) => header.textContent?.trim())).toEqual([
+    "",
+    "Document",
+    "Category",
+    "Entities",
+    "Imported ↓",
+    "Status",
+  ]);
+  expect(screen.getByText("7")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Select all")).not.toBeInTheDocument();
+
+  await showColumn("select");
+  fireEvent.click(screen.getByLabelText("Select all"));
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+});
+
+test("Category header sorting maps to the server category field", async () => {
+  const fetchMock = mockDocs([
+    doc({ id: "a", title: "Report", original_filename: "a.pdf" }),
+  ]);
+  render(<DocumentsPanel />);
+  await screen.findByRole("button", { name: "Report" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Category" }));
+  await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => {
+    const url = new URL(String(input), "http://x");
+    return url.searchParams.get("sort") === "category" && url.searchParams.get("dir") === "asc";
+  })).toBe(true));
+});
+
 test("one named sort select exposes all eight outcomes and maps them to the API", async () => {
   const cases = [
     ["newest", "Newest imported", "acquired", "desc"],
@@ -353,6 +408,8 @@ test("one named sort select exposes all eight outcomes and maps them to the API"
   await screen.findByText("report.pdf");
 
   const select = screen.getByLabelText("Sort by");
+  expect(select.closest(".docs-filter-actions")).not.toBeNull();
+  expect(select.closest(".docs-filter-controls")).not.toBeNull();
   expect(within(select).getAllByRole("option").map((option) => [option.getAttribute("value"), option.textContent])).toEqual(
     cases.map(([order, label]) => [order, label]),
   );
@@ -375,45 +432,45 @@ test("one named sort select exposes all eight outcomes and maps them to the API"
 });
 
 test("Advanced header clicks update the named selection and all table indicators", async () => {
-  localStorage.setItem("documents-table", JSON.stringify({ columnVisibility: { ingested: true } }));
+  localStorage.setItem("documents-table-v2", JSON.stringify({ columnVisibility: { authored: true } }));
   const fetchMock = mockDocs([
     doc({ id: "a", original_filename: "report.pdf", document_date: "2025-01-15" }),
   ]);
   const { container } = render(<DocumentsPanel />);
   await screen.findByRole("button", { name: "report.pdf" });
   const clickHeader = (name: string) => {
-    const label = Array.from(container.querySelectorAll(".datatable-th-label")).find((element) =>
+    const label = Array.from(container.querySelectorAll(".datatable-sort-button")).find((element) =>
       element.textContent?.trim().startsWith(name),
     );
     expect(label).toBeTruthy();
     fireEvent.click(label!);
   };
 
-  expect(screen.getByRole("columnheader", { name: /Ingested/ })).toHaveAttribute("aria-sort", "descending");
-  expect(screen.getByRole("columnheader", { name: /^Name/ })).toHaveAttribute("aria-sort", "none");
+  expect(screen.getByRole("columnheader", { name: /Imported/ })).toHaveAttribute("aria-sort", "descending");
+  expect(screen.getByRole("columnheader", { name: /^Document/ })).not.toHaveAttribute("aria-sort");
 
-  clickHeader("Ingested");
+  clickHeader("Imported");
   expect(screen.getByLabelText("Sort by")).toHaveValue("oldest");
-  expect(screen.getByRole("columnheader", { name: /Ingested/ })).toHaveAttribute("aria-sort", "ascending");
-  clickHeader("Ingested");
+  expect(screen.getByRole("columnheader", { name: /Imported/ })).toHaveAttribute("aria-sort", "ascending");
+  clickHeader("Imported");
   expect(screen.getByLabelText("Sort by")).toHaveValue("newest");
-  expect(screen.getByRole("columnheader", { name: /Ingested/ })).toHaveAttribute("aria-sort", "descending");
+  expect(screen.getByRole("columnheader", { name: /Imported/ })).toHaveAttribute("aria-sort", "descending");
 
-  clickHeader("Name");
+  clickHeader("Document");
   expect(screen.getByLabelText("Sort by")).toHaveValue("title-asc");
-  expect(screen.getByRole("columnheader", { name: /^Name/ })).toHaveAttribute("aria-sort", "ascending");
-  expect(screen.getByRole("columnheader", { name: /Ingested/ })).toHaveAttribute("aria-sort", "none");
-  clickHeader("Name");
+  expect(screen.getByRole("columnheader", { name: /^Document/ })).toHaveAttribute("aria-sort", "ascending");
+  expect(screen.getByRole("columnheader", { name: /Imported/ })).not.toHaveAttribute("aria-sort");
+  clickHeader("Document");
   expect(screen.getByLabelText("Sort by")).toHaveValue("title-desc");
-  expect(screen.getByRole("columnheader", { name: /^Name/ })).toHaveAttribute("aria-sort", "descending");
-  clickHeader("Name");
+  expect(screen.getByRole("columnheader", { name: /^Document/ })).toHaveAttribute("aria-sort", "descending");
+  clickHeader("Document");
   expect(screen.getByLabelText("Sort by")).toHaveValue("title-asc");
-  expect(screen.getByRole("columnheader", { name: /^Name/ })).toHaveAttribute("aria-sort", "ascending");
+  expect(screen.getByRole("columnheader", { name: /^Document/ })).toHaveAttribute("aria-sort", "ascending");
 
   clickHeader("Authored");
   expect(screen.getByLabelText("Sort by")).toHaveValue("document-date-asc");
   expect(screen.getByRole("columnheader", { name: /Authored/ })).toHaveAttribute("aria-sort", "ascending");
-  expect(screen.getByRole("columnheader", { name: /^Name/ })).toHaveAttribute("aria-sort", "none");
+  expect(screen.getByRole("columnheader", { name: /^Document/ })).not.toHaveAttribute("aria-sort");
   await waitFor(() =>
     expect(fetchMock.mock.calls.some(([input]) => {
       const url = new URL(String(input), "http://x");
@@ -528,6 +585,7 @@ test("offers select-all-matching only when the page is full AND more match off-p
   // Nothing selected yet -> no banner.
   expect(screen.queryByRole("button", { name: /Select all 5 matching/ })).not.toBeInTheDocument();
 
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   expect(screen.getByText("All 2 on this page are selected.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Select all 5 matching" })).toBeInTheDocument();
@@ -542,6 +600,7 @@ test("does not offer select-all-matching when total equals the loaded page", asy
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("d0.pdf")).toBeInTheDocument());
 
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   expect(screen.queryByText(/on this page are selected/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Select all .* matching/ })).not.toBeInTheDocument();
@@ -557,6 +616,7 @@ test("select-all-matching fetches ids, shows the count, and a bulk action target
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("d0.pdf")).toBeInTheDocument());
 
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 5 matching" }));
 
@@ -584,6 +644,7 @@ test("a truncated snapshot says 'first 10,000 of N' and never claims all", async
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("d0.pdf")).toBeInTheDocument());
 
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 25,000 matching" }));
 
@@ -606,6 +667,7 @@ test("deselecting a row exits all-matching; a bulk action then targets only the 
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("d0.pdf")).toBeInTheDocument());
 
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 5 matching" }));
   await waitFor(() => expect(screen.getByText("All 5 matching are selected.")).toBeInTheDocument());
@@ -634,6 +696,7 @@ test("a bulk action fans out to every selected id under a bounded concurrency ca
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("x0.pdf")).toBeInTheDocument());
 
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 20 matching" }));
   await waitFor(() => expect(screen.getByText("All 20 matching are selected.")).toBeInTheDocument());
@@ -648,6 +711,73 @@ test("a bulk action fans out to every selected id under a bounded concurrency ca
 function feat(document_id: string, feature: string, status = "done") {
   return { document_id, feature, status, feature_version: 1, attempts: 1, max_attempts: 3 };
 }
+
+test("Advanced Rich inspection expands compact title rows with metadata and Open details", async () => {
+  const onOpen = vi.fn();
+  mockDocs(
+    [
+      doc({ id: "a", title: "Report", original_filename: "a.pdf", summary: "A concise summary", document_date: "2025-01-15" }),
+      doc({ id: "b", title: "Second", original_filename: "b.pdf", summary: "Second summary" }),
+    ],
+    [feat("a", "extract"), feat("a", "doc_metadata"), feat("a", "entities"), feat("a", "chunk_embed")],
+    [],
+    [],
+    { a: [{ id: "finance", name: "Finance", color: "teal" }] },
+  );
+  render(<DocumentsPanel onOpenDocument={onOpen} />);
+  const title = await screen.findByRole("button", { name: "Report" });
+  expect(title).toHaveAttribute("aria-expanded", "false");
+  expect(title).toHaveAttribute("aria-controls", "document-inline-a");
+  expect(screen.queryByText("a.pdf")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getAllByRole("button", { name: "Expand details" })[0]);
+  const detail = document.getElementById("document-inline-a");
+  expect(detail).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Report" })).toHaveAttribute("aria-expanded", "true");
+  expect(within(detail!).getByText("A concise summary")).toBeInTheDocument();
+  expect(within(detail!).getByText("a.pdf")).toBeInTheDocument();
+  expect(within(detail!).getByText("Finance")).toBeInTheDocument();
+  expect(within(detail!).getByText(/2025/)).toBeInTheDocument();
+  expect(within(detail!).getByText("Processing")).toBeInTheDocument();
+  expect(within(detail!).getByTitle(/Text extraction from the document/)).toBeInTheDocument();
+  expect(onOpen).not.toHaveBeenCalled();
+
+  fireEvent.click(within(detail!).getByRole("button", { name: "Open details" }));
+  expect(onOpen).toHaveBeenCalledWith("a");
+
+  fireEvent.click(screen.getByRole("button", { name: "Second" }));
+  expect(document.getElementById("document-inline-b")).not.toBeNull();
+  expect(document.getElementById("document-inline-a")).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Collapse details" })).toHaveLength(1);
+});
+
+test("filtering away and restoring a document does not restore its stale expansion", async () => {
+  const documents = [
+    doc({ id: "a", title: "Report", original_filename: "a.pdf", summary: "A concise summary" }),
+    doc({ id: "b", title: "Second", original_filename: "b.pdf" }),
+  ];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://x");
+    if (url.pathname.includes("/api/v1/features") || url.pathname === "/api/v1/categories" || url.pathname === "/api/v1/tags") {
+      return new Response("[]", { status: 200 });
+    }
+    const query = (url.searchParams.get("q") ?? "").toLowerCase();
+    const items = documents.filter((item) => (item.title ?? item.original_filename).toLowerCase().includes(query));
+    return new Response(JSON.stringify({ items, total: items.length, next_cursor: null }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<DocumentsPanel />);
+  await screen.findByRole("button", { name: "Report" });
+  fireEvent.click(screen.getAllByRole("button", { name: "Expand details" })[0]);
+  await waitFor(() => expect(document.getElementById("document-inline-a")).not.toBeNull());
+
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+  fireEvent.change(query, { target: { value: "Second" } });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Report" })).not.toBeInTheDocument());
+  fireEvent.change(query, { target: { value: "" } });
+  await screen.findByRole("button", { name: "Report" });
+  expect(document.getElementById("document-inline-a")).toBeNull();
+});
 
 test("thumbnail +N overflow chip appears when features exceed the size cap for size M (cap=6)", async () => {
   // Eight features, M cap = 6 -> two hidden -> "+2" chip.
@@ -824,6 +954,7 @@ test("grouped features render as 2 group chips not 4 individual chips", async ()
   );
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
+  await showColumn("Processing");
 
   // Two group chips collapse the four KG features.
   expect(screen.getByText("Entities ✓")).toBeInTheDocument();
@@ -849,6 +980,7 @@ test("clicking the Entities group chip auto-chains the graph (resets the full re
   vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
+  await showColumn("Processing");
 
   // Per-doc group reprocess must reset the group's FULL reprocess_set - including entity_graph +
   // relations - so the graph rebuilds too, not just the entities/ner badge members.
@@ -875,6 +1007,7 @@ test("group chip shows worst-of member status and lists members in tooltip", asy
   );
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
+  await showColumn("Processing");
 
   // Worst-of failed: the group chip shows the failed glyph.
   const groupChip = screen.getByText("Entities ✗");
@@ -895,6 +1028,7 @@ test("non-grouped features still render individually when no group member is pre
   );
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
+  await showColumn("Processing");
 
   // chunk_embed is not in any group: renders as the "rag" individual chip.
   expect(screen.getByText("rag ✓")).toBeInTheDocument();
@@ -928,6 +1062,8 @@ test("toolbar reprocess-all runs a group via the dropdown + group endpoint", asy
   render(<DocumentsPanel />);
   // Pick the "Entities" group in the reprocess-all dropdown (groups fetched on mount), then run it.
   const select = await screen.findByLabelText("Group or feature to reprocess for all documents");
+  expect(select.closest(".docs-reprocess-control")).not.toBeNull();
+  expect(select.closest(".docs-filter-actions")).not.toBeNull();
   fireEvent.change(select, { target: { value: "group:entities" } });
   fireEvent.click(screen.getByRole("button", { name: "Reprocess all" }));
 
@@ -993,6 +1129,7 @@ test("reprocess-all button confirms then calls endpoint and shows returned count
 test("a resized Processing column survives leaving and remounting the panel (#522)", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   const first = render(<DocumentsPanel />);
+  await showColumn("Processing");
   const procHeader = await screen.findByRole("columnheader", { name: /Processing/ });
   const before = procHeader.style.width;
   const resizer = within(procHeader).getByRole("separator");
@@ -1002,7 +1139,7 @@ test("a resized Processing column survives leaving and remounting the panel (#52
   const widened = procHeader.style.width;
   expect(widened).not.toBe(before);
   // The layout was persisted before the unmount.
-  const saved = JSON.parse(localStorage.getItem("documents-table") ?? "{}");
+  const saved = JSON.parse(localStorage.getItem("documents-table-v2") ?? "{}");
   expect(saved.columnSizing?.processing).toBeGreaterThan(0);
   first.unmount();
 
@@ -1014,6 +1151,7 @@ test("a resized Processing column survives leaving and remounting the panel (#52
 test("the documents view mode persists across remounts (#522)", async () => {
   mockDocs([doc({ id: "a", original_filename: "note.txt" })]);
   const first = render(<DocumentsPanel />);
+  await showColumn("Processing");
   await screen.findByRole("columnheader", { name: /Processing/ });
   fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
   await waitFor(() =>
@@ -1130,6 +1268,7 @@ test("the bulk Tags dialog assigns the picked tags to the selection (#548)", asy
   );
   render(<DocumentsPanel />);
   await screen.findByText("a.txt");
+  await showColumn("select");
   fireEvent.click(screen.getByRole("checkbox", { name: "Select a.txt" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Select b.txt" }));
   fireEvent.click(screen.getByRole("button", { name: "Tags…" }));
@@ -1170,6 +1309,7 @@ test("tag chips render in the list and clicking one filters to that tag (#549)",
   await waitFor(() =>
     expect(document.querySelector(".docs-filter-controls")).toHaveAttribute("aria-busy", "false"),
   );
+  await showColumn("Tags");
   const chip = await screen.findByRole("button", { name: "Rome Trip" });
   fireEvent.click(chip);
   await waitFor(() =>
@@ -1400,6 +1540,7 @@ test("mode changes preserve selection without exposing hidden Simple bulk action
   await waitFor(() =>
     expect(document.querySelector(".docs-filter-controls")).toHaveAttribute("aria-busy", "false"),
   );
+  await showColumn("select");
   fireEvent.click(await screen.findByLabelText("Select report.pdf"));
   expect(screen.getByText("1 selected")).toBeInTheDocument();
 
@@ -1701,6 +1842,7 @@ test("the list and select-all-matching requests use the same unified multi-value
   });
   render(<DocumentsPanel />);
   await screen.findByText("d0.pdf");
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 2 matching" }));
   await screen.findByText("All 2 matching are selected.");
@@ -1737,6 +1879,7 @@ test("q and selected tokens compose in list and select-all requests", async () =
   });
   render(<DocumentsPanel />);
   await screen.findByText("d0.pdf");
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 2 matching" }));
   await screen.findByText("All 2 matching are selected.");
@@ -1809,7 +1952,7 @@ test("shift selection selects the inclusive loaded range", async () => {
   ]);
   render(<DocumentsPanel mode="advanced" />);
   await screen.findByText("d0.pdf");
-
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select d0.pdf"));
   const shiftKeys: boolean[] = [];
   screen.getByLabelText("Select d2.pdf").addEventListener("click", (event) => {
@@ -1833,6 +1976,7 @@ test("bulk actions expose live progress and a final outcome", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<DocumentsPanel mode="advanced" />);
   await screen.findByText("d0.pdf");
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByText("Delete selected"));
 
@@ -1851,6 +1995,7 @@ test("switching to Simple stops queued selection operations", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
   const { rerender } = render(<DocumentsPanel mode="advanced" />);
   await screen.findByText("d0.pdf");
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 8 matching" }));
   await screen.findByText("All 8 matching are selected.");
@@ -1903,6 +2048,7 @@ test("cancelling bulk tags restores focus to the Tags trigger", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   render(<DocumentsPanel mode="advanced" />);
   await screen.findByText("report.pdf");
+  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select report.pdf"));
   const trigger = screen.getByRole("button", { name: "Tags…" });
   fireEvent.click(trigger);

@@ -33,6 +33,7 @@ export interface DataTableProps<T> {
   renderDetail?: (row: T) => ReactNode;
   /** Initial column visibility. */
   initialVisibility?: VisibilityState;
+  initialColumnOrder?: ColumnOrderState;
   emptyLabel?: string;
   /** localStorage key: when set, sorting/visibility/sizing persist across mounts and reloads. */
   persistKey?: string;
@@ -54,6 +55,11 @@ export interface DataTableProps<T> {
   showColumnControls?: boolean;
   /** Accessible name for the keyboard-scrollable table region. */
   label?: string;
+  density?: "comfortable" | "compact";
+  expanded?: Record<string, boolean>;
+  onExpandedChange?: (next: Record<string, boolean>) => void;
+  singleExpansion?: boolean;
+  detailIdPrefix?: string;
 }
 
 /**
@@ -89,6 +95,7 @@ export function DataTable<T>({
   globalFilter,
   renderDetail,
   initialVisibility,
+  initialColumnOrder,
   emptyLabel = "Nothing to show.",
   persistKey,
   resetNonce,
@@ -99,6 +106,11 @@ export function DataTable<T>({
   rowClassName,
   showColumnControls = true,
   label = "Data table",
+  density = "comfortable",
+  expanded: expandedProp,
+  onExpandedChange,
+  singleExpansion = false,
+  detailIdPrefix = "datatable-detail",
 }: DataTableProps<T>) {
   const persisted = useMemo<PersistedTableState>(
     () => (persistKey ? loadJSON<PersistedTableState>(persistKey, {}) : {}),
@@ -116,9 +128,13 @@ export function DataTable<T>({
     persisted.columnVisibility ?? initialVisibility ?? {},
   );
   const [columnSizing, setColumnSizing] = useState<ColumnSizingState>(persisted.columnSizing ?? {});
-  const [columnOrder, setColumnOrder] = useState<ColumnOrderState>(persisted.columnOrder ?? []);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [columnOrder, setColumnOrder] = useState<ColumnOrderState>(persisted.columnOrder ?? initialColumnOrder ?? []);
+  const [internalExpanded, setInternalExpanded] = useState<Record<string, boolean>>({});
+  const expanded = expandedProp ?? internalExpanded;
   const [showColumns, setShowColumns] = useState(false);
+  const [columnAnnouncement, setColumnAnnouncement] = useState("");
+  const [columnFocusRequest, setColumnFocusRequest] = useState<{ id: string; direction: -1 | 1 } | null>(null);
+  const columnMenuRef = useRef<HTMLDivElement>(null);
   // Header drag-to-reorder: id of the column currently being dragged.
   const [draggingCol, setDraggingCol] = useState<string | null>(null);
 
@@ -166,7 +182,7 @@ export function DataTable<T>({
     setInternalSorting([]);
     setColumnVisibility(initialVisibility ?? {});
     setColumnSizing({});
-    setColumnOrder([]);
+    setColumnOrder(initialColumnOrder ?? []);
     if (persistKey) removeKey(persistKey);
   }, [resetNonce]);
 
@@ -188,25 +204,53 @@ export function DataTable<T>({
   });
 
   // Drag a header onto another to reorder columns (persisted). Order defaults to the leaf columns.
-  const reorderColumn = (fromId: string, toId: string) => {
+  const reorderColumn = (fromId: string, toId: string, placement: "before" | "after" = "before") => {
     if (fromId === toId) return;
     setColumnOrder((prev) => {
       const current = prev.length ? [...prev] : table.getAllLeafColumns().map((c) => c.id);
       const from = current.indexOf(fromId);
-      const to = current.indexOf(toId);
-      if (from < 0 || to < 0) return current;
+      if (from < 0 || current.indexOf(toId) < 0) return current;
       current.splice(from, 1);
+      const to = current.indexOf(toId) + (placement === "after" ? 1 : 0);
       current.splice(to, 0, fromId);
       return current;
     });
   };
 
-  const toggle = (id: string) => setExpanded((e) => ({ ...e, [id]: !e[id] }));
+  const moveColumn = (id: string, direction: -1 | 1) => {
+    const visible = table.getVisibleLeafColumns().map((column) => column.id);
+    const index = visible.indexOf(id);
+    const targetIndex = index + direction;
+    if (index < 0 || targetIndex < 0 || targetIndex >= visible.length) return;
+    reorderColumn(id, visible[targetIndex], direction === 1 ? "after" : "before");
+    const focusDirection = targetIndex === 0 ? 1 : targetIndex === visible.length - 1 ? -1 : direction;
+    setColumnFocusRequest({ id, direction: focusDirection });
+    const column = table.getAllLeafColumns().find((item) => item.id === id);
+    const label = typeof column?.columnDef.header === "string" ? column.columnDef.header : id;
+    setColumnAnnouncement(`${label} moved to position ${targetIndex + 1} of ${visible.length}`);
+  };
+
+  useEffect(() => {
+    if (!columnFocusRequest) return;
+    const button = columnMenuRef.current?.querySelector<HTMLButtonElement>(
+      `[data-move-id="${columnFocusRequest.id}"][data-direction="${columnFocusRequest.direction}"]`,
+    );
+    button?.focus({ preventScroll: true });
+    setColumnFocusRequest(null);
+  }, [columnFocusRequest, columnOrder]);
+
+  const toggle = (id: string) => {
+    const next = singleExpansion
+      ? (expanded[id] ? {} : { [id]: true })
+      : { ...expanded, [id]: !expanded[id] };
+    if (expandedProp !== undefined) onExpandedChange?.(next);
+    else setInternalExpanded(next);
+  };
   const leafCount = table.getVisibleLeafColumns().length + (renderDetail ? 1 : 0);
   const rows = table.getRowModel().rows;
 
   return (
-    <div className="datatable">
+    <div className="datatable" data-density={density}>
       {showColumnControls && (
         <div className="datatable-toolbar">
           <button
@@ -218,25 +262,62 @@ export function DataTable<T>({
             Columns
           </button>
           {showColumns && (
-            <div className="datatable-cols-menu" role="menu">
-              {table.getAllLeafColumns().map((column) => (
-                <label key={column.id} className="datatable-col-option">
-                  <input
-                    type="checkbox"
-                    checked={column.getIsVisible()}
-                    disabled={!column.getCanHide()}
-                    onChange={column.getToggleVisibilityHandler()}
-                  />
-                  {typeof column.columnDef.header === "string" ? column.columnDef.header : column.id}
-                </label>
-              ))}
+            <div className="datatable-cols-menu" role="dialog" aria-label="Configure columns" ref={columnMenuRef}>
+              {table.getAllLeafColumns().map((column) => {
+                const label = typeof column.columnDef.header === "string" ? column.columnDef.header : column.id;
+                const visible = table.getVisibleLeafColumns();
+                const index = visible.findIndex((item) => item.id === column.id);
+                return (
+                  <div key={column.id} className="datatable-col-option">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={column.getIsVisible()}
+                        disabled={!column.getCanHide()}
+                        onChange={column.getToggleVisibilityHandler()}
+                      />
+                      {label}
+                    </label>
+                    {column.getIsVisible() && column.getCanHide() && (
+                      <span className="datatable-col-move">
+                        <button
+                          type="button"
+                          data-move-id={column.id}
+                          data-direction={-1}
+                          aria-label={`Move ${label} left`}
+                          disabled={index <= 0}
+                          onClick={() => moveColumn(column.id, -1)}
+                        >
+                          ←
+                        </button>
+                        <button
+                          type="button"
+                          data-move-id={column.id}
+                          data-direction={1}
+                          aria-label={`Move ${label} right`}
+                          disabled={index === visible.length - 1}
+                          onClick={() => moveColumn(column.id, 1)}
+                        >
+                          →
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
       )}
+      <span className="visually-hidden" role="status">{columnAnnouncement}</span>
 
       <div className="datatable-scroll" role="region" aria-label={label} tabIndex={0}>
-        <table className="jobs datatable-table" style={{ width: table.getTotalSize() }}>
+        <table
+          className="jobs datatable-table"
+          style={density === "compact"
+            ? { width: "100%", minWidth: table.getTotalSize() }
+            : { width: table.getTotalSize() }}
+        >
           <thead>
             {table.getHeaderGroups().map((group) => (
               <tr key={group.id}>
@@ -244,9 +325,13 @@ export function DataTable<T>({
                 {group.headers.map((header) => {
                   const canSort = header.column.getCanSort();
                   const sorted = header.column.getIsSorted();
+                  const headerLabel = typeof header.column.columnDef.header === "string"
+                    ? header.column.columnDef.header
+                    : header.column.id;
                   return (
                     <th
                       key={header.id}
+                      data-column={header.column.id}
                       style={{ width: header.getSize() }}
                       className={
                         [
@@ -259,32 +344,46 @@ export function DataTable<T>({
                           .join(" ") || undefined
                       }
                       aria-sort={
-                        sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"
+                        sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined
                       }
                       onDragOver={(e) => {
-                        if (draggingCol && draggingCol !== header.column.id) e.preventDefault();
+                        if (draggingCol && draggingCol !== header.column.id && header.column.getCanHide()) e.preventDefault();
                       }}
                       onDrop={(e) => {
                         e.preventDefault();
-                        if (draggingCol) reorderColumn(draggingCol, header.column.id);
+                        if (draggingCol && header.column.getCanHide()) reorderColumn(draggingCol, header.column.id);
                         setDraggingCol(null);
                       }}
                     >
-                      <span
-                        className="datatable-th-label"
-                        draggable={showColumnControls}
-                        onDragStart={(e) => {
-                          setDraggingCol(header.column.id);
-                          e.dataTransfer.effectAllowed = "move";
-                        }}
-                        onDragEnd={() => setDraggingCol(null)}
-                        title={showColumnControls ? "Drag to reorder column" : undefined}
-                        onClick={canSort ? header.column.getToggleSortingHandler() : undefined}
-                      >
-                        {flexRender(header.column.columnDef.header, header.getContext())}
-                        {canSort && (
-                          <span className="datatable-sort-ind">
-                            {sorted === "asc" ? " ↑" : sorted === "desc" ? " ↓" : ""}
+                      <span className="datatable-th-content">
+                        {showColumnControls && header.column.getCanHide() && (
+                          <button
+                            type="button"
+                            className="datatable-drag-handle"
+                            aria-label={`Drag to reorder ${headerLabel}`}
+                            draggable
+                            onDragStart={(e) => {
+                              setDraggingCol(header.column.id);
+                              e.dataTransfer.effectAllowed = "move";
+                            }}
+                            onDragEnd={() => setDraggingCol(null)}
+                          />
+                        )}
+                        {canSort ? (
+                          <button
+                            type="button"
+                            className="datatable-sort-button"
+                            aria-description="Sortable"
+                            onClick={header.column.getToggleSortingHandler()}
+                          >
+                            {flexRender(header.column.columnDef.header, header.getContext())}
+                            <span className="datatable-sort-ind" aria-hidden="true">
+                              {sorted === "asc" ? " ↑" : sorted === "desc" ? " ↓" : ""}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="datatable-th-label">
+                            {flexRender(header.column.columnDef.header, header.getContext())}
                           </span>
                         )}
                       </span>
@@ -325,6 +424,7 @@ export function DataTable<T>({
                   extraClassName={rowClassName?.(row.original)}
                   onToggle={renderDetail ? () => toggle(row.id) : undefined}
                   detailColSpan={leafCount}
+                  detailId={`${detailIdPrefix}-${row.id}`}
                   renderDetail={renderDetail}
                 />
               );
@@ -343,6 +443,7 @@ function FragmentRow<T>({
   extraClassName,
   onToggle,
   detailColSpan,
+  detailId,
   renderDetail,
 }: {
   row: Row<T>;
@@ -351,6 +452,7 @@ function FragmentRow<T>({
   extraClassName?: string;
   onToggle?: () => void;
   detailColSpan: number;
+  detailId: string;
   renderDetail?: (row: T) => ReactNode;
 }) {
   const rowRef = useRef<HTMLTableRowElement>(null);
@@ -369,6 +471,7 @@ function FragmentRow<T>({
               type="button"
               className="datatable-expander"
               aria-expanded={isOpen}
+              aria-controls={detailId}
               aria-label={isOpen ? "Collapse details" : "Expand details"}
               onClick={onToggle}
             >
@@ -385,7 +488,7 @@ function FragmentRow<T>({
         ))}
       </tr>
       {renderDetail && isOpen && (
-        <tr className="datatable-detail-row">
+        <tr className="datatable-detail-row" id={detailId}>
           <td colSpan={detailColSpan}>{renderDetail(row.original)}</td>
         </tr>
       )}

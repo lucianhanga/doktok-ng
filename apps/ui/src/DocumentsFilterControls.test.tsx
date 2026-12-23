@@ -260,24 +260,65 @@ test("a stale mobile count is aborted and cannot replace the newest draft count"
   await waitFor(() => expect(screen.getByRole("button", { name: "Show 2 documents" })).toBeInTheDocument());
 });
 
-test("selecting a suggestion adds a removable token chip without replacing q", async () => {
-  const fetchMock = vi.fn(async () =>
-    new Response(JSON.stringify([{ value: "Acme", document_count: 4 }]), { status: 200 }),
-  );
+test("selecting a suggestion adds an inline chip and clears q without a stale debounce restoring it", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify([{ value: "Acme", document_count: 4 }]), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { onChange } = renderControls();
+
+    const query = screen.getByRole("combobox", { name: "Search documents" });
+    fireEvent.change(query, { target: { value: "Ac" } });
+    await act(async () => vi.advanceTimersByTime(200));
+    fireEvent.click(screen.getByRole("option", { name: /Acme/ }));
+
+    const chip = screen.getByRole("button", { name: "Remove token: Acme" });
+    expect(query).toHaveValue("");
+    expect(query).toHaveFocus();
+    expect(chip.closest(".docs-query-control")).not.toBeNull();
+    expect(chip.closest(".docs-query-control")).toContainElement(query);
+    expect(document.querySelector(".docs-applied-filters")).toBeNull();
+    expect(onChange).toHaveBeenLastCalledWith(prefs({ tokens: ["Acme"], tokenMatch: "all" }));
+
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(onChange).toHaveBeenLastCalledWith(prefs({ tokens: ["Acme"], tokenMatch: "all" }));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("consecutive selections start with an empty input and scope the next suggestions", async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://x");
+    const prefix = url.searchParams.get("prefix");
+    const value = prefix === "Be" ? "Beta" : "Acme";
+    return new Response(JSON.stringify([{ value, document_count: 4 }]), { status: 200 });
+  });
   vi.stubGlobal("fetch", fetchMock);
-  const { onChange } = renderControls();
-
+  renderControls();
   const query = screen.getByRole("combobox", { name: "Search documents" });
-  fireEvent.change(query, { target: { value: "Ac" } });
-  const option = await screen.findByRole("option", { name: /Acme/ });
-  fireEvent.click(option);
 
-  expect(query).toHaveValue("Ac");
+  fireEvent.change(query, { target: { value: "Ac" } });
+  fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
+  fireEvent.change(query, { target: { value: "Be" } });
+  fireEvent.click(await screen.findByRole("option", { name: /Beta/ }));
+
+  const lastUrl = new URL(String(fetchMock.mock.calls.at(-1)?.[0]), "http://x");
+  expect(lastUrl.searchParams.get("prefix")).toBe("Be");
+  expect(lastUrl.searchParams.getAll("token")).toEqual(["Acme"]);
   expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
-  await waitFor(() =>
-    expect(onChange).toHaveBeenCalledWith(prefs({ query: "Ac", tokens: ["Acme"], tokenMatch: "all" })),
-  );
-  expect(onChange).toHaveBeenLastCalledWith(prefs({ query: "Ac", tokens: ["Acme"], tokenMatch: "all" }));
+  expect(screen.getByRole("button", { name: "Remove token: Beta" })).toBeInTheDocument();
+  expect(query).toHaveValue("");
+});
+
+test("clicking empty space in the query control focuses the input", () => {
+  renderControls(prefs({ tokens: ["Acme"] }));
+  const control = document.querySelector(".docs-query-control");
+  expect(control).not.toBeNull();
+  fireEvent.click(control!);
+  expect(screen.getByRole("combobox", { name: "Search documents" })).toHaveFocus();
 });
 
 test("the combobox supports manual keyboard selection and closes without implicit selection", async () => {
@@ -303,7 +344,7 @@ test("the combobox supports manual keyboard selection and closes without implici
   expect(document.getElementById(activeId!)).toHaveAttribute("aria-selected", "true");
   fireEvent.keyDown(query, { key: "Enter" });
   expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
-  expect(query).toHaveValue("Ac");
+  expect(query).toHaveValue("");
 
   fireEvent.keyDown(query, { key: "Tab" });
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
@@ -424,9 +465,57 @@ test("duplicate tokens are idempotent and removal resets match mode and focus", 
   expect(screen.getAllByRole("button", { name: "Remove token: Acme" })).toHaveLength(1);
 
   fireEvent.click(screen.getByRole("button", { name: "Remove token: Acme" }));
-  expect(onChange).toHaveBeenLastCalledWith(prefs({ query: "Acme" }));
+  expect(onChange).toHaveBeenLastCalledWith(prefs());
   expect(query).toHaveFocus();
-  expect(query).toHaveValue("Acme");
+  expect(query).toHaveValue("");
+});
+
+test("Backspace in an empty input removes the last token and announces it", () => {
+  const { onChange } = renderControls(prefs({ tokens: ["Acme", "Beta"], tokenMatch: "any" }));
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+
+  fireEvent.keyDown(query, { key: "Backspace" });
+
+  expect(onChange).toHaveBeenLastCalledWith(prefs({ tokens: ["Acme"], tokenMatch: "any" }));
+  expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Remove token: Beta" })).not.toBeInTheDocument();
+  expect(query).toHaveFocus();
+  expect(document.querySelector("[aria-live='polite']")).toHaveTextContent("Token removed: Beta");
+});
+
+test.each([
+  { value: "Ac", composing: false, name: "non-empty text" },
+  { value: "", composing: true, name: "IME composition" },
+])("Backspace does not remove tokens with $name", ({ value, composing }) => {
+  const { onChange } = renderControls(prefs({ query: value, tokens: ["Acme"] }));
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+  if (composing) fireEvent.compositionStart(query);
+
+  fireEvent.keyDown(query, { key: "Backspace" });
+
+  expect(onChange).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
+});
+
+test("chip removal does not submit or open suggestions and broadens the next request", async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+    new Response(JSON.stringify([{ value: String(input).includes("prefix=Be") ? "Beta" : "Other", document_count: 8 }]), { status: 200 }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  renderControls(prefs({ tokens: ["Acme", "Beta"] }));
+  const form = document.querySelector(".docs-query")!;
+  const submit = vi.fn();
+  form.addEventListener("submit", submit);
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove token: Beta" }));
+  expect(submit).not.toHaveBeenCalled();
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+  fireEvent.change(query, { target: { value: "Be" } });
+  await screen.findByRole("option", { name: /Beta/ });
+  const lastUrl = new URL(String(fetchMock.mock.calls.at(-1)?.[0]), "http://x");
+  expect(lastUrl.searchParams.getAll("token")).toEqual(["Acme"]);
 });
 
 test("mobile token chips stay in the draft until Apply", async () => {
@@ -457,7 +546,7 @@ test("mobile token chips stay in the draft until Apply", async () => {
   fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Show 3 documents" }));
   expect(onChange).toHaveBeenCalledTimes(1);
-  expect(onChange).toHaveBeenCalledWith(prefs({ query: "Ac", tokens: ["Acme"], tokenMatch: "all" }));
+  expect(onChange).toHaveBeenCalledWith(prefs({ tokens: ["Acme"], tokenMatch: "all" }));
 });
 
 
@@ -560,12 +649,11 @@ test("mobile fallback Cancel restores focus to the Filters trigger", async () =>
 });
 
 
-test("desktop search has a visible label and an associated scope hint", () => {
+test("compact desktop search has a visible label and an accessible scope hint", () => {
   renderControls();
 
   const input = screen.getByLabelText("Search documents");
   expect(screen.getByText("Search documents", { selector: "label span" })).toBeVisible();
-  expect(screen.getByText("Title, filename, or entities")).toBeVisible();
   expect(input).toHaveAccessibleDescription("Title, filename, or entities");
 });
 

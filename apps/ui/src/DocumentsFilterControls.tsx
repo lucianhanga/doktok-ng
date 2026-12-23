@@ -5,7 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type SyntheticEvent,
 } from "react";
 
@@ -135,7 +135,7 @@ function QueryInput({
     setActiveIndex(null);
   }
 
-  function keydown(event: KeyboardEvent<HTMLInputElement>) {
+  function keydown(event: ReactKeyboardEvent<HTMLInputElement>) {
     if (composing || event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (suggestions.length === 0) return;

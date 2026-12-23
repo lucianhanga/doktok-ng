@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type SyntheticEvent,
 } from "react";
 
@@ -33,6 +34,7 @@ type DocumentsFilterControlsProps = {
   onChange: (prefs: DocumentsUiPrefs) => void;
   onClearAll: () => void;
   count: (draft: DocumentsUiPrefs, signal: AbortSignal) => Promise<number>;
+  actions?: ReactNode;
 };
 
 function useMobileFilters(): boolean {
@@ -306,6 +308,7 @@ export function DocumentsFilterControls({
   onChange,
   onClearAll,
   count,
+  actions,
 }: DocumentsFilterControlsProps) {
   const mobile = useMobileFilters();
   const [desktopOpen, setDesktopOpen] = useState(false);
@@ -616,9 +619,12 @@ export function DocumentsFilterControls({
           type="button"
           aria-expanded={mobile ? mobileOpen : desktopOpen}
           aria-haspopup="dialog"
+          aria-label={`Filters${chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}`}
           onClick={mobile ? openMobile : toggleDesktop}
         >
-          Filters{chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}
+          <span aria-hidden="true">⚙</span>
+          <span className="docs-action-label">Filters</span>
+          {chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}
         </button>
         {!mobile && (
           <div
@@ -640,6 +646,8 @@ export function DocumentsFilterControls({
           </div>
         )}
       </div>
+
+      {actions && <div className="docs-filter-actions">{actions}</div>}
 
       {chips.length > 0 && (
         <div className="docs-applied-filters">

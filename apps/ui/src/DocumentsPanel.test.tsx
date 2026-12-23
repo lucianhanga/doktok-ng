@@ -353,6 +353,8 @@ test("one named sort select exposes all eight outcomes and maps them to the API"
   await screen.findByText("report.pdf");
 
   const select = screen.getByLabelText("Sort by");
+  expect(select.closest(".docs-filter-actions")).not.toBeNull();
+  expect(select.closest(".docs-filter-controls")).not.toBeNull();
   expect(within(select).getAllByRole("option").map((option) => [option.getAttribute("value"), option.textContent])).toEqual(
     cases.map(([order, label]) => [order, label]),
   );
@@ -928,6 +930,8 @@ test("toolbar reprocess-all runs a group via the dropdown + group endpoint", asy
   render(<DocumentsPanel />);
   // Pick the "Entities" group in the reprocess-all dropdown (groups fetched on mount), then run it.
   const select = await screen.findByLabelText("Group or feature to reprocess for all documents");
+  expect(select.closest(".docs-reprocess-control")).not.toBeNull();
+  expect(select.closest(".docs-filter-actions")).not.toBeNull();
   fireEvent.change(select, { target: { value: "group:entities" } });
   fireEvent.click(screen.getByRole("button", { name: "Reprocess all" }));
 

@@ -884,7 +884,7 @@ function SortControl({
   return (
     <span className="sort-control">
       <label>
-        Sort{" "}
+        <span className="docs-action-label">Sort</span>{" "}
         <select
           aria-label="Sort by"
           value={order}
@@ -2059,55 +2059,57 @@ export function DocumentsPanel({
         onChange={commitFilters}
         onClearAll={clearAllFilters}
         count={countDocuments}
-      />
-
-      <div className="docs-toolbar">
-        <SortControl order={orderFor(sort, dir)} onChange={setOrder} />
-        {view === "thumbnails" && (
+        actions={(
           <>
-            <ThumbSizeControl size={thumbSize} onChange={setThumbSize} />
-            {mode === "advanced" && (
-              <FieldsControl fields={tileFields} onChange={setTileFields} />
+            <SortControl order={orderFor(sort, dir)} onChange={setOrder} />
+            {view === "thumbnails" && (
+              <>
+                <ThumbSizeControl size={thumbSize} onChange={setThumbSize} />
+                {mode === "advanced" && (
+                  <FieldsControl fields={tileFields} onChange={setTileFields} />
+                )}
+              </>
+            )}
+            {mode === "advanced" && (featureGroups.length > 0 || catalog.length > 0) && (
+              <div className="docs-reprocess-control" role="region" aria-label="Reprocess all documents">
+                <span className="bulk-reprocess">
+                  <select
+                    aria-label="Group or feature to reprocess for all documents"
+                    value={reprocessAllFeatureValue}
+                    disabled={busy}
+                    onChange={(e) => setReprocessAllFeatureValue(e.target.value)}
+                  >
+                    <option value="">Reprocess…</option>
+                    {featureGroups.map((g) => (
+                      <option
+                        key={g.id}
+                        value={`group:${g.id}`}
+                        title={`Re-runs ${g.badge_members.join(", ")} (and dependents)`}
+                      >
+                        {g.label}
+                      </option>
+                    ))}
+                    {nonGroupedCatalog.map((c) => (
+                      <option key={c.name} value={c.name} title={c.description}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    aria-label="Reprocess all"
+                    disabled={busy || reprocessAllFeatureValue === ""}
+                    onClick={reprocessAllSelection}
+                  >
+                    <span aria-hidden="true">↻</span>
+                    <span className="docs-action-label">Reprocess all</span>
+                  </button>
+                </span>
+              </div>
             )}
           </>
         )}
-      </div>
-
-      {mode === "advanced" && (featureGroups.length > 0 || catalog.length > 0) && (
-        <div className="bulk-bar" role="region" aria-label="Reprocess all documents">
-          <span className="bulk-reprocess">
-            <select
-              aria-label="Group or feature to reprocess for all documents"
-              value={reprocessAllFeatureValue}
-              disabled={busy}
-              onChange={(e) => setReprocessAllFeatureValue(e.target.value)}
-            >
-              <option value="">Reprocess all: pick...</option>
-              {featureGroups.map((g) => (
-                <option
-                  key={g.id}
-                  value={`group:${g.id}`}
-                  title={`Re-runs ${g.badge_members.join(", ")} (and dependents)`}
-                >
-                  {g.label}
-                </option>
-              ))}
-              {nonGroupedCatalog.map((c) => (
-                <option key={c.name} value={c.name} title={c.description}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={busy || reprocessAllFeatureValue === ""}
-              onClick={reprocessAllSelection}
-            >
-              Reprocess all
-            </button>
-          </span>
-        </div>
-      )}
+      />
 
       {mode === "advanced" && selected.size > 0 && (
         <div className="bulk-bar" role="region" aria-label="Bulk actions">

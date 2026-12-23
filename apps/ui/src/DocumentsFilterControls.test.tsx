@@ -498,8 +498,8 @@ test.each([
 });
 
 test("chip removal does not submit or open suggestions and broadens the next request", async () => {
-  const fetchMock = vi.fn(async () =>
-    new Response(JSON.stringify([{ value: "Beta", document_count: 8 }]), { status: 200 }),
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+    new Response(JSON.stringify([{ value: String(input).includes("prefix=Be") ? "Beta" : "Other", document_count: 8 }]), { status: 200 }),
   );
   vi.stubGlobal("fetch", fetchMock);
   renderControls(prefs({ tokens: ["Acme", "Beta"] }));

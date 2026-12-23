@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { StrictMode } from "react";
+import { StrictMode, useState } from "react";
 import { afterEach, expect, test } from "vitest";
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
 
@@ -132,4 +132,54 @@ test("the horizontal scroll region has a caller-provided name and is keyboard fo
   expect(region).toHaveAttribute("tabindex", "0");
   region.focus();
   expect(region).toHaveFocus();
+});
+
+
+test("controlled compact expansion keeps one row open with stable detail relationships", () => {
+  function Controlled() {
+    const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+    return (
+      <DataTable<Row>
+        data={DATA}
+        columns={COLS}
+        getRowId={(row) => row.id}
+        density="compact"
+        expanded={expanded}
+        onExpandedChange={setExpanded}
+        singleExpansion
+        detailIdPrefix="inventory-detail"
+        renderDetail={(row) => <p>Details for {row.name}</p>}
+      />
+    );
+  }
+  const { container } = render(<Controlled />);
+  expect(container.querySelector(".datatable")).toHaveAttribute("data-density", "compact");
+  const triggers = screen.getAllByRole("button", { name: "Expand details" });
+  expect(triggers[0]).toHaveAttribute("aria-controls", "inventory-detail-r1");
+
+  fireEvent.click(triggers[0]);
+  expect(document.getElementById("inventory-detail-r1")).toHaveTextContent("Details for alpha");
+  expect(screen.getAllByRole("button", { name: "Collapse details" })).toHaveLength(1);
+
+  fireEvent.click(triggers[1]);
+  expect(document.getElementById("inventory-detail-r2")).toHaveTextContent("Details for beta");
+  expect(document.getElementById("inventory-detail-r1")).not.toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Collapse details" })).toHaveLength(1);
+});
+
+test("uncontrolled expansion still allows multiple open rows", () => {
+  render(
+    <DataTable<Row>
+      data={DATA}
+      columns={COLS}
+      getRowId={(row) => row.id}
+      renderDetail={(row) => <p>Details for {row.name}</p>}
+    />,
+  );
+  const triggers = screen.getAllByRole("button", { name: "Expand details" });
+  fireEvent.click(triggers[0]);
+  fireEvent.click(triggers[1]);
+
+  expect(screen.getByText("Details for alpha")).toBeInTheDocument();
+  expect(screen.getByText("Details for beta")).toBeInTheDocument();
 });

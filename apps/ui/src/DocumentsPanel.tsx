@@ -433,6 +433,48 @@ function FeatureChips({
   );
 }
 
+function DocumentInlineDetails({
+  doc,
+  features,
+  rollup,
+  tags,
+  onOpen,
+}: {
+  doc: DokDocument;
+  features: DocumentFeature[];
+  rollup?: string | null;
+  tags: { id: string; name: string; color: string }[];
+  onOpen?: (id: string) => void;
+}) {
+  return (
+    <div className="doc-inline-details">
+      <section className="doc-inline-summary">
+        <h3>Brief summary</h3>
+        <p>{doc.summary || "No summary available."}</p>
+      </section>
+      <dl className="doc-inline-metadata">
+        <div>
+          <dt>Filename</dt>
+          <dd>{doc.original_filename}</dd>
+        </div>
+        <div>
+          <dt>Tags</dt>
+          <dd>{tags.length > 0 ? <TagChipList tags={tags} cap={4} /> : "-"}</dd>
+        </div>
+        <div>
+          <dt>Document date</dt>
+          <dd>{doc.document_date ? formatDate(doc.document_date) : "-"}</dd>
+        </div>
+      </dl>
+      <section className="doc-inline-processing">
+        <h3>Processing</h3>
+        <FeatureChips features={features} rollup={rollup} />
+        <button type="button" onClick={() => onOpen?.(doc.id)}>Open details</button>
+      </section>
+    </div>
+  );
+}
+
 /** Thumbnail-only variant of FeatureChips: shrinks chips, caps by size, adds a "+N" overflow chip
  * whose tooltip lists every hidden badge so they remain discoverable. Group chips are placed first
  * (collapsing their members), then individual chips alphabetically. The cap applies to the combined
@@ -1069,6 +1111,9 @@ export function DocumentsPanel({
   const [tileFields, setTileFields] = useState<TileFields>(() => readTileFields());
   const [windowSize, setWindowSize] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [expandedDocumentId, setExpandedDocumentId] = useState<string | null>(null);
+  const expandedDocumentIdRef = useRef<string | null>(null);
+  expandedDocumentIdRef.current = expandedDocumentId;
   const [selectionMode, setSelectionMode] = useState<SelectionMode>("manual");
   const [loading, setLoading] = useState(true);
   // When the snapshot was truncated at the cap, the banner must say "first N of total", not "all".
@@ -1318,6 +1363,21 @@ export function DocumentsPanel({
   }, []);
 
   const docs = state.kind === "ok" ? state.docs : [];
+  useEffect(() => {
+    if (expandedDocumentId && !docs.some((doc) => doc.id === expandedDocumentId)) {
+      setExpandedDocumentId(null);
+    }
+  }, [docs, expandedDocumentId]);
+  const toggleInlineDocument = useCallback((id: string) => {
+    setExpandedDocumentId((current) => current === id ? null : id);
+  }, []);
+  const expandedDocuments = useMemo(
+    () => expandedDocumentId ? { [expandedDocumentId]: true } : {},
+    [expandedDocumentId],
+  );
+  const changeExpandedDocuments = useCallback((next: Record<string, boolean>) => {
+    setExpandedDocumentId(Object.keys(next).find((id) => next[id]) ?? null);
+  }, []);
   const total = state.kind === "ok" ? state.total : 0;
   const hasMore = state.kind === "ok" && state.hasMore;
   const hasSearch = Boolean(uiPrefs.query);
@@ -1777,7 +1837,9 @@ export function DocumentsPanel({
               <button
                 type="button"
                 className="link-button"
-                onClick={() => onOpenDocument?.(d.id)}
+                aria-expanded={expandedDocumentIdRef.current === d.id}
+                aria-controls={`document-inline-${d.id}`}
+                onClick={() => toggleInlineDocument(d.id)}
               >
                 {d.title ?? d.original_filename}
               </button>
@@ -1936,7 +1998,7 @@ export function DocumentsPanel({
         },
       },
     ],
-    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, state, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups],
+    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, state, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups, toggleInlineDocument],
   );
 
   const simpleColumns = useMemo<ColumnDef<DokDocument, unknown>[]>(
@@ -2316,6 +2378,20 @@ export function DocumentsPanel({
           sorting={mode === "simple" ? [] : tableSorting}
           onSortingChange={mode === "simple" ? undefined : handleTableSortingChange}
           manualSorting
+          density={mode === "advanced" ? "compact" : "comfortable"}
+          expanded={mode === "advanced" ? expandedDocuments : undefined}
+          onExpandedChange={mode === "advanced" ? changeExpandedDocuments : undefined}
+          singleExpansion
+          detailIdPrefix="document-inline"
+          renderDetail={mode === "advanced" ? (doc) => (
+            <DocumentInlineDetails
+              doc={doc}
+              features={state.kind === "ok" ? (state.features.get(doc.id) ?? []) : []}
+              rollup={state.kind === "ok" ? processingRollup(state.processing[doc.id]) : undefined}
+              tags={state.kind === "ok" ? (state.tags[doc.id] ?? []) : []}
+              onOpen={onOpenDocument}
+            />
+          ) : undefined}
           showColumnControls={mode === "advanced"}
           rowClassName={(doc) =>
             mode === "advanced" && selected.has(doc.id) ? "row-selected" : undefined

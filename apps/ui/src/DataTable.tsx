@@ -54,6 +54,11 @@ export interface DataTableProps<T> {
   showColumnControls?: boolean;
   /** Accessible name for the keyboard-scrollable table region. */
   label?: string;
+  density?: "comfortable" | "compact";
+  expanded?: Record<string, boolean>;
+  onExpandedChange?: (next: Record<string, boolean>) => void;
+  singleExpansion?: boolean;
+  detailIdPrefix?: string;
 }
 
 /**
@@ -99,6 +104,11 @@ export function DataTable<T>({
   rowClassName,
   showColumnControls = true,
   label = "Data table",
+  density = "comfortable",
+  expanded: expandedProp,
+  onExpandedChange,
+  singleExpansion = false,
+  detailIdPrefix = "datatable-detail",
 }: DataTableProps<T>) {
   const persisted = useMemo<PersistedTableState>(
     () => (persistKey ? loadJSON<PersistedTableState>(persistKey, {}) : {}),
@@ -117,7 +127,8 @@ export function DataTable<T>({
   );
   const [columnSizing, setColumnSizing] = useState<ColumnSizingState>(persisted.columnSizing ?? {});
   const [columnOrder, setColumnOrder] = useState<ColumnOrderState>(persisted.columnOrder ?? []);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [internalExpanded, setInternalExpanded] = useState<Record<string, boolean>>({});
+  const expanded = expandedProp ?? internalExpanded;
   const [showColumns, setShowColumns] = useState(false);
   // Header drag-to-reorder: id of the column currently being dragged.
   const [draggingCol, setDraggingCol] = useState<string | null>(null);
@@ -201,12 +212,18 @@ export function DataTable<T>({
     });
   };
 
-  const toggle = (id: string) => setExpanded((e) => ({ ...e, [id]: !e[id] }));
+  const toggle = (id: string) => {
+    const next = singleExpansion
+      ? (expanded[id] ? {} : { [id]: true })
+      : { ...expanded, [id]: !expanded[id] };
+    if (expandedProp !== undefined) onExpandedChange?.(next);
+    else setInternalExpanded(next);
+  };
   const leafCount = table.getVisibleLeafColumns().length + (renderDetail ? 1 : 0);
   const rows = table.getRowModel().rows;
 
   return (
-    <div className="datatable">
+    <div className="datatable" data-density={density}>
       {showColumnControls && (
         <div className="datatable-toolbar">
           <button
@@ -325,6 +342,7 @@ export function DataTable<T>({
                   extraClassName={rowClassName?.(row.original)}
                   onToggle={renderDetail ? () => toggle(row.id) : undefined}
                   detailColSpan={leafCount}
+                  detailId={`${detailIdPrefix}-${row.id}`}
                   renderDetail={renderDetail}
                 />
               );
@@ -343,6 +361,7 @@ function FragmentRow<T>({
   extraClassName,
   onToggle,
   detailColSpan,
+  detailId,
   renderDetail,
 }: {
   row: Row<T>;
@@ -351,6 +370,7 @@ function FragmentRow<T>({
   extraClassName?: string;
   onToggle?: () => void;
   detailColSpan: number;
+  detailId: string;
   renderDetail?: (row: T) => ReactNode;
 }) {
   const rowRef = useRef<HTMLTableRowElement>(null);
@@ -369,6 +389,7 @@ function FragmentRow<T>({
               type="button"
               className="datatable-expander"
               aria-expanded={isOpen}
+              aria-controls={detailId}
               aria-label={isOpen ? "Collapse details" : "Expand details"}
               onClick={onToggle}
             >
@@ -385,7 +406,7 @@ function FragmentRow<T>({
         ))}
       </tr>
       {renderDetail && isOpen && (
-        <tr className="datatable-detail-row">
+        <tr className="datatable-detail-row" id={detailId}>
           <td colSpan={detailColSpan}>{renderDetail(row.original)}</td>
         </tr>
       )}

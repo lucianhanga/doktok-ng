@@ -651,6 +651,73 @@ function feat(document_id: string, feature: string, status = "done") {
   return { document_id, feature, status, feature_version: 1, attempts: 1, max_attempts: 3 };
 }
 
+test("Advanced Rich inspection expands compact title rows with metadata and Open details", async () => {
+  const onOpen = vi.fn();
+  mockDocs(
+    [
+      doc({ id: "a", title: "Report", original_filename: "a.pdf", summary: "A concise summary", document_date: "2025-01-15" }),
+      doc({ id: "b", title: "Second", original_filename: "b.pdf", summary: "Second summary" }),
+    ],
+    [feat("a", "extract"), feat("a", "doc_metadata"), feat("a", "entities"), feat("a", "chunk_embed")],
+    [],
+    [],
+    { a: [{ id: "finance", name: "Finance", color: "teal" }] },
+  );
+  render(<DocumentsPanel onOpenDocument={onOpen} />);
+  const title = await screen.findByRole("button", { name: "Report" });
+  expect(title).toHaveAttribute("aria-expanded", "false");
+  expect(title).toHaveAttribute("aria-controls", "document-inline-a");
+  expect(screen.queryByText("a.pdf")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getAllByRole("button", { name: "Expand details" })[0]);
+  const detail = document.getElementById("document-inline-a");
+  expect(detail).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Report" })).toHaveAttribute("aria-expanded", "true");
+  expect(within(detail!).getByText("A concise summary")).toBeInTheDocument();
+  expect(within(detail!).getByText("a.pdf")).toBeInTheDocument();
+  expect(within(detail!).getByText("Finance")).toBeInTheDocument();
+  expect(within(detail!).getByText(/2025/)).toBeInTheDocument();
+  expect(within(detail!).getByText("Processing")).toBeInTheDocument();
+  expect(within(detail!).getByTitle(/Text extraction from the document/)).toBeInTheDocument();
+  expect(onOpen).not.toHaveBeenCalled();
+
+  fireEvent.click(within(detail!).getByRole("button", { name: "Open details" }));
+  expect(onOpen).toHaveBeenCalledWith("a");
+
+  fireEvent.click(screen.getByRole("button", { name: "Second" }));
+  expect(document.getElementById("document-inline-b")).not.toBeNull();
+  expect(document.getElementById("document-inline-a")).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Collapse details" })).toHaveLength(1);
+});
+
+test("filtering away and restoring a document does not restore its stale expansion", async () => {
+  const documents = [
+    doc({ id: "a", title: "Report", original_filename: "a.pdf", summary: "A concise summary" }),
+    doc({ id: "b", title: "Second", original_filename: "b.pdf" }),
+  ];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://x");
+    if (url.pathname.includes("/api/v1/features") || url.pathname === "/api/v1/categories" || url.pathname === "/api/v1/tags") {
+      return new Response("[]", { status: 200 });
+    }
+    const query = (url.searchParams.get("q") ?? "").toLowerCase();
+    const items = documents.filter((item) => (item.title ?? item.original_filename).toLowerCase().includes(query));
+    return new Response(JSON.stringify({ items, total: items.length, next_cursor: null }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<DocumentsPanel />);
+  await screen.findByRole("button", { name: "Report" });
+  fireEvent.click(screen.getAllByRole("button", { name: "Expand details" })[0]);
+  await waitFor(() => expect(document.getElementById("document-inline-a")).not.toBeNull());
+
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+  fireEvent.change(query, { target: { value: "Second" } });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Report" })).not.toBeInTheDocument());
+  fireEvent.change(query, { target: { value: "" } });
+  await screen.findByRole("button", { name: "Report" });
+  expect(document.getElementById("document-inline-a")).toBeNull();
+});
+
 test("thumbnail +N overflow chip appears when features exceed the size cap for size M (cap=6)", async () => {
   // Eight features, M cap = 6 -> two hidden -> "+2" chip.
   const features = [

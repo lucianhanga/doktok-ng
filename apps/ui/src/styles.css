@@ -3918,22 +3918,84 @@ tr.row-selected {
   vertical-align: middle;
 }
 
-.datatable-table th.datatable-sortable .datatable-th-label {
-  cursor: pointer;
-  user-select: none;
+.datatable-th-content {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 0.1rem;
 }
-
+.datatable-sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 0 0.15rem;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.datatable-sort-button:focus-visible,
+.datatable-drag-handle:focus-visible,
+.datatable-col-move button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.datatable-drag-handle {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 24px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.datatable-drag-handle::before {
+  content: "⠿";
+}
+.datatable-drag-handle:active {
+  cursor: grabbing;
+}
 .datatable-sort-ind {
   opacity: 0.7;
   flex: 0 0 auto;
 }
-
-/* Drag a header label to reorder columns; the hovered target header shows a drop edge. */
-.datatable-th-label {
-  cursor: grab;
+.datatable-col-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
 }
-.datatable-th-label:active {
-  cursor: grabbing;
+.datatable-col-option > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.datatable-col-move {
+  display: inline-flex;
+  gap: 0.2rem;
+}
+.datatable-col-move button {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+}
+.datatable-col-move button:disabled {
+  opacity: 0.35;
 }
 .datatable-drop-target {
   box-shadow: inset 2px 0 0 0 var(--accent, #3b82f6);

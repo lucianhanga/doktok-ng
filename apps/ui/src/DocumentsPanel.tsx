@@ -203,22 +203,40 @@ function orderFor(sort: DocumentSort, dir: SortDir): DocumentOrder {
 }
 
 // Maps parent DocumentSort keys <-> TanStack column ids for controlled sort.
-// Category sorting uses the named SortControl rather than a sortable header.
 const SORT_TO_COLUMN: Partial<Record<DocumentSort, string>> = {
   title: "name",
   created: "authored",
   acquired: "ingested",
+  category: "category",
 };
 const COLUMN_TO_SORT: Partial<Record<string, DocumentSort>> = {
   name: "title",
   authored: "created",
   ingested: "acquired",
+  category: "category",
 };
 
 const DOCS_INITIAL_VISIBILITY: Record<string, boolean> = {
+  select: false,
   file: false,
-  ingested: false,
+  type: false,
+  authored: false,
+  tags: false,
+  processing: false,
 };
+const DOCS_INITIAL_COLUMN_ORDER = [
+  "name",
+  "category",
+  "entities",
+  "ingested",
+  "status",
+  "select",
+  "file",
+  "type",
+  "authored",
+  "tags",
+  "processing",
+];
 
 function formatDate(iso: string | null | undefined): string {
   if (!iso) return "-";
@@ -1760,7 +1778,6 @@ export function DocumentsPanel({
 
   // --- DataTable controlled sort wiring ---------------------------------------------------------
   // Derive a TanStack SortingState from the parent's sort/dir (which also drives the fetch).
-  // Category has no sortable header; the named select owns it and the table shows no indicator.
   const tableSorting = useMemo((): SortingState => {
     const colId = SORT_TO_COLUMN[sort];
     if (!colId) return [];
@@ -1785,7 +1802,7 @@ export function DocumentsPanel({
       {
         id: "select",
         enableSorting: false,
-        enableHiding: false,
+        enableHiding: true,
         size: 40,
         minSize: 40,
         maxSize: 40,
@@ -1816,7 +1833,7 @@ export function DocumentsPanel({
       // 2. Name — not hideable, sortable -> title
       {
         id: "name",
-        header: "Name",
+        header: "Document",
         enableHiding: false,
         enableSorting: true,
         size: 240,
@@ -1904,12 +1921,12 @@ export function DocumentsPanel({
           <span title={row.original.detected_mime ?? undefined}>{getValue<string>()}</span>
         ),
       },
-      // 6. Category — hideable; sorting stays in the named select
+      // 6. Category — hideable, sortable -> category
       {
         id: "category",
         header: "Category",
         enableHiding: true,
-        enableSorting: false,
+        enableSorting: true,
         size: 140,
         minSize: 90,
         accessorFn: (d) => (state.kind === "ok" ? state.stats[d.id]?.category : null) ?? "",
@@ -1946,10 +1963,23 @@ export function DocumentsPanel({
           );
         },
       },
-      // 8. Ingested — hideable, hidden by default, sortable -> acquired
+      {
+        id: "entities",
+        header: "Entities",
+        enableHiding: true,
+        enableSorting: false,
+        size: 100,
+        minSize: 70,
+        accessorFn: (d) => state.kind === "ok" ? state.stats[d.id]?.entity_count : null,
+        cell: ({ getValue }) => {
+          const count = getValue<number | null>();
+          return count === null || count === undefined ? <span className="muted">-</span> : count;
+        },
+      },
+      // 8. Ingested — hideable, sortable -> acquired
       {
         id: "ingested",
-        header: "Ingested",
+        header: "Imported",
         enableHiding: true,
         enableSorting: true,
         size: 130,
@@ -1971,11 +2001,11 @@ export function DocumentsPanel({
           return <TagChipList tags={docTags} onClickTag={filterByTag} />;
         },
       },
-      // 10. Processing chips — not hideable, not sortable
+      // 10. Processing chips — hideable, not sortable
       {
         id: "processing",
         header: "Processing",
-        enableHiding: false,
+        enableHiding: true,
         enableSorting: false,
         size: 280,
         minSize: 120,
@@ -2373,8 +2403,9 @@ export function DocumentsPanel({
           columns={mode === "simple" ? simpleColumns : columns}
           getRowId={(doc) => doc.id}
           label="Documents table"
-          persistKey={mode === "simple" ? "documents-table-simple" : "documents-table"}
+          persistKey={mode === "simple" ? "documents-table-simple" : "documents-table-v2"}
           initialVisibility={mode === "simple" ? {} : DOCS_INITIAL_VISIBILITY}
+          initialColumnOrder={mode === "advanced" ? DOCS_INITIAL_COLUMN_ORDER : undefined}
           sorting={mode === "simple" ? [] : tableSorting}
           onSortingChange={mode === "simple" ? undefined : handleTableSortingChange}
           manualSorting

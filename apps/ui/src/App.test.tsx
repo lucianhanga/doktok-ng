@@ -306,6 +306,8 @@ test("a resized Documents column survives navigating to Chat and back (#522)", a
   );
   render(<App />);
   window.location.hash = "#/documents";
+  fireEvent.click(await screen.findByRole("button", { name: "Columns" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Processing" }));
   const procHeader = await screen.findByRole("columnheader", { name: /Processing/ });
   const before = procHeader.style.width;
   const resizer = within(procHeader).getByRole("separator");

@@ -260,22 +260,83 @@ test("a stale mobile count is aborted and cannot replace the newest draft count"
   await waitFor(() => expect(screen.getByRole("button", { name: "Show 2 documents" })).toBeInTheDocument());
 });
 
-test("native token suggestions feed the one unified query input", async () => {
+test("selecting a suggestion adds a removable token chip without replacing q", async () => {
   const fetchMock = vi.fn(async () =>
     new Response(JSON.stringify([{ value: "Acme", document_count: 4 }]), { status: 200 }),
   );
   vi.stubGlobal("fetch", fetchMock);
   const { onChange } = renderControls();
 
-  const query = screen.getByLabelText("Search documents");
+  const query = screen.getByRole("combobox", { name: "Search documents" });
   fireEvent.change(query, { target: { value: "Ac" } });
-  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  expect(document.querySelector('datalist option[value="Acme"]')).toBeInTheDocument();
-  expect(screen.getAllByRole("combobox", { name: "Search documents" })).toHaveLength(1);
-  expect(screen.queryByLabelText("Filter by token")).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
 
-  fireEvent.change(query, { target: { value: "Acme" } });
-  await waitFor(() => expect(onChange).toHaveBeenCalledWith(prefs({ query: "Acme" })));
+  expect(query).toHaveValue("Ac");
+  expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
+  await waitFor(() =>
+    expect(onChange).toHaveBeenCalledWith(prefs({ query: "Ac", tokens: ["Acme"], tokenMatch: "all" })),
+  );
+});
+
+test("the combobox supports manual keyboard selection and closes without implicit selection", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      new Response(JSON.stringify([{ value: "Acme", document_count: 4 }]), { status: 200 }),
+    ),
+  );
+  renderControls();
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+  expect(query).toHaveAttribute("aria-expanded", "false");
+
+  fireEvent.change(query, { target: { value: "Ac" } });
+  const list = await screen.findByRole("listbox");
+  expect(query).toHaveAttribute("aria-expanded", "true");
+  expect(query).toHaveAttribute("aria-controls", list.id);
+  expect(query).not.toHaveAttribute("aria-activedescendant");
+
+  fireEvent.keyDown(query, { key: "ArrowDown" });
+  const activeId = query.getAttribute("aria-activedescendant");
+  expect(activeId).toBeTruthy();
+  expect(document.getElementById(activeId!)).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(query, { key: "Enter" });
+  expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
+  expect(query).toHaveValue("Ac");
+
+  fireEvent.keyDown(query, { key: "Tab" });
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Remove token: Acme" })).toHaveLength(1);
+});
+
+test("stale suggestions and IME Enter cannot select a value", async () => {
+  const first = deferred<Response>();
+  const second = deferred<Response>();
+  const signals: AbortSignal[] = [];
+  const fetchMock = vi.fn((_url: string, options?: { signal?: AbortSignal }) => {
+    if (options?.signal) signals.push(options.signal);
+    return signals.length === 1 ? first.promise : second.promise;
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  renderControls();
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+
+  fireEvent.change(query, { target: { value: "a" } });
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  fireEvent.change(query, { target: { value: "ab" } });
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  expect(signals[0].aborted).toBe(true);
+  second.resolve(new Response(JSON.stringify([{ value: "Acme", document_count: 4 }]), { status: 200 }));
+  await screen.findByRole("option", { name: /Acme/ });
+  first.resolve(new Response(JSON.stringify([{ value: "Old", document_count: 1 }]), { status: 200 }));
+  await waitFor(() => expect(screen.queryByRole("option", { name: /Old/ })).not.toBeInTheDocument());
+
+  fireEvent.compositionStart(query);
+  fireEvent.keyDown(query, { key: "Enter" });
+  expect(screen.queryByRole("button", { name: "Remove token: Acme" })).not.toBeInTheDocument();
+  fireEvent.compositionEnd(query);
+  fireEvent.keyDown(query, { key: "Escape" });
+  expect(query).toHaveValue("ab");
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
 });
 
 

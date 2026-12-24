@@ -920,8 +920,34 @@ try {
       close: panel.querySelector('[aria-label="Close filters"]') !== null,
       groups: [...panel.querySelectorAll('.docs-filter-group legend')].map((item) => item.textContent),
       footer: panel.querySelector('.docs-filter-panel-footer')?.textContent,
+      display: getComputedStyle(panel).display,
+      legendFontSize: getComputedStyle(panel.querySelector('.docs-filter-group legend')).fontSize,
+      clearAll: (() => {
+        const button = panel.querySelector('.docs-filter-panel-footer .link-button');
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--accent)';
+        panel.appendChild(probe);
+        const accentColor = getComputedStyle(probe).color;
+        probe.remove();
+        return { height: button.getBoundingClientRect().height, color: getComputedStyle(button).color, accentColor };
+      })(),
+      counts: [...panel.querySelectorAll('.docs-filter-count')].map((count) => {
+        const label = count.closest('label');
+        const labelRect = label.getBoundingClientRect();
+        const countRect = count.getBoundingClientRect();
+        return { inset: labelRect.right - countRect.right, color: getComputedStyle(count).color, labelColor: getComputedStyle(label).color };
+      }),
     };
   })()`);
+  assert.equal(panelStructure.display, "flex", "open native popover keeps flex column layout");
+  assert.equal(panelStructure.legendFontSize, "12px", "group legends use mockup 12px size");
+  assert.equal(panelStructure.clearAll.color, panelStructure.clearAll.accentColor, "Clear all uses accent color");
+  assert.ok(panelStructure.clearAll.height >= 24, "Clear all target is at least 24px tall");
+  assert.ok(panelStructure.counts.length > 0, "category count badges exist");
+  for (const count of panelStructure.counts) {
+    assert.ok(count.inset >= 3 && count.inset <= 12, `count right-aligned inside label ${JSON.stringify(count)}`);
+    assert.notEqual(count.color, count.labelColor, "count uses muted color distinct from label text");
+  }
   assert.equal(panelStructure.title, "Filters");
   assert.equal(panelStructure.subtitle, "Refine the current document set");
   assert.equal(panelStructure.close, true);
@@ -934,6 +960,33 @@ try {
   assert.equal(await evaluate("document.activeElement === document.querySelector('.docs-filter-disclosure > button')"), true, "Done restores Filters focus");
   assert.equal(await evaluate("document.querySelector('.docs-filter-popover').dataset.open"), "false", "Done closes grouped panel");
   e2eChecks.push("grouped Filters panel and focus restoration");
+
+  await evaluate(`(() => {
+    localStorage.setItem('documents-table-v2', JSON.stringify({
+      columnVisibility: { select: false, file: false, type: false, authored: false, tags: false, processing: false },
+      columnSizing: { select: 40 },
+      columnOrder: ['name', 'category', 'entities', 'ingested', 'status', 'select', 'file', 'type', 'authored', 'tags', 'processing'],
+    }));
+    location.hash = '#/documents?view=list&order=newest&token=Acme&token=Very%20long%20entity%20value';
+  })()`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor("document.querySelector('input[aria-label=\"Select all\"]') && document.querySelectorAll('tbody tr').length > 1", "Selection visible after pre-#889 persisted layout");
+  const migratedSelect = await evaluate(`(() => {
+    const selectHeader = document.querySelector('input[aria-label="Select all"]').closest('th').getBoundingClientRect();
+    const nameHeader = [...document.querySelectorAll('.datatable thead th')].find((th) => th.textContent.includes('Document')).getBoundingClientRect();
+    const scroller = document.querySelector('.datatable-scroll').getBoundingClientRect();
+    const saved = JSON.parse(localStorage.getItem('documents-table-v2') || '{}');
+    return { selectLeft: selectHeader.left, selectRight: selectHeader.right, nameLeft: nameHeader.left, scrollerLeft: scroller.left, layoutVersion: saved.layoutVersion, selectVisible: saved.columnVisibility?.select, firstInOrder: saved.columnOrder?.[0] };
+  })()`);
+  assert.ok(migratedSelect.selectLeft >= migratedSelect.scrollerLeft - 1 && migratedSelect.selectRight <= migratedSelect.nameLeft + 1, `Selection column restored on the left without scrolling ${JSON.stringify(migratedSelect)}`);
+  assert.equal(migratedSelect.layoutVersion, 2, "persisted layout version upgraded to 2");
+  assert.equal(migratedSelect.selectVisible, true, "persisted select visibility migrated to true");
+  assert.equal(migratedSelect.firstInOrder, "select", "persisted order migrated with select first");
+  e2eChecks.push("pre-#889 persisted table layout upgrades to visible leading Selection");
+
+  await evaluate(`localStorage.removeItem('documents-table-v2'); location.hash = '#/documents?view=list&order=newest&token=Acme&token=Very%20long%20entity%20value'`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor("document.querySelectorAll('.docs-query-control .docs-applied-chip').length === 2 && document.querySelector('input[aria-label=\"Select all\"]')", "fresh layout restored after migration check");
 
   await evaluate("document.querySelector('.datatable tbody input[aria-label^=\"Select \"]').click()");
   await waitFor("document.querySelector('[role=\"toolbar\"][aria-label=\"Actions for selected documents\"]')", "inline selected-actions toolbar");

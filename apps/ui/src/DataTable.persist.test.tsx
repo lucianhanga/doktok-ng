@@ -235,3 +235,41 @@ test("the v2 persistence key restores new choices without reading the old key", 
   expect(screen.queryByRole("columnheader", { name: /Size/ })).not.toBeInTheDocument();
   expect(JSON.parse(localStorage.getItem("documents-table") ?? "{}")).toEqual({ columnVisibility: { name: false } });
 });
+
+type SelectRow = { id: string; name: string; size: number };
+const SELECT_COLS: ColumnDef<SelectRow>[] = [
+  { id: "select", header: () => <input type="checkbox" aria-label="Select all" readOnly /> },
+  ...COLS.map((c) => ({ ...c, id: (c as { accessorKey: string }).accessorKey })),
+];
+
+const upgradeSelectLayout = (saved: { columnOrder?: string[] }) => ({
+  columnVisibility: { select: true },
+  columnOrder: ["select", ...(saved.columnOrder ?? ["name", "size"]).filter((id) => id !== "select")],
+});
+
+test("layoutVersion upgrades persisted layouts once without overriding later user choices (#891)", () => {
+  localStorage.setItem(KEY, JSON.stringify({
+    columnVisibility: { select: false },
+    columnOrder: ["name", "size", "select"],
+    columnSizing: { select: 40 },
+  }));
+  const props = {
+    data: DATA as SelectRow[],
+    columns: SELECT_COLS,
+    persistKey: KEY,
+    layoutVersion: 2,
+    upgradeLayout: upgradeSelectLayout,
+    columnLabels: { select: "Selection" },
+  };
+  const first = render(<DataTable<SelectRow> {...props} />);
+  expect(screen.getByLabelText("Select all")).toBeInTheDocument();
+  expect(document.querySelectorAll("thead th")[0]).toHaveTextContent("");
+
+  fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Selection" }));
+  expect(screen.queryByLabelText("Select all")).not.toBeInTheDocument();
+  first.unmount();
+
+  render(<DataTable<SelectRow> {...props} />);
+  expect(screen.queryByLabelText("Select all")).not.toBeInTheDocument();
+});

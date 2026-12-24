@@ -528,31 +528,41 @@ export function DocumentsFilterControls({
     <div className="docs-filter-fields">
       <fieldset className="docs-filter-group">
         <legend>Status</legend>
-        {STATUSES.map((status) => (
-          <label key={status}>
-            <input
-              type="checkbox"
-              checked={current.statuses.includes(status)}
-              onChange={() => update((value) => ({ ...value, statuses: toggleValue(value.statuses, status) }))}
-            />
-            <span className="docs-filter-option-text">{status[0].toUpperCase() + status.slice(1)}</span>
-          </label>
-        ))}
+        <div className="docs-filter-option-list">
+          {STATUSES.map((status) => (
+            <label key={status}>
+              <input
+                type="checkbox"
+                checked={current.statuses.includes(status)}
+                onChange={() => update((value) => ({ ...value, statuses: toggleValue(value.statuses, status) }))}
+              />
+              <span className="docs-filter-option-text">{status[0].toUpperCase() + status.slice(1)}</span>
+            </label>
+          ))}
+        </div>
       </fieldset>
 
       {categoryValues.length > 0 && (
         <fieldset className="docs-filter-group">
           <legend>Category</legend>
-          {categoryValues.map((category) => (
-            <label key={category.name}>
-              <input
-                type="checkbox"
-                checked={current.categories.includes(category.name)}
-                onChange={() => update((value) => ({ ...value, categories: toggleValue(value.categories, category.name) }))}
-              />
-              <span className="docs-filter-option-text">{category.name}{category.count === null ? "" : ` (${category.count})`}</span>
-            </label>
-          ))}
+          <div className="docs-filter-option-list">
+            {categoryValues.map((category) => (
+              <label key={category.name}>
+                <input
+                  type="checkbox"
+                  checked={current.categories.includes(category.name)}
+                  onChange={() => update((value) => ({ ...value, categories: toggleValue(value.categories, category.name) }))}
+                />
+                <span className="docs-filter-option-text">{category.name}</span>
+                {category.count !== null && (
+                  <>
+                    {" "}
+                    <span className="docs-filter-count">{category.count}</span>
+                  </>
+                )}
+              </label>
+            ))}
+          </div>
         </fieldset>
       )}
 
@@ -566,8 +576,8 @@ export function DocumentsFilterControls({
                 name={matchName}
                 checked={current.tagMatch === "all"}
                 onChange={() => toggleTagMatch("all")}
-              />{" "}
-              All
+              />
+              <span>All</span>
             </label>
             <label>
               <input
@@ -575,41 +585,45 @@ export function DocumentsFilterControls({
                 name={matchName}
                 checked={current.tagMatch === "any"}
                 onChange={() => toggleTagMatch("any")}
-              />{" "}
-              Any
+              />
+              <span>Any</span>
             </label>
           </div>
-          {tags.map((tag) => (
-            <label key={tag.id}>
-              <input
-                type="checkbox"
-                checked={current.tags.includes(tag.id)}
-                onChange={() => update((value) => ({ ...value, tags: toggleValue(value.tags, tag.id) }))}
-              />
-              <span className="docs-filter-option-text">{tag.name}</span>
-            </label>
-          ))}
+          <div className="docs-filter-option-list">
+            {tags.map((tag) => (
+              <label key={tag.id}>
+                <input
+                  type="checkbox"
+                  checked={current.tags.includes(tag.id)}
+                  onChange={() => update((value) => ({ ...value, tags: toggleValue(value.tags, tag.id) }))}
+                />
+                <span className="docs-filter-option-text">{tag.name}</span>
+              </label>
+            ))}
+          </div>
         </fieldset>
       )}
 
       <fieldset className="docs-filter-group docs-filter-group-wide">
         <legend>Document health</legend>
-        <label title="Documents with a failed feature, not ones still processing">
-          <input
-            type="checkbox"
-            checked={current.needsAttention}
-            onChange={(event) => update((value) => ({ ...value, needsAttention: event.target.checked }))}
-          />
-          <span className="docs-filter-option-text">Needs attention</span>
-        </label>
-        <label title="Extraction succeeded but the content is not meaningful">
-          <input
-            type="checkbox"
-            checked={current.unidentifiable}
-            onChange={(event) => update((value) => ({ ...value, unidentifiable: event.target.checked }))}
-          />
-          <span className="docs-filter-option-text">Unidentifiable</span>
-        </label>
+        <div className="docs-filter-option-list">
+          <label title="Documents with a failed feature, not ones still processing">
+            <input
+              type="checkbox"
+              checked={current.needsAttention}
+              onChange={(event) => update((value) => ({ ...value, needsAttention: event.target.checked }))}
+            />
+            <span className="docs-filter-option-text">Needs attention</span>
+          </label>
+          <label title="Extraction succeeded but the content is not meaningful">
+            <input
+              type="checkbox"
+              checked={current.unidentifiable}
+              onChange={(event) => update((value) => ({ ...value, unidentifiable: event.target.checked }))}
+            />
+            <span className="docs-filter-option-text">Unidentifiable</span>
+          </label>
+        </div>
       </fieldset>
     </div>
   );

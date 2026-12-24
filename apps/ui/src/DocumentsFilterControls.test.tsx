@@ -197,7 +197,7 @@ test("desktop multi-select keeps OR within an attribute and AND across attribute
     prefs({ query: "invoice", statuses: ["active", "failed"], categories: ["Invoices"] }),
   );
 
-  fireEvent.click(screen.getByRole("checkbox", { name: /Receipts \(2\)/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Receipts 2/ }));
   expect(onChange).toHaveBeenLastCalledWith(
     prefs({
       query: "invoice",
@@ -731,4 +731,15 @@ test("desktop fallback Escape closes Filters and restores trigger focus", () => 
   expect(screen.queryByRole("button", { name: "Done" })).not.toBeInTheDocument();
   expect(trigger).toHaveAttribute("aria-expanded", "false");
   expect(trigger).toHaveFocus();
+});
+
+test("filter panel uses mockup option-list wrappers and right-aligned count badges (#892)", () => {
+  renderControls();
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+
+  const optionLists = document.querySelectorAll(".docs-filter-option-list");
+  expect(optionLists.length).toBeGreaterThanOrEqual(3);
+  const counts = [...document.querySelectorAll(".docs-filter-count")].map((el) => el.textContent);
+  expect(counts).toContain("2");
+  expect(screen.getByRole("checkbox", { name: /Receipts 2/ })).toBeInTheDocument();
 });

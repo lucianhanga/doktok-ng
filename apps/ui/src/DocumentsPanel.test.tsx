@@ -374,6 +374,50 @@ test("Advanced defaults show Everyday compact columns with Selection available f
   expect(screen.getByText("1 selected")).toBeInTheDocument();
 });
 
+test("restores Selection visibility and leading order from a pre-#889 persisted table layout (#891)", async () => {
+  localStorage.setItem("documents-table-v2", JSON.stringify({
+    columnVisibility: { select: false, file: false, type: false, authored: false, tags: false, processing: false },
+    columnSizing: { select: 40 },
+    columnOrder: ["name", "category", "entities", "ingested", "status", "select", "file", "type", "authored", "tags", "processing"],
+  }));
+  mockDocs([doc({ id: "a", title: "Report", original_filename: "a.pdf" })], []);
+
+  render(<DocumentsPanel />);
+  await screen.findByRole("button", { name: "Report" });
+
+  expect(screen.getByLabelText("Select all")).toBeInTheDocument();
+  const headers = document.querySelectorAll(".datatable thead th");
+  expect(headers[1].querySelector('input[aria-label="Select all"]')).not.toBeNull();
+
+  const saved = JSON.parse(localStorage.getItem("documents-table-v2") ?? "{}");
+  expect(saved.layoutVersion).toBe(2);
+  expect(saved.columnVisibility.select).toBe(true);
+  expect(saved.columnOrder[0]).toBe("select");
+  expect(saved.columnSizing.select).toBeUndefined();
+});
+
+test("lets a user hide Selection after the layout migration and keeps it hidden (#891)", async () => {
+  localStorage.setItem("documents-table-v2", JSON.stringify({
+    columnVisibility: { select: false },
+    columnOrder: ["name", "category", "select"],
+  }));
+  mockDocs([doc({ id: "a", title: "Report", original_filename: "a.pdf" })], []);
+
+  const first = render(<DocumentsPanel />);
+  await screen.findByRole("button", { name: "Report" });
+  fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Selection" }));
+  expect(screen.queryByLabelText("Select all")).not.toBeInTheDocument();
+  first.unmount();
+
+  render(<DocumentsPanel />);
+  await screen.findByRole("button", { name: "Report" });
+  expect(screen.queryByLabelText("Select all")).not.toBeInTheDocument();
+  const saved = JSON.parse(localStorage.getItem("documents-table-v2") ?? "{}");
+  expect(saved.layoutVersion).toBe(2);
+  expect(saved.columnVisibility.select).toBe(false);
+});
+
 test("the inline selected-actions toolbar exposes every action in a stable order", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })], [], [{ name: "entities", version: 3, label: "Entities", description: "..." }]);
   render(<DocumentsPanel />);
@@ -1242,7 +1286,7 @@ test("an App deep-link (initialCategory) wins over the stored filter prefs (#522
   render(<DocumentsPanel initialCategory="deep-cat" />);
   await screen.findByText("note.txt");
   fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
-  expect(await screen.findByRole("checkbox", { name: "deep-cat (2)" })).toBeChecked();
+  expect(await screen.findByRole("checkbox", { name: "deep-cat 2" })).toBeChecked();
 });
 
 test("the bulk Tags dialog assigns the picked tags to the selection (#548)", async () => {

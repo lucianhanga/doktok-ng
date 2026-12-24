@@ -31,7 +31,7 @@ import {
   type TagOut,
 } from "./api";
 import { AuthImg } from "./AuthImg";
-import { DataTable } from "./DataTable";
+import { DataTable, type PersistedTableState } from "./DataTable";
 import { DocumentsFilterControls } from "./DocumentsFilterControls";
 import { documentHealth } from "./documentsHealth";
 import {
@@ -236,6 +236,16 @@ const DOCS_INITIAL_COLUMN_ORDER = [
   "tags",
   "processing",
 ];
+
+function upgradeDocsTableLayout(saved: PersistedTableState): Partial<PersistedTableState> {
+  const sizing = { ...(saved.columnSizing ?? {}) };
+  delete sizing.select;
+  return {
+    columnVisibility: { ...(saved.columnVisibility ?? {}), select: true },
+    columnOrder: ["select", ...(saved.columnOrder ?? DOCS_INITIAL_COLUMN_ORDER).filter((id) => id !== "select")],
+    columnSizing: sizing,
+  };
+}
 
 function formatDate(iso: string | null | undefined): string {
   if (!iso) return "-";
@@ -2407,6 +2417,9 @@ export function DocumentsPanel({
           persistKey={mode === "simple" ? "documents-table-simple" : "documents-table-v2"}
           initialVisibility={mode === "simple" ? {} : DOCS_INITIAL_VISIBILITY}
           initialColumnOrder={mode === "advanced" ? DOCS_INITIAL_COLUMN_ORDER : undefined}
+          layoutVersion={mode === "advanced" ? 2 : undefined}
+          upgradeLayout={mode === "advanced" ? upgradeDocsTableLayout : undefined}
+          columnLabels={mode === "advanced" ? { select: "Selection" } : undefined}
           sorting={mode === "simple" ? [] : tableSorting}
           onSortingChange={mode === "simple" ? undefined : handleTableSortingChange}
           manualSorting

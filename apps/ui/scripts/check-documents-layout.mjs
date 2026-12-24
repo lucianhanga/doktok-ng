@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +22,50 @@ if (!chromePath) throw new Error("Chrome not found; set CHROME_BIN to a Chrome/C
 if (typeof WebSocket !== "function") throw new Error("Node 22+ is required for the built-in WebSocket client");
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+function makeMockPagePng() {
+  const w = 300, h = 400;
+  const raw = Buffer.alloc((w * 3 + 1) * h, 255);
+  const bars = [[28, 60, 180, 6], [28, 78, 240, 3], [28, 88, 220, 3], [28, 98, 235, 3], [28, 130, 150, 4], [28, 180, 244, 3], [28, 190, 210, 3], [28, 230, 120, 4]];
+  for (let y = 0; y < h; y++) {
+    const rowStart = y * (w * 3 + 1);
+    raw[rowStart] = 0;
+    for (let x = 0; x < w; x++) {
+      let v = 255;
+      for (const [bx, by, bw, bh] of bars) {
+        if (x >= bx && x < bx + bw && y >= by && y < by + bh) { v = by === 60 ? 70 : 195; break; }
+      }
+      const o = rowStart + 1 + x * 3;
+      raw[o] = v; raw[o + 1] = v; raw[o + 2] = v;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]).toString("base64");
+}
+const mockPagePngBase64 = makeMockPagePng();
 
 async function freePort() {
   const server = createServer();
@@ -215,6 +260,24 @@ function apiResponse(request) {
     const body = JSON.parse(request.postData ?? "{}");
     bulkTagCalls.push(body);
     return { status: 200, body: { updated: body.document_ids.length } };
+  }
+  const layoutRoute = pathname.match(/^\/api\/v1\/documents\/([^/]+)\/layout$/);
+  if (layoutRoute) {
+    const mkLines = (pg) => [
+      { text: `ACME GmbH invoice header page ${pg}`, x0: 112, y0: 300, x1: 830, y1: 350 },
+      { text: `Consulting services line ${pg} - net EUR 4,400.00`, x0: 112, y0: 480, x1: 980, y1: 520 },
+      { text: `VAT and gross total row ${pg}`, x0: 112, y0: 600, x1: 820, y1: 640 },
+    ];
+    return {
+      status: 200,
+      body: {
+        document_id: decodeURIComponent(layoutRoute[1]),
+        pages: [1, 2, 3].map((n) => ({ page_number: n, width_px: 1200, height_px: 1600, dpi: 144, lines: mkLines(n) })),
+      },
+    };
+  }
+  if (/^\/api\/v1\/documents\/[^/]+\/page\/\d+\/image$/.test(pathname)) {
+    return { status: 200, rawBase64: mockPagePngBase64, contentType: "image/png" };
   }
   const detail = pathname.match(/^\/api\/v1\/documents\/([^/]+)\/detail$/);
   if (detail) {
@@ -720,6 +783,181 @@ try {
   await clickButton("← Back to documents");
   await waitFor("document.querySelector('.result-count')?.textContent.includes('Showing 60 of 60 documents')", "small DocumentDetail return");
   e2eChecks.push("42-page and 1-page DocumentDetail return without losing loaded pages");
+
+  // #900: Option A split-desk detail + Option A full preview modal at 1280px.
+  await evaluate("document.querySelector('.datatable tbody .link-button').click()");
+  await waitFor("document.querySelector('section[aria-label=\"Document detail\"] .doc-detail-body')", "#900 split-desk body");
+  await waitFor("document.querySelector('.doc-detail-preview-pane img')", "#900 inline page image loaded");
+  await delay(200);
+  const desktopSplit = await evaluate(`(() => {
+    const body = document.querySelector('.doc-detail-body');
+    const pane = document.querySelector('.doc-detail-preview-pane');
+    const main = document.querySelector('.doc-detail-main');
+    const bodyRect = body.getBoundingClientRect();
+    const pr = pane.getBoundingClientRect();
+    const mr = main.getBoundingClientRect();
+    const inlineRegions = pane.querySelector('button[aria-pressed]');
+    return {
+      cols: getComputedStyle(body).gridTemplateColumns.split(' ').filter(Boolean).length,
+      sideBySide: pr.left >= bodyRect.left - 1 && pr.right <= mr.left + 1,
+      inlineOcrDefaultOff: inlineRegions?.getAttribute('aria-pressed') === 'false',
+      tabsAreReal: document.querySelectorAll('.doc-detail-tabs [role="tab"][aria-selected="true"]').length === 1,
+      docOverflow: document.querySelector('.app-main').scrollWidth <= window.innerWidth + 1,
+    };
+  })()`);
+  assert.deepEqual(desktopSplit, { cols: 2, sideBySide: true, inlineOcrDefaultOff: true, tabsAreReal: true, docOverflow: true }, `#900 desktop split-desk layout ${JSON.stringify(desktopSplit)}`);
+  await capture("detail-option-a-1280");
+
+  await evaluate("document.querySelector('.doc-detail-actions .primary-btn').click()");
+  await waitFor("document.querySelector('dialog.preview-modal[open] .preview-foot')", "#900 preview modal open");
+  await waitFor("document.querySelector('dialog.preview-modal .preview-canvas img')", "#900 modal page image loaded");
+  await waitFor("[...document.querySelectorAll('dialog.preview-modal .preview-mode-seg button')].some((b) => b.textContent === 'Text regions')", "#900 Text regions toggle ready");
+  const modalDocState = await evaluate(`(() => {
+    const dlg = document.querySelector('dialog.preview-modal');
+    const r = dlg.getBoundingClientRect();
+    const h = dlg.querySelector('.preview-head').getBoundingClientRect();
+    const f = dlg.querySelector('.preview-foot').getBoundingClientRect();
+    const docBtn = [...dlg.querySelectorAll('.preview-mode-seg button')].find((b) => b.textContent === 'Document');
+    const regBtn = [...dlg.querySelectorAll('.preview-mode-seg button')].find((b) => b.textContent === 'Text regions');
+    return {
+      docPressed: docBtn?.getAttribute('aria-pressed'),
+      regPressed: regBtn?.getAttribute('aria-pressed'),
+      noRail: !dlg.querySelector('.preview-ocr-rail'),
+      fits: r.left >= -1 && r.top >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1 && r.width > 900,
+      headFootInside: h.top >= r.top - 1 && h.bottom <= f.top + 1 && f.bottom <= r.bottom + 1,
+      width: Math.round(r.width),
+    };
+  })()`);
+  assert.equal(modalDocState.docPressed, "true", "#900 modal opens on Document");
+  assert.equal(modalDocState.regPressed, "false", "#900 Text regions starts off");
+  assert.equal(modalDocState.noRail, true, "#900 rail hidden on Document view");
+  assert.equal(modalDocState.fits, true, `#900 modal fits viewport ${JSON.stringify(modalDocState)}`);
+  assert.equal(modalDocState.headFootInside, true, "#900 header and footer visible inside modal");
+  await delay(220);
+  await capture("modal-document-1280");
+
+  await evaluate(`(() => {
+    const dlg = document.querySelector('dialog.preview-modal');
+    dlg.querySelector('button[aria-label="Next page"]').click();
+    dlg.querySelector('button[aria-label="Zoom in"]').click();
+  })()`);
+  await evaluate(`[...document.querySelectorAll('dialog.preview-modal .preview-mode-seg button')].find((b) => b.textContent === 'Text regions').click()`);
+  await waitFor("document.querySelector('dialog.preview-modal .preview-ocr-rail')", "#900 OCR rail shown");
+  const railState = await evaluate(`(() => {
+    const dlg = document.querySelector('dialog.preview-modal');
+    const rail = dlg.querySelector('.preview-ocr-rail');
+    const canvas = dlg.querySelector('.preview-canvas');
+    const rr = rail.getBoundingClientRect(), cr = canvas.getBoundingClientRect();
+    return { rightOfCanvas: rr.left >= cr.right - 2, heading: rail.querySelector('h3')?.textContent, footer: dlg.querySelector('.preview-foot')?.textContent };
+  })()`);
+  assert.equal(railState.rightOfCanvas, true, "1280 OCR rail is right of canvas");
+  assert.ok(railState.heading.includes("Page 2 text regions"), `rail tracks page 2: ${railState.heading}`);
+  assert.ok(railState.footer.includes("Page 2 /") && railState.footer.includes("115%"), `page+zoom preserved: ${railState.footer}`);
+
+  await evaluate("document.querySelectorAll('dialog.preview-modal .preview-ocr-item')[1].click()");
+  const selectedText = await evaluate("document.querySelector('dialog.preview-modal .ocr-selected').textContent");
+  assert.ok(selectedText.includes("Consulting services line 2"), `rail click updates Selected region: ${selectedText}`);
+  await capture("modal-regions-1280");
+
+  await evaluate(`[...document.querySelectorAll('dialog.preview-modal .preview-mode-seg button')].find((b) => b.textContent === 'Document').click()`);
+  await waitFor("!document.querySelector('dialog.preview-modal .preview-ocr-rail')", "rail hidden after Document toggle");
+  assert.ok(await evaluate("document.querySelector('dialog.preview-modal .preview-foot').textContent.includes('115%') && document.querySelector('dialog.preview-modal .preview-foot').textContent.includes('Page 2 /')"), "Document toggle keeps page and zoom");
+
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await waitFor("!document.querySelector('dialog.preview-modal')", "#900 Escape closes modal");
+  await waitFor("document.querySelector('section[aria-label=\"Document detail\"]')", "#900 detail still open after modal close");
+  await clickButton("← Back to documents");
+  await waitFor("document.querySelector('.result-count')?.textContent.includes('Showing 60 of 60 documents')", "#900 return preserves list");
+  e2eChecks.push("#900 1280 split desk + Option A modal page/zoom/OCR rail/Escape");
+
+  // #900 Advanced mode at 1280: Details & pipeline tab, Activity tab and inline write actions.
+  await clickButton("Advanced");
+  await waitFor("document.querySelector('.app-shell')?.dataset.mode === 'advanced'", "Advanced UI mode active");
+  await evaluate("[...document.querySelectorAll('.datatable tbody .link-button')].find((b) => /^Report \\d+/.test(b.textContent.trim()))?.click()");
+  await delay(200);
+  await evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Open details'); if (b) b.click(); })()`);
+  await waitFor("document.querySelector('section[aria-label=\"Document detail\"] .doc-detail-body')", "Advanced detail open");
+  const advState = await evaluate(`(() => ({
+    detailsTab: Boolean([...document.querySelectorAll('.doc-detail-tabs [role="tab"]')].find((t) => t.textContent === 'Details & pipeline')),
+    activityTab: Boolean([...document.querySelectorAll('.doc-detail-tabs [role="tab"]')].find((t) => t.textContent === 'Activity')),
+    inlineRotate: Boolean([...document.querySelectorAll('.doc-detail-actions > button')].find((b) => b.textContent.includes('Rotate right'))),
+    noOverflowMenu: !document.querySelector('.doc-detail-actions button[aria-label="More actions"]'),
+  }))()`);
+  assert.deepEqual(advState, { detailsTab: true, activityTab: true, inlineRotate: true, noOverflowMenu: true }, `#900 advanced detail controls ${JSON.stringify(advState)}`);
+  await clickButton("Details & pipeline");
+  await waitFor("document.querySelector('#doc-panel-details:not([hidden]) h3')?.textContent === 'Processing'", "#900 Processing renders inside Details & pipeline");
+  await capture("detail-advanced-1280");
+  await clickButton("← Back to documents");
+  await waitFor("document.querySelector('.result-count')?.textContent.includes('Showing 60 of 60')", "back after Advanced detail");
+  await clickButton("Simple");
+  await waitFor("document.querySelector('.app-shell')?.dataset.mode === 'simple'", "Simple UI mode restored");
+  e2eChecks.push("#900 Advanced detail exposes pipeline tab and inline write actions");
+
+  // #900 at 360px coarse pointer: stacked detail, full-screen modal, rail below canvas, 44px targets.
+  await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 800, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await evaluate("location.hash = '#/documents?view=list&order=newest'");
+  await waitFor("location.hash.includes('view=list')", "360 list hash");
+  await delay(200);
+  await evaluate(`(() => {
+    const link = [...document.querySelectorAll('.datatable tbody .link-button')].find((b) => /^Report \\d+/.test(b.textContent.trim()) && b.getBoundingClientRect().width > 0) || document.querySelector('.doc-card-preview');
+    link.click();
+  })()`);
+  await waitFor("document.querySelector('section[aria-label=\"Document detail\"] .doc-detail-body')", "360 detail open");
+  await waitFor("document.querySelector('.doc-detail-preview-pane img, .doc-detail-preview-pane .doc-thumb')", "360 preview pane rendered");
+  await delay(150);
+  const phoneDetail = await evaluate(`(() => {
+    const body = document.querySelector('.doc-detail-body');
+    const pagesDt = [...document.querySelectorAll('dt')].find((d) => d.textContent === 'Pages');
+    return {
+      cols: getComputedStyle(body).gridTemplateColumns.split(' ').filter(Boolean).length,
+      appOverflow: document.querySelector('.app-main').scrollWidth <= 360,
+      pagesVisible: Boolean(pagesDt && pagesDt.getBoundingClientRect().height > 0),
+    };
+  })()`);
+  assert.deepEqual(phoneDetail, { cols: 1, appOverflow: true, pagesVisible: true }, `#900 phone detail ${JSON.stringify(phoneDetail)}`);
+  await capture("detail-option-a-360");
+
+  await evaluate("document.querySelector('.doc-detail-actions .primary-btn').click()");
+  await waitFor("document.querySelector('dialog.preview-modal[open] .preview-foot')", "360 modal open");
+  await waitFor("[...document.querySelectorAll('dialog.preview-modal .preview-mode-seg button')].some((b) => b.textContent === 'Text regions')", "360 Text regions toggle ready");
+  await evaluate(`[...document.querySelectorAll('dialog.preview-modal .preview-mode-seg button')].find((b) => b.textContent === 'Text regions')?.click()`);
+  await waitFor("document.querySelector('dialog.preview-modal .preview-ocr-rail')", "360 modal OCR rail");
+  await delay(100);
+  const phoneModal = await evaluate(`(() => {
+    const dlg = document.querySelector('dialog.preview-modal');
+    const r = dlg.getBoundingClientRect();
+    const rail = dlg.querySelector('.preview-ocr-rail').getBoundingClientRect();
+    const canvas = dlg.querySelector('.preview-canvas').getBoundingClientRect();
+    const f = dlg.querySelector('.preview-foot').getBoundingClientRect();
+    const closeH = dlg.querySelector('button[aria-label="Close preview"]').getBoundingClientRect().height;
+    const zoomH = dlg.querySelector('button[aria-label="Zoom in"]').getBoundingClientRect().height;
+    const docPressed = [...dlg.querySelectorAll('.preview-mode-seg button')].find((b) => b.textContent === 'Document')?.getAttribute('aria-pressed');
+    return {
+      fullWidth: r.width <= 361 && r.width >= 359,
+      fits: r.top >= -1 && r.bottom <= window.innerHeight + 1,
+      footInside: f.bottom <= r.bottom + 1,
+      railBelow: rail.top >= canvas.bottom - 2,
+      railFullWidth: Math.abs(rail.width - canvas.width) < 2,
+      touchOk: closeH >= 44 && zoomH >= 44,
+      startedDocMode: docPressed === 'false',
+    };
+  })()`);
+  assert.deepEqual(phoneModal, { fullWidth: true, fits: true, footInside: true, railBelow: true, railFullWidth: true, touchOk: true, startedDocMode: true }, `#900 phone modal ${JSON.stringify(phoneModal)}`);
+  await capture("modal-regions-360");
+
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await waitFor("!document.querySelector('dialog.preview-modal')", "360 Escape closes modal");
+  await clickButton("← Back to documents");
+  await waitFor("document.querySelector('.docs-grid, .datatable')", "360 back returns to documents");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await evaluate("location.hash = '#/documents?view=list&order=newest'");
+  await waitFor("document.querySelector('.result-count')", "restore 1280 list after #900 checks");
+  e2eChecks.push("#900 360 stacked detail + full-screen modal rail below + 44px targets");
 
   await evaluate("location.hash = '#/documents?q=report&status=failed&category=Receipts&view=thumbnails&order=title-desc'");
   await waitFor("document.querySelectorAll('.docs-grid article').length === 1 && document.querySelector('select[aria-label=\"Sort by\"]').value === 'title-desc'", "shared thumbnail URL");

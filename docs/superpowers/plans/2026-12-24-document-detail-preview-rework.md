@@ -61,24 +61,24 @@
   - Render boxes when `showBoxes !== false` and `page.width_px > 0 && page.height_px > 0` (use found page's width/height; if page not in `pages`, width/height are 0 so no boxes — image still renders).
   - If `onSelectLine` is provided: boxes are `<button type="button" className={selectedLine === i ? "ocr-box selected" : "ocr-box"} tabIndex={-1} aria-pressed={selectedLine === i} aria-label={`Text region ${i + 1}: ${ln.text}`} title={ln.text} data-ocr-box={i} onClick={() => onSelectLine(i)} style={...} />`. Otherwise `<div className="ocr-box" ... />` (no aria-hidden wrapper).
 
-- [ ] **Step 1: Write failing tests** in `OcrBoxOverlay.test.tsx` (keep existing test untouched):
+- [x] **Step 1: Write failing tests** in `OcrBoxOverlay.test.tsx` (keep existing test untouched):
   - `embedded mode omits toolbar/pager and renders controlled page without aria-hidden`: render with `embedded pages={pages} pageNumber={1} showBoxes index={0}` -> `queryByRole("checkbox")` null; box wrapper `.ocr-overlay-boxes` does not have `aria-hidden="true"`.
   - `embedded mode renders clickable buttons that report line selection and mark selected box`: `onSelectLine = vi.fn()`, click `screen.getByRole("button", { name: /Text region 1: Hello world/ })` -> `onSelectLine` called with `0`; with `selectedLine={0}` box has `aria-pressed="true"` and `tabIndex === -1`.
   - `embedded mode renders page image even when layout pages lack that page number`: `pages={pages}` (only page 1), `pageNumber={2}` -> `findByAltText("Page 2")` present, `queryByTitle("Hello world")` null.
 
-- [ ] **Step 2: Run tests, verify new ones fail**
+- [x] **Step 2: Run tests, verify new ones fail**
 
 Run from `apps/ui`: `./node_modules/.bin/vitest run src/OcrBoxOverlay.test.tsx`
 Expected: 3 new tests FAIL (toolbar still present / buttons absent / Page 2 absent).
 
-- [ ] **Step 3: Implement `OcrBoxOverlay` changes** per the interface block; keep standalone branch (`!embedded`) byte-for-byte behavior for toolbar, checkbox, pager, `aria-hidden="true"` boxes and internal `idx`/`showBoxes` state (use `index`/`onIndexChange` override in standalone too: `const currentIdx = index ?? idx` and `setIdx` also calls `onIndexChange?.`).
+- [x] **Step 3: Implement `OcrBoxOverlay` changes** per the interface block; keep standalone branch (`!embedded`) byte-for-byte behavior for toolbar, checkbox, pager, `aria-hidden="true"` boxes and internal `idx`/`showBoxes` state (use `index`/`onIndexChange` override in standalone too: `const currentIdx = index ?? idx` and `setIdx` also calls `onIndexChange?.`).
 
-- [ ] **Step 4: Run tests, verify all pass**
+- [x] **Step 4: Run tests, verify all pass**
 
 Run: `./node_modules/.bin/vitest run src/OcrBoxOverlay.test.tsx`
 Expected: 4 passed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 `git add apps/ui/src/OcrBoxOverlay.tsx apps/ui/src/OcrBoxOverlay.test.tsx && git commit -m "feat(ui): add embedded controlled mode to OcrBoxOverlay (#900)"`
 

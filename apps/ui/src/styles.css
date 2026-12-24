@@ -9910,3 +9910,64 @@ tr.row-selected {
     animation: none;
   }
 }
+
+/* --- #920 Bounded adaptive ticks for Stage queues and Pipeline bars --- */
+.flow-bar.queue-bar {
+  box-sizing: border-box;
+  height: 14px;
+  padding: 0;
+  gap: 2px;
+  align-items: center;
+  background: transparent;
+  overflow: hidden;
+}
+.queue-bar > .queue-seg {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 10px;
+  height: 10px;
+}
+.pipeline-subhead {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0.45rem 0 0.2rem;
+}
+
+@media (max-width: 640px) {
+  .inflight {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pipeline-total-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .pipeline-total-name {
+    width: auto;
+    flex: 1 1 auto;
+    min-width: 0;
+    order: 1;
+  }
+  .pipeline-total-row > strong {
+    order: 2;
+  }
+  .pipeline-total-row > .queue-bar {
+    order: 3;
+    flex: 1 0 100%;
+  }
+}
+
+.inflight-name {
+  flex: 1 1 auto;
+  min-width: 2.5rem;
+}
+@media (max-width: 640px) {
+  .inflight-stage {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 65%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

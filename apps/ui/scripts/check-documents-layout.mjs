@@ -246,6 +246,63 @@ function apiResponse(request) {
   if (pathname === "/api/v1/auth/config") return { status: 200, body: { login_enabled: false } };
   if (pathname === "/api/v1/preferences") return { status: 200, body: {} };
   if (pathname === "/api/v1/settings/ai") return { status: 200, body: { no_egress: true } };
+  if (pathname === "/api/v1/audit") return { status: 200, body: [] };
+  if (pathname === "/api/v1/ingestion/jobs") return { status: 200, body: [] };
+  if (pathname === "/api/v1/features/inflight") {
+    const mk = (docId, filename, start, extractStatus, chunkStatus) => ({
+      document_id: docId,
+      filename,
+      title: null,
+      created_at: "2026-12-24T20:00:00Z",
+      processing_started_at: start,
+      features: [
+        { feature: "extract", status: extractStatus },
+        { feature: "thumbnail", status: extractStatus === "done" ? "done" : "pending" },
+        { feature: "chunk_embed", status: chunkStatus },
+        { feature: "entities", status: "pending" },
+        { feature: "ner", status: "pending" },
+        { feature: "entity_graph", status: "pending" },
+        { feature: "relations", status: "pending" },
+        { feature: "doc_metadata", status: "pending" },
+        { feature: "doc_classify", status: "pending" },
+        { feature: "structured_records", status: "pending" },
+      ],
+    });
+    return {
+      status: 200,
+      body: [
+        mk("inflight-a", "Invoice_batch_001.pdf", "2026-12-24T23:40:00Z", "done", "running"),
+        mk("inflight-b", "Contract_scan_042.pdf", "2026-12-24T23:41:20Z", "done", "done"),
+      ],
+    };
+  }
+  if (pathname === "/api/v1/stats") {
+    return {
+      status: 200,
+      body: {
+        documents: 2407,
+        jobs: { active: 2398 },
+        entities: 512,
+        pending_ingest: 120,
+        documents_pending_features: 3,
+        documents_processing_features: 73,
+        documents_failed: 4,
+        documents_duplicate: 850,
+        stage_queues: [
+          { feature: "extract", queued: 400, running: 10, failed: 5, blocked: 300 },
+          { feature: "thumbnail", queued: 12, running: 1, failed: 0, blocked: 60 },
+          { feature: "chunk_embed", queued: 5, running: 2, failed: 0, blocked: 60 },
+          { feature: "entities", queued: 3, running: 0, failed: 1, blocked: 60 },
+          { feature: "ner", queued: 0, running: 0, failed: 0, blocked: 60 },
+          { feature: "entity_graph", queued: 10, running: 0, failed: 0, blocked: 60 },
+          { feature: "relations", queued: 3, running: 0, failed: 0, blocked: 70 },
+          { feature: "doc_metadata", queued: 0, running: 0, failed: 0, blocked: 60 },
+          { feature: "doc_classify", queued: 13, running: 0, failed: 0, blocked: 60 },
+          { feature: "structured_records", queued: 13, running: 0, failed: 0, blocked: 60 },
+        ],
+      },
+    };
+  }
   if (pathname === "/api/v1/documents/ids") {
     const allParams = new URLSearchParams(params);
     allParams.set("limit", "10000");
@@ -1821,6 +1878,90 @@ try {
   await evaluate("location.hash = '#/documents'");
   await waitFor("document.querySelector('.datatable, .docs-grid')", "restore desktop documents view");
   e2eChecks.push("Responsive shell desktop/tablet/phone nav, More sheet, compact StatusBar, coarse >=44px targets, chat composer fit");
+
+  // #920 Overview bars & Pipeline: stage hues, two-group Pipeline, <=32 bounded ticks with huge queues.
+  const overviewContainmentExpr = `(() => {
+    const root = document.querySelector('section[aria-label="Overview"]');
+    const bars = [...root.querySelectorAll('.queue-bar, .stage-bar')];
+    let outOfBounds = 0;
+    for (const bar of bars) {
+      const bb = bar.getBoundingClientRect();
+      for (const child of bar.children) {
+        const cb = child.getBoundingClientRect();
+        if (cb.left < bb.left - 0.5 || cb.right > bb.right + 0.5 || cb.top < bb.top - 0.5 || cb.bottom > bb.bottom + 0.5) outOfBounds++;
+      }
+    }
+    const queueTickCounts = [...root.querySelectorAll('.queue-bar')].map((b) => b.children.length);
+    const rowVal = (label) => {
+      const el = [...root.querySelectorAll('.pipeline-total-name')].find((n) => n.textContent === label);
+      return el ? el.closest('.pipeline-total-row').querySelector('strong').textContent : null;
+    };
+    const legend = root.querySelector('.status-legend');
+    const cardsOutsideBox = [...root.querySelectorAll('.inflight > li')].filter((li) => {
+      const box = li.closest('.panel-box').getBoundingClientRect();
+      const r = li.getBoundingClientRect();
+      return r.right > box.right + 1 || r.left < box.left - 1;
+    }).length;
+    const minQueueBarW = Math.min(...[...root.querySelectorAll('.queue-bar')].map((b) => b.getBoundingClientRect().width));
+    const minNameW = Math.min(...[...root.querySelectorAll('.inflight-name')].map((n) => n.getBoundingClientRect().width));
+    return {
+      minNameW,
+      cardsOutsideBox,
+      minQueueBarW,
+      bars: bars.length,
+      outOfBounds,
+      maxTicks: Math.max(...queueTickCounts),
+      stageBars10: [...root.querySelectorAll('.stage-bar')].every((b) => b.children.length === 10),
+      proc: rowVal('Processing'),
+      failedDocs: rowVal('Failed (docs)'),
+      dupDocs: rowVal('Duplicates (docs)'),
+      hasBothSubheads: root.querySelectorAll('.pipeline-subhead').length === 2,
+      legendRight: legend ? legend.getBoundingClientRect().right : null,
+      innerW: window.innerWidth,
+      scrollW: document.documentElement.scrollWidth,
+      alerts: root.querySelectorAll('[role="alert"]').length,
+    };
+  })()`;
+
+  for (const [width, height, mobile] of [[1280, 900, false], [360, 800, true]]) {
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+    await send("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: 1 });
+    await evaluate("location.hash = '#/overview'");
+    if (mobile) await clickButton("Advanced");
+    await waitFor("document.querySelectorAll('section[aria-label=\"Overview\"] .pipeline-total-row').length === 19", `${width}px Overview renders 19 rows`);
+    await delay(200);
+    if (!mobile) {
+      await evaluate(`document.querySelector('.status-legend-toggle').click()`);
+      await waitFor("document.querySelectorAll('.status-legend-stage-chip').length === 10", "legend opens with 10 stage chips");
+    }
+    const ov = await evaluate(overviewContainmentExpr);
+    assert.equal(ov.outOfBounds, 0, `${width}px no bar segment leaves its track bounds ${JSON.stringify(ov)}`);
+    assert.equal(ov.cardsOutsideBox, 0, `${width}px In-flight cards stay inside their panel box ${JSON.stringify(ov)}`);
+    assert.ok(ov.minNameW >= 40, `${width}px In-flight filenames not crushed by stage labels (min=${ov.minNameW})`);
+    assert.ok(ov.minQueueBarW >= 140, `${width}px queue bars keep usable width for ticks (min=${ov.minQueueBarW})`);
+    assert.ok(ov.maxTicks <= 32, `${width}px every queue-bar <=32 ticks ${JSON.stringify(ov.queueTickCounts || ov.maxTicks)}`);
+    assert.ok(ov.stageBars10, `${width}px every feature bar has 10 stage slots`);
+    assert.equal(ov.proc, "73", `${width}px Pipeline Processing uses documents_processing_features`);
+    assert.equal(ov.failedDocs, "4", `${width}px Failed (docs) uses documents_failed`);
+    assert.equal(ov.dupDocs, "850", `${width}px Duplicates (docs) uses documents_duplicate`);
+    assert.ok(ov.hasBothSubheads, `${width}px both Pipeline group subheads present`);
+    assert.equal(ov.alerts, 0, `${width}px Overview loads cleanly without error alert`);
+    assert.ok(ov.scrollW <= width, `${width}px Overview no page horizontal overflow (${ov.scrollW})`);
+    if (!mobile) {
+      assert.ok(ov.legendRight !== null && ov.legendRight <= width + 1, `legend popover fits viewport (${ov.legendRight})`);
+      await capture("overview-legend-open-1280");
+      await evaluate(`document.querySelector('.status-legend-toggle').click()`);
+      await waitFor("!document.querySelector('.status-legend')", "legend closes");
+      await delay(100);
+    }
+    await capture(`overview-bars-advanced-${width}`);
+  }
+  e2eChecks.push("Overview stage-hue 10-slot bars, <=32 adaptive ticks inside bounds, two-group Pipeline real counts, legend chips");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await evaluate("location.hash = '#/documents'");
+  await waitFor("document.querySelector('.datatable, .docs-grid')", "restore desktop documents after overview checks");
 
   console.log(JSON.stringify({ viewport: 390, checks: results, paddedLabelSelection: true, overlayFocus: true, e2eChecks }, null, 2));
   console.log("Documents layout and real-App checks passed.");

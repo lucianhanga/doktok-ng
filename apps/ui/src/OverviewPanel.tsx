@@ -237,6 +237,17 @@ const FEATURE_STAGE_LABELS: Record<string, string> = {
   structured_records: "Records",
 };
 
+const MAX_BAR_TICKS = 32;
+
+/** Adaptive tick sampling (#920): every item gets a tick up to `max`, otherwise `max` evenly-spaced
+ * representative items — bounded tick count with no out-of-bounds indices. */
+export function sampleQueueTicks<T>(items: readonly T[], max: number = MAX_BAR_TICKS): T[] {
+  const cap = Math.max(0, Math.floor(max));
+  if (cap === 0 || items.length === 0) return [];
+  if (items.length <= cap) return [...items];
+  return Array.from({ length: cap }, (_, i) => items[Math.floor((i * items.length) / cap)]);
+}
+
 /** Segmented per-stage bar for a document moving through the feature ledger (#920): fixed 10 stage
  * slots sharing Stage queues' exact seg-f-* stage hues. Done = full stage hue, running = stage hue
  * with pulse, failed = red, pending = bare track. */
@@ -258,6 +269,37 @@ function FeatureStageBar({ features }: { features: InflightDocument["features"] 
         return <i key={feature} className={cls} title={`${label}: ${status}`} />;
       })}
     </div>
+  );
+}
+
+function PipelineMetricRows({
+  rows,
+}: {
+  rows: { label: string; count: number; cls: string; hint: string }[];
+}) {
+  return (
+    <>
+      {rows.map((row) => (
+        <div key={row.label} className="pipeline-total-row">
+          <span className="pipeline-total-name muted">{row.label}</span>
+          <div
+            className="flow-bar queue-bar"
+            tabIndex={0}
+            role="region"
+            aria-label={`${row.label}: ${row.count}`}
+            title={`${row.hint} (${row.count})`}
+          >
+            {Array.from(
+              { length: Math.min(Math.max(0, row.count), MAX_BAR_TICKS) },
+              (_, i) => (
+                <i key={i} className={`queue-seg ${row.cls}`} title={`${row.label}: ${row.count}`} />
+              ),
+            )}
+          </div>
+          <strong>{row.count}</strong>
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -432,7 +474,7 @@ function InFlightList({
       <p className="muted inflight-summary">
         {moving.length + docs.length} in flight
         {broken.length > 0 ? ` · ${broken.length} need${broken.length === 1 ? "s" : ""} a decision` : ""}{" "}
-        — done segments shade from blue to green as each document advances.
+        — bars are colored by stage hue (pulsing = running stage).
       </p>
     </div>
   );
@@ -581,15 +623,6 @@ export function OverviewPanel({
     });
   }, [stats, jobs, refreshId]);
 
-  const allJobs = stats?.jobs ?? {};
-  const TERMINAL_JOB = new Set(["active", "failed", "quarantined", "duplicate"]);
-  // "Processing" covers only pre-intake jobs: once a document exists it is visible in Documents
-  // and stays out of the overview (#848) - so reprocessing features are deliberately NOT added.
-  const processing = Object.entries(allJobs).reduce(
-    (sum, [status, n]) => (TERMINAL_JOB.has(status) ? sum : sum + n),
-    0,
-  );
-  const failed = (allJobs.failed ?? 0) + (allJobs.quarantined ?? 0);
   const waiting = stats?.pending_ingest ?? 0;
   const remainingUploads = pendingUploads.reduce((sum, batch) => sum + batch.names.length, 0);
   const unacknowledgedUploads = pendingUploads
@@ -600,7 +633,9 @@ export function OverviewPanel({
     : Math.max(0, waiting - pendingAdjustment, remainingUploads);
   const hasPendingIngest = pendingCount > 0 || pendingUploads.some((batch) => batch.names.length > 0);
   const pendingFeatures = stats?.documents_pending_features ?? 0;
-  const duplicates = allJobs.duplicate ?? 0;
+  const docsFailed = stats?.documents_failed ?? 0;
+  const docsDuplicate = stats?.documents_duplicate ?? 0;
+  const docsProcessing = stats?.documents_processing_features ?? 0;
 
   // In flight = jobs that have not become documents yet.
   const inFlight = jobs.filter((j) => j.document_id === null);
@@ -612,17 +647,33 @@ export function OverviewPanel({
   ];
   if (mode === "advanced") {
     tiles.push(
-      { value: failed, label: "Failed", cls: failed > 0 ? "alert" : "" },
+      { value: docsFailed, label: "Failed", cls: docsFailed > 0 ? "alert" : "" },
       { value: pendingFeatures, label: "Needs attention", cls: pendingFeatures > 0 ? "warn" : "" },
     );
   }
 
-  const pipelineRows = [
-    { name: "Processing", count: processing, cls: "seg-processing" },
-    { name: "Waiting", count: waiting, cls: "seg-waiting" },
-    { name: "Failed", count: failed, cls: "seg-failed" },
-    { name: "Duplicates", count: duplicates, cls: "seg-waiting" },
-    { name: "Needs attention", count: pendingFeatures, cls: "seg-attention" },
+  const rawQueues = stats?.stage_queues ?? [];
+  const taskSums = rawQueues.reduce(
+    (acc, q) => ({
+      running: acc.running + q.running,
+      queued: acc.queued + q.queued,
+      blocked: acc.blocked + (q.blocked ?? 0),
+      failed: acc.failed + q.failed,
+    }),
+    { running: 0, queued: 0, blocked: 0, failed: 0 },
+  );
+  const docPipelineRows = [
+    { label: "Processing", count: docsProcessing, cls: "seg-processing", hint: "Documents with queued or running features" },
+    { label: "Files waiting intake", count: waiting, cls: "seg-waiting", hint: "Files in the ingest folder waiting to be scheduled" },
+    { label: "Needs attention", count: pendingFeatures, cls: "seg-attention", hint: "Documents with at least one failed feature" },
+    { label: "Failed (docs)", count: docsFailed, cls: "seg-failed", hint: "Documents with status failed" },
+    { label: "Duplicates (docs)", count: docsDuplicate, cls: "seg-waiting", hint: "Documents marked as duplicate" },
+  ];
+  const taskPipelineRows = [
+    { label: "Running tasks", count: taskSums.running, cls: "seg-processing", hint: "Feature tasks running right now" },
+    { label: "Queued now", count: taskSums.queued, cls: "seg-waiting", hint: "Claimable feature tasks in queues" },
+    { label: "Blocked upstream", count: taskSums.blocked, cls: "seg-blocked", hint: "Feature tasks waiting on upstream stages" },
+    { label: "Failed tasks", count: taskSums.failed, cls: "seg-failed", hint: "Failed feature tasks across stages" },
   ];
 
   const stageQueues = [...(stats?.stage_queues ?? [])].sort(
@@ -693,20 +744,19 @@ export function OverviewPanel({
           <h3>Stage queues</h3>
           <div className="panel-box pipeline-totals">
             {stageQueues.map((q) => {
-              // One segment per queue item, like the per-document feature bars: running pulses
-              // in the stage's own hue, queued uses the same softened stage hue, upstream-blocked
-              // is track gray, failed red. The spelled-out counts live in tooltips: per segment
-              // ("<stage>: <state>") and the full summary on the total.
+              // Adaptive ticks (#920): <=32 ticks (one per item on small queues, evenly sampled
+              // above that); exact counts stay in the total, summary label, and tooltips.
               const blocked = q.blocked ?? 0;
               const total = q.queued + q.running + q.failed + blocked;
               const stageLabel = FEATURE_STAGE_LABELS[q.feature] ?? q.feature;
               const runningCls = FEATURE_STAGE_ORDER.includes(q.feature)
                 ? `seg-f-${q.feature}`
                 : "seg-processing";
-              const segments: { cls: string; title: string }[] = [
+              const items: { cls: string; title: string; isRunning?: boolean }[] = [
                 ...Array.from({ length: q.running }, () => ({
                   cls: runningCls,
                   title: `${stageLabel}: running`,
+                  isRunning: true,
                 })),
                 ...Array.from({ length: q.queued }, () => ({
                   cls: `${runningCls} seg-queued`,
@@ -721,6 +771,7 @@ export function OverviewPanel({
                   title: `${stageLabel}: upstream-blocked`,
                 })),
               ];
+              const segments = sampleQueueTicks(items, MAX_BAR_TICKS);
               const summary = [
                 `${q.running} running`,
                 `${q.queued} queued`,
@@ -739,7 +790,7 @@ export function OverviewPanel({
                     {segments.map((s, i) => (
                       <i
                         key={i}
-                        className={`queue-seg ${s.cls}${s.title.endsWith(": running") ? " seg-running" : ""}`}
+                        className={`queue-seg ${s.cls}${s.isRunning ? " seg-running" : ""}`}
                         title={s.title}
                       />
                     ))}
@@ -756,22 +807,10 @@ export function OverviewPanel({
         <div className="doc-section">
           <h3>Pipeline</h3>
           <div className="panel-box pipeline-totals">
-            {pipelineRows.map((row) => (
-              <div key={row.name} className="pipeline-total-row">
-                <span className="pipeline-total-name muted">{row.name}</span>
-                <div
-                  className="flow-bar queue-bar"
-                  tabIndex={0}
-                  role="region"
-                  aria-label={`${row.name}: ${row.count}`}
-                >
-                  {Array.from({ length: row.count }, (_, i) => (
-                    <i key={i} className={`queue-seg ${row.cls}`} title={`${row.name}: ${row.count}`} />
-                  ))}
-                </div>
-                <strong>{row.count}</strong>
-              </div>
-            ))}
+            <div className="pipeline-subhead muted">Documents &amp; files</div>
+            <PipelineMetricRows rows={docPipelineRows} />
+            <div className="pipeline-subhead muted">Feature tasks</div>
+            <PipelineMetricRows rows={taskPipelineRows} />
           </div>
           {pendingFeatures > 0 && (
             <button

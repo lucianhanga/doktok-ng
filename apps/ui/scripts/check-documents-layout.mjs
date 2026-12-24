@@ -240,7 +240,7 @@ function apiResponse(request) {
   if (pathname === "/api/v1/categories") {
     const counts = new Map();
     for (const value of Object.values(stats)) counts.set(value.category, (counts.get(value.category) ?? 0) + 1);
-    return { status: 200, body: [...counts].map(([name, count]) => ({ name, document_count: count })) };
+    return { status: 200, body: [...[...counts].map(([name, count]) => ({ name, document_count: count })), { name: "C".repeat(60), document_count: 0 }] };
   }
   if (pathname === "/api/v1/tags") return { status: 200, body: tagCatalog };
   if (pathname === "/api/v1/features/catalog") {
@@ -795,9 +795,22 @@ try {
   await pressKey("Enter", "Enter", 13);
   await waitFor("document.querySelector('.docs-filter-popover[data-open=\"true\"]')", "keyboard Enter opens Filters");
   await pressKey("Escape", "Escape", 27);
-  await waitFor("!document.querySelector('.docs-filter-popover:popover-open')", "keyboard Escape closes Filters");
+  await waitFor("document.querySelector('.docs-filter-popover').dataset.open === 'false'", "Escape synchronizes desktop state");
+  assert.equal(await evaluate("document.querySelector('.docs-filter-popover').matches(':popover-open')"), false, "keyboard Escape closes Filters");
   assert.equal(await evaluate("document.activeElement === document.querySelector('.docs-filter-disclosure > button')"), true, "native popover returns keyboard focus");
-  e2eChecks.push("keyboard-only desktop popover and native focus return");
+  assert.equal(await evaluate("document.querySelector('.docs-filter-popover').dataset.open"), "false", "Escape closes desktop state");
+  assert.equal(await evaluate("document.querySelector('.docs-filter-disclosure > button').getAttribute('aria-expanded')"), "false", "Escape updates aria-expanded");
+  assert.equal(await evaluate("document.querySelector('.docs-filter-panel-header') === null"), true, "Escape unmounts panel content");
+  await evaluate("document.querySelector('.docs-filter-disclosure > button').click()");
+  await waitFor("document.querySelector('.docs-filter-popover').dataset.open === 'true'", "one click reopens after Escape");
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", x: 20, y: 20, button: "left", clickCount: 1 });
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 20, y: 20, button: "left", clickCount: 1 });
+  await waitFor("document.querySelector('.docs-filter-popover').dataset.open === 'false'", "outside click closes desktop state");
+  assert.equal(await evaluate("document.querySelector('.docs-filter-disclosure > button').getAttribute('aria-expanded')"), "false", "outside click updates aria-expanded");
+  await evaluate("document.querySelector('.docs-filter-disclosure > button').click()");
+  await waitFor("document.querySelector('.docs-filter-popover').dataset.open === 'true'", "one click reopens after outside dismissal");
+  await clickButton("Done");
+  e2eChecks.push("native dismissal state and one-click reopen");
 
   await evaluate(`localStorage.removeItem('documents-table-v2'); location.hash = '#/documents?view=list&order=newest&token=Acme&token=Very%20long%20entity%20value'`);
   await send("Page.reload", { ignoreCache: true });
@@ -856,15 +869,52 @@ try {
   assert.ok(Math.abs(selectedDesign.tableWidth - selectedDesign.scrollerWidth) <= 1, `desktop table fills available width ${JSON.stringify(selectedDesign)}`);
   assert.ok(Math.abs(selectedDesign.rowHeight - 38) <= 1, `compact row height ${JSON.stringify(selectedDesign)}`);
   assert.deepEqual(selectedDesign.headers, ["", "", "Document", "Category", "Entities", "Imported ↓", "Status"], "Everyday compact columns with Selection");
+  const desktopSelection = await evaluate(`(() => {
+    const headerLabel = document.querySelector('thead .datatable-select-label').getBoundingClientRect();
+    const headerBox = document.querySelector('thead .datatable-select-col').getBoundingClientRect();
+    const rowLabel = document.querySelector('tbody .datatable-select-label').getBoundingClientRect();
+    const rowBox = document.querySelector('tbody .datatable-select-col').getBoundingClientRect();
+    return { headerLabelHeight: headerLabel.height, rowLabelHeight: rowLabel.height, headerContained: headerLabel.left >= headerBox.left && headerLabel.right <= headerBox.right && headerLabel.top >= headerBox.top && headerLabel.bottom <= headerBox.bottom, rowContained: rowLabel.left >= rowBox.left && rowLabel.right <= rowBox.right };
+  })()`);
+  assert.ok(desktopSelection.headerContained && desktopSelection.rowContained, "Selection targets contained in cells");
+  assert.ok(desktopSelection.headerLabelHeight >= 24 && desktopSelection.rowLabelHeight >= 24, "24px desktop Selection targets");
   assert.ok(selectedDesign.documentWidth <= 1280, "desktop has no page overflow");
   assert.equal(selectedDesign.reprocessStrip, false, "empty Reprocess strip removed");
   e2eChecks.push("compact toolbar, inline chips, 38px rows, and Everyday columns");
+
+  const veryLongToken = "X".repeat(145);
+  await evaluate(`location.hash = '#/documents?view=list&order=newest&token=${veryLongToken}'`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor("document.querySelectorAll('.docs-query-control .docs-applied-chip').length === 1", "very long desktop token");
+  const longChipMetrics = await evaluate(`(() => {
+    const control = document.querySelector('.docs-query-control');
+    const chip = control.querySelector('.docs-applied-chip').getBoundingClientRect();
+    return { controlHeight: control.getBoundingClientRect().height, innerHeight: control.clientHeight, controlWidth: control.clientWidth, scrollHeight: control.scrollHeight, scrollWidth: control.scrollWidth, chipHeight: chip.height };
+  })()`);
+  assert.equal(longChipMetrics.controlHeight, 36, "36px control with very long token");
+  assert.ok(longChipMetrics.scrollHeight <= longChipMetrics.innerHeight + 1, `no vertical chip overflow ${JSON.stringify(longChipMetrics)}`);
+  assert.ok(longChipMetrics.scrollWidth > longChipMetrics.controlWidth, "long token scrolls horizontally");
+  assert.ok(longChipMetrics.chipHeight < 32, `chip stays on one line ${JSON.stringify(longChipMetrics)}`);
+  e2eChecks.push("very long token uses horizontal-only desktop overflow");
+
+  await evaluate(`location.hash = '#/documents?view=list&order=newest&token=Acme&token=Very%20long%20entity%20value'`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor("document.querySelector('.panel[data-mode=\"advanced\"]') && document.querySelectorAll('.docs-query-control .docs-applied-chip').length === 2", "selected tokens restored");
 
   await clickButton("Filters (2)");
   await waitFor("document.querySelector('.docs-filter-panel-header')", "grouped Filters panel");
   const panelStructure = await evaluate(`(() => {
     const panel = document.querySelector('.docs-filter-popover');
+    const panelRect = panel.getBoundingClientRect();
+    const triggerRect = document.querySelector('.docs-filter-disclosure > button').getBoundingClientRect();
+    const bodyRect = panel.querySelector('.docs-filter-panel-body').getBoundingClientRect();
     return {
+      panelTop: panelRect.top,
+      panelLeft: panelRect.left,
+      panelRight: panelRect.right,
+      triggerBottom: triggerRect.bottom,
+      healthBottom: [...panel.querySelectorAll('.docs-filter-group')].at(-1).getBoundingClientRect().bottom,
+      bodyBottom: bodyRect.bottom,
       title: panel.querySelector('.docs-filter-panel-header h2')?.textContent,
       subtitle: panel.querySelector('.docs-filter-panel-header p')?.textContent,
       close: panel.querySelector('[aria-label="Close filters"]') !== null,
@@ -877,6 +927,8 @@ try {
   assert.equal(panelStructure.close, true);
   assert.deepEqual(panelStructure.groups, ["Status", "Category", "Tags", "Document health"]);
   assert.ok(panelStructure.footer.includes("Clear all") && panelStructure.footer.includes("Done"), "grouped panel footer actions");
+  assert.ok(panelStructure.panelTop >= panelStructure.triggerBottom - 2 && panelStructure.panelLeft >= 0 && panelStructure.panelRight <= 1280, `popover stays anchored to Filters ${JSON.stringify(panelStructure)}`);
+  assert.ok(panelStructure.healthBottom <= panelStructure.bodyBottom + 1, `Document health is not obscured by footer ${JSON.stringify(panelStructure)}`);
   await capture("documents-filters-desktop");
   await clickButton("Done");
   assert.equal(await evaluate("document.activeElement === document.querySelector('.docs-filter-disclosure > button')"), true, "Done restores Filters focus");
@@ -962,10 +1014,18 @@ try {
   await evaluate("document.documentElement.dataset.theme = 'light'");
   await capture("documents-desktop-light");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.doc-inline-details .tag-chip')).color"), "rgb(43, 47, 54)", "light-theme tag text uses the readable theme foreground");
+  await clickButton("Filters (2)");
+  await waitFor("document.querySelector('.docs-filter-popover').dataset.open === 'true'", "light theme Filters open");
+  await capture("documents-filters-light");
+  await clickButton("Done");
   await evaluate("document.documentElement.dataset.theme = 'dark'");
 
+  tagCatalog.push({ id: "long-tag", tenant_id: "tenant-1", name: "T".repeat(60), normalized: "long-tag", description: "", color: "teal", status: "active", merged_into: null, scope: "tenant", owner_user_id: null, created_at: "2026-01-01T00:00:00Z", updated_at: null, document_count: 1 });
   await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 1100, deviceScaleFactor: 1, mobile: true });
   await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await evaluate(`location.hash = '#/documents?view=list&order=newest'`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor("document.querySelector('.panel[data-mode=\"advanced\"]')", "long mobile category fixture");
   await delay(250);
   const narrowMetrics = await evaluate(`(() => {
     const main = document.querySelector('.app-main');
@@ -978,6 +1038,8 @@ try {
   })()`);
   assert.ok(narrowMetrics.documentWidth <= 320, `320px document overflow ${JSON.stringify(narrowMetrics)}`);
   assert.ok(narrowMetrics.mainScrollWidth <= narrowMetrics.mainClientWidth, `320px app-main overflow ${JSON.stringify(narrowMetrics)}`);
+  await evaluate("document.querySelector('.datatable-expander').click()");
+  await waitFor("document.querySelector('.doc-inline-details') && document.querySelector('.doc-inline-processing > button')", "mobile expanded row details");
   await evaluate("document.querySelector('.datatable tbody input[aria-label^=\"Select \"]').click()");
   await waitFor("document.querySelector('[role=\"toolbar\"][aria-label=\"Actions for selected documents\"]')", "mobile inline bulk toolbar");
   const mobileUsability = await evaluate(`(() => {
@@ -999,20 +1061,42 @@ try {
   for (const control of mobileUsability.controls) {
     assert.ok(control.width >= 44 && control.height >= 44, `44px touch target ${JSON.stringify(control)}`);
   }
+  const mobileSelection = await evaluate(`(() => {
+    return [...document.querySelectorAll('.datatable-select-label')].slice(0, 2).map((label) => {
+      const rect = label.getBoundingClientRect();
+      const box = label.closest('th,td').getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return { contained: rect.left >= box.left && rect.right <= box.right && rect.top >= box.top && rect.bottom <= box.bottom, hitTag: hit?.tagName, width: rect.width, height: rect.height };
+    });
+  })()`);
+  for (const target of mobileSelection) {
+    assert.ok(target.contained && (target.hitTag === "INPUT" || target.hitTag === "LABEL") && target.width >= 44 && target.height >= 44, `mobile Selection hit target ${JSON.stringify(target)}`);
+  }
   await capture("documents-mobile-320");
-  await clickButton("Filters (2)");
+  await evaluate("document.querySelector('.docs-filter-disclosure > button').click()");
   await waitFor("document.querySelector('.docs-filter-dialog[open]')", "320px filter dialog with long chips");
+  await waitFor("[...document.querySelectorAll('.docs-filter-dialog-actions button')].some((item) => /^Show \\d+ documents$/.test(item.textContent.trim()))", "resolved mobile draft count");
   const chipBounds = await evaluate(`(() => {
     const control = document.querySelector('.docs-filter-dialog .docs-query-control').getBoundingClientRect();
     return {
       controlLeft: control.left,
       controlRight: control.right,
+      bodyClientWidth: document.querySelector('.docs-filter-dialog-body').clientWidth,
+      bodyScrollWidth: document.querySelector('.docs-filter-dialog-body').scrollWidth,
+      labelOverflows: [...document.querySelectorAll('.docs-filter-fields label')].filter((label) => label.scrollWidth > label.clientWidth + 1).map((label) => ({ text: label.textContent, scrollWidth: label.scrollWidth, clientWidth: label.clientWidth })),
+      matchHeights: [...document.querySelectorAll('.docs-tag-match label')].map((label) => label.getBoundingClientRect().height),
+      closeWidth: document.querySelector('.docs-filter-dialog-head > button').getBoundingClientRect().width,
+      closeHeight: document.querySelector('.docs-filter-dialog-head > button').getBoundingClientRect().height,
       chips: [...document.querySelectorAll('.docs-filter-dialog .docs-applied-chip')].map((chip) => {
         const rect = chip.getBoundingClientRect();
         return { text: chip.textContent, left: rect.left, right: rect.right, width: rect.width, height: rect.height };
       }),
     };
   })()`);
+  assert.ok(chipBounds.bodyScrollWidth <= chipBounds.bodyClientWidth + 1, `mobile dialog has no horizontal overflow ${JSON.stringify(chipBounds)}`);
+  assert.deepEqual(chipBounds.labelOverflows, [], "mobile labels fit inside fieldsets");
+  for (const height of chipBounds.matchHeights) assert.ok(height >= 44, "44px tag match target");
+  assert.ok(chipBounds.closeWidth >= 44 && chipBounds.closeHeight >= 44, "44px mobile close target");
   for (const chip of chipBounds.chips) {
     assert.ok(chip.left >= chipBounds.controlLeft && chip.right <= chipBounds.controlRight + 1, `long chip stays inside mobile search ${JSON.stringify(chipBounds)}`);
     assert.ok(chip.height >= 44, `mobile chip removal target ${JSON.stringify(chip)}`);

@@ -1797,27 +1797,29 @@ export function DocumentsPanel({
   // --- Column definitions -----------------------------------------------------------------------
   const columns = useMemo<ColumnDef<DokDocument, unknown>[]>(
     () => [
-      // 1. Checkbox (select) column — not hideable, not sortable
+      // 1. Checkbox (select) column — hideable, not sortable
       {
         id: "select",
         enableSorting: false,
         enableHiding: true,
-        size: 40,
-        minSize: 40,
-        maxSize: 40,
+        size: 64,
+        minSize: 56,
+        maxSize: 72,
         header: () => (
-          <input
-            ref={selectAllRef}
-            type="checkbox"
-            aria-label="Select all"
-            checked={allLoadedSelected}
-            onChange={toggleAll}
-          />
+          <label className="datatable-select-label" onClick={(e) => e.stopPropagation()}>
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              aria-label="Select all"
+              checked={allLoadedSelected}
+              onChange={toggleAll}
+            />
+          </label>
         ),
         cell: ({ row }) => {
           const d = row.original;
           return (
-            <span onClick={(e) => e.stopPropagation()}>
+            <label className="datatable-select-label" onClick={(e) => e.stopPropagation()}>
               <input
                 type="checkbox"
                 aria-label={`Select ${d.original_filename}`}
@@ -1825,7 +1827,7 @@ export function DocumentsPanel({
                 onChange={() => undefined}
                 onClick={(e) => toggle(d.id, (e as React.MouseEvent).shiftKey)}
               />
-            </span>
+            </label>
           );
         },
       },

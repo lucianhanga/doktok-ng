@@ -7,7 +7,6 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
-  type SyntheticEvent,
 } from "react";
 
 import {
@@ -419,9 +418,21 @@ export function DocumentsFilterControls({
     }
   }
 
-  function onPopoverToggle(event: SyntheticEvent<HTMLDivElement>) {
-    setDesktopOpen(event.currentTarget.matches(":popover-open"));
-  }
+  useEffect(() => {
+    if (!nativePopover) return;
+    const element = disclosureRef.current;
+    if (!element) return;
+    function handleToggle(event: Event) {
+      const target = event.currentTarget as HTMLElement;
+      const isOpen = target.matches(":popover-open");
+      setDesktopOpen(isOpen);
+      if (!isOpen && target.contains(document.activeElement)) {
+        triggerRef.current?.focus({ preventScroll: true });
+      }
+    }
+    element.addEventListener("toggle", handleToggle);
+    return () => element.removeEventListener("toggle", handleToggle);
+  }, [nativePopover, mobile]);
 
   function openMobile() {
     setDraft(migrateDocumentsUiPrefs(prefs));
@@ -523,8 +534,8 @@ export function DocumentsFilterControls({
               type="checkbox"
               checked={current.statuses.includes(status)}
               onChange={() => update((value) => ({ ...value, statuses: toggleValue(value.statuses, status) }))}
-            />{" "}
-            {status[0].toUpperCase() + status.slice(1)}
+            />
+            <span className="docs-filter-option-text">{status[0].toUpperCase() + status.slice(1)}</span>
           </label>
         ))}
       </fieldset>
@@ -538,8 +549,8 @@ export function DocumentsFilterControls({
                 type="checkbox"
                 checked={current.categories.includes(category.name)}
                 onChange={() => update((value) => ({ ...value, categories: toggleValue(value.categories, category.name) }))}
-              />{" "}
-              {category.name}{category.count === null ? "" : ` (${category.count})`}
+              />
+              <span className="docs-filter-option-text">{category.name}{category.count === null ? "" : ` (${category.count})`}</span>
             </label>
           ))}
         </fieldset>
@@ -574,8 +585,8 @@ export function DocumentsFilterControls({
                 type="checkbox"
                 checked={current.tags.includes(tag.id)}
                 onChange={() => update((value) => ({ ...value, tags: toggleValue(value.tags, tag.id) }))}
-              />{" "}
-              {tag.name}
+              />
+              <span className="docs-filter-option-text">{tag.name}</span>
             </label>
           ))}
         </fieldset>
@@ -588,16 +599,16 @@ export function DocumentsFilterControls({
             type="checkbox"
             checked={current.needsAttention}
             onChange={(event) => update((value) => ({ ...value, needsAttention: event.target.checked }))}
-          />{" "}
-          Needs attention
+          />
+          <span className="docs-filter-option-text">Needs attention</span>
         </label>
         <label title="Extraction succeeded but the content is not meaningful">
           <input
             type="checkbox"
             checked={current.unidentifiable}
             onChange={(event) => update((value) => ({ ...value, unidentifiable: event.target.checked }))}
-          />{" "}
-          Unidentifiable
+          />
+          <span className="docs-filter-option-text">Unidentifiable</span>
         </label>
       </fieldset>
     </div>
@@ -638,7 +649,6 @@ export function DocumentsFilterControls({
             className="docs-filter-popover"
             data-fallback={!nativePopover}
             data-open={desktopOpen}
-            onToggle={onPopoverToggle}
           >
             {desktopOpen && (
               <>
@@ -649,7 +659,7 @@ export function DocumentsFilterControls({
                   </div>
                   <button type="button" aria-label="Close filters" onClick={toggleDesktop}>×</button>
                 </header>
-                {fields}
+                <div className="docs-filter-panel-body">{fields}</div>
                 <footer className="docs-filter-panel-footer">
                   <button type="button" className="link-button" onClick={onClearAll}>Clear all</button>
                   <button type="button" onClick={toggleDesktop}>Done</button>

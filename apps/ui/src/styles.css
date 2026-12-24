@@ -2572,13 +2572,29 @@ tr.row-selected {
 .docs-query-tokens > li {
   min-width: 0;
 }
+.docs-filter-controls > .docs-query-combobox .docs-query-tokens > li {
+  flex: 0 0 auto;
+}
+.docs-filter-controls > .docs-query-combobox .docs-applied-chip {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.docs-filter-controls > .docs-query-combobox .docs-query-control {
+  overflow-y: hidden;
+}
+.docs-filter-dialog .docs-applied-chip {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .docs-filter-disclosure {
   position: relative;
 }
 .docs-filter-popover {
+  display: flex;
+  flex-direction: column;
   width: min(36.875rem, calc(100vw - 2rem));
-  max-height: min(470px, 70vh);
-  overflow: auto;
+  max-height: min(70vh, 40rem);
+  overflow: hidden;
   padding: 0;
   border: 1px solid var(--border-strong);
   border-radius: 11px;
@@ -2588,7 +2604,8 @@ tr.row-selected {
 }
 .docs-filter-panel-header,
 .docs-filter-panel-footer {
-  position: sticky;
+  position: relative;
+  flex: 0 0 auto;
   z-index: 2;
   display: flex;
   align-items: center;
@@ -2600,6 +2617,11 @@ tr.row-selected {
 .docs-filter-panel-header {
   top: 0;
   border-bottom: 1px solid var(--border);
+}
+.docs-filter-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 .docs-filter-panel-header h2 {
   margin: 0;
@@ -2649,10 +2671,15 @@ tr.row-selected {
 .docs-filter-popover[popover]:is(:popover-open, .\:popover-open) {
   display: block;
 }
+.docs-filter-disclosure > button {
+  anchor-name: --docs-filters-trigger;
+}
 @supports (position-area: block-end) {
   .docs-filter-popover[popover] {
     inset: auto;
+    position-anchor: --docs-filters-trigger;
     position-area: block-end span-inline-end;
+    margin: 0.4rem 0 0;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   }
 }
@@ -2696,7 +2723,12 @@ tr.row-selected {
 }
 .docs-filter-fields input[type="checkbox"],
 .docs-filter-fields input[type="radio"] {
+  flex: 0 0 auto;
   accent-color: var(--accent);
+}
+.docs-filter-option-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .docs-tag-match {
   display: flex;
@@ -2789,6 +2821,11 @@ tr.row-selected {
   flex-wrap: wrap;
   overflow-x: visible;
 }
+@media (max-width: 48rem) {
+  .docs-filter-dialog .docs-filter-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .docs-filter-dialog-actions {
   justify-content: flex-end;
   border-top: 1px solid rgba(127, 127, 127, 0.25);
@@ -2829,8 +2866,12 @@ tr.row-selected {
   .docs-filter-controls input {
     min-height: 44px;
   }
-  .docs-filter-fields fieldset > label {
+  .docs-filter-fields fieldset > label,
+  .docs-tag-match label {
     min-height: 44px;
+  }
+  .docs-filter-dialog-head > button {
+    min-width: 44px;
   }
   .docs-filter-fields input[type="checkbox"],
   .docs-filter-fields input[type="radio"] {
@@ -4306,6 +4347,24 @@ tr.row-selected {
     grid-column: auto;
   }
 }
+.datatable-select-col {
+  text-align: center;
+  padding-right: 0.3rem;
+  padding-left: 0.3rem;
+}
+.datatable-select-label {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  cursor: pointer;
+}
+.datatable-select-label input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
 @media (pointer: coarse) {
   .datatable-sort-button,
   .datatable-drag-handle,
@@ -4318,9 +4377,14 @@ tr.row-selected {
     min-height: 44px;
   }
   .datatable-col-option > label,
-  .datatable tbody input[type="checkbox"] {
+  .datatable thead .datatable-select-label,
+  .datatable tbody .datatable-select-label {
     min-width: 44px;
     min-height: 44px;
+  }
+  .datatable-select-label input {
+    width: 22px;
+    height: 22px;
   }
   .datatable-resizer::before {
     content: "";

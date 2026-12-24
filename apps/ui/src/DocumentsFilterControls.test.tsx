@@ -574,6 +574,43 @@ test("desktop grouped filter panel has structured groups, actions, and focus res
   expect(trigger).toHaveFocus();
 });
 
+test("native popover toggle events synchronize state and allow one-click reopen", () => {
+  const prototype = HTMLElement.prototype;
+  const names = ["popover", "showPopover", "hidePopover"] as const;
+  const originals = names.map((name) => Object.getOwnPropertyDescriptor(prototype, name));
+  let nativeOpen = false;
+  Object.defineProperty(prototype, "popover", { configurable: true, value: "auto" });
+  Object.defineProperty(prototype, "showPopover", { configurable: true, value: vi.fn(() => { nativeOpen = true; }) });
+  Object.defineProperty(prototype, "hidePopover", { configurable: true, value: vi.fn(() => { nativeOpen = false; }) });
+
+  try {
+    renderControls();
+    const trigger = screen.getByRole("button", { name: "Filters" });
+    fireEvent.click(trigger);
+    const dialog = document.querySelector<HTMLElement>(".docs-filter-popover")!;
+    Object.defineProperty(dialog, "matches", {
+      configurable: true,
+      value: (selector: string) => selector === ":popover-open" ? nativeOpen : false,
+    });
+
+    nativeOpen = false;
+    fireEvent(dialog, new Event("toggle"));
+    expect(dialog).toHaveAttribute("data-open", "false");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(within(dialog).queryByRole("heading", { name: "Filters" })).not.toBeInTheDocument();
+
+    fireEvent.click(trigger);
+    expect(dialog).toHaveAttribute("data-open", "true");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    names.forEach((name, index) => {
+      const descriptor = originals[index];
+      if (descriptor) Object.defineProperty(prototype, name, descriptor);
+      else delete (prototype as unknown as Record<string, unknown>)[name];
+    });
+  }
+});
+
 test("desktop uses the native Popover API when it is available", () => {
   const prototype = HTMLElement.prototype;
   const names = ["popover", "showPopover", "hidePopover"] as const;

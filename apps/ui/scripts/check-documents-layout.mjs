@@ -829,6 +829,74 @@ try {
   }
   e2eChecks.push("native +N popover top-layer, Escape focus return, outside light-dismiss");
 
+  // #898 desktop keyboard-only navigation on Thumbnails grid, radio group, and Fields popover.
+  await evaluate("document.querySelector('[aria-label=\"Medium thumbnails\"]').click()");
+  await waitFor("document.querySelector('.docs-grid')?.dataset.size === 'm'", "M size for keyboard grid test");
+  await delay(100);
+  await evaluate("document.querySelector('.docs-grid [role=\"gridcell\"]').focus()");
+  assert.equal(await evaluate("document.activeElement.getAttribute('role')"), "gridcell", "gridcell focusable for keyboard navigation");
+  assert.equal(await evaluate("document.querySelectorAll('.docs-grid [role=\"gridcell\"][tabindex=\"0\"]').length"), 1, "exactly one roving gridcell in Tab order");
+  const ariaRows = await evaluate(`(() => {
+    const grid = document.querySelector('.docs-grid');
+    const rows = [...grid.querySelectorAll('[role="row"]')].map((r) => {
+      const rects = [...r.querySelectorAll('[role="gridcell"]')].map((c) => c.getBoundingClientRect());
+      const top0 = rects[0]?.top ?? 0;
+      return { count: rects.length, sameLine: rects.every((rc) => Math.abs(rc.top - top0) < 4), distinctCols: new Set(rects.map((rc) => Math.round(rc.left))).size };
+    });
+    return { colCountAttr: Number(grid.getAttribute('aria-colcount')), rows };
+  })()`);
+  const firstRowCols = ariaRows.rows[0]?.count ?? 0;
+  assert.ok(firstRowCols >= 2, `desktop M has multiple visual columns ${JSON.stringify(ariaRows)}`);
+  assert.equal(ariaRows.colCountAttr, firstRowCols, "aria-colcount matches measured visual columns");
+  assert.ok(ariaRows.rows.every((r, idx) => r.sameLine && r.count === r.distinctCols && (idx === ariaRows.rows.length - 1 || r.count === firstRowCols)), `each ARIA row matches one visual row ${JSON.stringify(ariaRows)}`);
+
+  await pressKey("ArrowRight", "ArrowRight", 39);
+  assert.equal(await evaluate("document.activeElement.getAttribute('role') === 'gridcell' && document.activeElement.tabIndex === 0 && document.activeElement.dataset.cellIndex !== '0'"), true, "ArrowRight moves to adjacent visual card");
+  assert.equal(await evaluate("document.querySelectorAll('.docs-grid [role=\"gridcell\"][tabindex=\"0\"]').length"), 1, "single roving tabindex after ArrowRight");
+  await pressKey("ArrowDown", "ArrowDown", 40);
+  assert.equal(await evaluate("document.activeElement.getAttribute('role') === 'gridcell'"), true, "ArrowDown stays on grid cells");
+
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "End", code: "End", windowsVirtualKeyCode: 35, modifiers: 2 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "End", code: "End", windowsVirtualKeyCode: 35, modifiers: 2 });
+  assert.equal(await evaluate("Number(document.activeElement.dataset.cellIndex)"), await evaluate("document.querySelectorAll('.docs-grid [role=\"gridcell\"]').length - 1"), "Ctrl+End reaches last card");
+
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36, modifiers: 2 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Home", code: "Home", windowsVirtualKeyCode: 36, modifiers: 2 });
+  assert.equal(await evaluate("document.activeElement.dataset.cellIndex"), "0", "Ctrl+Home returns to first card");
+
+  await pressKey("Enter", "Enter", 13);
+  await waitFor("document.querySelector('section[aria-label=\"Document detail\"]')", "Enter on focused gridcell opens DocumentDetail");
+  await clickButton("← Back to documents");
+  await waitFor("document.querySelector('.docs-grid')", "back from detail returns to thumbnails");
+
+  assert.equal(await evaluate("document.querySelectorAll('.doc-card-preview:not([tabindex=\"-1\"])').length"), 0, "preview buttons skipped in Tab order (no duplicate open Tab stop)");
+  await evaluate("document.querySelector('.docs-grid [role=\"gridcell\"]').focus()");
+  await pressKey("Tab", "Tab", 9);
+  assert.equal(await evaluate("(() => { const cell = document.querySelector('.docs-grid [role=\"gridcell\"]'); return cell.contains(document.activeElement) && document.activeElement !== cell; })()"), true, "Tab from gridcell enters that card's inner controls without trapping");
+  await pressKey("Escape", "Escape", 27);
+  assert.equal(await evaluate("document.activeElement.getAttribute('role')"), "gridcell", "Escape from inner control returns focus to gridcell");
+
+  await evaluate("document.querySelector('.thumb-size [role=\"radio\"][aria-checked=\"true\"]').focus()");
+  await pressKey("ArrowRight", "ArrowRight", 39);
+  await waitFor("document.querySelector('.docs-grid')?.dataset.size === 'l' && document.activeElement.getAttribute('role') === 'radio'", "ArrowRight in size radiogroup selects and focuses Large");
+  assert.equal(await evaluate("document.activeElement.getAttribute('aria-checked') === 'true' && document.activeElement.tabIndex === 0"), true, "radio selection and roving tabindex agree");
+
+  await clickButton("Medium thumbnails");
+  await waitFor("document.querySelector('.docs-grid')?.dataset.size === 'm'", "restore M size after radio test");
+  await evaluate("document.querySelector('.tile-fields-btn').focus()");
+  await pressKey("Enter", "Enter", 13);
+  await waitFor("document.querySelector('.tile-fields-popover')", "Fields popover opened by keyboard");
+  await evaluate("document.querySelector('select[aria-label=\"Sort by\"]').focus()");
+  await waitFor("!document.querySelector('.tile-fields-popover')", "Fields popover closes on focus outside");
+  assert.equal(await evaluate("document.activeElement === document.querySelector('select[aria-label=\"Sort by\"]')"), true, "Fields focus-out does not steal focus");
+  await evaluate("document.querySelector('.tile-fields-btn').focus()");
+  await pressKey("Enter", "Enter", 13);
+  await waitFor("document.querySelector('.tile-fields-popover')", "Fields popover reopened");
+  await pressKey("Escape", "Escape", 27);
+  await waitFor("!document.querySelector('.tile-fields-popover')", "Escape from Fields trigger closes popover");
+  assert.equal(await evaluate("document.activeElement?.classList.contains('tile-fields-btn')"), true, "Escape returns focus to Fields button");
+  e2eChecks.push("Thumbnails keyboard grid arrows/Home/End/Enter, radio arrow keys, Fields focus-out and Escape");
+
   await clickButton("Simple");
   await waitFor("document.querySelector('.panel[data-mode=\"simple\"] .docs-grid')", "desktop Simple Thumbnails");
   assert.equal(await evaluate("document.querySelector('.tile-fields-control') !== null || document.querySelector('.docs-grid .feature-chips') !== null || document.querySelector('.doc-card-check') !== null"), false, "Simple thumbnails hide Advanced operations");

@@ -1337,6 +1337,8 @@ class StatsSummary(BaseModel):
     documents_processing_features: int = (
         0  # documents with >=1 feature still queued/running (in-progress (re)processing)
     )
+    documents_failed: int = 0  # documents with documents.status = 'failed' (#920)
+    documents_duplicate: int = 0  # documents with documents.status = 'duplicate' (#920)
     stage_queues: list[StageQueue] = Field(default_factory=list)  # per-stage queue depths (#848)
 
 

@@ -24,7 +24,13 @@ class FakeStatsRepository:
     def summary(
         self, tenant_id: str, *, dependencies: Sequence[tuple[str, str]] = ()
     ) -> StatsSummary:  # noqa: ARG002
-        return StatsSummary(documents=3, jobs={"active": 2, "failed": 1}, entities=5)
+        return StatsSummary(
+            documents=3,
+            jobs={"active": 2, "failed": 1},
+            entities=5,
+            documents_failed=2,
+            documents_duplicate=4,
+        )
 
 
 def _client() -> TestClient:
@@ -47,6 +53,8 @@ def test_returns_summary() -> None:
         "pending_ingest": 0,  # no ingest dir for this tenant under the default files_root
         "documents_pending_features": 0,
         "documents_processing_features": 0,
+        "documents_failed": 2,
+        "documents_duplicate": 4,
         "stage_queues": [],  # no feature rows for this tenant
     }
 

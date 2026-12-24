@@ -2444,12 +2444,24 @@ class PostgresStatsRepository:
                     "dep_prereqs": [d[1] for d in dependencies],
                 },
             ).fetchall()
+        documents_failed = self._scalar(
+            cur,
+            "SELECT COUNT(*) AS n FROM documents WHERE tenant_id=%s AND status = 'failed'",
+            tenant_id,
+        )
+        documents_duplicate = self._scalar(
+            cur,
+            "SELECT COUNT(*) AS n FROM documents WHERE tenant_id=%s AND status = 'duplicate'",
+            tenant_id,
+        )
         return StatsSummary(
             documents=documents,
             jobs={row["status"]: int(row["n"]) for row in job_rows},
             entities=entities,
             documents_pending_features=pending_feature_docs,
             documents_processing_features=processing_feature_docs,
+            documents_failed=documents_failed,
+            documents_duplicate=documents_duplicate,
             stage_queues=[
                 StageQueue(
                     feature=row["feature"],

@@ -1742,11 +1742,15 @@ try {
     const header = document.querySelector('.app-header').getBoundingClientRect();
     const bar = document.querySelector('.app-header-bar').getBoundingClientRect();
     const childrenRight = [...document.querySelector('.app-header-bar').children].map((el) => el.getBoundingClientRect().right);
-    return { headerHeight: header.height, barHeight: bar.height, childrenRight, scrollW: document.documentElement.scrollWidth };
+    const tabHeights = [...document.querySelectorAll('.app-header .tabs a')].map((el) => el.getBoundingClientRect().height);
+    const sbOverflow = getComputedStyle(document.querySelector('.app-statusbar-inner')).overflowX;
+    return { headerHeight: header.height, barHeight: bar.height, childrenRight, scrollW: document.documentElement.scrollWidth, tabHeights, sbOverflow };
   })()`);
   assert.ok(tabletShell.headerHeight <= 62, `834px header <= 62px (${tabletShell.headerHeight})`);
   assert.ok(tabletShell.childrenRight.every((r) => r <= 835), `834px header children fit ${JSON.stringify(tabletShell.childrenRight)}`);
   assert.ok(tabletShell.scrollW <= 834, `834px scrollWidth ${tabletShell.scrollW} <= 834`);
+  assert.ok(tabletShell.tabHeights.length === 7 && tabletShell.tabHeights.every((h) => h >= 44), `834px coarse tabs >=44px ${JSON.stringify(tabletShell.tabHeights)}`);
+  assert.equal(tabletShell.sbOverflow, "visible", "834px StatusBar inner does not clip InfoHint popover");
   await capture("shell-tablet-834");
 
   await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 800, deviceScaleFactor: 1, mobile: true });

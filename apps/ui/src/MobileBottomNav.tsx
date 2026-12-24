@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type RefObject,
+} from "react";
 
 export type SectionId =
   | "overview"
@@ -84,14 +91,16 @@ function NavIcon({ id }: { id: SectionId | "more" }) {
 
 function MoreSheet({
   view,
+  dialogRef,
   onClose,
   onNavClick,
 }: {
   view: SectionId;
+  dialogRef: RefObject<HTMLDialogElement | null>;
   onClose: () => void;
   onNavClick: (e: MouseEvent, id: SectionId) => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = dialogRef;
   const pointerDownOutside = useRef(false);
 
   const closeSheet = useCallback(() => {
@@ -193,6 +202,7 @@ export function MobileBottomNav({
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const skipFirstViewEffect = useRef(true);
 
   const closeMore = useCallback(() => {
@@ -205,7 +215,13 @@ export function MobileBottomNav({
       skipFirstViewEffect.current = false;
       return;
     }
+    const dialog = dialogRef.current;
+    if (dialog?.open) {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    }
     setMoreOpen(false);
+    if (dialog) moreBtnRef.current?.focus();
   }, [view, openDocOpen]);
 
   const moreActive = MORE_IDS.has(view);
@@ -244,7 +260,14 @@ export function MobileBottomNav({
           <span>More</span>
         </button>
       </nav>
-      {moreOpen && <MoreSheet view={view} onClose={closeMore} onNavClick={onNavClick} />}
+      {moreOpen && (
+        <MoreSheet
+          view={view}
+          dialogRef={dialogRef}
+          onClose={closeMore}
+          onNavClick={onNavClick}
+        />
+      )}
     </>
   );
 }

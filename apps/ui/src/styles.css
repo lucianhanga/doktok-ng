@@ -9657,8 +9657,19 @@ tr.row-selected {
   }
   .app-statusbar-inner {
     flex-wrap: nowrap;
+  }
+  .app-statusbar-inner > span:first-child {
+    min-width: 0;
     overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .app-statusbar-inner .statusbar-egress-warning {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  .app-statusbar-inner .info-hint-pane {
+    white-space: normal;
   }
 }
 
@@ -9722,7 +9733,7 @@ tr.row-selected {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 2px;
-  padding: 3px 4px calc(3px + env(safe-area-inset-bottom, 0px));
+  padding: 3px max(4px, env(safe-area-inset-right, 0px)) calc(3px + env(safe-area-inset-bottom, 0px)) max(4px, env(safe-area-inset-left, 0px));
   background: var(--surface);
   border-top: 1px solid var(--border);
   z-index: 10;
@@ -9833,6 +9844,9 @@ tr.row-selected {
 }
 
 @media (pointer: coarse) {
+  .app-header .tabs a {
+    min-height: 44px;
+  }
   .app-bottom-nav a,
   .app-bottom-nav button {
     min-height: 44px;

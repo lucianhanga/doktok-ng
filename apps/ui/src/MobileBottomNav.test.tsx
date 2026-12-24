@@ -129,6 +129,8 @@ test("closes sheet on outside pointerdown+pointerup and when view prop changes",
   );
 
   fireEvent.click(moreBtn);
+  const reopened = container.querySelector("dialog.mobile-more-sheet") as HTMLDialogElement;
+  reopened.close = vi.fn();
   rerender(
     <MobileBottomNav
       view="chat"
@@ -137,6 +139,7 @@ test("closes sheet on outside pointerdown+pointerup and when view prop changes",
       onNavClick={() => {}}
     />,
   );
+  expect(reopened.close).toHaveBeenCalledTimes(1);
   expect(container.querySelector("dialog.mobile-more-sheet")).toBeNull();
 });
 

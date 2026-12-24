@@ -866,15 +866,16 @@ test("thumbnail +N overflow chip appears when features exceed the size cap for s
 
   fireEvent.click(screen.getByText("Thumbnails"));
 
-  // Default size is M (cap=4): 8 features -> 4 hidden -> "+4" chip visible.
-  const overflowChip = await screen.findByText("+4");
-  expect(overflowChip).toBeInTheDocument();
+  // Default size is M (cap=4): 8 features -> 4 hidden -> "+4" button visible.
+  const overflowBtn = await screen.findByRole("button", { name: /4 more features/ });
+  expect(overflowBtn).toHaveTextContent("+4");
+  expect(overflowBtn).toHaveAttribute("aria-expanded", "false");
 
-  // Tooltip on the overflow chip lists the hidden badges (sorted alphabetically: structured_records
-  // -> "recs", thumbnail -> "thumb").
-  const title = overflowChip.getAttribute("title") ?? "";
-  expect(title).toContain("recs");
-  expect(title).toContain("thumb");
+  fireEvent.click(overflowBtn);
+  expect(overflowBtn).toHaveAttribute("aria-expanded", "true");
+  const list = screen.getByRole("list", { name: /hidden features/i });
+  expect(list.textContent).toContain("recs");
+  expect(list.textContent).toContain("thumb");
 });
 
 test("thumbnail +N chip tooltip includes status for each hidden badge", async () => {
@@ -894,11 +895,12 @@ test("thumbnail +N chip tooltip includes status for each hidden badge", async ()
 
   fireEvent.click(screen.getByText("Thumbnails"));
 
-  const overflowChip = await screen.findByText("+3");
-  const title = overflowChip.getAttribute("title") ?? "";
-  // The status and label should both appear in the tooltip.
-  expect(title).toContain("recs");
-  expect(title).toContain("failed");
+  const overflowBtn = await screen.findByRole("button", { name: /3 more features/ });
+  fireEvent.click(overflowBtn);
+  const list = screen.getByRole("list", { name: /hidden features/i });
+  expect(list.textContent).toContain("recs");
+  expect(list.textContent).toContain("failed");
+  expect(list.textContent).toContain("boom");
 });
 
 test("tile field chooser toggles Summary off and persists to localStorage", async () => {
@@ -2459,4 +2461,166 @@ test("Fields chooser acquired toggle is visible independently of authored on M (
   fireEvent.click(screen.getByRole("checkbox", { name: /Acquired|Ingested/i }));
   expect(within(card).getByText(/Ingested/)).toBeInTheDocument();
   expect(within(card).getByText(new Date("2026-03-02T10:00:00Z").toLocaleDateString())).toBeInTheDocument();
+});
+
+
+test("+N overflow popover toggles closed, closes on Escape with focus return, and closes via Close and outside click (#897)", async () => {
+  const features = [
+    feat("a", "extract"), feat("a", "chunk_embed"), feat("a", "doc_metadata"), feat("a", "entities"),
+    feat("a", "doc_classify"), feat("a", "ner"), feat("a", "structured_records"), feat("a", "thumbnail"),
+  ];
+  mockDocs([doc({ id: "a", title: "Overflow card", original_filename: "overflow.pdf" })], features);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+
+  const trigger = await screen.findByRole("button", { name: /4 more features/ });
+  fireEvent.click(trigger);
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("list", { name: /hidden features/i })).toBeInTheDocument();
+
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(trigger).toHaveFocus();
+
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "Close hidden features" }));
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(trigger).toHaveFocus();
+
+  fireEvent.click(trigger);
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  fireEvent.mouseDown(document.body);
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+});
+
+test("thumbnail selection label exposes idle, bulk, and selected state attributes (#897)", async () => {
+  mockDocs([
+    doc({ id: "a", title: "First", original_filename: "first.pdf" }),
+    doc({ id: "b", title: "Second", original_filename: "second.pdf" }),
+  ]);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+
+  const first = await screen.findByLabelText("Select first.pdf");
+  const second = screen.getByLabelText("Select second.pdf");
+  expect(first.closest("label")).toHaveAttribute("data-selection-state", "idle");
+  expect(second.closest("label")).toHaveAttribute("data-selection-state", "idle");
+
+  fireEvent.click(first.closest("label")!);
+  expect(first.closest("label")).toHaveAttribute("data-selection-state", "selected");
+  expect(second.closest("label")).toHaveAttribute("data-selection-state", "bulk");
+});
+
+test("+N overflow uses native Popover API when available and stays in sync via toggle events (#897)", async () => {
+  const proto = HTMLElement.prototype;
+  const names = ["popover", "showPopover", "hidePopover"] as const;
+  const originals = names.map((name) => Object.getOwnPropertyDescriptor(proto, name));
+  let nativeOpen = false;
+  const origMatches = Element.prototype.matches;
+  Object.defineProperty(Element.prototype, "matches", {
+    configurable: true,
+    value: function (this: Element, selector: string) {
+      if (selector === ":popover-open" && this.classList.contains("tile-overflow-popover")) return nativeOpen;
+      return origMatches.call(this, selector);
+    },
+  });
+  const showSpy = vi.fn(function (this: HTMLElement) {
+    nativeOpen = true;
+    this.dispatchEvent(new Event("toggle"));
+  });
+  const hideSpy = vi.fn(function (this: HTMLElement) {
+    nativeOpen = false;
+    this.dispatchEvent(new Event("toggle"));
+  });
+  Object.defineProperty(proto, "popover", { configurable: true, value: "auto" });
+  Object.defineProperty(proto, "showPopover", { configurable: true, value: showSpy });
+  Object.defineProperty(proto, "hidePopover", { configurable: true, value: hideSpy });
+
+  try {
+    const features = [
+      feat("a", "extract"), feat("a", "chunk_embed"), feat("a", "doc_metadata"), feat("a", "entities"),
+      feat("a", "doc_classify"), feat("a", "ner"), feat("a", "structured_records"),
+    ];
+    mockDocs([doc({ id: "a", title: "Native overflow", original_filename: "native.pdf" })], features);
+    render(<DocumentsPanel mode="advanced" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+    const trigger = await screen.findByRole("button", { name: /3 more features/ });
+
+    fireEvent.click(trigger);
+    expect(showSpy).toHaveBeenCalledTimes(1);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(document.querySelector(".tile-overflow-popover")).toHaveAttribute("data-fallback", "false");
+
+    // Simulate native light-dismiss (e.g. Escape handled by browser) firing toggle with nativeOpen=false.
+    await act(async () => {
+      nativeOpen = false;
+      document.querySelector(".tile-overflow-popover")?.dispatchEvent(new Event("toggle"));
+    });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    Object.defineProperty(Element.prototype, "matches", { configurable: true, value: origMatches });
+    names.forEach((name, i) => {
+      const desc = originals[i];
+      if (desc) Object.defineProperty(proto, name, desc);
+      else delete (proto as unknown as Record<string, unknown>)[name];
+    });
+  }
+});
+
+test("mouse click on +N trigger closes popover even when light-dismiss fired before click (#897)", async () => {
+  const proto = HTMLElement.prototype;
+  const names = ["popover", "showPopover", "hidePopover"] as const;
+  const originals = names.map((name) => Object.getOwnPropertyDescriptor(proto, name));
+  let nativeOpen = false;
+  const origMatches = Element.prototype.matches;
+  Object.defineProperty(Element.prototype, "matches", {
+    configurable: true,
+    value: function (this: Element, selector: string) {
+      if (selector === ":popover-open" && this.classList.contains("tile-overflow-popover")) return nativeOpen;
+      return origMatches.call(this, selector);
+    },
+  });
+  Object.defineProperty(proto, "popover", { configurable: true, value: "auto" });
+  Object.defineProperty(proto, "showPopover", {
+    configurable: true,
+    value: vi.fn(function (this: HTMLElement) { nativeOpen = true; }),
+  });
+  Object.defineProperty(proto, "hidePopover", {
+    configurable: true,
+    value: vi.fn(function (this: HTMLElement) { nativeOpen = false; }),
+  });
+
+  try {
+    const features = [
+      feat("a", "extract"), feat("a", "chunk_embed"), feat("a", "doc_metadata"), feat("a", "entities"),
+      feat("a", "doc_classify"),
+    ];
+    mockDocs([doc({ id: "a", title: "Toggle race", original_filename: "race.pdf" })], features);
+    render(<DocumentsPanel mode="advanced" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+    const trigger = await screen.findByRole("button", { name: /1 more feature/ });
+
+    // Open with mouse-like pointerDown + click
+    fireEvent.pointerDown(trigger, { detail: 1 });
+    fireEvent.click(trigger, { detail: 1 });
+    expect(nativeOpen).toBe(true);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    // Native light-dismiss on pointerdown hides popover BEFORE click and dispatches toggle before click
+    fireEvent.pointerDown(trigger, { detail: 1 });
+    await act(async () => {
+      nativeOpen = false;
+      document.querySelector(".tile-overflow-popover")?.dispatchEvent(new Event("toggle"));
+    });
+    fireEvent.click(trigger, { detail: 1 });
+    expect(nativeOpen).toBe(false);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    Object.defineProperty(Element.prototype, "matches", { configurable: true, value: origMatches });
+    names.forEach((name, i) => {
+      const desc = originals[i];
+      if (desc) Object.defineProperty(proto, name, desc);
+      else delete (proto as unknown as Record<string, unknown>)[name];
+    });
+  }
 });

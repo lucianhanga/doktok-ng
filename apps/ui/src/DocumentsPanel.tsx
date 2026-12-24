@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { type ColumnDef, type SortingState } from "@tanstack/react-table";
 
@@ -507,10 +507,9 @@ function DocumentInlineDetails({
   );
 }
 
-/** Thumbnail-only variant of FeatureChips: shrinks chips, caps by size, adds a "+N" overflow chip
- * whose tooltip lists every hidden badge so they remain discoverable. Group chips are placed first
- * (collapsing their members), then individual chips alphabetically. The cap applies to the combined
- * list. Reprocess clicks still work on the visible chips. Does NOT change the list view's FeatureChips. */
+/** Thumbnail-only variant of FeatureChips: caps chips by size and exposes hidden badges in an
+ * accessible +N popover button (Escape, outside click, and focus-outside dismissal, focus return).
+ * Group chips come first, then individual chips alphabetically. */
 function ThumbnailFeatureChips({
   features,
   rollup,
@@ -528,15 +527,113 @@ function ThumbnailFeatureChips({
   onReprocessGroup?: (members: string[], groupLabel: string) => void;
   disabled?: boolean;
 }) {
-  if (features.length === 0) return null;
+  const popId = useId();
+  const nativePopover = useMemo(
+    () =>
+      typeof HTMLElement !== "undefined" &&
+      "popover" in HTMLElement.prototype &&
+      typeof HTMLElement.prototype.showPopover === "function" &&
+      typeof HTMLElement.prototype.hidePopover === "function",
+    [],
+  );
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const [popPos, setPopPos] = useState<{ top: number; left: number } | null>(null);
+  const overflowTriggerRef = useRef<HTMLButtonElement>(null);
+  const overflowPopRef = useRef<HTMLDivElement>(null);
+  const wasOpenOnPointerDown = useRef(false);
+
+  const closeOverflow = useCallback((returnFocus: boolean) => {
+    const pop = overflowPopRef.current;
+    if (nativePopover && pop) {
+      try { pop.hidePopover(); } catch { /* already hidden */ }
+    }
+    setOverflowOpen(false);
+    if (returnFocus) overflowTriggerRef.current?.focus({ preventScroll: true });
+  }, [nativePopover]);
+
+  function openOverflow() {
+    const pop = overflowPopRef.current;
+    setOverflowOpen(true);
+    if (nativePopover && pop) {
+      try { pop.showPopover(); } catch { /* already open */ }
+    }
+  }
+
+  useEffect(() => {
+    if (!overflowOpen) setPopPos(null);
+  }, [overflowOpen]);
+
+  const popListenerCleanup = useRef<(() => void) | null>(null);
+  const popRefCallback = useCallback((node: HTMLDivElement | null) => {
+    popListenerCleanup.current?.();
+    popListenerCleanup.current = null;
+    overflowPopRef.current = node;
+    if (!nativePopover || !node) return;
+    function onToggle(event: Event) {
+      const target = event.currentTarget as HTMLElement;
+      let isOpen: boolean;
+      try { isOpen = target.matches(":popover-open"); } catch { return; }
+      setOverflowOpen(isOpen);
+      if (!isOpen && target.contains(document.activeElement)) {
+        overflowTriggerRef.current?.focus({ preventScroll: true });
+      }
+    }
+    node.addEventListener("toggle", onToggle);
+    popListenerCleanup.current = () => node.removeEventListener("toggle", onToggle);
+  }, [nativePopover]);
+
+  useEffect(() => () => popListenerCleanup.current?.(), []);
+
+  useLayoutEffect(() => {
+    if (!overflowOpen) return;
+    const trigger = overflowTriggerRef.current;
+    const pop = overflowPopRef.current;
+    if (!trigger || !pop) return;
+    const rect = trigger.getBoundingClientRect();
+    const popW = pop.offsetWidth || 288;
+    const popH = pop.offsetHeight || 200;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 8));
+    let top = rect.bottom + 6;
+    if (top + popH > window.innerHeight - 8) top = Math.max(8, rect.top - popH - 6);
+    setPopPos({ top, left });
+  }, [overflowOpen]);
+
+  useEffect(() => {
+    if (!overflowOpen) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      closeOverflow(true);
+    }
+    function onMouseDown(event: MouseEvent) {
+      const target = event.target as Node;
+      if (overflowPopRef.current?.contains(target) || overflowTriggerRef.current?.contains(target)) return;
+      closeOverflow(false);
+    }
+    function onFocusIn(event: FocusEvent) {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (overflowPopRef.current?.contains(target) || overflowTriggerRef.current?.contains(target)) return;
+      closeOverflow(false);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("focusin", onFocusIn);
+    };
+  }, [overflowOpen, closeOverflow]);
 
   const chipGlyph = (status: string) =>
     status === "done" ? "✓" : status === "failed" ? "✗" : "…";
 
+  if (features.length === 0) return null;
+
   const { groupChips, individualFeatures } = buildChipSections(features, groups ?? []);
   const sortedIndividual = individualFeatures.slice().sort((a, b) => a.feature.localeCompare(b.feature));
 
-  // Combined ordered list: group chips first, then individual chips alphabetically.
   type ChipItem = { kind: "group"; gc: GroupChip } | { kind: "feature"; f: DocumentFeature };
   const allChips: ChipItem[] = [
     ...groupChips.map((gc) => ({ kind: "group" as const, gc })),
@@ -546,88 +643,148 @@ function ThumbnailFeatureChips({
   const cap = THUMB_CHIP_CAP[thumbSize];
   const visible = allChips.slice(0, cap);
   const hidden = allChips.slice(cap);
-
-  const overflowTooltip = hidden
-    .map((item) => {
-      if (item.kind === "group") {
-        const { gc } = item;
-        return `${gc.label} ${chipGlyph(gc.worstStatus)}: ${gc.worstStatus}`;
-      }
-      const { f } = item;
-      const label = FEATURE_LABELS[f.feature] ?? f.feature;
-      const glyph = chipGlyph(f.status);
-      return f.last_error
-        ? `${label} ${glyph}: ${f.status} — ${f.last_error}`
-        : `${label} ${glyph}: ${f.status}`;
-    })
-    .join("\n");
+  const hiddenCountLabel = `${hidden.length} more feature${hidden.length === 1 ? "" : "s"}`;
 
   return (
-    <span className="feature-chips tile-feature-chips">
-      {visible.map((item) => {
-        if (item.kind === "group") {
-          const { gc } = item;
-          const tip = onReprocessGroup
-            ? `${gc.membersTooltip}\n(click to reprocess)`
-            : gc.membersTooltip;
-          const memberNames = gc.members.map((m) => m.feature);
-          if (!onReprocessGroup) {
+    <>
+      <span className="feature-chips tile-feature-chips">
+        {visible.map((item) => {
+          if (item.kind === "group") {
+            const { gc } = item;
+            const tip = onReprocessGroup
+              ? `${gc.membersTooltip}\n(click to reprocess)`
+              : gc.membersTooltip;
+            const memberNames = gc.members.map((m) => m.feature);
+            if (!onReprocessGroup) {
+              return (
+                <span key={gc.id} className={`chip feat-${gc.worstStatus}`} title={tip}>
+                  {gc.label} {chipGlyph(gc.worstStatus)}
+                </span>
+              );
+            }
             return (
-              <span key={gc.id} className={`chip feat-${gc.worstStatus}`} title={tip}>
+              <button
+                key={gc.id}
+                type="button"
+                disabled={disabled}
+                className={`chip chip-button feat-${gc.worstStatus}`}
+                title={tip}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onReprocessGroup(memberNames, gc.label);
+                }}
+              >
                 {gc.label} {chipGlyph(gc.worstStatus)}
+              </button>
+            );
+          }
+
+          const { f } = item;
+          const label = FEATURE_LABELS[f.feature] ?? f.feature;
+          const glyph = chipGlyph(f.status);
+          if (!onReprocess) {
+            return (
+              <span key={f.feature} className={`chip feat-${f.status}`} title={featureTooltip(f, rollup)}>
+                {label} {glyph}
               </span>
             );
           }
           return (
             <button
-              key={gc.id}
+              key={f.feature}
               type="button"
               disabled={disabled}
-            className={`chip chip-button feat-${gc.worstStatus}`}
-              title={tip}
+              className={`chip chip-button feat-${f.status}`}
+              title={`${featureTooltip(f, rollup)}\n(click to reprocess)`}
               onClick={(e) => {
                 e.stopPropagation();
-                onReprocessGroup(memberNames, gc.label);
+                onReprocess(f.feature);
               }}
             >
-              {gc.label} {chipGlyph(gc.worstStatus)}
+              {label} {glyph}
             </button>
           );
-        }
-
-        // Individual feature chip
-        const { f } = item;
-        const label = FEATURE_LABELS[f.feature] ?? f.feature;
-        const glyph = chipGlyph(f.status);
-        if (!onReprocess) {
-          return (
-            <span key={f.feature} className={`chip feat-${f.status}`} title={featureTooltip(f, rollup)}>
-              {label} {glyph}
-            </span>
-          );
-        }
-        return (
+        })}
+        {hidden.length > 0 && (
           <button
-            key={f.feature}
+            ref={overflowTriggerRef}
             type="button"
-            disabled={disabled}
-            className={`chip chip-button feat-${f.status}`}
-            title={`${featureTooltip(f, rollup)}\n(click to reprocess)`}
+            className="chip chip-button chip-overflow chip-overflow-btn"
+            aria-expanded={overflowOpen}
+            aria-controls={popId}
+            aria-label={`Show ${hiddenCountLabel}`}
+            onPointerDown={() => {
+              const pop = overflowPopRef.current;
+              let openNow = overflowOpen;
+              if (nativePopover && pop) {
+                try { openNow = pop.matches(":popover-open"); } catch { /* use state */ }
+              }
+              wasOpenOnPointerDown.current = openNow;
+            }}
             onClick={(e) => {
               e.stopPropagation();
-              onReprocess(f.feature);
+              const shouldOpen = e.detail === 0 ? !overflowOpen : !wasOpenOnPointerDown.current;
+              if (shouldOpen) openOverflow();
+              else closeOverflow(true);
             }}
           >
-            {label} {glyph}
+            +{hidden.length}
           </button>
-        );
-      })}
+        )}
+      </span>
       {hidden.length > 0 && (
-        <span className="chip chip-overflow" title={overflowTooltip}>
-          +{hidden.length}
-        </span>
+        <div
+          id={popId}
+          ref={popRefCallback}
+          popover="auto"
+          role="dialog"
+          aria-label={`${hiddenCountLabel} details`}
+          className="tile-overflow-popover"
+          data-open={overflowOpen}
+          data-fallback={!nativePopover}
+          style={popPos ? { position: "fixed", inset: "auto", top: popPos.top, left: popPos.left } : undefined}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {overflowOpen && (
+            <>
+              <div className="tile-overflow-head">
+                <span>Hidden features ({hidden.length})</span>
+                <button
+                  type="button"
+                  className="tile-overflow-close"
+                  aria-label="Close hidden features"
+                  onClick={() => closeOverflow(true)}
+                >
+                  ×
+                </button>
+              </div>
+              <ul className="tile-overflow-list" aria-label="Hidden features">
+                {hidden.map((item) =>
+                  item.kind === "group" ? (
+                    <li key={`g-${item.gc.id}`} className="tile-overflow-item">
+                      <span className={`chip feat-${item.gc.worstStatus}`}>
+                        {item.gc.label} {chipGlyph(item.gc.worstStatus)}
+                      </span>
+                      <span className="tile-overflow-status">{item.gc.worstStatus}</span>
+                    </li>
+                  ) : (
+                    <li key={`f-${item.f.feature}`} className="tile-overflow-item">
+                      <span className={`chip feat-${item.f.status}`}>
+                        {FEATURE_LABELS[item.f.feature] ?? item.f.feature} {chipGlyph(item.f.status)}
+                      </span>
+                      <span className="tile-overflow-status">
+                        {item.f.status}
+                        {item.f.last_error ? ` — ${item.f.last_error}` : ""}
+                      </span>
+                    </li>
+                  ),
+                )}
+              </ul>
+            </>
+          )}
+        </div>
       )}
-    </span>
+    </>
   );
 }
 
@@ -774,7 +931,10 @@ function DocumentCard({
           )}
         </button>
         {selectionEnabled && (
-          <label className="doc-card-check">
+          <label
+            className="doc-card-check"
+            data-selection-state={selected ? "selected" : anySelected ? "bulk" : "idle"}
+          >
             <input
               type="checkbox"
               aria-label={`Select ${doc.original_filename}`}

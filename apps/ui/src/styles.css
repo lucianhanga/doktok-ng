@@ -8762,3 +8762,109 @@ tr.row-selected {
     min-height: 44px;
   }
 }
+
+/* #897 accessible +N overflow button and popover */
+.chip.chip-overflow-btn {
+  cursor: pointer;
+  background: var(--surface-2);
+  border-style: dashed;
+}
+.chip.chip-overflow-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.tile-overflow-popover {
+  display: none;
+  z-index: 60;
+  width: min(18rem, calc(100vw - 1rem));
+  max-height: 16rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.6rem 0.65rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 32px var(--shadow);
+}
+.tile-overflow-popover[data-open="true"] {
+  display: block;
+}
+.tile-overflow-popover:is(:popover-open, .\:popover-open) {
+  display: block;
+}
+.tile-overflow-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+  font-size: 0.78rem;
+}
+.tile-overflow-close {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.tile-overflow-close:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.tile-overflow-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+.tile-overflow-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.2rem 0.1rem;
+}
+.tile-overflow-item .chip {
+  font-size: 0.7rem;
+  padding: 0.2rem 0.35rem;
+  flex: 0 0 auto;
+}
+.tile-overflow-status {
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-align: right;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.doc-card-tags,
+.doc-card-tags .doc-tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+}
+.doc-card-tags .tag-chip-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (pointer: coarse) {
+  .doc-card-grid .doc-card-check {
+    opacity: 1;
+  }
+  .chip.chip-overflow-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .tile-overflow-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

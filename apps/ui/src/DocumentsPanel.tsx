@@ -217,7 +217,6 @@ const COLUMN_TO_SORT: Partial<Record<string, DocumentSort>> = {
 };
 
 const DOCS_INITIAL_VISIBILITY: Record<string, boolean> = {
-  select: false,
   file: false,
   type: false,
   authored: false,
@@ -225,6 +224,7 @@ const DOCS_INITIAL_VISIBILITY: Record<string, boolean> = {
   processing: false,
 };
 const DOCS_INITIAL_COLUMN_ORDER = [
+  "select",
   "name",
   "category",
   "entities",
@@ -2204,7 +2204,7 @@ export function DocumentsPanel({
       />
 
       {mode === "advanced" && selected.size > 0 && (
-        <div className="bulk-bar" role="region" aria-label="Bulk actions">
+        <div className="bulk-bar" role="toolbar" aria-label="Actions for selected documents">
           <span>
             {bulkProgress
               ? `${bulkProgress.label}: ${bulkProgress.done.toLocaleString()}/${bulkProgress.total.toLocaleString()}…`
@@ -2233,18 +2233,6 @@ export function DocumentsPanel({
             }}
           >
             Reingest selected
-          </button>
-          <button
-            type="button"
-            className="danger"
-            disabled={busy}
-            onClick={() => {
-              if (window.confirm(`Delete ${selected.size} document(s)? This cannot be undone.`)) {
-                void runBulk(deleteDocument, "Delete");
-              }
-            }}
-          >
-            Delete selected
           </button>
           {(featureGroups.length > 0 || catalog.length > 0) && (
             <span className="bulk-reprocess">
@@ -2297,7 +2285,19 @@ export function DocumentsPanel({
               )}
             </span>
           )}
-          <button type="button" disabled={busy} onClick={clearSelection}>
+          <button
+            type="button"
+            className="danger"
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm(`Delete ${selected.size} document(s)? This cannot be undone.`)) {
+                void runBulk(deleteDocument, "Delete");
+              }
+            }}
+          >
+            Delete selected
+          </button>
+          <button type="button" className="clear-selection" disabled={busy} onClick={clearSelection}>
             Clear
           </button>
         </div>

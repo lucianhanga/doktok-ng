@@ -471,7 +471,7 @@ try {
       })()`);
       await clickButton("Columns");
       await evaluate(`document.querySelector('.datatable tbody input[aria-label^="Select "]').click()`);
-      await waitFor("document.querySelector('[aria-label=\"Bulk actions\"]')", "Advanced mobile bulk actions");
+      await waitFor("document.querySelector('[aria-label=\"Actions for selected documents\"]')", "Advanced mobile bulk actions");
       const bulkOverflow = await evaluate("document.documentElement.scrollWidth");
       assert.ok(bulkOverflow <= 390, `advanced/list/bulk: document overflow ${bulkOverflow}`);
       await clickButton("Clear");
@@ -770,7 +770,7 @@ try {
   assert.equal(await evaluate("document.querySelector('.tile-fields-control') !== null || document.querySelector('.docs-grid .feature-chips') !== null || document.querySelector('.doc-card-check') !== null"), false, "Simple thumbnails hide Advanced operations");
   await clickButton("List");
   await waitFor("document.querySelector('.panel[data-mode=\"simple\"] .datatable')", "desktop Simple List");
-  assert.equal(await evaluate("document.querySelector('[aria-label=\"Bulk actions\"]') !== null || document.querySelector('[aria-label=\"Reprocess all documents\"]') !== null || document.querySelector('.datatable input[aria-label^=\"Select\"]') !== null"), false, "Simple List hides selection and bulk operations");
+  assert.equal(await evaluate("document.querySelector('[aria-label=\"Actions for selected documents\"]') !== null || document.querySelector('[aria-label=\"Reprocess all documents\"]') !== null || document.querySelector('.datatable input[aria-label^=\"Select\"]') !== null"), false, "Simple List hides selection and bulk operations");
   assert.equal(bulkTagCalls.length, 1, "Simple executes no additional bulk operation");
   e2eChecks.push("Simple and Advanced in both desktop layouts without hidden Simple operations");
 

@@ -1030,6 +1030,7 @@ export function DocumentDetail({
   const [moreOpen, setMoreOpen] = useState(false);
   const moreWrapRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const load = useCallback(
@@ -1061,10 +1062,33 @@ export function DocumentDetail({
     setInlineBoxes(false);
     setInlineImgFailed(false);
     setMoreOpen(false);
+    setLayoutPages([]);
     setRenaming(false);
     setFullContent(null);
     setFullEntities(null);
   }, [id]);
+
+  // Close Simple overflow menu if UI mode changes underneath it.
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [mode]);
+
+  // Keep the sticky preview pane clear of the sticky header at every width/wrap.
+  useEffect(() => {
+    const el = headerRef.current;
+    const root = el?.closest(".doc-detail");
+    if (!el || !(root instanceof HTMLElement)) return;
+    const update = () => {
+      const h = Math.max(64, Math.ceil(el.getBoundingClientRect().height));
+      root.style.setProperty("--doc-detail-head-h", `${h}px`);
+    };
+    update();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [data, mode, renaming]);
 
   // OCR geometry for the inline left preview (best-effort; empty for non-OCR documents).
   useEffect(() => {
@@ -1375,7 +1399,9 @@ export function DocumentDetail({
         doc.detected_mime === "application/pdf"
           ? "PDF"
           : doc.detected_mime || null,
-        `${(pageCount && pageCount > 0 ? pageCount : inlinePageCount).toLocaleString()} page${(pageCount && pageCount > 0 ? pageCount : inlinePageCount) === 1 ? "" : "s"}`,
+        typeof pageCount === "number" && pageCount > 0
+          ? `${pageCount.toLocaleString()} page${pageCount === 1 ? "" : "s"}`
+          : null,
       ]
         .filter(Boolean)
         .join(" · ")
@@ -1388,7 +1414,7 @@ export function DocumentDetail({
 
   return (
     <section aria-label="Document detail" className="panel doc-card doc-detail">
-      <header className="doc-card-head doc-detail-head">
+      <header ref={headerRef} className="doc-card-head doc-detail-head">
         <button type="button" className="link-button doc-back" onClick={onClose}>
           &larr; Back to documents
         </button>
@@ -1517,31 +1543,33 @@ export function DocumentDetail({
                   ref={moreBtnRef}
                   type="button"
                   aria-label="More actions"
-                  aria-haspopup="menu"
                   aria-expanded={moreOpen}
+                  aria-controls="doc-more-actions-group"
                   onClick={() => setMoreOpen((v) => !v)}
                 >
                   ⋯
                 </button>
                 {moreOpen && (
-                  <div role="menu" aria-label="More actions" className="doc-more-menu">
+                  <div
+                    role="group"
+                    id="doc-more-actions-group"
+                    aria-label="More actions"
+                    className="doc-more-menu"
+                  >
                     <button
                       type="button"
-                      role="menuitem"
                       onClick={() => runMenuAction(rotateRight)}
                     >
                       Rotate right ↻
                     </button>
                     <button
                       type="button"
-                      role="menuitem"
                       onClick={() => runMenuAction(() => reocr("standard"))}
                     >
                       Re-OCR
                     </button>
                     <button
                       type="button"
-                      role="menuitem"
                       onClick={() => runMenuAction(() => reocr("enhanced"))}
                     >
                       Re-OCR enhanced
@@ -1584,27 +1612,34 @@ export function DocumentDetail({
           <aside className="doc-detail-preview-pane" aria-label="Page preview">
             <div className="doc-detail-preview-bar">
               <span>
-                Page {safeInlinePage} / {inlinePageCount}
+                {typeof pageCount === "number" && pageCount > 0 || layoutPages.length > 0
+                  ? `Page ${safeInlinePage} / ${inlinePageCount}`
+                  : "Preview"}
               </span>
               <div className="doc-detail-preview-controls">
-                <button
-                  type="button"
-                  aria-label="Previous page"
-                  disabled={safeInlinePage <= 1}
-                  onClick={() => setInlinePage((n) => Math.max(1, n - 1))}
-                >
-                  ‹
-                </button>
-                <button
-                  type="button"
-                  aria-label="Next page"
-                  disabled={safeInlinePage >= inlinePageCount}
-                  onClick={() =>
-                    setInlinePage((n) => Math.min(inlinePageCount, n + 1))
-                  }
-                >
-                  ›
-                </button>
+                {(typeof pageCount === "number" && pageCount > 1) ||
+                inlinePageCount > 1 ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Previous page"
+                      disabled={safeInlinePage <= 1}
+                      onClick={() => setInlinePage((n) => Math.max(1, n - 1))}
+                    >
+                      ‹
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next page"
+                      disabled={safeInlinePage >= inlinePageCount}
+                      onClick={() =>
+                        setInlinePage((n) => Math.min(inlinePageCount, n + 1))
+                      }
+                    >
+                      ›
+                    </button>
+                  </>
+                ) : null}
                 {layoutPages.length > 0 && (
                   <button
                     type="button"

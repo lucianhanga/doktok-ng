@@ -1117,7 +1117,8 @@ button.ocr-box[aria-pressed="true"] {
   }
   .preview-foot button,
   .preview-actions button,
-  .preview-actions a {
+  .preview-actions a,
+  .preview-actions .preview-mode-seg button {
     min-height: 44px;
   }
   .preview-foot button {
@@ -9356,7 +9357,7 @@ tr.row-selected {
 }
 .doc-detail-preview-pane {
   position: sticky;
-  top: 12px;
+  top: calc(var(--doc-detail-head-h, 76px) + 12px);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -9573,7 +9574,8 @@ tr.row-selected {
   .doc-more-menu button,
   .doc-detail-preview-bar button,
   .preview-modal button,
-  .preview-modal a {
+  .preview-modal a,
+  .preview-modal .preview-actions .preview-mode-seg button {
     min-height: 44px;
     min-width: 44px;
   }

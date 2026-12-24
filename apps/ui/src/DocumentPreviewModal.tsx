@@ -57,8 +57,20 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
     : documentFileUrl(doc.id);
   const newTabUrl = fileUrl;
   const downloadUrl = documentFileUrl(doc.id, { disposition: "attachment" });
-  // Blob URL for native <iframe> fallback when rendered page images are unavailable.
-  const { blobUrl: pdfBlobUrl, error: pdfError } = useAuthBlobUrl(kind === "pdf" ? fileUrl : null);
+  // Fetch the whole PDF blob ONLY when a page image failed and native <iframe> fallback is needed.
+  const { blobUrl: pdfBlobUrl, error: pdfError } = useAuthBlobUrl(
+    kind === "pdf" && failedPages.size > 0 ? fileUrl : null,
+  );
+
+  const closeDialog = useCallback(() => {
+    const dialog = ref.current;
+    // Close natively first so the browser restores focus to the invoker before unmount.
+    if (dialog?.open) {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    }
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -73,11 +85,11 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
     // Native dialog already closes on ESC; make sure React state follows.
     const onCancel = (e: Event) => {
       e.preventDefault();
-      onClose();
+      closeDialog();
     };
     dialog?.addEventListener("cancel", onCancel);
     return () => dialog?.removeEventListener("cancel", onCancel);
-  }, [onClose]);
+  }, [closeDialog]);
 
   useEffect(() => {
     if (kind === "text") {
@@ -99,6 +111,14 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
   }, [pdfError]);
 
   // Load OCR geometry best-effort. Never auto-switch to regions: modal opens on Document view.
+  useEffect(() => {
+    setLayoutPages([]);
+    setPageIdx(0);
+    setSelectedLine(0);
+    setFailedPages(new Set());
+    setMode("document");
+  }, [doc.id]);
+
   useEffect(() => {
     if (kind !== "pdf" && kind !== "image") return;
     const c = new AbortController();
@@ -177,6 +197,8 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
 
   const showRegions = mode === "regions" && layoutPages.length > 0;
   const pageImgFailed = failedPages.has(pageNumber);
+  // Fetch the whole PDF blob ONLY when falling back to native <iframe> view, not on every modal open.
+
   const currentLines =
     layoutPages.find((p) => p.page_number === pageNumber)?.lines ?? [];
   const showTransport = kind === "pdf" || showRegions;
@@ -257,7 +279,7 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
       onPointerUp={(e) => {
         if (pointerDownOutside.current && isOutside(e)) {
           pointerDownOutside.current = false;
-          onClose();
+          closeDialog();
         } else {
           pointerDownOutside.current = false;
         }
@@ -307,14 +329,14 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
           >
             Download
           </a>
-          <button type="button" aria-label="Close preview" onClick={onClose}>
+          <button type="button" aria-label="Close preview" onClick={closeDialog}>
             ✕
           </button>
         </div>
       </header>
 
       {showRegions ? (
-        <div className="preview-body" aria-busy={status === "loading"}>
+        <div className="preview-body" aria-busy={false}>
           {regionsBody}
         </div>
       ) : kind === "pdf" && !pageImgFailed ? (
@@ -322,13 +344,19 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
           {pdfPageBody}
         </div>
       ) : (
-        <div className="preview-body" aria-busy={status === "loading"}>
-          {mode === "document" && status === "loading" && kind !== "unsupported" && kind !== "pdf" && (
+        <div
+          className="preview-body"
+          aria-busy={
+            kind === "pdf" ? pageImgFailed && !pdfBlobUrl && !pdfError : status === "loading"
+          }
+        >
+          {((mode === "document" && status === "loading" && kind !== "unsupported" && kind !== "pdf") ||
+            (kind === "pdf" && pageImgFailed && !pdfBlobUrl && !pdfError)) && (
             <p role="status" className="empty">
               Loading preview...
             </p>
           )}
-          {(status === "error" || (kind === "pdf" && pageImgFailed && !pdfBlobUrl)) && (
+          {(status === "error" || pdfError) && (
             <p role="alert" className="status-error">
               This file could not be loaded. Try opening it in a new tab or downloading it.
             </p>

@@ -137,6 +137,7 @@ test("falls back to the PDF iframe when a rendered page image cannot load", asyn
 
   const frame = await screen.findByTitle("Preview of report.pdf");
   expect(frame.getAttribute("src")).toBe("blob:mock");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 test("stays in Document mode on open and preserves page and zoom across Text regions toggles", async () => {
@@ -197,7 +198,7 @@ test("stays in Document mode on open and preserves page and zoom across Text reg
 });
 
 test("supports keyboard shortcuts for page, zoom and fit when not typing in an input", async () => {
-  stubLayoutAndMedia();
+  const fetchMock = stubLayoutAndMedia();
   render(
     <DocumentPreviewModal
       doc={doc({
@@ -209,6 +210,7 @@ test("supports keyboard shortcuts for page, zoom and fit when not typing in an i
     />,
   );
   await screen.findByAltText("Page 1");
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/file"))).toBe(false);
 
   fireEvent.keyDown(document, { key: "+" });
   expect(screen.getByText("115%")).toBeInTheDocument();
@@ -242,9 +244,12 @@ test("closes via Close preview button and via outside pointerdown+pointerup (not
   fireEvent.pointerDown(dialog, { clientX: 2, clientY: 2 });
   fireEvent.pointerUp(dialog, { clientX: 2, clientY: 2 });
   expect(onClose).toHaveBeenCalledTimes(1);
+  expect(dialog.hasAttribute("open")).toBe(false);
 
+  dialog.setAttribute("open", "");
   fireEvent.click(screen.getByLabelText("Close preview"));
   expect(onClose).toHaveBeenCalledTimes(2);
+  expect(dialog.hasAttribute("open")).toBe(false);
 });
 
 test("shows a not-previewable fallback for unsupported types", () => {

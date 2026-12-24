@@ -268,11 +268,13 @@ function apiResponse(request) {
       { text: `Consulting services line ${pg} - net EUR 4,400.00`, x0: 112, y0: 480, x1: 980, y1: 520 },
       { text: `VAT and gross total row ${pg}`, x0: 112, y0: 600, x1: 820, y1: 640 },
     ];
+    const docForLayout = documents.find((item) => item.id === decodeURIComponent(layoutRoute[1]));
+    const mockLayoutCount = Math.max(1, Math.min(3, Number(docForLayout?.metadata?.page_count) || 1));
     return {
       status: 200,
       body: {
         document_id: decodeURIComponent(layoutRoute[1]),
-        pages: [1, 2, 3].map((n) => ({ page_number: n, width_px: 1200, height_px: 1600, dpi: 144, lines: mkLines(n) })),
+        pages: Array.from({ length: mockLayoutCount }, (_, i) => i + 1).map((n) => ({ page_number: n, width_px: 1200, height_px: 1600, dpi: 144, lines: mkLines(n) })),
       },
     };
   }
@@ -806,9 +808,20 @@ try {
     };
   })()`);
   assert.deepEqual(desktopSplit, { cols: 2, sideBySide: true, inlineOcrDefaultOff: true, tabsAreReal: true, docOverflow: true }, `#900 desktop split-desk layout ${JSON.stringify(desktopSplit)}`);
+  // Scrolling keeps sticky preview pane below the sticky header (pager/Expand never covered).
+  await evaluate("document.querySelector('.app-main').scrollTop = 300");
+  await delay(120);
+  const stickyClear = await evaluate(`(() => {
+    const head = document.querySelector('.doc-detail-head').getBoundingClientRect();
+    const bar = document.querySelector('.doc-detail-preview-bar').getBoundingClientRect();
+    return { top: Math.round(bar.top), headBottom: Math.round(head.bottom), clear: bar.top >= head.bottom - 1 && bar.bottom > bar.top };
+  })()`);
+  assert.equal(stickyClear.clear, true, `#900 sticky preview bar stays clear of header ${JSON.stringify(stickyClear)}`);
+  await evaluate("document.querySelector('.app-main').scrollTop = 0");
+  await delay(100);
   await capture("detail-option-a-1280");
 
-  await evaluate("document.querySelector('.doc-detail-actions .primary-btn').click()");
+  await evaluate("(() => { const b = document.querySelector('.doc-detail-actions .primary-btn'); b.focus(); b.click(); })()");
   await waitFor("document.querySelector('dialog.preview-modal[open] .preview-foot')", "#900 preview modal open");
   await waitFor("document.querySelector('dialog.preview-modal .preview-canvas img')", "#900 modal page image loaded");
   await waitFor("[...document.querySelectorAll('dialog.preview-modal .preview-mode-seg button')].some((b) => b.textContent === 'Text regions')", "#900 Text regions toggle ready");
@@ -867,6 +880,7 @@ try {
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await waitFor("!document.querySelector('dialog.preview-modal')", "#900 Escape closes modal");
   await waitFor("document.querySelector('section[aria-label=\"Document detail\"]')", "#900 detail still open after modal close");
+  assert.equal(await evaluate("document.activeElement === document.querySelector('.doc-detail-actions .primary-btn')"), true, "modal Escape close returns focus to Preview invoker");
   await clickButton("← Back to documents");
   await waitFor("document.querySelector('.result-count')?.textContent.includes('Showing 60 of 60 documents')", "#900 return preserves list");
   e2eChecks.push("#900 1280 split desk + Option A modal page/zoom/OCR rail/Escape");
@@ -933,6 +947,8 @@ try {
     const f = dlg.querySelector('.preview-foot').getBoundingClientRect();
     const closeH = dlg.querySelector('button[aria-label="Close preview"]').getBoundingClientRect().height;
     const zoomH = dlg.querySelector('button[aria-label="Zoom in"]').getBoundingClientRect().height;
+    const segHeights = [...dlg.querySelectorAll('.preview-mode-seg button')].map((b) => b.getBoundingClientRect().height);
+    const linkHeights = [...dlg.querySelectorAll('.preview-actions a')].map((a) => a.getBoundingClientRect().height);
     const docPressed = [...dlg.querySelectorAll('.preview-mode-seg button')].find((b) => b.textContent === 'Document')?.getAttribute('aria-pressed');
     return {
       fullWidth: r.width <= 361 && r.width >= 359,
@@ -940,7 +956,7 @@ try {
       footInside: f.bottom <= r.bottom + 1,
       railBelow: rail.top >= canvas.bottom - 2,
       railFullWidth: Math.abs(rail.width - canvas.width) < 2,
-      touchOk: closeH >= 44 && zoomH >= 44,
+      touchOk: closeH >= 44 && zoomH >= 44 && segHeights.every((h) => h >= 44) && linkHeights.every((h) => h >= 44),
       startedDocMode: docPressed === 'false',
     };
   })()`);

@@ -1035,20 +1035,20 @@ test("Simple mode hides Activity and Details & pipeline and groups write actions
 
   const moreBtn = screen.getByRole("button", { name: "More actions" });
   fireEvent.click(moreBtn);
-  const menu = screen.getByRole("menu");
-  expect(within(menu).getByRole("menuitem", { name: /Rotate right/ })).toBeInTheDocument();
-  expect(within(menu).getByRole("menuitem", { name: "Re-OCR" })).toBeInTheDocument();
-  expect(within(menu).getByRole("menuitem", { name: "Re-OCR enhanced" })).toBeInTheDocument();
+  const group = screen.getByRole("group", { name: "More actions" });
+  expect(within(group).getByRole("button", { name: /Rotate right/ })).toBeInTheDocument();
+  expect(within(group).getByRole("button", { name: "Re-OCR" })).toBeInTheDocument();
+  expect(within(group).getByRole("button", { name: "Re-OCR enhanced" })).toBeInTheDocument();
 
-  fireEvent.keyDown(menu, { key: "Escape" });
-  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  fireEvent.keyDown(group, { key: "Escape" });
+  expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
   expect(document.activeElement).toBe(moreBtn);
 
   // Outside mousedown closes the reopened menu.
   fireEvent.click(moreBtn);
-  expect(screen.getByRole("menu")).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "More actions" })).toBeInTheDocument();
   fireEvent.mouseDown(document.body);
-  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
 });
 
 test("switching from advanced to simple while on Activity resets to Content tab", async () => {

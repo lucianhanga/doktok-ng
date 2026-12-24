@@ -162,3 +162,53 @@ defines Simple mode and viewer/editor roles explicitly below, following the A mo
 3. OCR boxes themselves are mouse/touch clickable (`tabIndex={-1}` to avoid 50+ Tab stops per page); keyboard users
    navigate the adjacent OCR line list buttons (normal Tab stops) which select and highlight boxes.
 4. Modal desktop `modalSize: "full"` uses `96vw × 94vh` near-full-screen sheet (as in mockup), full `100dvh` on phones.
+
+## Resolutions after builder check (2026-12-24)
+
+- **Metadata placement (settles `Metadata` mobile link and `<dt>Pages</dt>` without hidden-panel reliance):**
+  Render an always-visible compact metadata strip (`<dl className="doc-meta doc-detail-meta">`) directly
+  below the summary hero card on ALL modes (Simple and Advanced): File, Type, **Pages** (`<dt>Pages</dt>`
+  with adjacent `<dd>` value), Document date, Location, Ingested date. Grid of 2–3 columns on desktop,
+  wraps cleanly on phone. Therefore no `Metadata` jump link or hidden-tab DOM dependence is needed, and
+  `Pages` `<dt>`/`<dd>` is always in the live accessibility tree and DOM.
+- **Tab panels and lazy data fetching:** track `visitedTabs: Set<string>` (initially `{ "content" }`).
+  Render tabpanel containers for all visible tabs with `hidden={tab !== activeTab}` (ARIA `hidden` on inactive
+  panels), but only mount a tab's *content* (`<RecordsTab>` etc.) once its tab has been visited (`visitedTabs`
+  contains it). Default `Content` is active initially. This preserves panel state on switching, never mounts
+  hidden `RecordsTab` eagerly (no premature `fetchDocumentRecords`), and keeps `<dt>Pages</dt>` in the always-
+  visible metadata strip. Existing tests that assert Processing/pipeline content on default render are updated
+  to click `Details & pipeline` tab first; tab queries updated from `role="button"` to `role="tab"`.
+- **`OcrBoxOverlay` composition:** add `embedded?: boolean`, controlled `index?: number` / `onIndexChange?: (i: number) => void`,
+  and `showBoxes?: boolean` props to `OcrBoxOverlay`. When `embedded` is true it renders ONLY the page canvas
+  and OCR boxes (no internal toolbar, checkbox, pager, or outer canvas max-height/padding wrapper — the modal or
+  inline left pane owns a single pan/zoom canvas and pager). In embedded mode the boxes wrapper is NOT
+  `aria-hidden` (so interactive `<button>` boxes are never inside an `aria-hidden` subtree). Standalone default
+  mode (`embedded` omitted) keeps its exact existing toolbar/checkbox/pager/non-button boxes so existing
+  `OcrBoxOverlay.test.tsx` tests pass unchanged.
+- **RBAC defaults in tests and write controls:**
+  - Header/recompute write visibility uses `canWrite = currentUser()?.role !== "viewer"` (so `user === null`
+    platform/test sessions keep existing buttons visible by default; explicit viewer tests set role `"viewer"`).
+  - Gate with `canWrite`: `Rotate`, `Re-OCR`/`Re-OCR enhanced`, `Retry ingestion →` on the failed banner,
+    and title `reset to auto` link, in addition to per-feature `Retry` (Advanced processing tab). Keep the
+    single existing pencil `Rename document` button in `<h2>` (gated by `canWrite`) and do NOT add a second
+    `Rename` entry in the `⋯` menu — zero duplicate rename controls, existing rename tests untouched.
+  - Keep `canEdit` (`role` editor/admin) for tag editing and notes composer exactly as today so existing
+    tag/note RBAC tests pass unchanged.
+- **Simple `⋯` overflow menu contents (when `headerActions: "grouped"` and Simple mode):**
+  `Preview` primary, `Download` (and `Open ↗` inline if space), `⋯` menu containing `Open ↗` (if not inline),
+  `Rotate right ↻`, `Re-OCR`, `Re-OCR enhanced` (only when `canWrite` and PDF/image; `Download`/`Open ↗` available
+  for viewer). Menu has `role="menu"` (or labelled disclosure `role="dialog"`), closes on Escape returning focus
+  to `⋯` button and on outside mousedown, ≥44px touch items on coarse pointers.
+
+## One open question for user decision (recommended default Option 1)
+
+**In modal `Document` mode for PDFs and office PDFs, what should display?**
+- **Option 1 (recommended): Paginated page-image canvas** (same page PNG canvas as `Text regions`, without OCR
+  boxes). `←`/`→` pages and zoom buttons work identically in `Document` and `Text regions`, and page + zoom are
+  preserved when toggling OCR regions on/off (the core of your chosen Option A modal). Fallback to `<iframe>` for
+  PDFs with no rendered page images. Trade-off: PDFs show page-by-page inside modal rather than native multi-page
+  PDF scroll/`Ctrl+F` (full text remains in the detail `Content` tab).
+- **Option 2: Keep native PDF `<iframe>` in `Document` mode** (native multi-page scroll/`Ctrl+F` inside modal),
+  with page/zoom controls active in `Text regions` and page/zoom remembered for when user returns to `Text regions`.
+  Trade-off: page/zoom do not carry across `Document` ↔ `Text regions`, and modal page indicator does not apply to
+  iframe mode.

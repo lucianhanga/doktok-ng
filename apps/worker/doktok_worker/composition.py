@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from doktok_contracts.ports import (
+    AppSettingsRepository,
     CategoryClassifier,
     ChatModelProvider,
     EmbeddingProvider,
@@ -20,7 +21,7 @@ from doktok_contracts.ports import (
     RelationExtractor,
     TenantRegistry,
 )
-from doktok_contracts.schemas import AiPurposeSettings
+from doktok_contracts.schemas import AiPurposeSettings, OcrSettings
 from doktok_core.config import Settings
 from doktok_core.entities.extractor import RegexEntityExtractor
 from doktok_core.extraction.service import ExtractionResult, extract_document
@@ -112,6 +113,17 @@ from doktok_storage_postgres import (
 )
 
 logger = logging.getLogger("doktok.worker")
+
+
+def _resolve_ocr_settings(app_settings: AppSettingsRepository, env_concurrency: int) -> OcrSettings:
+    """Effective OCR settings: DB value once explicitly saved, otherwise env DOKTOK_OCR_CONCURRENCY.
+
+    Avoids falling back to OcrSettings' schema default (4) and ignoring .env when Settings > OCR
+    was never saved (#912). ``engine=""`` keeps inheriting DOKTOK_OCR_ENGINE.
+    """
+    if app_settings.has_ocr_settings():
+        return app_settings.get_ocr_settings()
+    return OcrSettings(ocr_concurrency=env_concurrency)
 
 
 def _torch_device() -> str | None:
@@ -381,7 +393,7 @@ def build_services(
     # OCR parallelism comes from the Settings DB (live-reloaded by the worker), env is the fallback
     # default. This is the number of OCR worker processes directly - if more documents ingest at
     # once than this, their pages just share the pool (the process pool queues the extra work).
-    _ocr_settings = app_settings.get_ocr_settings()
+    _ocr_settings = _resolve_ocr_settings(app_settings, settings.ocr_concurrency)
     ocr_concurrency = _ocr_settings.ocr_concurrency
     # OCR engine: the Settings DB value wins, env (DOKTOK_OCR_ENGINE) is the fallback (M17 #375).
     # An engine change applies on the next worker restart (the pool/extractor is built once here).
@@ -468,7 +480,9 @@ def build_services(
         resizable = ocr_extractor
 
         def ocr_reload() -> None:  # noqa: F811 - single definition, guarded by the isinstance
-            resizable.reconfigure(app_settings.get_ocr_settings().ocr_concurrency)
+            resizable.reconfigure(
+                _resolve_ocr_settings(app_settings, settings.ocr_concurrency).ocr_concurrency
+            )
 
     # Graceful shutdown: tear down the OCR process pools so their model-laden workers do not leak as
     # orphans on every worker restart. No-op for the Ollama OCR path.
@@ -846,6 +860,7 @@ def build_services(
         lane_groups=lane_groups,
         lane_group_limits=lane_group_limits,
         audit_log=audit_log,
+        document_repo=document_repo,
     )
 
     # Settings reload: between reconcile passes (no feature in flight), drop the per-tenant client

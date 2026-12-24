@@ -14,6 +14,7 @@ class InMemoryAppSettingsRepository:
         self._ai = AiSettings()
         self._ai_set = False
         self._ocr = OcrSettings()
+        self._ocr_set = False
         self._tenant_ai: dict[str, TenantAiSettings] = {}
         self._tenant_openai_keys: dict[str, str] = {}
         self._openai_key = ""
@@ -50,11 +51,15 @@ class InMemoryAppSettingsRepository:
     def set_no_egress(self, value: bool) -> None:
         self._no_egress = value
 
+    def has_ocr_settings(self) -> bool:
+        return self._ocr_set
+
     def get_ocr_settings(self) -> OcrSettings:
         return self._ocr.model_copy(deep=True)
 
     def set_ocr_settings(self, settings: OcrSettings) -> None:
         self._ocr = settings.model_copy(deep=True)
+        self._ocr_set = True
 
     def get_tenant_ai_settings(self, tenant_id: str) -> TenantAiSettings | None:
         override = self._tenant_ai.get(tenant_id)

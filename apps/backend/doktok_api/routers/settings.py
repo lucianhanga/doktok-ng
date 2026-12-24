@@ -699,9 +699,14 @@ def get_ocr_settings(request: Request, tenant: Tenant, repo: Repo) -> OcrSetting
     defaults for the Model stack defaults card (#696)."""
     _ = tenant
     settings = request.app.state.settings
+    current = (
+        repo.get_ocr_settings()
+        if repo.has_ocr_settings()
+        else OcrSettings(ocr_concurrency=settings.ocr_concurrency)
+    )
     return OcrSettingsResponse(
-        **repo.get_ocr_settings().model_dump(),
-        defaults=OcrSettings(engine=settings.ocr_engine),
+        **current.model_dump(),
+        defaults=OcrSettings(ocr_concurrency=settings.ocr_concurrency, engine=settings.ocr_engine),
     )
 
 

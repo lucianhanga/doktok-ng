@@ -964,7 +964,7 @@ export async function putAiSettings(body: AiSettingsUpdate): Promise<AiSettings>
 export interface OcrSettings {
   ocr_concurrency: number;
   engine?: string; // "" inherits the server default; "paddleocr" | "rapidocr" | "glm-ocr" (M17)
-  // Read-only (#696): the system defaults (env engine + schema concurrency) for the defaults card.
+  // Read-only (#696): the system defaults (env DOKTOK_OCR_ENGINE + env DOKTOK_OCR_CONCURRENCY) for the defaults card.
   defaults?: OcrSettings;
 }
 

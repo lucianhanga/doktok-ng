@@ -568,3 +568,23 @@ def test_ocr_settings_expose_the_env_engine_default() -> None:
     # engine="" means "inherit DOKTOK_OCR_ENGINE" - the defaults block shows the effective value.
     assert body["defaults"]["engine"] == "paddleocr"
     assert body["defaults"]["ocr_concurrency"] == 4
+
+
+def test_ocr_settings_default_follows_env_concurrency_until_saved() -> None:
+    registry = build_registry()
+    registry.register(AppSettingsRepository, InMemoryAppSettingsRepository())  # type: ignore[type-abstract]
+    registry.register(AuditLogRepository, InMemoryAuditLogRepository())  # type: ignore[type-abstract]
+    settings = Settings(  # type: ignore[call-arg]
+        env="test",
+        tenant_tokens=TOKENS,
+        ocr_concurrency=2,
+        _env_file=None,
+    )
+    client = TestClient(create_app(settings=settings, registry=registry))
+    body = client.get("/api/v1/settings/ocr", headers=AUTH).json()
+    assert body["ocr_concurrency"] == 2
+    assert body["defaults"]["ocr_concurrency"] == 2
+
+    resp = client.put("/api/v1/settings/ocr", json={"ocr_concurrency": 3}, headers=AUTH)
+    assert resp.status_code == 200
+    assert client.get("/api/v1/settings/ocr", headers=AUTH).json()["ocr_concurrency"] == 3

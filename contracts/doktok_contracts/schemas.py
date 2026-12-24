@@ -1638,7 +1638,7 @@ class OcrSettings(BaseModel):
 
 class OcrSettingsResponse(OcrSettings):
     """OCR settings as returned to the UI (#696): the saved values plus the read-only system
-    defaults (the env engine + schema concurrency) for the Model stack defaults card."""
+    defaults (env DOKTOK_OCR_ENGINE + env DOKTOK_OCR_CONCURRENCY) for the defaults card."""
 
     defaults: OcrSettings = Field(default_factory=OcrSettings)
 

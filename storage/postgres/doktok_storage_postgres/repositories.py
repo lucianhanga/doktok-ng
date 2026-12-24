@@ -558,13 +558,26 @@ class PostgresDocumentRepository:
         error_message: str,
     ) -> bool:
         metadata = {"error_code": error_code, "error_message": error_message}
-        with self._db.connection() as conn:
+        with self._db.connection() as conn, conn.transaction():
             cur = conn.execute(
                 "UPDATE documents SET status='failed', "
                 "metadata = metadata || %s::jsonb "
                 "WHERE id=%s AND tenant_id=%s AND status='processing'",
                 (Json(metadata), document_id, tenant_id),
             )
+            if cur.rowcount > 0:
+                # Close unfinished feature rows with the document so the reconciler cannot claim
+                # them and mark no-op runs 'done' (#911). Non-retryable.
+                conn.execute(
+                    "UPDATE document_features SET status='failed', attempts=max_attempts, "
+                    "next_attempt_at=NULL, last_error=%s, updated_at=now() "
+                    "WHERE tenant_id=%s AND document_id=%s AND status IN ('pending', 'running')",
+                    (
+                        f"document failed ({error_code}): {error_message}"[:2000],
+                        tenant_id,
+                        document_id,
+                    ),
+                )
             return cur.rowcount > 0
 
     def list_processing(self, tenant_id: str, *, older_than: datetime) -> list[Document]:
@@ -2670,7 +2683,11 @@ class PostgresFeatureRepository:
                     "), gcaps(grp, lim) AS ("
                     "  SELECT * FROM unnest(%(gcap_names)s::text[], %(gcap_maxes)s::int[])"
                     "), due AS ("
-                    "  SELECT f.id FROM document_features f WHERE f.tenant_id=%(tenant)s AND ("
+                    "  SELECT f.id FROM document_features f WHERE f.tenant_id=%(tenant)s AND "
+                    # Never claim features for documents already failed/closed: their processors
+                    # no-op and the reconciler would mark no-op runs 'done' (#911).
+                    "EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                    "AND d.id=f.document_id AND d.status IN ('processing', 'active')) AND ("
                     "    f.status='pending'"
                     "    OR (f.status='failed' AND f.attempts < f.max_attempts "
                     "        AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= %(now)s))"
@@ -2722,14 +2739,19 @@ class PostgresFeatureRepository:
         with self._db.connection() as conn:
             if metrics is None:
                 conn.execute(
-                    "UPDATE document_features SET status='done', feature_version=%s, "
-                    "completed_at=now(), last_error=NULL, updated_at=now() WHERE id=%s",
+                    "UPDATE document_features f SET status='done', feature_version=%s, "
+                    "completed_at=now(), last_error=NULL, updated_at=now() WHERE f.id=%s"
+                    " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                    "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
                     (feature_version, feature_id),
                 )
             else:
                 conn.execute(
-                    "UPDATE document_features SET status='done', feature_version=%s, "
-                    "completed_at=now(), last_error=NULL, metrics=%s, updated_at=now() WHERE id=%s",
+                    "UPDATE document_features f SET status='done', feature_version=%s, "
+                    "completed_at=now(), last_error=NULL, metrics=%s, "
+                    "updated_at=now() WHERE f.id=%s"
+                    " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                    "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
                     (feature_version, Json(metrics.model_dump()), feature_id),
                 )
 
@@ -2755,8 +2777,10 @@ class PostgresFeatureRepository:
     def mark_failed(self, feature_id: str, *, error: str, next_attempt_at: datetime) -> None:
         with self._db.connection() as conn:
             conn.execute(
-                "UPDATE document_features SET status='failed', last_error=%s, "
-                "next_attempt_at=%s, updated_at=now() WHERE id=%s",
+                "UPDATE document_features f SET status='failed', last_error=%s, "
+                "next_attempt_at=%s, updated_at=now() WHERE f.id=%s"
+                " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
                 (error[:2000], next_attempt_at, feature_id),
             )
 
@@ -2805,11 +2829,12 @@ class PostgresFeatureRepository:
     def reset(self, tenant_id: str, document_id: str, feature: str) -> bool:
         with self._db.connection() as conn:
             cur = conn.execute(
-                "UPDATE document_features SET status='pending', attempts=0, last_error=NULL, "
+                "UPDATE document_features f SET status='pending', attempts=0, last_error=NULL, "
                 "next_attempt_at=NULL, updated_at=now() "
-                "WHERE tenant_id=%s AND document_id=%s AND feature=%s "
-                "AND status <> 'running'",  # a running attempt must finish (or be reclaimed as
-                # orphaned); resetting it would run the feature twice on stale data
+                "WHERE f.tenant_id=%s AND f.document_id=%s AND f.feature=%s "
+                "AND f.status <> 'running' AND "  # running attempts finish (or reclaim) first
+                "EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
                 (tenant_id, document_id, feature),
             )
             return cur.rowcount > 0
@@ -3588,6 +3613,9 @@ class PostgresAppSettingsRepository:
     def set_openai_api_key(self, key: str) -> None:
         # Encrypt at rest when a master key is configured (APP-8); otherwise stored plaintext.
         self._set("openai_api_key", encrypt_secret(key, self._secrets_key))
+
+    def has_ocr_settings(self) -> bool:
+        return self._get("ocr_settings") is not None
 
     def get_ocr_settings(self) -> OcrSettings:
         raw = self._get("ocr_settings")

@@ -195,8 +195,9 @@ DOKTOK_INGEST_CONCURRENCY=2
 DOKTOK_OPENAI_RECONCILE_CONCURRENCY=6   # 6-8 for this box
 ```
 
-`DOKTOK_OCR_CONCURRENCY` is live-reloaded from the Settings DB between ingest scans; the env value is
-the startup default.
+`DOKTOK_OCR_CONCURRENCY` (the env value) applies until OCR settings are explicitly saved in
+Settings > OCR; once saved, the DB `ocr_concurrency` is live-reloaded between ingest scans and wins
+over env. Rule of thumb: `ocr_concurrency * ocr_cpu_threads <= physical cores`.
 
 **OCR engine on the N95.** Run **RapidOCR with the OpenVINO backend** (`DOKTOK_OCR_ENGINE=rapidocr`,
 `DOKTOK_OCR_RAPID_BACKEND=openvino`): it is markedly faster than PaddleOCR on Alder Lake-N and sidesteps
@@ -210,7 +211,8 @@ onednn_instruction.cc`) and every OCR page fails; with oneDNN disabled, PaddleOC
 **OCR memory and OOM.** The OCR engine runs as a pool of `DOKTOK_OCR_CONCURRENCY` worker **processes**,
 each using ~1-1.5 GB RAM (OCR is GIL-serialized, so processes — not threads — give parallelism). When the
 worker runs in a memory-capped container, the **worker container's `memory:` cap (not host RAM)** is
-what bounds safe concurrency: exceeding it OOM-kills a child, which surfaces as `BrokenProcessPool` /
+what bounds safe concurrency (`memory` default `4096m` via `DOKTOK_WORKER_MEM_LIMIT`, CPU quota via
+`DOKTOK_WORKER_CPUS`); exceeding it OOM-kills a child, which surfaces as `BrokenProcessPool` /
 "a child process terminated abruptly". Fix by lowering `DOKTOK_OCR_CONCURRENCY` or raising the worker
 `memory:` cap. On this box the validated combination is `DOKTOK_OCR_CONCURRENCY=2` with the worker
 capped at ~4 GB - the parent process alone holds ~2 GB once the `gliner-relex-large` relations model

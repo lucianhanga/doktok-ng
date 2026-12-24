@@ -287,3 +287,28 @@ def test_reprocess_group_tenant_isolation() -> None:
     touched_docs = {call[1] for call in repo.reset_calls}
     assert touched_tenants == {"tenant-a"}
     assert "other-doc" not in touched_docs
+
+
+def test_reprocess_all_skips_failed_documents() -> None:
+    repo = FakeFeatureRepository()
+    d1 = _doc("doc-active", "tenant-a")
+    d2 = _doc("doc-failed", "tenant-a").model_copy(update={"status": DocumentStatus.FAILED})
+    resp = _client_with_docs(repo, d1, d2).post(
+        "/api/v1/documents/features/entities/reprocess-all", headers=_auth()
+    )
+    assert resp.status_code == 200
+    assert resp.json()["count"] == 1
+    assert repo.reset_calls == [("tenant-a", "doc-active", "entities")]
+
+
+def test_group_reprocess_all_skips_failed_documents() -> None:
+    repo = FakeFeatureRepository()
+    d1 = _doc("doc-active", "tenant-a")
+    d2 = _doc("doc-failed", "tenant-a").model_copy(update={"status": DocumentStatus.FAILED})
+    resp = _client_with_docs(repo, d1, d2).post(
+        "/api/v1/documents/features/group/entities/reprocess-all", headers=_auth()
+    )
+    assert resp.status_code == 200
+    assert resp.json()["count"] == 1
+    touched = {call[1] for call in repo.reset_calls}
+    assert touched == {"doc-active"}

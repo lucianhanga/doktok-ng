@@ -621,7 +621,9 @@ def reprocess_all_documents_feature(
     """
     if feature not in _CATALOG_FEATURE_NAMES:
         raise HTTPException(status_code=404, detail="unknown feature")
-    ids, _total, _truncated = repo.list_document_ids(tenant.tenant_id)
+    ids, _total, _truncated = repo.list_document_ids(
+        tenant.tenant_id, status=(DocumentStatus.ACTIVE, DocumentStatus.PROCESSING)
+    )
     count = sum(1 for doc_id in ids if features.reset(tenant.tenant_id, doc_id, feature))
     record_activity(
         audit,
@@ -663,7 +665,9 @@ def reprocess_all_documents_group(
     feature_group = FEATURE_GROUPS_BY_ID.get(group)
     if feature_group is None:
         raise HTTPException(status_code=404, detail="unknown feature group")
-    ids, _total, _truncated = repo.list_document_ids(tenant.tenant_id)
+    ids, _total, _truncated = repo.list_document_ids(
+        tenant.tenant_id, status=(DocumentStatus.ACTIVE, DocumentStatus.PROCESSING)
+    )
     count = 0
     for doc_id in ids:
         # Reset ALL features in the set for this document (no short-circuit) so the reconciler

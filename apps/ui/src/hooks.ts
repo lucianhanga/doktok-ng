@@ -28,3 +28,25 @@ export function useMeasure<T extends HTMLElement>() {
   }, []);
   return [ref, size] as const;
 }
+
+/** Reactively track a CSS media query. Supports modern and legacy MediaQueryList listeners. */
+export function useMediaQuery(query: string): boolean {
+  const getMatch = () =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(query).matches
+      : false;
+  const [matches, setMatches] = useState<boolean>(getMatch);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(query);
+    setMatches(mql.matches);
+    const handler = (e: MediaQueryListEvent) => setMatches(e.matches);
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", handler);
+      return () => mql.removeEventListener("change", handler);
+    }
+    mql.addListener(handler);
+    return () => mql.removeListener(handler);
+  }, [query]);
+  return matches;
+}

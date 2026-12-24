@@ -7,13 +7,14 @@ import { DocumentDetail } from "./DocumentDetail";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { GlobalDropOverlay } from "./GlobalDropOverlay";
 import { InsightsPanel } from "./InsightsPanel";
+import { MobileBottomNav } from "./MobileBottomNav";
 import { OverviewPanel } from "./OverviewPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { StatusBar } from "./StatusBar";
 import { ModeToggle } from "./ModeToggle";
 import { ThemeToggle } from "./ThemeToggle";
 import { fetchHealth } from "./api";
-import { useInterval } from "./hooks";
+import { useInterval, useMediaQuery } from "./hooks";
 import { loadUiMode, saveUiMode, type UiMode } from "./mode";
 
 /** Small header status dot: green=connected, amber=connecting, red=unreachable. */
@@ -91,6 +92,7 @@ export default function App() {
   const [chatUnread, setChatUnread] = useState(false);
   // The activity event to highlight when opening the Activity tab from the Overview timeline.
   const [activityFocusId, setActivityFocusId] = useState<string | null>(null);
+  const isPhone = useMediaQuery("(max-width: 640px)");
 
   // The hash drives the active section. Reacting to `hashchange` covers link clicks, back/forward,
   // and a freshly opened tab landing on "#/chat". The per-view side effects that navigation used to
@@ -156,23 +158,25 @@ export default function App() {
         <div className="app-inner">
           <div className="app-header-bar">
             <h1>DokTok NG</h1>
-            <nav className="tabs" aria-label="Sections" role="tablist">
-              {TABS.map((tab) => (
-                <a
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={view === tab.id && !openDoc}
-                  className={view === tab.id && !openDoc ? "active" : ""}
-                  href={hrefFor(tab.id)}
-                  onClick={(e) => onNavClick(e, tab.id)}
-                >
-                  {tab.label}
-                  {tab.id === "chat" && chatUnread && view !== "chat" && (
-                    <span className="tab-unread" aria-label="new answer" title="New answer ready" />
-                  )}
-                </a>
-              ))}
-            </nav>
+            {!isPhone && (
+              <nav className="tabs" aria-label="Sections" role="tablist">
+                {TABS.map((tab) => (
+                  <a
+                    key={tab.id}
+                    role="tab"
+                    aria-selected={view === tab.id && !openDoc}
+                    className={view === tab.id && !openDoc ? "active" : ""}
+                    href={hrefFor(tab.id)}
+                    onClick={(e) => onNavClick(e, tab.id)}
+                  >
+                    {tab.label}
+                    {tab.id === "chat" && chatUnread && view !== "chat" && (
+                      <span className="tab-unread" aria-label="new answer" title="New answer ready" />
+                    )}
+                  </a>
+                ))}
+              </nav>
+            )}
             <div className="app-header-end">
               <BackendDot />
               <ModeToggle mode={uiMode} onChange={changeUiMode} />
@@ -238,7 +242,15 @@ export default function App() {
         </div>
       </main>
 
-      <StatusBar />
+      <StatusBar compact={isPhone} />
+      {isPhone && (
+        <MobileBottomNav
+          view={view}
+          openDocOpen={openDoc !== null}
+          chatUnread={chatUnread}
+          onNavClick={onNavClick}
+        />
+      )}
       <GlobalDropOverlay />
     </div>
   );

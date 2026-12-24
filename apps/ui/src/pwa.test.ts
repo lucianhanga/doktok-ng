@@ -46,3 +46,8 @@ describe("PWA installability", () => {
     expect(html).toContain('name="theme-color"');
   });
 });
+
+it("sets viewport-fit=cover for safe-area insets", () => {
+  const html = readFileSync(resolve(__dirname, "../index.html"), "utf8");
+  expect(html).toContain("viewport-fit=cover");
+});

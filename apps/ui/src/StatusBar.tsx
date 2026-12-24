@@ -14,7 +14,7 @@ type State =
  * environment/health. Replaces the old Status tab; polls the backend so it stays current.
  * Also surfaces a red warning when no-egress is off (document data may leave this host).
  */
-export function StatusBar() {
+export function StatusBar({ compact = false }: { compact?: boolean }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   // null = unknown (not yet loaded / unavailable); false = no-egress OFF -> show the warning.
   const [noEgress, setNoEgress] = useState<boolean | null>(null);
@@ -32,6 +32,35 @@ export function StatusBar() {
 
   useEffect(load, [load]);
   useInterval(load, 10000);
+
+  if (compact) {
+    const fullEgress = "No-egress is off — document data may be sent to external services";
+    return (
+      <footer className="app-statusbar app-statusbar-compact" aria-label="Backend status">
+        <div className="app-inner app-statusbar-inner">
+          {state.kind === "error" ? (
+            <span className="status-error" role="alert">
+              Backend unreachable: {state.message}
+            </span>
+          ) : state.kind === "ok" ? (
+            <span role="status">Connected</span>
+          ) : (
+            <span role="status">Connecting…</span>
+          )}
+          {noEgress === false && (
+            <span
+              className="status-error statusbar-egress-compact"
+              role="alert"
+              title={fullEgress}
+              aria-label={fullEgress}
+            >
+              &#9888; Egress off
+            </span>
+          )}
+        </div>
+      </footer>
+    );
+  }
 
   return (
     <footer className="app-statusbar" aria-label="Backend status">

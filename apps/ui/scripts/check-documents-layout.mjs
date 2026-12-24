@@ -797,6 +797,38 @@ try {
   await delay(120);
   await capture("documents-thumbnails-m-light");
   await evaluate("document.documentElement.dataset.theme = 'dark'");
+  // #897 native +N overflow popover in real Chrome (top layer, Escape focus return, light-dismiss).
+  await evaluate("document.querySelector('.chip-overflow-btn').focus()");
+  await evaluate("document.querySelector('.chip-overflow-btn').click()");
+  await waitFor("document.querySelector('.tile-overflow-popover')?.dataset.open === 'true' && document.querySelector('.tile-overflow-popover').matches(':popover-open')", "native overflow popover open");
+  const popInfo = await evaluate(`(() => {
+    const pop = document.querySelector('.tile-overflow-popover');
+    const items = pop.querySelectorAll('.tile-overflow-item').length;
+    const r = pop.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(20, r.height / 2));
+    return { items, inViewport: r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight, topLayerHit: Boolean(hit && pop.contains(hit)), expanded: pop.getAttribute('aria-label') !== null };
+  })()`);
+  assert.ok(popInfo.items >= 1 && popInfo.inViewport && popInfo.topLayerHit, `overflow popover visible in top layer ${JSON.stringify(popInfo)}`);
+  await capture("documents-thumbnails-overflow-popover");
+  await pressKey("Escape", "Escape", 27);
+  await waitFor("document.querySelector('.tile-overflow-popover').dataset.open === 'false' && !document.querySelector('.tile-overflow-popover').matches(':popover-open')", "native Escape closes overflow popover");
+  assert.equal(await evaluate("document.activeElement?.classList.contains('chip-overflow-btn')"), true, "Escape returns focus to +N trigger");
+  await evaluate("document.querySelector('.chip-overflow-btn').click()");
+  await waitFor("document.querySelector('.tile-overflow-popover').dataset.open === 'true'", "overflow popover reopened");
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", x: 12, y: 12, button: "left", clickCount: 1 });
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 12, y: 12, button: "left", clickCount: 1 });
+  await waitFor("document.querySelector('.tile-overflow-popover').dataset.open === 'false'", "outside click light-dismisses overflow popover");
+  // Toggle-close on trigger via real CDP mouse events must close (not reopen after native light-dismiss).
+  await pressKey("Escape", "Escape", 27);
+  await waitFor("!document.querySelector('.tile-overflow-popover').matches(':popover-open')", "popover closed before trigger toggle test");
+  const trigRect = await evaluate(`(() => { const r = document.querySelector('.chip-overflow-btn').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  for (const phase of ["open", "close"]) {
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: trigRect.x, y: trigRect.y, button: "left", clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: trigRect.x, y: trigRect.y, button: "left", clickCount: 1 });
+    await waitFor(`document.querySelector('.tile-overflow-popover').matches(':popover-open') === ${phase === "open"} && document.querySelector('.tile-overflow-popover').dataset.open === '${phase === "open"}'`, `real mouse click ${phase}s overflow popover`);
+  }
+  e2eChecks.push("native +N popover top-layer, Escape focus return, outside light-dismiss");
+
   await clickButton("Simple");
   await waitFor("document.querySelector('.panel[data-mode=\"simple\"] .docs-grid')", "desktop Simple Thumbnails");
   assert.equal(await evaluate("document.querySelector('.tile-fields-control') !== null || document.querySelector('.docs-grid .feature-chips') !== null || document.querySelector('.doc-card-check') !== null"), false, "Simple thumbnails hide Advanced operations");
@@ -1245,6 +1277,34 @@ try {
   await waitFor("!document.querySelector('.docs-filter-dialog[open]')", "Cancel closes coarse filter dialog");
   assert.equal(await evaluate("document.activeElement === document.querySelector('.docs-filter-disclosure > button')"), true, "Cancel restores focus to Filters trigger");
   e2eChecks.push("320/360/834px bulk containment, no overflow, 44px coarse targets, modal Cancel focus restore");
+
+  for (const [width, height] of [[360, 800], [834, 1112]]) {
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true });
+    await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    await evaluate(`location.hash = '#/documents?view=thumbnails&order=newest'`);
+    await waitFor("document.querySelector('.docs-grid[data-mode]') || document.querySelector('.docs-grid')", `${width}px thumbnails grid`);
+    await evaluate("document.querySelector('[aria-label=\"Medium thumbnails\"]').click()");
+    await waitFor("document.querySelector('.docs-grid')?.dataset.size === 'm'", `${width}px M thumbnails`);
+    await delay(150);
+    const coarseCards = await evaluate(`(() => {
+      const checks = [...document.querySelectorAll('.doc-card-check')].map((label) => ({
+        opacity: getComputedStyle(label).opacity,
+        state: label.getAttribute('data-selection-state'),
+        width: label.getBoundingClientRect().width,
+        height: label.getBoundingClientRect().height,
+      }));
+      const ov = document.querySelector('.chip-overflow-btn');
+      const ovH = ov ? ov.getBoundingClientRect().height : 44;
+      return { count: checks.length, checks, ovH, docW: document.documentElement.scrollWidth };
+    })()`);
+    assert.ok(coarseCards.count >= 1, `${width}px selection checkboxes present on thumbnails`);
+    for (const c of coarseCards.checks) {
+      assert.ok(c.opacity === "1" && c.width >= 44 && c.height >= 44, `${width}px touch checkbox persistently visible and >=44px without hover ${JSON.stringify(c)}`);
+    }
+    assert.ok(coarseCards.ovH >= 44, `${width}px +N overflow button >=44px`);
+    assert.ok(coarseCards.docW <= width, `${width}px thumbnails no page overflow`);
+  }
+  e2eChecks.push("360/834px coarse thumbnails persistent selection opacity=1 and >=44px targets");
 
   console.log(JSON.stringify({ viewport: 390, checks: results, paddedLabelSelection: true, overlayFocus: true, e2eChecks }, null, 2));
   console.log("Documents layout and real-App checks passed.");

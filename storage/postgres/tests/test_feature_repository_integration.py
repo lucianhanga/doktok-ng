@@ -368,3 +368,68 @@ def test_reset_does_not_interrupt_a_running_feature(db: Database) -> None:
     assert repo.reset(TENANT, "d1", "relations") is False
     (row,) = [r for r in repo.list_for_document(TENANT, "d1") if r.feature == "relations"]
     assert row.status is FeatureStatus.RUNNING
+
+
+def _processing_doc(repo: PostgresDocumentRepository, doc_id: str) -> None:
+    repo.add(
+        Document(
+            id=doc_id,
+            tenant_id=TENANT,
+            sha256=(doc_id + "b" * 64)[:64],
+            original_filename=f"{doc_id}.pdf",
+            status=DocumentStatus.PROCESSING,
+            created_at=datetime.now(UTC),
+            metadata={"staged_source": f"/in.process/{doc_id}/source.pdf"},
+        )
+    )
+
+
+def test_fail_closes_unfinished_features_failed_and_unretryable(db: Database) -> None:
+    docs = PostgresDocumentRepository(db)
+    _processing_doc(docs, "fd1")
+    repo = PostgresFeatureRepository(db)
+    repo.seed_for_document(TENANT, "fd1", [("extract", 1), ("entities", 1)])
+
+    now = datetime.now(UTC)
+    claimed = repo.claim_next(TENANT, now=now, reclaim_before=now - timedelta(seconds=900))
+    assert claimed is not None and claimed.status is FeatureStatus.RUNNING
+
+    assert (
+        docs.fail(
+            TENANT, "fd1", error_code="source_missing", error_message="staged source file is gone"
+        )
+        is True
+    )
+
+    rows = repo.list_for_document(TENANT, "fd1")
+    assert len(rows) == 2
+    for r in rows:
+        assert r.status is FeatureStatus.FAILED
+        assert r.attempts == r.max_attempts
+        assert r.next_attempt_at is None
+    # Honest badges: 0 done, 2 failed (never 2 green done badges on a failed doc).
+    assert repo.feature_counts_for_documents(TENANT, ["fd1"]) == {"fd1": (0, 2)}
+    # Not retryable even after any backoff.
+    later = now + timedelta(days=1)
+    assert repo.claim_next(TENANT, now=later, reclaim_before=later - timedelta(seconds=900)) is None
+
+
+def test_claim_next_never_claims_features_of_failed_document_even_if_pending(db: Database) -> None:
+    docs = PostgresDocumentRepository(db)
+    _processing_doc(docs, "fd2")
+    assert (
+        docs.fail(TENANT, "fd2", error_code="extract_interrupted", error_message="worker crashed")
+        is True
+    )
+    # Rows left/seeded pending AFTER failure (legacy ghost rows or late ensure).
+    repo = PostgresFeatureRepository(db)
+    repo.seed_for_document(TENANT, "fd2", [("extract", 1), ("entities", 1)])
+
+    now = datetime.now(UTC)
+    assert repo.claim_next(TENANT, now=now, reclaim_before=now - timedelta(seconds=900)) is None
+
+    # Non-failed statuses still claimable: a separate processing document's row can be claimed.
+    _processing_doc(docs, "ok1")
+    repo.seed_for_document(TENANT, "ok1", [("extract", 1)])
+    claimed = repo.claim_next(TENANT, now=now, reclaim_before=now - timedelta(seconds=900))
+    assert claimed is not None and claimed.document_id == "ok1"

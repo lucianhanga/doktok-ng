@@ -558,13 +558,26 @@ class PostgresDocumentRepository:
         error_message: str,
     ) -> bool:
         metadata = {"error_code": error_code, "error_message": error_message}
-        with self._db.connection() as conn:
+        with self._db.connection() as conn, conn.transaction():
             cur = conn.execute(
                 "UPDATE documents SET status='failed', "
                 "metadata = metadata || %s::jsonb "
                 "WHERE id=%s AND tenant_id=%s AND status='processing'",
                 (Json(metadata), document_id, tenant_id),
             )
+            if cur.rowcount > 0:
+                # Close unfinished feature rows with the document so the reconciler cannot claim
+                # them and mark no-op runs 'done' (#911). Non-retryable.
+                conn.execute(
+                    "UPDATE document_features SET status='failed', attempts=max_attempts, "
+                    "next_attempt_at=NULL, last_error=%s, updated_at=now() "
+                    "WHERE tenant_id=%s AND document_id=%s AND status IN ('pending', 'running')",
+                    (
+                        f"document failed ({error_code}): {error_message}"[:2000],
+                        tenant_id,
+                        document_id,
+                    ),
+                )
             return cur.rowcount > 0
 
     def list_processing(self, tenant_id: str, *, older_than: datetime) -> list[Document]:
@@ -2670,7 +2683,11 @@ class PostgresFeatureRepository:
                     "), gcaps(grp, lim) AS ("
                     "  SELECT * FROM unnest(%(gcap_names)s::text[], %(gcap_maxes)s::int[])"
                     "), due AS ("
-                    "  SELECT f.id FROM document_features f WHERE f.tenant_id=%(tenant)s AND ("
+                    "  SELECT f.id FROM document_features f WHERE f.tenant_id=%(tenant)s AND "
+                    # Never claim features for documents already failed/closed: their processors
+                    # no-op and the reconciler would mark no-op runs 'done' (#911).
+                    "EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                    "AND d.id=f.document_id AND d.status IN ('processing', 'active')) AND ("
                     "    f.status='pending'"
                     "    OR (f.status='failed' AND f.attempts < f.max_attempts "
                     "        AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= %(now)s))"
@@ -3588,6 +3605,9 @@ class PostgresAppSettingsRepository:
     def set_openai_api_key(self, key: str) -> None:
         # Encrypt at rest when a master key is configured (APP-8); otherwise stored plaintext.
         self._set("openai_api_key", encrypt_secret(key, self._secrets_key))
+
+    def has_ocr_settings(self) -> bool:
+        return self._get("ocr_settings") is not None
 
     def get_ocr_settings(self) -> OcrSettings:
         raw = self._get("ocr_settings")

@@ -848,8 +848,8 @@ test("filtering away and restoring a document does not restore its stale expansi
   expect(document.getElementById("document-inline-a")).toBeNull();
 });
 
-test("thumbnail +N overflow chip appears when features exceed the size cap for size M (cap=6)", async () => {
-  // Eight features, M cap = 6 -> two hidden -> "+2" chip.
+test("thumbnail +N overflow chip appears when features exceed the size cap for size M (cap=4) (#896)", async () => {
+  // Eight features, M cap = 4 -> four hidden -> "+4" chip.
   const features = [
     feat("a", "chunk_embed"),
     feat("a", "doc_classify"),
@@ -866,8 +866,8 @@ test("thumbnail +N overflow chip appears when features exceed the size cap for s
 
   fireEvent.click(screen.getByText("Thumbnails"));
 
-  // Default size is M (cap=6): 8 features -> 2 hidden -> "+2" chip visible.
-  const overflowChip = await screen.findByText("+2");
+  // Default size is M (cap=4): 8 features -> 4 hidden -> "+4" chip visible.
+  const overflowChip = await screen.findByText("+4");
   expect(overflowChip).toBeInTheDocument();
 
   // Tooltip on the overflow chip lists the hidden badges (sorted alphabetically: structured_records
@@ -885,7 +885,7 @@ test("thumbnail +N chip tooltip includes status for each hidden badge", async ()
     feat("a", "entities"),
     feat("a", "extract"),
     feat("a", "ner"),
-    // The 7th feature (past the M cap of 6) has a failed status.
+    // The 6th feature (past the M cap of 4) has a failed status.
     { ...feat("a", "structured_records"), status: "failed", last_error: "boom" },
   ];
   mockDocs([doc({ id: "a", original_filename: "fail.pdf" })], features);
@@ -894,7 +894,7 @@ test("thumbnail +N chip tooltip includes status for each hidden badge", async ()
 
   fireEvent.click(screen.getByText("Thumbnails"));
 
-  const overflowChip = await screen.findByText("+1");
+  const overflowChip = await screen.findByText("+3");
   const title = overflowChip.getAttribute("title") ?? "";
   // The status and label should both appear in the tooltip.
   expect(title).toContain("recs");
@@ -908,7 +908,9 @@ test("tile field chooser toggles Summary off and persists to localStorage", asyn
 
   fireEvent.click(screen.getByText("Thumbnails"));
 
-  // Summary is ON by default and visible (size M, not S).
+  // Chosen Layout A shows summary on L; M stays summary-free. Switch to L to verify default visibility.
+  expect(screen.queryByText("A brief summary")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("radio", { name: "Large thumbnails" }));
   expect(await screen.findByText("A brief summary")).toBeInTheDocument();
 
   // Open the field chooser.
@@ -950,19 +952,17 @@ test("tile field chooser enables Filename and shows it on the tile", async () =>
   expect(JSON.parse(stored!).filename).toBe(true);
 });
 
-test("thumbnail open button is in the DOM with correct aria-label and calls the open handler", async () => {
+test("thumbnail preview and title open detail without a floating eye overlay (#896)", async () => {
   const onOpen = vi.fn();
   mockDocs([doc({ id: "doc-eye", original_filename: "eye.pdf" })]);
   render(<DocumentsPanel onOpenDocument={onOpen} />);
   await waitFor(() => expect(screen.getByText("eye.pdf")).toBeInTheDocument());
 
   fireEvent.click(screen.getByText("Thumbnails"));
+  const card = await screen.findByRole("article", { name: "eye.pdf" });
+  expect(card.querySelector(".doc-card-open")).toBeNull();
 
-  // The eye button must be present in the DOM (CSS handles visibility — opacity:0 at rest).
-  const openBtn = await screen.findByRole("button", { name: "Open document" });
-  expect(openBtn).toBeInTheDocument();
-
-  fireEvent.click(openBtn);
+  fireEvent.click(within(card).getByRole("button", { name: "Open eye.pdf" }));
   expect(onOpen).toHaveBeenCalledWith("doc-eye");
 });
 
@@ -1765,10 +1765,13 @@ test("Advanced thumbnail articles retain selection, badges, actions, and tile fi
   const card = await screen.findByRole("article", { name: "Report" });
   expect(within(card).getByLabelText("Select report.pdf")).toBeInTheDocument();
   expect(within(card).getByRole("button", { name: "Reprocess" })).toBeInTheDocument();
-  expect(within(card).getByRole("button", { name: "Open document" })).toBeInTheDocument();
-  expect(within(card).getByText("+2")).toBeInTheDocument();
+  expect(card.querySelector(".doc-card-open")).toBeNull();
+  expect(within(card).getByRole("button", { name: "Open Report" })).toBeInTheDocument();
+  expect(within(card).getByText("+4")).toBeInTheDocument();
   expect(card.querySelector(".tile-feature-chips")).toBeInTheDocument();
-  expect(within(card).getByText("A brief summary")).toBeInTheDocument();
+  expect(screen.queryByText("A brief summary")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("radio", { name: "Large thumbnails" }));
+  expect(await within(card).findByText("A brief summary")).toBeInTheDocument();
   expect(within(card).getByText(new Date("2026-01-15").toLocaleDateString())).toBeInTheDocument();
   expect(screen.getByLabelText("Choose tile fields")).toBeInTheDocument();
 });
@@ -2393,4 +2396,67 @@ test("drag handles are removed from keyboard Tab order and sort changes announce
   expect(announcer.textContent).toBe("");
   fireEvent.click(screen.getByRole("button", { name: "Category" }));
   await waitFor(() => expect(announcer.textContent).toMatch(/Category/));
+});
+
+test("S thumbnails use the stage meter and an inline health badge instead of chips or image overlays (#896)", async () => {
+  const features = [feat("a", "extract"), feat("a", "entities", "failed"), feat("a", "chunk_embed", "pending")];
+  mockDocs([doc({ id: "a", title: "Metered report", original_filename: "metered.pdf", status: "active" })], features);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Small thumbnails" }));
+
+  const card = await screen.findByRole("article", { name: "Metered report" });
+  expect(card.querySelector(".doc-card-meter")).not.toBeNull();
+  expect(card.querySelector(".doc-card-meter")).toHaveTextContent("1 failed");
+  expect(card.querySelector(".feature-chips")).toBeNull();
+  expect(card.querySelectorAll(".doc-card-status")).toHaveLength(1);
+  const badge = card.querySelector(".doc-card-status") as HTMLElement;
+  expect(card.querySelector(".doc-card-body")?.contains(badge)).toBe(true);
+  expect(card.querySelector(".doc-card-thumb-wrap")?.contains(badge)).toBe(false);
+});
+
+test("S thumbnails without features show a quiet empty meter label (#896)", async () => {
+  mockDocs([doc({ id: "a", title: "Fresh upload", original_filename: "fresh.pdf" })], []);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Small thumbnails" }));
+
+  const card = await screen.findByRole("article", { name: "Fresh upload" });
+  expect(card.querySelector(".doc-card-meter")).toHaveTextContent(/Not processed yet|0 stages/);
+});
+
+test("M thumbnails place tags and feature chips in the body flow below the preview (#896)", async () => {
+  const features = [feat("a", "extract"), feat("a", "ner")];
+  mockDocs(
+    [doc({ id: "a", title: "Flow report", original_filename: "flow.pdf" })],
+    features,
+    [],
+    [],
+    { a: [{ id: "t1", name: "Finance", color: "teal" }] },
+  );
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+
+  const card = await screen.findByRole("article", { name: "Flow report" });
+  const badges = card.querySelector(".doc-card-badges");
+  expect(badges).not.toBeNull();
+  expect(card.querySelector(".doc-card-body")?.contains(badges)).toBe(true);
+  expect(card.querySelector(".doc-card-thumb-wrap")?.contains(badges)).toBe(false);
+  expect(card.querySelector(".doc-card-body")?.textContent).toContain("Flow report");
+});
+
+test("Fields chooser acquired toggle is visible independently of authored on M (#896)", async () => {
+  mockDocs([
+    doc({ id: "a", title: "Dated", original_filename: "dated.pdf", document_date: "2026-01-15", created_at: "2026-03-02T10:00:00Z" }),
+  ]);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  const card = await screen.findByRole("article", { name: "Dated" });
+  expect(within(card).getByText(new Date("2026-01-15").toLocaleDateString())).toBeInTheDocument();
+  expect(within(card).queryByText(/Ingested/)).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByLabelText("Choose tile fields"));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Acquired|Ingested/i }));
+  expect(within(card).getByText(/Ingested/)).toBeInTheDocument();
+  expect(within(card).getByText(new Date("2026-03-02T10:00:00Z").toLocaleDateString())).toBeInTheDocument();
 });

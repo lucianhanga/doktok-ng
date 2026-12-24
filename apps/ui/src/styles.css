@@ -3006,39 +3006,50 @@ tr.row-selected {
 .docs-grid {
   display: grid;
   min-width: 0;
-  gap: 1rem;
+  gap: 0.75rem;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--thumb-min, 180px)), 1fr));
 }
 .docs-grid[data-size="s"] {
-  --thumb-min: 120px;
+  --thumb-min: 128px;
 }
 .docs-grid[data-size="m"] {
   --thumb-min: 180px;
 }
 .docs-grid[data-size="l"] {
-  --thumb-min: 260px;
+  --thumb-min: 250px;
+}
+@media (max-width: 48rem) {
+  .docs-grid { gap: 0.625rem; }
 }
 
+/* #896 Layout A (Spartan gallery) + chosen "minimal" chrome: borderless card at rest,
+   hairline-framed scan, selected ring changes color only (no layout shift). */
 .doc-card-grid {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  gap: 0.35rem;
-  border: 1px solid rgba(127, 127, 127, 0.2);
-  border-radius: 8px;
-  padding: 0.5rem;
-  background: rgba(127, 127, 127, 0.04);
+  gap: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 0;
+  background: transparent;
+  position: relative;
+}
+@media (hover: hover) {
+  .doc-card-grid:hover { background: var(--hover-fill); }
 }
 .doc-card-grid.selected {
-  border-color: #2f6feb;
-  box-shadow: 0 0 0 1px #2f6feb inset;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 .doc-card-thumb-wrap {
   position: relative;
   min-width: 0;
   aspect-ratio: 3 / 4;
   background: var(--thumb-bg);
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
   overflow: hidden;
 }
 .doc-card-preview {
@@ -3077,32 +3088,25 @@ tr.row-selected {
    Revealed on hover, :focus-within, when the card is selected (.selected), or when any doc in
    the panel is selected (.bulk-active — Drive/Photos pattern). Touch devices always show them.
    Transitions are suppressed by prefers-reduced-motion. */
-.doc-card-check,
-.doc-card-open {
+.doc-card-check {
   opacity: 0;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .doc-card-check,
-  .doc-card-open {
+  .doc-card-check {
     transition: opacity 0.15s ease;
   }
 }
 
 .doc-card-grid:hover .doc-card-check,
-.doc-card-grid:hover .doc-card-open,
 .doc-card-grid:focus-within .doc-card-check,
-.doc-card-grid:focus-within .doc-card-open,
 .doc-card-grid.selected .doc-card-check,
-.doc-card-grid.selected .doc-card-open,
-.doc-card-grid.bulk-active .doc-card-check,
-.doc-card-grid.bulk-active .doc-card-open {
+.doc-card-grid.bulk-active .doc-card-check {
   opacity: 1;
 }
 
 @media (hover: none) {
-  .doc-card-check,
-  .doc-card-open {
+  .doc-card-check {
     opacity: 1;
   }
 }
@@ -3110,8 +3114,6 @@ tr.row-selected {
 @media (pointer: coarse) {
   .thumb-size button,
   .tile-fields-btn,
-  .doc-card-open,
-  .doc-card-reprocess,
   .doc-card-badges button.chip,
   .doc-card-tags button {
     min-width: 44px;
@@ -3129,49 +3131,125 @@ tr.row-selected {
   }
 }
 
-/* Overlays: selection box top-left, status top-right, feature badges along the bottom. */
+/* Overlays: selection box top-left, status top-right. */
 .doc-card-check {
   position: absolute;
-  top: 0.3rem;
-  left: 0.3rem;
-  padding: 0.15rem;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.45);
-  line-height: 0;
-}
-.doc-card-status {
-  position: absolute;
-  top: 0.3rem;
-  right: 0.3rem;
-}
-
-/* Enhancement 3: discreet "Open document" eye button, bottom-right of the thumbnail overlay.
-   Positioned after doc-card-badges in DOM so it stacks above the badge gradient strip naturally.
-   Minimum 24px touch target meets accessibility requirements. */
-.doc-card-open {
-  position: absolute;
-  bottom: 0.3rem;
-  right: 0.3rem;
-  display: flex;
+  z-index: 2;
+  top: 0.35rem;
+  left: 0.35rem;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 0.18rem;
-  border: none;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.5);
-  color: #fff;
-  cursor: pointer;
+  padding: 0.2rem;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
   line-height: 0;
 }
-.doc-card-open:hover {
-  background: rgba(0, 0, 0, 0.7);
+.doc-card-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
 }
-.doc-card-open:focus-visible {
-  outline: 2px solid var(--accent, #6ea8fe);
-  outline-offset: 1px;
+.doc-card-thumb-wrap > .doc-card-status {
+  position: absolute;
+  z-index: 2;
+  top: 0.35rem;
+  right: 0.35rem;
+  padding: 0.28rem 0.45rem;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--border);
+  font-size: 0.68rem;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
+
+/* Layout A: title and metadata body below the unobstructed preview. */
+.doc-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.5rem 0.625rem 0.625rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.doc-card-size-s .doc-card-body {
+  padding: 0.4rem 0.5rem 0.5rem;
+  gap: 0.25rem;
+}
+.doc-card-size-l .doc-card-body {
+  padding: 0.65rem 0.75rem 0.75rem;
+  gap: 0.45rem;
+}
+.doc-card-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+.doc-card-body .doc-card-status-inline {
+  position: static;
+  align-self: flex-start;
+  background: var(--surface-2);
+  border-color: var(--border);
+  box-shadow: none;
+  padding: 0.2rem 0.45rem;
+  font-size: 0.7rem;
+}
+.doc-card-meta-line {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.1rem 0.5rem;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+.doc-card-meta-line > span:not(.visually-hidden) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.doc-card-body .doc-card-unidentifiable {
+  position: static;
+  margin: 0;
+}
+.doc-card-body .doc-card-reprocess {
+  position: static;
+  align-self: flex-start;
+  min-height: 28px;
+  padding: 0.2rem 0.55rem;
+  border-radius: 6px;
+  font-size: 0.72rem;
+}
+.doc-card-meter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  min-width: 0;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.doc-card-meter-bars {
+  display: inline-flex;
+  gap: 2px;
+}
+.doc-card-meter-bars i {
+  width: 9px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--border-strong);
+}
+.doc-card-meter-bars i.ok { background: var(--success); }
+.doc-card-meter-bars i.fail { background: var(--danger); }
+.doc-card-meter-bars i.run { background: var(--accent); }
 
 /* Authored-date column: yellow warning icon in the header (the date is content-extracted). */
 .doc-date-warning {
@@ -3191,15 +3269,9 @@ tr.row-selected {
   margin-left: 0;
 }
 .doc-card-badges {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 0.25rem;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.2rem;
+  margin-top: 0.15rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
 }
 .doc-card-heading {
   min-width: 0;
@@ -3207,16 +3279,23 @@ tr.row-selected {
   font-size: inherit;
 }
 .doc-card-title {
-  display: block;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
   width: 100%;
   min-width: 0;
   min-height: 24px;
   font-weight: 600;
+  font-size: 0.8125rem;
+  line-height: 1.32;
   text-align: left;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
+  white-space: normal;
 }
+.doc-card-size-s .doc-card-title { font-size: 0.75rem; }
+.doc-card-size-l .doc-card-title { font-size: 0.84rem; }
 .doc-card-simple-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
@@ -3240,7 +3319,8 @@ tr.row-selected {
 }
 .doc-card-summary {
   margin: 0;
-  font-size: 0.8rem;
+  font-size: 0.76rem;
+  line-height: 1.42;
   color: rgba(127, 127, 127, 0.95);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -3262,10 +3342,13 @@ tr.row-selected {
    allowed so the badge strip can use the full tile width. */
 .doc-card-badges .feature-chips {
   flex-wrap: wrap;
+  gap: 3px;
 }
 .doc-card-badges .feature-chips .chip {
-  font-size: 0.55rem;
-  padding: 0.02rem 0.18rem;
+  font-size: 0.625rem;
+  padding: 0.2rem 0.32rem;
+  border-radius: 4px;
+  line-height: 1.15;
 }
 /* "+N" overflow chip: neutral tint, not clickable. */
 .chip-overflow {
@@ -8669,4 +8752,13 @@ tr.row-selected {
 /* Legend swatch demonstrating the blue->green stage gradient. */
 .status-swatch.stage-grad-demo {
   background: linear-gradient(to right, var(--accent), var(--success));
+}
+
+@media (pointer: coarse) {
+  .doc-card-grid .doc-card-title {
+    min-height: 44px;
+  }
+  .doc-card-grid .doc-card-body .doc-card-reprocess {
+    min-height: 44px;
+  }
 }

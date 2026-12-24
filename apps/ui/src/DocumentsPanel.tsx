@@ -490,6 +490,10 @@ function DocumentInlineDetails({
           <dd>{doc.original_filename}</dd>
         </div>
         <div>
+          <dt>Size</dt>
+          <dd>{docSizeBytes(doc) !== null ? formatByteSize(docSizeBytes(doc) as number) : "size unknown"}</dd>
+        </div>
+        <div>
           <dt>Tags</dt>
           <dd>{tags.length > 0 ? <TagChipList tags={tags} cap={4} /> : "-"}</dd>
         </div>
@@ -498,6 +502,12 @@ function DocumentInlineDetails({
           <dd>{doc.document_date ? formatDate(doc.document_date) : "-"}</dd>
         </div>
       </dl>
+      {doc.status === "failed" && (
+        <p className="doc-card-fail-reason" title={failureFullMessage(doc) ?? undefined}>
+          {failureCodeLabel(doc)}
+          {failureFullMessage(doc) ? ` — ${failureFullMessage(doc)}` : ""}
+        </p>
+      )}
       <section className="doc-inline-processing">
         <h3>Processing</h3>
         <FeatureChips features={features} rollup={rollup} />
@@ -796,6 +806,63 @@ function mimeGlyph(mime: string | null): string {
   return "DOC";
 }
 
+const FAILURE_CODE_LABELS: Record<string, string> = {
+  source_missing: "Source file missing",
+  extract_interrupted: "Extraction interrupted",
+  intake_interrupted: "Intake interrupted",
+  too_large: "File too large",
+  unsupported_type: "Unsupported file type",
+  too_many_pages: "Too many pages",
+  render_limit_exceeded: "Render limit exceeded",
+  needs_ocr: "Needs OCR",
+  indexing_error: "Indexing failed",
+  internal_error: "Processing error",
+};
+
+function docSizeBytes(doc: DokDocument): number | null {
+  const raw = doc.metadata?.size_bytes;
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : null;
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round((bytes / 1024) * 10) / 10} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
+  return `${Math.round((bytes / (1024 * 1024 * 1024)) * 10) / 10} GB`;
+}
+
+function failureCodeLabel(doc: DokDocument): string {
+  const code = typeof doc.metadata?.error_code === "string" ? doc.metadata.error_code : "";
+  if (!code) return "Processing failed";
+  return FAILURE_CODE_LABELS[code] ?? code.replace(/_/g, " ");
+}
+
+function failureFullMessage(doc: DokDocument): string | null {
+  const msg = doc.metadata?.error_message;
+  return typeof msg === "string" && msg.trim() ? msg : null;
+}
+
+function FailedDocInfo({ doc, category }: { doc: DokDocument; category?: string | null }) {
+  if (doc.status !== "failed") return null;
+  const size = docSizeBytes(doc);
+  const pages = typeof doc.metadata?.page_count === "number" && doc.metadata.page_count > 0
+    ? doc.metadata.page_count
+    : null;
+  const facts: string[] = [size !== null ? formatByteSize(size) : "size unknown"];
+  if (pages !== null) facts.push(`${pages} page${pages === 1 ? "" : "s"}`);
+  if (category) facts.push(category);
+  const fullMsg = failureFullMessage(doc);
+  return (
+    <div className="failed-doc-info">
+      <span className="failed-doc-facts">{facts.join(" · ")}</span>
+      <span className="failed-doc-reason" title={fullMsg ?? undefined}>{failureCodeLabel(doc)}</span>
+      {doc.summary ? (
+        <span className="failed-doc-summary" title={doc.summary}>{doc.summary}</span>
+      ) : null}
+    </div>
+  );
+}
+
 function StageMeter({ features }: { features: DocumentFeature[] }) {
   if (features.length === 0) {
     return (
@@ -966,6 +1033,17 @@ function DocumentCard({
             {title}
           </button>
         </h3>
+        {doc.status === "failed" && (
+          <div className="failed-card-block">
+            <p className="doc-card-meta-line failed-card-meta">
+              {[
+                docSizeBytes(doc) !== null ? formatByteSize(docSizeBytes(doc) as number) : "size unknown",
+                ...(typeof doc.metadata?.page_count === "number" && doc.metadata.page_count > 0 ? [`${doc.metadata.page_count} page${doc.metadata.page_count === 1 ? "" : "s"}`] : []),
+              ].join(" · ")}
+            </p>
+            <p className="doc-card-fail-reason" title={failureFullMessage(doc) ?? undefined}>{failureCodeLabel(doc)}</p>
+          </div>
+        )}
         {thumbSize === "s" ? (
           <>
             <div className="doc-card-status-row">{healthBadge}{secondaryUnidentifiable}</div>
@@ -998,7 +1076,7 @@ function DocumentCard({
                 {doc.original_filename}
               </p>
             )}
-            {tileFields.summary && thumbSize === "l" && doc.summary && (
+            {tileFields.summary && (thumbSize === "l" || (doc.status === "failed" && thumbSize === "m")) && doc.summary && (
               <p className="doc-card-summary">{doc.summary}</p>
             )}
             {tags.length > 0 && (
@@ -2260,7 +2338,8 @@ export function DocumentsPanel({
         cell: ({ row }) => {
           const d = row.original;
           return (
-            <>
+            <div className="doc-name-cell">
+            <div>
               {d.unidentifiable && (
                 <span
                   className="badge badge-unidentifiable"
@@ -2278,7 +2357,9 @@ export function DocumentsPanel({
               >
                 {d.title ?? d.original_filename}
               </button>
-            </>
+            </div>
+            <FailedDocInfo doc={d} category={state.kind === "ok" ? state.stats[d.id]?.category : null} />
+          </div>
           );
         },
       },
@@ -2464,13 +2545,16 @@ export function DocumentsPanel({
         cell: ({ row }) => {
           const d = row.original;
           return (
-            <button
-              type="button"
-              className="link-button"
-              onClick={() => onOpenDocument?.(d.id)}
-            >
-              {d.title ?? d.original_filename}
-            </button>
+            <div className="doc-name-cell">
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => onOpenDocument?.(d.id)}
+              >
+                {d.title ?? d.original_filename}
+              </button>
+              <FailedDocInfo doc={d} category={state.kind === "ok" ? state.stats[d.id]?.category : null} />
+            </div>
           );
         },
       },

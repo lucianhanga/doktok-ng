@@ -1771,7 +1771,8 @@ test("Advanced thumbnail articles retain selection, badges, actions, and tile fi
   expect(within(card).getByRole("button", { name: "Open Report" })).toBeInTheDocument();
   expect(within(card).getByText("+4")).toBeInTheDocument();
   expect(card.querySelector(".tile-feature-chips")).toBeInTheDocument();
-  expect(screen.queryByText("A brief summary")).not.toBeInTheDocument();
+  // #905: failed cards show already-obtained summary on M as well as L (healthy M stays summary-free).
+  expect(screen.getByText("A brief summary")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("radio", { name: "Large thumbnails" }));
   expect(await within(card).findByText("A brief summary")).toBeInTheDocument();
   expect(within(card).getByText(new Date("2026-01-15").toLocaleDateString())).toBeInTheDocument();
@@ -2776,4 +2777,69 @@ test("Fields popover closes on focus moving outside without stealing focus, and 
   fireEvent.keyDown(trigger, { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "Tile fields" })).not.toBeInTheDocument();
   expect(trigger).toHaveFocus();
+});
+
+test("failed List rows show size, partial facts, summary, and failure label; unknown size is honest (#905)", async () => {
+  const sized = doc({
+    id: "f1", title: "Broken sized PDF", original_filename: "broken1.pdf", status: "failed", detected_mime: "application/pdf",
+    summary: "Partial summary extracted before failure",
+    metadata: { size_bytes: 2048, page_count: 6, error_code: "source_missing", error_message: "staged source file is gone" },
+  });
+  const unknown = doc({
+    id: "f2", title: "Missing source PDF", original_filename: "broken2.pdf", status: "failed", detected_mime: "application/pdf",
+    metadata: { error_code: "source_missing", error_message: "staged source file is gone" },
+  });
+  const healthy = doc({ id: "h1", title: "Healthy doc", original_filename: "healthy.pdf", status: "active" });
+  mockDocs([sized, healthy, unknown]);
+  render(<DocumentsPanel mode="advanced" />);
+  await screen.findByText("Broken sized PDF");
+
+  const rows = document.querySelectorAll("tbody tr");
+  expect(rows).toHaveLength(3);
+  expect(within(rows[1] as HTMLElement).queryByText(/size unknown/i)).toBeNull();
+  const sizedRow = rows[0];
+  const unknownRow = rows[2];
+  expect(within(sizedRow as HTMLElement).getByText(/2 KB/)).toBeInTheDocument();
+  expect(within(sizedRow as HTMLElement).getByText(/6 pages/)).toBeInTheDocument();
+  expect(within(sizedRow as HTMLElement).getByText("Partial summary extracted before failure")).toBeInTheDocument();
+  expect(within(sizedRow as HTMLElement).getAllByText(/Source file missing/).length).toBeGreaterThan(0);
+  expect(within(unknownRow as HTMLElement).getByText(/size unknown/i)).toBeInTheDocument();
+  expect(document.querySelectorAll(".failed-doc-info")).toHaveLength(2);
+
+  // Rich expanded details include Size metadata row for failed docs
+  fireEvent.click(sizedRow.querySelector(".datatable-expander") as HTMLElement);
+  await screen.findByText("Filename");
+  expect(document.querySelector(".doc-inline-details")?.textContent).toContain("2 KB");
+});
+
+test("failed rows render the same failed-info block in Simple list view (#905)", async () => {
+  mockDocs([doc({
+    id: "f1", title: "Simple failed", original_filename: "sf.pdf", status: "failed", detected_mime: "application/pdf",
+    metadata: { size_bytes: 1024 * 1024, error_code: "intake_interrupted", error_message: "intake crashed" },
+  })]);
+  render(<DocumentsPanel mode="simple" />);
+  await screen.findByText("Simple failed");
+  expect(screen.getByText(/1 MB/)).toBeInTheDocument();
+  expect(screen.getAllByText(/Intake interrupted/).length).toBeGreaterThan(0);
+});
+
+test("failed thumbnail cards show size and failure reason on M and S sizes and summary on M (#905)", async () => {
+  mockDocs([doc({
+    id: "f1", title: "Thumb failed", original_filename: "tf.pdf", status: "failed", detected_mime: "application/pdf",
+    summary: "Summary known on failed card",
+    metadata: { size_bytes: 5120, page_count: 3, error_code: "too_large", error_message: "rejected mime=pdf" },
+  })]);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  const card = await screen.findByRole("article", { name: "Thumb failed" });
+  expect(within(card).getByText(/5 KB/)).toBeInTheDocument();
+  expect(within(card).getByText(/File too large/)).toBeInTheDocument();
+  expect(within(card).getByText("Summary known on failed card")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("radio", { name: "Small thumbnails" }));
+  expect(within(card).getByText(/5 KB/)).toBeInTheDocument();
+  expect(within(card).getByText(/File too large/)).toBeInTheDocument();
+
+  // Healthy rows/cards do not render failed-info blocks
+  expect(document.querySelectorAll(".failed-doc-info")).toHaveLength(0);
 });

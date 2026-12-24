@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { BULK_CONCURRENCY, DocumentsPanel } from "./DocumentsPanel";
 import type { DocumentPage, DokDocument } from "./api";
+import { clearSession, setSession } from "./session";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -1136,6 +1137,7 @@ test("toolbar reprocess-all runs a group via the dropdown + group endpoint", asy
   fireEvent.click(screen.getByRole("button", { name: "Reprocess all" }));
 
   // Confirm dialog mentions the group label and its members.
+  await waitFor(() => expect(window.confirm).toHaveBeenCalled());
   expect((window.confirm as ReturnType<typeof vi.fn>).mock.calls[0][0]).toContain("Entities");
   expect((window.confirm as ReturnType<typeof vi.fn>).mock.calls[0][0]).toContain("entities, ner");
 
@@ -1181,7 +1183,7 @@ test("reprocess-all button confirms then calls endpoint and shows returned count
   });
   fireEvent.click(screen.getByRole("button", { name: "Reprocess all" }));
 
-  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("every document"));
+  await waitFor(() => expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("every document")));
 
   await waitFor(() =>
     expect(fetchMock).toHaveBeenCalledWith(
@@ -2179,4 +2181,216 @@ test("result summaries and polite announcements distinguish search, filters, and
   fireEvent.click(screen.getByRole("button", { name: "Remove query: report" }));
   await screen.findByText("Showing 1 of 1 document (filtered)");
   await waitFor(() => expect(announcement).toHaveTextContent("Results updated: Showing 1 of 1 document (filtered)"));
+});
+
+
+test("Processing status filter sends status=processing to the documents API (#894)", async () => {
+  const fetchMock = mockDocs([doc({ id: "a", original_filename: "a.pdf" })]);
+  render(<DocumentsPanel />);
+  await screen.findByText("a.pdf");
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Processing" }));
+  await waitFor(() =>
+    expect(
+      fetchMock.mock.calls.some(
+        ([input]) => String(input).startsWith("/api/v1/documents?") && String(input).includes("status=processing"),
+      ),
+    ).toBe(true),
+  );
+});
+
+test("stale select-all-matching response cannot restore selection after filters change (#881)", async () => {
+  let resolveIds!: (value: { ids: string[]; total: number; truncated: boolean }) => void;
+  const idsPromise = new Promise<{ ids: string[]; total: number; truncated: boolean }>((done) => {
+    resolveIds = done;
+  });
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/documents/ids")) return new Response(JSON.stringify(await idsPromise), { status: 200 });
+    if (url.includes("/api/v1/features")) return new Response("[]", { status: 200 });
+    if (url.includes("/api/v1/categories") || url.includes("/api/v1/tags")) return new Response("[]", { status: 200 });
+    const failed = new URL(url, "http://x").searchParams.getAll("status").includes("failed");
+    const items = failed ? [doc({ id: "f", original_filename: "failed.pdf" })] : [doc({ id: "a", original_filename: "a.pdf" })];
+    return new Response(JSON.stringify({ items, total: 2, next_cursor: null }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<DocumentsPanel />);
+  await screen.findByText("a.pdf");
+  fireEvent.click(screen.getByLabelText("Select all"));
+  fireEvent.click(screen.getByRole("button", { name: "Select all 2 matching" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
+  await screen.findByText("failed.pdf");
+
+  await act(async () => {
+    resolveIds({ ids: ["a"], total: 2, truncated: false });
+    await idsPromise;
+  });
+  expect(screen.queryByText("All 2 matching are selected.")).not.toBeInTheDocument();
+  expect(screen.queryByText("1 selected")).not.toBeInTheDocument();
+});
+
+test("changing filters after Load more does not double-fetch the first page (#881)", async () => {
+  const all = Array.from({ length: 120 }, (_, i) => doc({ id: `d${i}`, original_filename: `d${i}.pdf` }));
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/v1/features")) return new Response("[]", { status: 200 });
+    if (url.includes("/api/v1/categories") || url.includes("/api/v1/tags")) return new Response("[]", { status: 200 });
+    const params = new URL(url, "http://x").searchParams;
+    if (params.getAll("status").includes("failed")) {
+      return new Response(JSON.stringify({ items: [doc({ id: "f0", original_filename: "f0.pdf" })], total: 1, next_cursor: null }), { status: 200 });
+    }
+    const start = Number(params.get("cursor") ?? "0");
+    return new Response(JSON.stringify({ items: all.slice(start, start + 50), total: all.length, next_cursor: start + 50 < all.length ? String(start + 50) : null }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<DocumentsPanel />);
+  await waitFor(() => expect(screen.getByText(/Showing 50 of 120/)).toBeInTheDocument());
+  fireEvent.click(screen.getByText("Load more"));
+  await waitFor(() => expect(screen.getByText(/Showing 100 of 120/)).toBeInTheDocument());
+
+  fetchMock.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
+  await screen.findByText("f0.pdf");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+  const failedListCalls = fetchMock.mock.calls
+    .map(([input]) => String(input))
+    .filter((url) => url.startsWith("/api/v1/documents?") && url.includes("status=failed"));
+  expect(failedListCalls).toHaveLength(1);
+});
+
+test("background poll failure keeps current rows and offers retry instead of unmounting the table (#881)", async () => {
+  let listCalls = 0;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/v1/features") || url.includes("/api/v1/categories") || url.includes("/api/v1/tags")) return new Response("[]", { status: 200 });
+    listCalls += 1;
+    if (listCalls === 1) {
+      return new Response(JSON.stringify({ items: [doc({ id: "a", original_filename: "keep.pdf" })], total: 1, next_cursor: null }), { status: 200 });
+    }
+    return new Response("boom", { status: 500 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<DocumentsPanel />);
+  await screen.findByText("keep.pdf");
+
+  await screen.findByText(/Refresh failed/, undefined, { timeout: 8000 });
+  expect(screen.getByText("keep.pdf")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Retry refresh" })).toBeInTheDocument();
+}, 12000);
+
+test("single feature reprocess confirms with an explicit count and blocks duplicate submission while busy (#883)", async () => {
+  let resolveRetry!: () => void;
+  const retryGate = new Promise<void>((done) => { resolveRetry = done; });
+  const base = mockDocs(
+    [doc({ id: "a1", status: "active", original_filename: "stmt.pdf" })],
+    [{ document_id: "a1", feature: "ner", status: "done", feature_version: 1, attempts: 1, max_attempts: 3 }],
+    [{ name: "ner", version: 1, label: "People & orgs", description: "..." }],
+  );
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "POST" && url.includes("/retry")) {
+      await retryGate;
+      return new Response(JSON.stringify({ status: "queued" }), { status: 200 });
+    }
+    return base(input);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<DocumentsPanel />);
+  await screen.findByText("stmt.pdf");
+  await showColumn("Processing");
+
+  const chip = screen.getByRole("button", { name: /names/ });
+  fireEvent.click(chip);
+  await waitFor(() => expect(screen.getByRole("button", { name: /names/ })).toBeDisabled());
+  expect(confirmSpy.mock.calls[0][0]).toContain("1 document");
+  fireEvent.click(chip);
+  expect(confirmSpy).toHaveBeenCalledTimes(1);
+
+  await act(async () => { resolveRetry(); await retryGate; });
+  await waitFor(() => expect(screen.getByRole("button", { name: /names/ })).not.toBeDisabled());
+});
+
+test("partial bulk reprocess failure offers Retry failed targeting only failed ids (#883)", async () => {
+  const base = mockDocs(
+    [doc({ id: "d0", original_filename: "d0.pdf" }), doc({ id: "d1", original_filename: "d1.pdf" })],
+    [],
+    [{ name: "entities", version: 3, label: "Entities", description: "..." }],
+  );
+  let failD0 = true;
+  const retriedIds: string[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "POST" && url.includes("/features/entities/retry")) {
+      const id = url.split("/api/v1/documents/")[1].split("/")[0];
+      retriedIds.push(id);
+      if (id === "d0" && failD0) return new Response("fail", { status: 500 });
+      return new Response(JSON.stringify({ status: "queued" }), { status: 200 });
+    }
+    return base(input);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<DocumentsPanel />);
+  await screen.findByText("d0.pdf");
+  fireEvent.click(screen.getByLabelText("Select all"));
+  fireEvent.change(screen.getByLabelText("Group or feature to reprocess"), { target: { value: "entities" } });
+  fireEvent.click(screen.getByRole("button", { name: "Reprocess" }));
+
+  await screen.findByText("Reprocess Entities: 1 succeeded, 1 failed.");
+  expect(retriedIds).toEqual(["d0", "d1"]);
+  failD0 = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry failed (1)" }));
+  await screen.findByText("Reprocess Entities: 1 document(s) succeeded.");
+  expect(retriedIds).toEqual(["d0", "d1", "d0"]);
+  expect(screen.queryByRole("button", { name: /Retry failed/ })).not.toBeInTheDocument();
+});
+
+test("viewer role gets disabled reprocess controls with an explicit permission explanation (#883)", async () => {
+  setSession("token", { id: "u1", email: "v@example.com", role: "viewer", tenant_id: "t1" });
+  try {
+    mockDocs(
+      [doc({ id: "a1", original_filename: "report.pdf" })],
+      [],
+      [{ name: "entities", version: 3, label: "Entities", description: "..." }],
+    );
+    render(<DocumentsPanel />);
+    await screen.findByText("report.pdf");
+    fireEvent.click(screen.getByLabelText("Select report.pdf"));
+    const toolbar = screen.getByRole("toolbar", { name: "Actions for selected documents" });
+    expect(within(toolbar).getByRole("button", { name: "Reprocess" })).toBeDisabled();
+    expect(within(toolbar).getByText(/editor or admin role/i)).toBeInTheDocument();
+  } finally {
+    clearSession();
+  }
+});
+
+test("Columns menu closes on Escape and returns focus to the Columns button (#884)", async () => {
+  mockDocs([doc({ id: "a1", original_filename: "report.pdf" })]);
+  render(<DocumentsPanel />);
+  await screen.findByText("report.pdf");
+  const toggle = screen.getByRole("button", { name: "Columns" });
+  fireEvent.click(toggle);
+  expect(screen.getByRole("dialog", { name: "Configure columns" })).toBeInTheDocument();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Configure columns" })).not.toBeInTheDocument();
+  expect(toggle).toHaveFocus();
+});
+
+test("drag handles are removed from keyboard Tab order and sort changes announce (#884)", async () => {
+  mockDocs([doc({ id: "a1", original_filename: "report.pdf" })]);
+  render(<DocumentsPanel />);
+  await screen.findByText("report.pdf");
+  const handles = document.querySelectorAll(".datatable-drag-handle");
+  expect(handles.length).toBeGreaterThan(0);
+  handles.forEach((handle) => expect(handle).toHaveAttribute("tabindex", "-1"));
+
+  const announcer = document.querySelector("[data-sort-announcement]")!;
+  expect(announcer).not.toBeNull();
+  expect(announcer.textContent).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Category" }));
+  await waitFor(() => expect(announcer.textContent).toMatch(/Category/));
 });

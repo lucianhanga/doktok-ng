@@ -743,3 +743,56 @@ test("filter panel uses mockup option-list wrappers and right-aligned count badg
   expect(counts).toContain("2");
   expect(screen.getByRole("checkbox", { name: /Receipts 2/ })).toBeInTheDocument();
 });
+
+
+test("Status filter offers Processing and commits status=processing (#894)", () => {
+  const { onChange } = renderControls(prefs({}));
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Processing" }));
+  expect(onChange).toHaveBeenLastCalledWith(prefs({ statuses: ["processing"] }));
+});
+
+test("desktop popover footer Clear all clears and closes the panel with focus back on Filters (#881)", () => {
+  const onClearAll = vi.fn();
+  render(
+    <DocumentsFilterControls
+      prefs={prefs({ categories: ["Receipts"] })}
+      categories={CATEGORIES}
+      tags={[TAG]}
+      loading={false}
+      onChange={() => undefined}
+      onClearAll={onClearAll}
+      count={async () => 1}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
+  const popover = document.querySelector(".docs-filter-popover")!;
+  fireEvent.click(within(popover as HTMLElement).getByRole("button", { name: "Clear all" }));
+  expect(onClearAll).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: /Filters/ })).toHaveAttribute("aria-expanded", "false");
+  expect(popover).toHaveAttribute("data-open", "false");
+});
+
+test("token-only filtering shows removable token chips in the search input (#881)", () => {
+  renderControls(prefs({ tokens: ["Acme"] }));
+  expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
+});
+
+test("removing an applied chip restores focus to the next chip or Filters trigger (#884)", async () => {
+  renderControls(prefs({ statuses: ["active"], categories: ["Receipts"] }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove status: active" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Remove category: Receipts" })).toHaveFocus(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Remove category: Receipts" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Filters" })).toHaveFocus());
+});
+
+test("focus moving outside the open desktop filter popover closes it without stealing focus (#884)", () => {
+  renderControls();
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  const outside = document.querySelector(".docs-query-control input") as HTMLElement;
+  act(() => outside.focus());
+  expect(document.querySelector(".docs-filter-popover")).toHaveAttribute("data-open", "false");
+  expect(outside).toHaveFocus();
+});

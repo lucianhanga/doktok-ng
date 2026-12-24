@@ -1158,6 +1158,50 @@ try {
   await clickButton("Cancel");
   e2eChecks.push("320px Rich inspection, touch targets, and long-chip dialog");
 
+  for (const [width, height] of [[320, 800], [360, 800], [834, 1112]]) {
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true });
+    await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    await waitFor("document.querySelector('[role=\"toolbar\"][aria-label=\"Actions for selected documents\"]')", `${width}px bulk toolbar still rendered`);
+    await delay(150);
+    const fit = await evaluate(`(() => {
+      const bar = document.querySelector('.bulk-bar[role="toolbar"]').getBoundingClientRect();
+      const main = document.querySelector('.app-main');
+      return {
+        barLeft: bar.left, barRight: bar.right,
+        items: [...document.querySelectorAll('.bulk-bar[role="toolbar"] button, .bulk-bar[role="toolbar"] select')].map((item) => {
+          const r = item.getBoundingClientRect();
+          return { text: item.textContent || item.getAttribute('aria-label'), left: r.left, right: r.right };
+        }),
+        chipHeights: [...document.querySelectorAll('.feature-chips .chip-button')].map((el) => el.getBoundingClientRect().height),
+        documentWidth: document.documentElement.scrollWidth,
+        mainClientWidth: main.clientWidth,
+        mainScrollWidth: main.scrollWidth,
+      };
+    })()`);
+    assert.ok(fit.documentWidth <= width && fit.mainScrollWidth <= fit.mainClientWidth + 1, `${width}px no horizontal overflow ${JSON.stringify(fit)}`);
+    for (const item of fit.items) {
+      assert.ok(item.left >= fit.barLeft - 1 && item.right <= fit.barRight + 1, `${width}px bulk control inside card: ${JSON.stringify({ item, barLeft: fit.barLeft, barRight: fit.barRight })}`);
+    }
+    for (const chipHeight of fit.chipHeights) assert.ok(chipHeight >= 44, `${width}px feature chip touch target ${chipHeight}`);
+  }
+  await evaluate("document.querySelector('.docs-filter-disclosure > button').click()");
+  await waitFor("document.querySelector('.docs-filter-dialog[open]')", "834px coarse filter dialog open");
+  await waitFor("[...document.querySelectorAll('.docs-filter-dialog-actions button')].some((item) => /^Show \\d+ documents$/.test(item.textContent.trim()))", "834px resolved draft count");
+  const coarseDialog = await evaluate(`(() => {
+    const dialog = document.querySelector('.docs-filter-dialog');
+    const rect = dialog.getBoundingClientRect();
+    const actions = [...dialog.querySelectorAll('.docs-filter-dialog-actions button')].map((b) => b.getBoundingClientRect().height);
+    const close = dialog.querySelector('.docs-filter-dialog-head > button').getBoundingClientRect();
+    return { left: rect.left, right: rect.right, actions, closeWidth: close.width, closeHeight: close.height };
+  })()`);
+  assert.ok(coarseDialog.left >= 0 && coarseDialog.right <= 834, "834px filter dialog fits viewport");
+  assert.ok(coarseDialog.actions.every((h) => h >= 44), `coarse dialog action targets >=44px ${JSON.stringify(coarseDialog)}`);
+  assert.ok(coarseDialog.closeWidth >= 44 && coarseDialog.closeHeight >= 44, "coarse dialog close target >=44px");
+  await clickButton("Cancel");
+  await waitFor("!document.querySelector('.docs-filter-dialog[open]')", "Cancel closes coarse filter dialog");
+  assert.equal(await evaluate("document.activeElement === document.querySelector('.docs-filter-disclosure > button')"), true, "Cancel restores focus to Filters trigger");
+  e2eChecks.push("320/360/834px bulk containment, no overflow, 44px coarse targets, modal Cancel focus restore");
+
   console.log(JSON.stringify({ viewport: 390, checks: results, paddedLabelSelection: true, overlayFocus: true, e2eChecks }, null, 2));
   console.log("Documents layout and real-App checks passed.");
 } finally {

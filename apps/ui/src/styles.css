@@ -945,8 +945,11 @@ section[aria-label="Documents"] > .result-head {
 
 .bulk-reprocess {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
 }
 .bulk-bar[role="toolbar"] {
   gap: 0.45rem;
@@ -996,9 +999,24 @@ section[aria-label="Documents"] > .result-head {
   }
   .bulk-bar[role="toolbar"] .bulk-reprocess {
     flex: 1 1 100%;
+    flex-wrap: wrap;
   }
   .bulk-bar[role="toolbar"] .bulk-reprocess select {
-    flex: 1 1 auto;
+    flex: 1 1 9rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .bulk-bar[role="toolbar"] .bulk-reprocess .bulk-attention-hint {
+    flex: 1 1 100%;
+  }
+}
+@media (max-width: 30rem) {
+  .app-inner:has(.docs-filter-controls) {
+    width: 100%;
+    padding: 0 0.5rem;
+  }
+  .panel:has(.docs-filter-controls) {
+    padding: 0.75rem;
   }
 }
 @media (pointer: coarse) {
@@ -2921,6 +2939,9 @@ tr.row-selected {
   .docs-filter-dialog-head > button {
     min-width: 44px;
   }
+  .docs-filter-dialog-actions > button {
+    min-height: 44px;
+  }
   .docs-filter-fields input[type="checkbox"],
   .docs-filter-fields input[type="radio"] {
     min-width: 24px;
@@ -4439,6 +4460,18 @@ tr.row-selected {
     position: absolute;
     inset-inline: -19px;
     inset-block: 0;
+  }
+  .feature-chips .chip-button,
+  .tag-chip-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .docs-filter-panel-footer > button:not(.link-button) {
+    min-height: 44px;
+  }
+  .docs-filter-panel-header > button {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 

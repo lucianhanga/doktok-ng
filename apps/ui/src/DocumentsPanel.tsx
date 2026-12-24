@@ -43,6 +43,7 @@ import {
   type DocumentsUiPrefs,
 } from "./documentsState";
 import { useInterval } from "./hooks";
+import { currentUser } from "./session";
 import type { UiMode } from "./mode";
 import { loadJSON, saveJSON } from "./persist";
 import { TagChip } from "./TagsPanel";
@@ -387,12 +388,14 @@ function FeatureChips({
   onReprocess,
   groups,
   onReprocessGroup,
+  disabled = false,
 }: {
   features: DocumentFeature[];
   rollup?: string | null;
   onReprocess?: (feature: string) => void;
   groups?: FeatureGroup[];
   onReprocessGroup?: (members: string[], groupLabel: string) => void;
+  disabled?: boolean;
 }) {
   if (features.length === 0) return <span className="muted">-</span>;
 
@@ -420,6 +423,7 @@ function FeatureChips({
           <button
             key={gc.id}
             type="button"
+            disabled={disabled}
             className={`chip chip-button feat-${gc.worstStatus}`}
             title={tip}
             onClick={(e) => {
@@ -445,6 +449,7 @@ function FeatureChips({
           <button
             key={f.feature}
             type="button"
+            disabled={disabled}
             className={`chip chip-button feat-${f.status}`}
             title={`${featureTooltip(f, rollup)}\n(click to reprocess)`}
             onClick={(e) => {
@@ -513,6 +518,7 @@ function ThumbnailFeatureChips({
   thumbSize,
   groups,
   onReprocessGroup,
+  disabled = false,
 }: {
   features: DocumentFeature[];
   rollup?: string | null;
@@ -520,6 +526,7 @@ function ThumbnailFeatureChips({
   thumbSize: ThumbSize;
   groups?: FeatureGroup[];
   onReprocessGroup?: (members: string[], groupLabel: string) => void;
+  disabled?: boolean;
 }) {
   if (features.length === 0) return null;
 
@@ -575,7 +582,8 @@ function ThumbnailFeatureChips({
             <button
               key={gc.id}
               type="button"
-              className={`chip chip-button feat-${gc.worstStatus}`}
+              disabled={disabled}
+            className={`chip chip-button feat-${gc.worstStatus}`}
               title={tip}
               onClick={(e) => {
                 e.stopPropagation();
@@ -602,6 +610,7 @@ function ThumbnailFeatureChips({
           <button
             key={f.feature}
             type="button"
+            disabled={disabled}
             className={`chip chip-button feat-${f.status}`}
             title={`${featureTooltip(f, rollup)}\n(click to reprocess)`}
             onClick={(e) => {
@@ -660,6 +669,7 @@ function DocumentCard({
   onReprocessFailed,
   onReprocessFeature,
   onReprocessFeatureGroup,
+  reprocessDisabled = false,
   featureGroups,
   thumbSize,
   tileFields,
@@ -678,6 +688,7 @@ function DocumentCard({
   onToggle: (id: string, shiftKey: boolean) => void;
   onOpen?: (id: string) => void;
   onReprocessFailed?: (documentId: string, filename: string) => void;
+  reprocessDisabled?: boolean;
   onReprocessFeature?: (documentId: string, feature: string, filename: string) => void;
   onReprocessFeatureGroup?: (documentId: string, members: string[], groupLabel: string, filename: string) => void;
   featureGroups?: FeatureGroup[];
@@ -750,6 +761,7 @@ function DocumentCard({
           <button
             type="button"
             className="doc-card-reprocess"
+            disabled={reprocessDisabled}
             onClick={(e) => {
               e.stopPropagation();
               onReprocessFailed(doc.id, title);
@@ -768,6 +780,7 @@ function DocumentCard({
             <ThumbnailFeatureChips
               features={features}
               rollup={rollup}
+              disabled={reprocessDisabled}
               thumbSize={thumbSize}
               groups={featureGroups}
               onReprocess={
@@ -1147,8 +1160,25 @@ export function DocumentsPanel({
   const [selectAllTruncated, setSelectAllTruncated] = useState(false);
   const [selectAllTotal, setSelectAllTotal] = useState(0);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  function beginBusy(): boolean {
+    if (busyRef.current) return false;
+    busyRef.current = true;
+    setBusy(true);
+    return true;
+  }
+  function endBusy(): void {
+    busyRef.current = false;
+    setBusy(false);
+  }
   // Live progress for a running bulk action (bounded-concurrency fan-out); null when idle.
   const [bulkProgress, setBulkProgress] = useState<{ label: string; done: number; total: number } | null>(null);
+  const [bulkRetry, setBulkRetry] = useState<{
+    label: string;
+    action: (id: string) => Promise<void>;
+    ids: string[];
+  } | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<FeatureCatalogEntry[]>([]);
   const [featureGroups, setFeatureGroups] = useState<FeatureGroup[]>([]);
   const [reprocessFeature, setReprocessFeature] = useState("");
@@ -1156,6 +1186,10 @@ export function DocumentsPanel({
   const [notice, setNotice] = useState("");
   const [resultAnnouncement, setResultAnnouncement] = useState("");
   const loadAbort = useRef<AbortController | null>(null);
+  const pollAbort = useRef<AbortController | null>(null);
+  const activeLoadsRef = useRef(0);
+  const requestSeqRef = useRef(0);
+  const selectAllAbort = useRef<AbortController | null>(null);
   const lastToggled = useRef<string | null>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -1195,11 +1229,14 @@ export function DocumentsPanel({
         : withDocumentsDeepLinks(parsed.prefs, initialCategory, initialNeedsAttention);
       const serialized = JSON.stringify(next);
       adoptedHashUi.current = serialized;
-      lastSavedUi.current = serialized;
       setUiPrefs(next);
     }
     window.addEventListener("hashchange", adoptHash);
-    return () => window.removeEventListener("hashchange", adoptHash);
+    window.addEventListener("popstate", adoptHash);
+    return () => {
+      window.removeEventListener("hashchange", adoptHash);
+      window.removeEventListener("popstate", adoptHash);
+    };
   }, [initialCategory, initialNeedsAttention]);
 
   // The tag catalog for the filter popover (fetched once on mount).
@@ -1223,13 +1260,22 @@ export function DocumentsPanel({
     return page.total;
   }, []);
 
-  const load = useCallback(() => {
+  const load = useCallback((background = false) => {
     const query = { ...filters, sort, dir };
-    setLoading(true);
-    // Abort any in-flight poll so a slow response can't land after a newer one (last-write-wins).
-    loadAbort.current?.abort();
+    if (background) {
+      // Never let a 4s background poll abort or overlap an in-flight foreground query load.
+      if (activeLoadsRef.current > 0) return;
+      pollAbort.current?.abort();
+    } else {
+      loadAbort.current?.abort();
+      pollAbort.current?.abort();
+    }
     const ctrl = new AbortController();
-    loadAbort.current = ctrl;
+    if (background) pollAbort.current = ctrl;
+    else loadAbort.current = ctrl;
+    const seq = ++requestSeqRef.current;
+    activeLoadsRef.current += 1;
+    setLoading(true);
     void (async () => {
       // Rebuild the current window (newest `windowSize`) from the top via keyset pages, so the poll
       // refreshes the whole loaded window in place - never resetting to one page, never blanking.
@@ -1256,6 +1302,8 @@ export function DocumentsPanel({
         items.map((d) => d.id),
         ctrl.signal,
       );
+      if (ctrl.signal.aborted || seq !== requestSeqRef.current) return;
+      setRefreshError(null);
       setState({
         kind: "ok",
         docs: items,
@@ -1268,21 +1316,35 @@ export function DocumentsPanel({
       });
     })()
       .catch((err: unknown) => {
-        if (ctrl.signal.aborted) return; // superseded by a newer load; ignore
-        setState({ kind: "error", message: err instanceof Error ? err.message : "unknown error" });
+        if (ctrl.signal.aborted || seq !== requestSeqRef.current) return; // superseded; ignore
+        const message = err instanceof Error ? err.message : "unknown error";
+        setRefreshError(message);
+        setState((prev) => (prev.kind === "ok" ? prev : { kind: "error", message }));
       })
       .finally(() => {
-        if (!ctrl.signal.aborted) setLoading(false);
+        activeLoadsRef.current = Math.max(0, activeLoadsRef.current - 1);
+        if (activeLoadsRef.current === 0) setLoading(false);
       });
   }, [filters, sort, dir, windowSize]);
 
-  useEffect(load, [load]);
-  useInterval(load, 4000);
-
-  // Reset to the first window whenever a filter/sort changes (a new query is a fresh browse). A new
-  // query also invalidates any cross-page selection, so drop it and fall back to manual mode.
-  useEffect(() => {
+  // Reset the window synchronously during render when the query/sort changes so the load effect
+  // never fires once for the old window and again for PAGE_SIZE after a filter change.
+  const loadQueryKey = JSON.stringify([filters, sort, dir]);
+  const [windowQueryKey, setWindowQueryKey] = useState(loadQueryKey);
+  if (windowQueryKey !== loadQueryKey) {
+    setWindowQueryKey(loadQueryKey);
     setWindowSize(PAGE_SIZE);
+  }
+
+  useEffect(() => {
+    load(false);
+  }, [load]);
+  useInterval(() => load(true), 4000);
+
+  // Drop cross-page selection whenever a filter/sort changes (a new query is a fresh browse), and
+  // invalidate any in-flight select-all-matching snapshot.
+  useEffect(() => {
+    selectAllAbort.current?.abort();
     lastToggled.current = null;
     setSelected(new Set());
     setSelectionMode("manual");
@@ -1341,7 +1403,10 @@ export function DocumentsPanel({
     const route = window.location.hash.replace(/^#\/?/, "").split(/[/?]/)[0];
     if (route !== "documents") return;
     const serialized = JSON.stringify(uiPrefs);
-    if (lastUrlUi.current === serialized) return;
+    if (lastUrlUi.current === serialized) {
+      adoptedHashUi.current = null;
+      return;
+    }
     const first = lastUrlUi.current === null;
     lastUrlUi.current = serialized;
     if (adoptedHashUi.current === serialized) {
@@ -1431,6 +1496,15 @@ export function DocumentsPanel({
     const timer = setTimeout(() => setResultAnnouncement(resultText ? `Results updated: ${resultText}` : ""), 300);
     return () => clearTimeout(timer);
   }, [resultText]);
+  const [sortAnnouncement, setSortAnnouncement] = useState("");
+  const prevSortKey = useRef(`${sort}|${dir}`);
+  useEffect(() => {
+    const key = `${sort}|${dir}`;
+    if (prevSortKey.current === key) return;
+    prevSortKey.current = key;
+    const label = ORDER_OPTIONS.find((option) => option.value === orderFor(sort, dir))?.label ?? `${sort} ${dir}`;
+    setSortAnnouncement(`Sort updated: ${label}`);
+  }, [sort, dir]);
   // How the loaded page sits inside the selection: drives the header checkbox (checked/indeterminate)
   // and the "select all matching" reveal rule.
   const loadedSelectedCount = docs.filter((d) => selected.has(d.id)).length;
@@ -1510,29 +1584,38 @@ export function DocumentsPanel({
   // Take a cross-page snapshot of every id matching the current filter (capped server-side). The set
   // becomes the source of truth for bulk actions and survives the poll's prune until the mode exits.
   async function selectAllMatching() {
+    selectAllAbort.current?.abort();
+    const ctrl = new AbortController();
+    selectAllAbort.current = ctrl;
     try {
-      const selection = await fetchDocumentIds(filters);
+      const selection = await fetchDocumentIds(filters, ctrl.signal);
+      if (ctrl.signal.aborted || selectAllAbort.current !== ctrl) return;
       setSelected(new Set(selection.ids));
       setSelectionMode("all-matching");
       setSelectAllTruncated(selection.truncated);
       setSelectAllTotal(selection.total);
       lastToggled.current = null;
     } catch (err: unknown) {
+      if (ctrl.signal.aborted) return;
       setNotice(
         `Could not select all matching: ${err instanceof Error ? err.message : "error"}`,
       );
     }
   }
 
-  async function runBulk(action: (id: string) => Promise<void>, label: string) {
-    if (modeRef.current !== "advanced") return;
-    setBusy(true);
+  async function runBulk(
+    action: (id: string) => Promise<void>,
+    label: string,
+    onlyIds?: string[],
+  ) {
+    if (modeRef.current !== "advanced" || !beginBusy()) return;
     setNotice("");
-    const ids = [...selected];
+    setBulkRetry(null);
+    const ids = onlyIds ?? [...selected];
     setBulkProgress({ label, done: 0, total: ids.length });
     // Bounded-concurrency fan-out: at most BULK_CONCURRENCY requests in flight so a many-thousand-id
     // selection doesn't stampede the backend. Report per-item outcomes; surface live progress.
-    let failed = 0;
+    const failedIds: string[] = [];
     let done = 0;
     let cursor = 0;
     async function worker() {
@@ -1543,7 +1626,7 @@ export function DocumentsPanel({
         try {
           await action(ids[index]);
         } catch {
-          failed += 1;
+          failedIds.push(ids[index]);
         }
         done += 1;
         setBulkProgress({ label, done, total: ids.length });
@@ -1553,23 +1636,30 @@ export function DocumentsPanel({
     await Promise.all(Array.from({ length: lanes }, () => worker()));
     clearSelection();
     setBulkProgress(null);
-    setBusy(false);
+    endBusy();
     if (modeRef.current === "advanced") {
       setNotice(
-        failed === 0
+        failedIds.length === 0
           ? `${label}: ${ids.length} document(s) succeeded.`
-          : `${label}: ${ids.length - failed} succeeded, ${failed} failed.`,
+          : `${label}: ${ids.length - failedIds.length} succeeded, ${failedIds.length} failed.`,
       );
+      setBulkRetry(failedIds.length > 0 ? { label, action, ids: failedIds } : null);
     }
-    load();
+    load(false);
   }
 
   function reprocessSelected() {
+    if (!canReprocess || busyRef.current) return;
     const value = reprocessFeature;
     if (value.startsWith("group:")) {
       const g = featureGroups.find((x) => x.id === value.slice("group:".length));
       if (!g) return;
-      if (!window.confirm(`Reprocess "${g.label}" for ${selected.size} document(s)?`)) return;
+      if (
+        !window.confirm(
+          `Reprocess "${g.label}" for ${selected.size} document(s)? This queues the full group (${g.badge_members.join(", ")}) plus downstream dependents.`,
+        )
+      )
+        return;
       // Re-queue the group's full reprocess set (auto-chain) for each selected document.
       void runBulk(
         (id) => Promise.all(g.reprocess_set.map((m) => retryDocumentFeature(id, m))).then(() => {}),
@@ -1622,7 +1712,8 @@ export function DocumentsPanel({
 
   // Toolbar "Reprocess all documents": the chosen value is either a group (group:<id>, which runs
   // the whole group in dependency order server-side) or a single non-grouped feature.
-  function reprocessAllSelection() {
+  async function reprocessAllSelection() {
+    if (!canReprocess || busyRef.current) return;
     const value = reprocessAllFeatureValue;
     if (value === "") return;
     const isGroup = value.startsWith("group:");
@@ -1633,13 +1724,22 @@ export function DocumentsPanel({
     const detail = group
       ? `This re-runs ${group.badge_members.join(", ")} (and its dependents) on every document`
       : "This re-queues the model for ALL documents";
+    let tenantTotal: number;
+    try {
+      const page = await fetchDocuments({ limit: 1 });
+      tenantTotal = page.total;
+    } catch (err: unknown) {
+      setNotice(`Could not load tenant document count: ${err instanceof Error ? err.message : "error"}`);
+      return;
+    }
+    if (busyRef.current) return;
     if (
       !window.confirm(
-        `Re-run ${label} on every document in this tenant?\n\n${detail} (cost + time). Continue?`,
+        `Re-run ${label} on every document in this tenant (${tenantTotal.toLocaleString()} documents total, ignoring active filters)?\n\n${detail} (cost + time). Continue?`,
       )
     )
       return;
-    setBusy(true);
+    if (!beginBusy()) return;
     const run = group ? reprocessFeatureGroup(group.id) : reprocessAllFeature(value);
     void run
       .then(({ count }) => {
@@ -1651,14 +1751,15 @@ export function DocumentsPanel({
       .catch((err: unknown) => {
         setNotice(`Reprocess all failed: ${err instanceof Error ? err.message : "error"}`);
       })
-      .finally(() => setBusy(false));
+      .finally(() => endBusy());
   }
 
   // Click a single document's badge to re-queue just that feature for that document.
   function reprocessOne(documentId: string, feature: string, filename: string) {
+    if (!canReprocess || busyRef.current) return;
     const label = catalog.find((c) => c.name === feature)?.label ?? feature;
-    if (!window.confirm(`Reprocess "${label}" for ${filename}?`)) return;
-    setBusy(true);
+    if (!window.confirm(`Reprocess "${label}" for 1 document (${filename})?`)) return;
+    if (!beginBusy()) return;
     setNotice("");
     void retryDocumentFeature(documentId, feature)
       .then(() => setNotice(`Reprocess ${label}: scheduled for ${filename}.`))
@@ -1666,8 +1767,8 @@ export function DocumentsPanel({
         setNotice(`Reprocess ${label} failed: ${err instanceof Error ? err.message : "error"}`),
       )
       .finally(() => {
-        setBusy(false);
-        load();
+        endBusy();
+        load(false);
       });
   }
 
@@ -1675,8 +1776,14 @@ export function DocumentsPanel({
   // through the pipeline from its preserved original. Failed documents keep their source in
   // docs.failed/, so this always works without a re-upload.
   function reprocessFailedDocument(documentId: string, filename: string) {
-    if (!window.confirm(`Reprocess ${filename}? It is re-ingested from the original.`)) return;
-    setBusy(true);
+    if (!canReprocess || busyRef.current) return;
+    if (
+      !window.confirm(
+        `Re-ingest 1 document (${filename})? This clears its current data and reprocesses the original.`,
+      )
+    )
+      return;
+    if (!beginBusy()) return;
     setNotice("");
     void reingestDocument(documentId)
       .then(() => setNotice(`${filename}: queued for reingestion.`))
@@ -1684,36 +1791,47 @@ export function DocumentsPanel({
         setNotice(`Reprocess failed: ${err instanceof Error ? err.message : "error"}`),
       )
       .finally(() => {
-        setBusy(false);
-        load();
+        endBusy();
+        load(false);
       });
   }
 
-  // Click a group chip to re-queue all present group members for that document.
-  // `members` already contains only features that exist on this doc (filtered in buildChipSections).
+  // Click a group chip to re-queue the group's full reprocess set for that document.
   function reprocessOneGroup(
     documentId: string,
     members: string[],
     groupLabel: string,
     filename: string,
   ) {
-    if (!window.confirm(`Reprocess "${groupLabel}" for ${filename}?`)) return;
+    if (!canReprocess || busyRef.current) return;
     // Reset the group's FULL reprocess set (auto-chain: Entities also rebuilds entity_graph +
     // relations), not just the clicked badge members. Fall back to the members if group is unknown.
     const group = featureGroups.find((g) => g.label === groupLabel);
     const toReset = group ? group.reprocess_set : members;
-    setBusy(true);
-    setNotice("");
-    void Promise.all(toReset.map((m) => retryDocumentFeature(documentId, m)))
-      .then(() => setNotice(`Reprocess ${groupLabel}: scheduled for ${filename}.`))
-      .catch((err: unknown) =>
-        setNotice(
-          `Reprocess ${groupLabel} failed: ${err instanceof Error ? err.message : "error"}`,
-        ),
+    if (
+      !window.confirm(
+        `Reprocess "${groupLabel}" group for 1 document (${filename})? This queues ${toReset.length} feature(s) (${toReset.join(", ")}).`,
       )
+    )
+      return;
+    if (!beginBusy()) return;
+    setNotice("");
+    void Promise.allSettled(toReset.map((m) => retryDocumentFeature(documentId, m)))
+      .then((results) => {
+        const okCount = results.filter((r) => r.status === "fulfilled").length;
+        if (okCount === 0) {
+          setNotice(`Reprocess ${groupLabel} failed on ${filename} (features missing or already running).`);
+        } else if (okCount < results.length) {
+          setNotice(
+            `Reprocess ${groupLabel}: queued ${okCount} of ${results.length} features for ${filename} (some features missing or already running).`,
+          );
+        } else {
+          setNotice(`Reprocess ${groupLabel}: scheduled for ${filename}.`);
+        }
+      })
       .finally(() => {
-        setBusy(false);
-        load();
+        endBusy();
+        load(false);
       });
   }
 
@@ -1803,6 +1921,8 @@ export function DocumentsPanel({
     const docSort = COLUMN_TO_SORT[first.id];
     if (docSort) setOrder(orderFor(docSort, first.desc ? "desc" : "asc"));
   }, [setOrder, sort]);
+
+  const canReprocess = currentUser()?.role !== "viewer";
 
   // --- Column definitions -----------------------------------------------------------------------
   const columns = useMemo<ColumnDef<DokDocument, unknown>[]>(
@@ -1896,6 +2016,7 @@ export function DocumentsPanel({
                 <button
                   type="button"
                   className="link-button doc-reprocess"
+                  disabled={busy || !canReprocess}
                   onClick={(e) => {
                     e.stopPropagation();
                     reprocessFailedDocument(d.id, d.title ?? d.original_filename);
@@ -2029,6 +2150,7 @@ export function DocumentsPanel({
             <FeatureChips
               features={features}
               rollup={rollup}
+              disabled={busy || !canReprocess}
               groups={featureGroups}
               onReprocess={(feat) => reprocessOne(d.id, feat, d.original_filename)}
               onReprocessGroup={(members, groupLabel) =>
@@ -2039,7 +2161,7 @@ export function DocumentsPanel({
         },
       },
     ],
-    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, state, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups, toggleInlineDocument],
+    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, state, busy, canReprocess, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups, toggleInlineDocument],
   );
 
   const simpleColumns = useMemo<ColumnDef<DokDocument, unknown>[]>(
@@ -2149,7 +2271,7 @@ export function DocumentsPanel({
             Thumbnails
           </button>
         </nav>
-        <button type="button" onClick={load}>
+        <button type="button" onClick={() => load(false)}>
           Refresh
         </button>
       </div>
@@ -2179,7 +2301,8 @@ export function DocumentsPanel({
                   <select
                     aria-label="Group or feature to reprocess for all documents"
                     value={reprocessAllFeatureValue}
-                    disabled={busy}
+                    disabled={busy || !canReprocess}
+                    title={!canReprocess ? "Requires editor or admin role" : undefined}
                     onChange={(e) => setReprocessAllFeatureValue(e.target.value)}
                   >
                     <option value="">Reprocess…</option>
@@ -2201,7 +2324,7 @@ export function DocumentsPanel({
                   <button
                     type="button"
                     aria-label="Reprocess all"
-                    disabled={busy || reprocessAllFeatureValue === ""}
+                    disabled={busy || !canReprocess || reprocessAllFeatureValue === ""}
                     onClick={reprocessAllSelection}
                   >
                     <span aria-hidden="true">↻</span>
@@ -2216,11 +2339,14 @@ export function DocumentsPanel({
 
       {mode === "advanced" && selected.size > 0 && (
         <div className="bulk-bar" role="toolbar" aria-label="Actions for selected documents">
-          <span>
+          <span aria-live="polite">
             {bulkProgress
               ? `${bulkProgress.label}: ${bulkProgress.done.toLocaleString()}/${bulkProgress.total.toLocaleString()}…`
               : `${selected.size.toLocaleString()} selected`}
           </span>
+          {!canReprocess && (
+            <span className="muted bulk-permission-hint">Reprocessing requires editor or admin role.</span>
+          )}
           <button
             ref={bulkTagTriggerRef}
             type="button"
@@ -2231,7 +2357,8 @@ export function DocumentsPanel({
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !canReprocess}
+            title={!canReprocess ? "Requires editor or admin role" : undefined}
             onClick={() => {
               if (
                 window.confirm(
@@ -2251,7 +2378,8 @@ export function DocumentsPanel({
                 aria-label="Group or feature to reprocess"
                 className={attentionByValue.size > 0 ? "has-attention" : undefined}
                 value={reprocessFeature}
-                disabled={busy}
+                disabled={busy || !canReprocess}
+                title={!canReprocess ? "Requires editor or admin role" : undefined}
                 onChange={(e) => {
                   reprocessAutoPicked.current = false;
                   setReprocessFeature(e.target.value);
@@ -2283,7 +2411,7 @@ export function DocumentsPanel({
               </select>
               <button
                 type="button"
-                disabled={busy || reprocessFeature === ""}
+                disabled={busy || !canReprocess || reprocessFeature === ""}
                 onClick={reprocessSelected}
               >
                 Reprocess
@@ -2352,10 +2480,27 @@ export function DocumentsPanel({
         </div>
       )}
 
+      {refreshError && state.kind === "ok" && (
+        <div className="docs-refresh-error">
+          <span>Refresh failed: {refreshError}</span>
+          <button type="button" onClick={() => load(false)}>Retry refresh</button>
+        </div>
+      )}
+
       {notice && (
         <p role="status" className="bulk-notice">
           {notice}
         </p>
+      )}
+      {bulkRetry && !bulkProgress && (
+        <button
+          type="button"
+          className="bulk-retry-failed"
+          disabled={busy}
+          onClick={() => void runBulk(bulkRetry.action, bulkRetry.label, bulkRetry.ids)}
+        >
+          Retry failed ({bulkRetry.ids.length})
+        </button>
       )}
 
       {state.kind === "ok" && (
@@ -2372,6 +2517,9 @@ export function DocumentsPanel({
       >
         {resultAnnouncement}
       </p>
+      <span className="visually-hidden" aria-live="polite" data-sort-announcement>
+        {sortAnnouncement}
+      </span>
 
       {mode === "advanced" && state.kind === "ok" && docs.length > 0 && (
         <p className="chip-legend muted">
@@ -2474,6 +2622,7 @@ export function DocumentsPanel({
                 onToggle={toggle}
                 onOpen={onOpenDocument}
                 onReprocessFailed={reprocessFailedDocument}
+                reprocessDisabled={busy || !canReprocess}
                 onReprocessFeature={reprocessOne}
                 onReprocessFeatureGroup={reprocessOneGroup}
                 featureGroups={featureGroups}

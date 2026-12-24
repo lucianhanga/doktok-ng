@@ -263,3 +263,10 @@ test("migration and URL round-trips deduplicate filters in first-seen order", ()
   expect(params.getAll("token")).toEqual(["Acme", "2026"]);
   expect(parseDocumentsHash(hash, prefs())).toEqual({ prefs: canonical, explicit: true });
 });
+
+
+test("processing status survives URL hash parsing and serialization (#894)", () => {
+  expect(parseDocumentsHash("#/documents?status=processing", prefs()).prefs.statuses).toEqual(["processing"]);
+  const hash = serializeDocumentsHash(prefs({ statuses: ["processing"] }));
+  expect(hash).toContain("status=processing");
+});

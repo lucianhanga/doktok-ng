@@ -495,6 +495,12 @@ try {
             return { left: rect.left, right: rect.right, width: rect.width };
           }),
           featureChips: grid.querySelectorAll('.feature-chips').length,
+          meters: grid.querySelectorAll('.doc-card-meter').length,
+          eyeOverlays: grid.querySelectorAll('.doc-card-open').length,
+          badgeOverPreview: [...grid.querySelectorAll('.doc-card-badges')].filter((b) => {
+            const thumb = b.closest('article').querySelector('.doc-card-thumb-wrap');
+            return thumb && b.getBoundingClientRect().top < thumb.getBoundingClientRect().bottom - 1;
+          }).length,
           fieldsControl: document.querySelector('.tile-fields-control') !== null,
           coarsePointer: matchMedia('(pointer: coarse)').matches,
           selectionAreas: [...grid.querySelectorAll('.doc-card-check')].map((area) => ({
@@ -521,7 +527,14 @@ try {
         assert.equal(metrics.fieldsControl, false, `${context}: no Simple Fields control`);
         assert.equal(metrics.selectionAreas.length, 0, `${context}: no Simple selection controls`);
       } else {
-        assert.ok(metrics.featureChips >= 3, `${context}: Advanced feature badges remain`);
+        if (size === "s") {
+          assert.ok(metrics.meters >= 3, `${context}: S uses stage meters ${JSON.stringify(metrics)}`);
+          assert.equal(new Set(metrics.cardBounds.map((b) => Math.round(b.left))).size, 2, `${context}: S uses 2 columns at phone width ${JSON.stringify(metrics.cardBounds)}`);
+        } else {
+          assert.ok(metrics.featureChips >= 3, `${context}: Advanced feature badges remain`);
+        }
+        assert.equal(metrics.badgeOverPreview, 0, `${context}: chips never overlay scan preview`);
+        assert.equal(metrics.eyeOverlays, 0, `${context}: no floating eye overlay`);
         assert.equal(metrics.fieldsControl, true, `${context}: Advanced Fields control remains`);
         assert.equal(metrics.selectionAreas.length, 3, `${context}: Advanced selection areas remain`);
         assert.equal(metrics.coarsePointer, true, `${context}: coarse-pointer emulation`);
@@ -753,6 +766,37 @@ try {
 
   await clickButton("Thumbnails");
   await waitFor("document.querySelector('.panel[data-mode=\"advanced\"] .docs-grid') && document.querySelector('.tile-fields-control')", "desktop Advanced Thumbnails");
+  for (const [size, label] of [["s", "Small"], ["m", "Medium"], ["l", "Large"]]) {
+    await evaluate(`document.querySelector('[aria-label="${label} thumbnails"]').click()`);
+    await waitFor(`document.querySelector('.docs-grid')?.dataset.size === '${size}'`, `desktop ${size} thumbnails`);
+    await delay(120);
+    const info = await evaluate(`(() => {
+      const cards = [...document.querySelectorAll('.doc-card-grid')];
+      return {
+        eye: document.querySelectorAll('.doc-card-open').length,
+        overlaps: cards.filter((c) => {
+          const b = c.querySelector('.doc-card-badges');
+          const t = c.querySelector('.doc-card-thumb-wrap');
+          return b && b.getBoundingClientRect().top < t.getBoundingClientRect().bottom - 1;
+        }).length,
+        chipFont: (() => { const ch = document.querySelector('.doc-card-badges .chip'); return ch ? parseFloat(getComputedStyle(ch).fontSize) : 10; })(),
+        meters: document.querySelectorAll('.doc-card-meter').length,
+        docOverflow: document.documentElement.scrollWidth,
+      };
+    })()`);
+    assert.equal(info.eye, 0, `desktop ${size}: no floating eye button`);
+    assert.equal(info.overlaps, 0, `desktop ${size}: feature chips below preview, never overlaying scan`);
+    assert.ok(info.docOverflow <= 1280, `desktop ${size}: no page overflow`);
+    if (size === "s") assert.ok(info.meters >= 1, `desktop S: stage meters rendered`);
+    else assert.ok(info.chipFont >= 10, `desktop ${size}: legible chip font ${info.chipFont}px`);
+    await capture(`documents-thumbnails-${size}-dark`);
+  }
+  await evaluate("document.documentElement.dataset.theme = 'light'");
+  await evaluate("document.querySelector('[aria-label=\"Medium thumbnails\"]').click()");
+  await waitFor("document.querySelector('.docs-grid')?.dataset.size === 'm'", "desktop M light thumbnails");
+  await delay(120);
+  await capture("documents-thumbnails-m-light");
+  await evaluate("document.documentElement.dataset.theme = 'dark'");
   await clickButton("Simple");
   await waitFor("document.querySelector('.panel[data-mode=\"simple\"] .docs-grid')", "desktop Simple Thumbnails");
   assert.equal(await evaluate("document.querySelector('.tile-fields-control') !== null || document.querySelector('.docs-grid .feature-chips') !== null || document.querySelector('.doc-card-check') !== null"), false, "Simple thumbnails hide Advanced operations");

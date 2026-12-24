@@ -267,7 +267,7 @@ function groupByDocument(features: DocumentFeature[]): Map<string, DocumentFeatu
 }
 
 // Cap on how many feature chips show in the thumbnail tile per size; extras collapse to "+N".
-const THUMB_CHIP_CAP: Record<ThumbSize, number> = { s: 3, m: 6, l: 8 };
+const THUMB_CHIP_CAP: Record<ThumbSize, number> = { s: 3, m: 4, l: 5 };
 
 // Short labels for the compact list chips; the full explanation + status go in the tooltip.
 const FEATURE_LABELS: Record<string, string> = {
@@ -631,27 +631,37 @@ function ThumbnailFeatureChips({
   );
 }
 
-/** Minimal eye icon used in the hover-revealed "Open document" button on thumbnail cards. */
-function EyeIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M1 8c0 0 2.5-5 7-5s7 5 7 5-2.5 5-7 5-7-5-7-5z"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-      />
-      <circle cx="8" cy="8" r="2" fill="currentColor" />
-    </svg>
-  );
-}
-
 function mimeGlyph(mime: string | null): string {
   if (!mime) return "DOC";
   if (mime.includes("pdf")) return "PDF";
   if (mime.startsWith("image/")) return "IMG";
   if (mime.startsWith("text/")) return "TXT";
   return "DOC";
+}
+
+function StageMeter({ features }: { features: DocumentFeature[] }) {
+  if (features.length === 0) {
+    return (
+      <div className="doc-card-meter">
+        <span className="doc-card-meter-text muted">Not processed yet</span>
+      </div>
+    );
+  }
+  const statuses = features.map((f) => (f.status === "done" ? "ok" : f.status === "failed" ? "fail" : "run"));
+  const ok = statuses.filter((s) => s === "ok").length;
+  const fail = statuses.filter((s) => s === "fail").length;
+  const run = statuses.filter((s) => s === "run").length;
+  const text = fail > 0 ? `${fail} failed` : run > 0 ? `${run} running` : `${ok} stages ready`;
+  return (
+    <div className="doc-card-meter" aria-label={`${ok} of ${features.length} stages ready: ${text}`}>
+      <span className="doc-card-meter-bars" aria-hidden="true">
+        {statuses.slice(0, 12).map((cls, i) => (
+          <i key={i} className={cls} />
+        ))}
+      </span>
+      <span className="doc-card-meter-text">{text}</span>
+    </div>
+  );
 }
 
 /** A semantic thumbnail card with essential Simple fields and the full Advanced operations. */
@@ -706,14 +716,42 @@ function DocumentCard({
   const isAdvanced = mode === "advanced";
   const cardClass = [
     "doc-card-grid",
+    `doc-card-size-${thumbSize}`,
     selectionEnabled && selected ? "selected" : "",
     selectionEnabled && anySelected ? "bulk-active" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
+  const healthBadge = (
+    <span
+      className={`badge status-${doc.status} doc-card-status${thumbSize === "s" ? " doc-card-status-inline" : ""} doc-health ${health.tone}`}
+      aria-describedby={health.label === "Unidentifiable" ? unidentifiableDescriptionId : undefined}
+    >
+      {health.label}
+    </span>
+  );
+  const secondaryUnidentifiable = isAdvanced && doc.unidentifiable && health.label !== "Unidentifiable" ? (
+    <span className="badge badge-unidentifiable doc-card-unidentifiable" title={`Unidentifiable: ${UNIDENTIFIABLE_EXPLANATION}`}>
+      unidentifiable
+    </span>
+  ) : null;
+  const failedReprocess = isAdvanced && doc.status === "failed" && onReprocessFailed ? (
+    <button
+      type="button"
+      className="doc-card-reprocess"
+      disabled={reprocessDisabled}
+      onClick={(e) => {
+        e.stopPropagation();
+        onReprocessFailed(doc.id, title);
+      }}
+    >
+      Reprocess
+    </button>
+  ) : null;
+
   return (
-    <article className={cardClass} aria-labelledby={titleId}>
+    <article className={cardClass} aria-labelledby={titleId} data-size={thumbSize}>
       <div className="doc-card-thumb-wrap">
         <button
           type="button"
@@ -746,135 +784,116 @@ function DocumentCard({
             />
           </label>
         )}
-        <span
-          className={`badge status-${doc.status} doc-card-status doc-health ${health.tone}`}
-          aria-describedby={health.label === "Unidentifiable" ? unidentifiableDescriptionId : undefined}
-        >
-          {health.label}
+        {thumbSize !== "s" && healthBadge}
+      </div>
+      {health.label === "Unidentifiable" && (
+        <span id={unidentifiableDescriptionId} className="visually-hidden">
+          {UNIDENTIFIABLE_EXPLANATION}
         </span>
-        {health.label === "Unidentifiable" && (
-          <span id={unidentifiableDescriptionId} className="visually-hidden">
-            {UNIDENTIFIABLE_EXPLANATION}
-          </span>
-        )}
-        {isAdvanced && doc.status === "failed" && onReprocessFailed && (
+      )}
+      <div className="doc-card-body">
+        <h3 className="doc-card-heading">
           <button
+            id={titleId}
             type="button"
-            className="doc-card-reprocess"
-            disabled={reprocessDisabled}
-            onClick={(e) => {
-              e.stopPropagation();
-              onReprocessFailed(doc.id, title);
-            }}
+            className="link-button doc-card-title"
+            title={title}
+            onClick={() => onOpen?.(doc.id)}
           >
-            Reprocess
+            {title}
           </button>
-        )}
-        {isAdvanced && doc.unidentifiable && health.label !== "Unidentifiable" && (
-          <span className="badge badge-unidentifiable doc-card-unidentifiable" title={`Unidentifiable: ${UNIDENTIFIABLE_EXPLANATION}`}>
-            unidentifiable
-          </span>
-        )}
-        {isAdvanced && features.length > 0 && (
-          <div className="doc-card-badges">
-            <ThumbnailFeatureChips
-              features={features}
-              rollup={rollup}
-              disabled={reprocessDisabled}
-              thumbSize={thumbSize}
-              groups={featureGroups}
-              onReprocess={
-                onReprocessFeature
-                  ? (feat) => onReprocessFeature(doc.id, feat, doc.original_filename)
-                  : undefined
-              }
-              onReprocessGroup={
-                onReprocessFeatureGroup
-                  ? (members, groupLabel) =>
-                      onReprocessFeatureGroup(doc.id, members, groupLabel, doc.original_filename)
-                  : undefined
-              }
-            />
-          </div>
-        )}
-        {isAdvanced && (
-          <button
-            type="button"
-            className="doc-card-open"
-            aria-label="Open document"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpen?.(doc.id);
-            }}
-          >
-            <EyeIcon />
-          </button>
+        </h3>
+        {thumbSize === "s" ? (
+          <>
+            <div className="doc-card-status-row">{healthBadge}{secondaryUnidentifiable}</div>
+            {isAdvanced ? (
+              <StageMeter features={features} />
+            ) : (
+              <p className="doc-card-meta-line">
+                <span>{category || <span className="muted">-</span>}</span>
+              </p>
+            )}
+          </>
+        ) : isAdvanced ? (
+          <>
+            <p className="doc-card-meta-line">
+              <span>{category || <span className="muted">-</span>}</span>
+              {tileFields.authored && doc.document_date ? (
+                <span title="Authored date extracted from content">
+                  Authored <time dateTime={doc.document_date}>{formatDate(doc.document_date)}</time>
+                </span>
+              ) : null}
+              {tileFields.acquired ? (
+                <span title="Ingested (system) date">
+                  Ingested <time dateTime={doc.created_at}>{formatDate(doc.created_at)}</time>
+                </span>
+              ) : null}
+              {secondaryUnidentifiable}
+            </p>
+            {tileFields.filename && (
+              <p className="doc-card-meta doc-card-meta-filename" title={doc.original_filename}>
+                {doc.original_filename}
+              </p>
+            )}
+            {tileFields.summary && thumbSize === "l" && doc.summary && (
+              <p className="doc-card-summary">{doc.summary}</p>
+            )}
+            {tags.length > 0 && (
+              <p className="doc-card-tags">
+                <TagChipList tags={tags} onClickTag={onClickTag} cap={thumbSize === "l" ? 3 : 2} />
+              </p>
+            )}
+            {features.length > 0 && (
+              <div className="doc-card-badges">
+                <ThumbnailFeatureChips
+                  features={features}
+                  rollup={rollup}
+                  disabled={reprocessDisabled}
+                  thumbSize={thumbSize}
+                  groups={featureGroups}
+                  onReprocess={
+                    onReprocessFeature
+                      ? (feat) => onReprocessFeature(doc.id, feat, doc.original_filename)
+                      : undefined
+                  }
+                  onReprocessGroup={
+                    onReprocessFeatureGroup
+                      ? (members, groupLabel) =>
+                          onReprocessFeatureGroup(doc.id, members, groupLabel, doc.original_filename)
+                      : undefined
+                  }
+                />
+              </div>
+            )}
+            {failedReprocess}
+          </>
+        ) : (
+          <dl className="doc-card-simple-fields">
+            <div>
+              <dt>Category</dt>
+              <dd>{category || <span className="muted">-</span>}</dd>
+            </div>
+            <div>
+              <dt>
+                Document date
+                <span className="visually-hidden"> {DOCUMENT_DATE_EXPLANATION}</span>
+              </dt>
+              <dd>
+                {doc.document_date ? (
+                  <time
+                    dateTime={doc.document_date}
+                    title={`Ingested (system): ${formatDate(doc.created_at)}`}
+                  >
+                    {formatDate(doc.document_date)}
+                  </time>
+                ) : (
+                  <span className="muted">-</span>
+                )}
+              </dd>
+            </div>
+          </dl>
         )}
       </div>
-      <h3 className="doc-card-heading">
-        <button
-          id={titleId}
-          type="button"
-          className="link-button doc-card-title"
-          title={title}
-          onClick={() => onOpen?.(doc.id)}
-        >
-          {title}
-        </button>
-      </h3>
-      {isAdvanced ? (
-        <>
-          {tags.length > 0 && (
-            <p className="doc-card-tags">
-              <TagChipList tags={tags} onClickTag={onClickTag} cap={thumbSize === "s" ? 2 : 3} />
-            </p>
-          )}
-          {tileFields.filename && (
-            <p className="doc-card-meta doc-card-meta-filename" title={doc.original_filename}>
-              {doc.original_filename}
-            </p>
-          )}
-          {tileFields.authored && doc.document_date && (
-            <p
-              className="doc-card-meta"
-              title="Authored date is extracted from the document's content and may be inaccurate — it is not the system ingest time."
-            >
-              {formatDate(doc.document_date)}
-            </p>
-          )}
-          {tileFields.acquired && (
-            <p className="doc-card-meta">{formatDate(doc.created_at)}</p>
-          )}
-          {tileFields.summary && thumbSize !== "s" && doc.summary && (
-            <p className="doc-card-summary">{doc.summary}</p>
-          )}
-        </>
-      ) : (
-        <dl className="doc-card-simple-fields">
-          <div>
-            <dt>Category</dt>
-            <dd>{category || <span className="muted">-</span>}</dd>
-          </div>
-          <div>
-            <dt>
-              Document date
-              <span className="visually-hidden"> {DOCUMENT_DATE_EXPLANATION}</span>
-            </dt>
-            <dd>
-              {doc.document_date ? (
-                <time
-                  dateTime={doc.document_date}
-                  title={`Ingested (system): ${formatDate(doc.created_at)}`}
-                >
-                  {formatDate(doc.document_date)}
-                </time>
-              ) : (
-                <span className="muted">-</span>
-              )}
-            </dd>
-          </div>
-        </dl>
-      )}
     </article>
   );
 }

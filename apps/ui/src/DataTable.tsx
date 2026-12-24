@@ -151,6 +151,7 @@ export function DataTable<T>({
   const [columnAnnouncement, setColumnAnnouncement] = useState("");
   const [columnFocusRequest, setColumnFocusRequest] = useState<{ id: string; direction: -1 | 1 } | null>(null);
   const columnMenuRef = useRef<HTMLDivElement>(null);
+  const colsToggleRef = useRef<HTMLButtonElement>(null);
   // Header drag-to-reorder: id of the column currently being dragged.
   const [draggingCol, setDraggingCol] = useState<string | null>(null);
 
@@ -259,6 +260,27 @@ export function DataTable<T>({
     setColumnFocusRequest(null);
   }, [columnFocusRequest, columnOrder]);
 
+  useEffect(() => {
+    if (!showColumns) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setShowColumns(false);
+      colsToggleRef.current?.focus({ preventScroll: true });
+    }
+    function onMouseDown(event: MouseEvent) {
+      const target = event.target as Node;
+      if (columnMenuRef.current?.contains(target) || colsToggleRef.current?.contains(target)) return;
+      setShowColumns(false);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [showColumns]);
+
   const toggle = (id: string) => {
     const next = singleExpansion
       ? (expanded[id] ? {} : { [id]: true })
@@ -274,6 +296,7 @@ export function DataTable<T>({
       {showColumnControls && (
         <div className="datatable-toolbar">
           <button
+            ref={colsToggleRef}
             type="button"
             className="datatable-cols-toggle"
             aria-expanded={showColumns}
@@ -382,6 +405,7 @@ export function DataTable<T>({
                             type="button"
                             className="datatable-drag-handle"
                             aria-label={`Drag to reorder ${headerLabel}`}
+                            tabIndex={-1}
                             draggable
                             onDragStart={(e) => {
                               setDraggingCol(header.column.id);

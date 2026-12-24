@@ -53,7 +53,7 @@ const STATE_PARAMS = [
   "token_match",
 ] as const;
 
-const DOCUMENT_STATUSES = new Set(["active", "failed", "quarantined", "duplicate"]);
+const DOCUMENT_STATUSES = new Set(["active", "processing", "failed", "quarantined", "duplicate"]);
 const DOCUMENT_SORTS = new Set<DocumentSort>(["acquired", "created", "title", "category"]);
 
 export function defaultDocumentsUiPrefs(): DocumentsUiPrefs {

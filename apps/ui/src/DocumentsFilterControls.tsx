@@ -22,7 +22,7 @@ import {
 } from "./documentsState";
 
 const MOBILE_QUERY = "(max-width: 48rem), (pointer: coarse)";
-const STATUSES = ["active", "failed", "quarantined", "duplicate"] as const;
+const STATUSES = ["active", "processing", "failed", "quarantined", "duplicate"] as const;
 const EMPTY_TOKENS: string[] = [];
 
 type DocumentsFilterControlsProps = {
@@ -316,6 +316,7 @@ export function DocumentsFilterControls({
   const [draftCount, setDraftCount] = useState<number | null>(null);
   const desktopRef = useRef<HTMLDivElement>(null);
   const disclosureRef = useRef<HTMLDivElement>(null);
+  const chipsListRef = useRef<HTMLUListElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const countGeneration = useRef(0);
@@ -364,6 +365,19 @@ export function DocumentsFilterControls({
   }, [desktopOpen, nativePopover]);
 
   useEffect(() => {
+    if (!desktopOpen || mobile) return;
+    function onFocusIn(event: FocusEvent) {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (disclosureRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
+      if (nativePopover) disclosureRef.current?.hidePopover?.();
+      setDesktopOpen(false);
+    }
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, [desktopOpen, mobile, nativePopover]);
+
+  useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (mobileOpen && !dialog.open) {
@@ -375,6 +389,7 @@ export function DocumentsFilterControls({
     } else if (!mobileOpen && dialog.open) {
       if (typeof dialog.close === "function") dialog.close();
       else dialog.removeAttribute("open");
+      triggerRef.current?.focus({ preventScroll: true });
     }
   }, [mobileOpen]);
 
@@ -401,6 +416,15 @@ export function DocumentsFilterControls({
       controller.abort();
     };
   }, [count, draft, mobileOpen]);
+
+  function removeChipWithFocus(index: number, remove: () => void) {
+    remove();
+    setTimeout(() => {
+      const buttons = chipsListRef.current?.querySelectorAll<HTMLButtonElement>("button");
+      if (buttons && buttons.length > 0) buttons[Math.min(index, buttons.length - 1)].focus();
+      else triggerRef.current?.focus({ preventScroll: true });
+    }, 0);
+  }
 
   function toggleDesktop() {
     const next = !desktopOpen;
@@ -440,10 +464,8 @@ export function DocumentsFilterControls({
   }
 
   function closeMobile() {
-    if (typeof dialogRef.current?.showModal !== "function") {
-      triggerRef.current?.focus({ preventScroll: true });
-    }
     setMobileOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
   }
 
   function update(updater: (current: DocumentsUiPrefs) => DocumentsUiPrefs) {
@@ -675,7 +697,18 @@ export function DocumentsFilterControls({
                 </header>
                 <div className="docs-filter-panel-body">{fields}</div>
                 <footer className="docs-filter-panel-footer">
-                  <button type="button" className="link-button" onClick={onClearAll}>Clear all</button>
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={() => {
+                      onClearAll();
+                      if (nativePopover) disclosureRef.current?.hidePopover?.();
+                      setDesktopOpen(false);
+                      triggerRef.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    Clear all
+                  </button>
                   <button type="button" onClick={toggleDesktop}>Done</button>
                 </footer>
               </>
@@ -688,14 +721,14 @@ export function DocumentsFilterControls({
 
       {chips.length > 0 && (
         <div className="docs-applied-filters">
-          <ul aria-label="Applied filters">
-            {chips.map((chip) => (
+          <ul aria-label="Applied filters" ref={chipsListRef}>
+            {chips.map((chip, index) => (
               <li key={chip.id}>
                 <button
                   type="button"
                   className="docs-applied-chip"
                   aria-label={chip.removeLabel}
-                  onClick={chip.remove}
+                  onClick={() => removeChipWithFocus(index, chip.remove)}
                 >
                   {chip.label} <span aria-hidden="true">×</span>
                 </button>
@@ -715,7 +748,7 @@ export function DocumentsFilterControls({
             event.preventDefault();
             closeMobile();
           }}
-          onClose={closeMobile}
+          onClose={() => setMobileOpen(false)}
         >
           {mobileOpen && (
             <>

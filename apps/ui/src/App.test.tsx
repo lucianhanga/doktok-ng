@@ -356,3 +356,50 @@ test("the header mode toggle changes Chat controls without remounting the panel"
   fireEvent.click(screen.getByRole("button", { name: "Simple" }));
   expect(screen.queryByLabelText("Chat mode")).not.toBeInTheDocument();
 });
+
+
+function mockPhoneViewport(phone: boolean) {
+  vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+    matches: phone && query === "(max-width: 640px)",
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }) as MediaQueryList);
+}
+
+test("phone shell renders slim header + bottom tab bar instead of tablist and navigates via More sheet", async () => {
+  mockPhoneViewport(true);
+  mockRoutes();
+  render(<App />);
+
+  await screen.findByRole("navigation", { name: "Mobile sections" });
+  expect(screen.queryByRole("tablist")).toBeNull();
+  expect(screen.getByRole("button", { name: "Simple" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Advanced" })).toBeInTheDocument();
+  expect(screen.getByRole("switch", { name: "Dark mode" })).toBeInTheDocument();
+
+  // Open More sheet -> close via close button first (native modal background is inert).
+  fireEvent.click(screen.getByRole("button", { name: "More sections" }));
+  expect(document.querySelector("dialog.mobile-more-sheet")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close sections menu" }));
+  await waitFor(() => expect(document.querySelector("dialog.mobile-more-sheet")).toBeNull());
+
+  // Reopen and navigate to Insights via the sheet link (SettingsPanel needs full AI settings mock).
+  fireEvent.click(screen.getByRole("button", { name: "More sections" }));
+  fireEvent.click(document.querySelector('.mobile-more-sheet a[href="#/insights"]') as HTMLElement);
+  await waitFor(() => expect(window.location.hash).toContain("insights"));
+  await waitFor(() => expect(document.querySelector("dialog.mobile-more-sheet")).toBeNull());
+  expect(screen.getByRole("button", { name: "More sections" }).className).toContain("active");
+});
+
+test("desktop shell keeps tablist and renders no bottom nav", async () => {
+  mockPhoneViewport(false);
+  mockRoutes();
+  render(<App />);
+  await screen.findByRole("tablist", { name: "Sections" });
+  expect(document.querySelector(".app-bottom-nav")).toBeNull();
+});

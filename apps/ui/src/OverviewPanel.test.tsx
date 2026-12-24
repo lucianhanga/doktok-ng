@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
@@ -470,7 +470,7 @@ test("simple mode does not show the stage queues", async () => {
   expect(screen.queryByText("Stage queues")).not.toBeInTheDocument();
 });
 
-test("processing documents show per-stage colored segments and the current stage", async () => {
+test("processing documents show 10 stage-hue segments matching Stage queues and the current stage", async () => {
   stubApi({
     inflight: [
       {
@@ -479,19 +479,27 @@ test("processing documents show per-stage colored segments and the current stage
         title: null,
         created_at: "2026-06-10T00:00:00Z",
         features: [
+          { feature: "entities", status: "pending" },
           { feature: "extract", status: "done" },
           { feature: "chunk_embed", status: "running" },
-          { feature: "entities", status: "pending" },
         ],
       },
     ],
   });
   const { container } = render(<OverviewPanel />);
   await waitFor(() => expect(screen.getByText("contract-2024.pdf")).toBeInTheDocument());
-  // The current stage is named; done segments shade blue->green across the bar, running pulses.
   expect(screen.getByText(/chunk/i)).toBeInTheDocument();
-  expect(container.querySelectorAll(".stage-seg.stage-grad").length).toBe(1); // the done segment
-  expect(container.querySelectorAll(".stage-seg.seg-running").length).toBe(1);
+  expect(container.querySelectorAll(".stage-seg").length).toBe(10); // fixed 10 stage slots
+  const doneSeg = container.querySelector('[title="Extract / OCR: done"]')!;
+  expect(doneSeg).toHaveClass("seg-f-extract");
+  const runningSeg = container.querySelector('[title="Chunk & embed: running"]')!;
+  expect(runningSeg).toHaveClass("seg-f-chunk_embed");
+  expect(runningSeg).toHaveClass("stage-running-pulse");
+  expect(runningSeg.classList.contains("seg-running")).toBe(false);
+  expect(runningSeg.getAttribute("style")).toBeNull();
+  const pendingSeg = container.querySelector('[title="Entities (patterns): pending"]')!;
+  expect(pendingSeg.className).toBe("stage-seg");
+  expect(container.querySelectorAll(".stage-grad").length).toBe(0);
 });
 
 test("advanced heading is 'In flight' (processing documents ARE in Documents now)", async () => {
@@ -542,7 +550,7 @@ test("stage queues count only claimable rows; upstream-blocked show as gray segm
   expect(relations).toHaveTextContent("9");
 });
 
-test("a failed stage segment turns red while done segments keep the gradient", async () => {
+test("a failed stage segment turns red while done segments keep their stage hue", async () => {
   stubApi({
     inflight: [
       {
@@ -561,8 +569,63 @@ test("a failed stage segment turns red while done segments keep the gradient", a
   });
   const { container } = render(<OverviewPanel />);
   await waitFor(() => expect(screen.getByText("deep.pdf")).toBeInTheDocument());
-  expect(container.querySelectorAll(".stage-seg.stage-grad").length).toBe(2); // the 2 done
-  expect(container.querySelectorAll(".stage-seg.filled.seg-failed").length).toBe(1); // ner, red
+  expect(container.querySelectorAll(".stage-seg.seg-f-extract").length).toBe(1);
+  expect(container.querySelectorAll(".stage-seg.seg-f-chunk_embed").length).toBe(1);
+  expect(container.querySelectorAll(".stage-seg.seg-failed").length).toBe(1);
+  expect(container.querySelectorAll(".stage-seg").length).toBe(10);
+  expect(container.querySelectorAll(".stage-grad").length).toBe(0);
+});
+
+test("in-flight timers use individual processing_started_at and tick each second, not queue created_at", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-06-10T10:10:00Z"));
+    stubApi({
+      inflight: [
+        {
+          document_id: "d1",
+          filename: "ten-sec.pdf",
+          title: null,
+          created_at: "2026-06-10T08:00:00Z",
+          processing_started_at: "2026-06-10T10:09:50Z",
+          features: [{ feature: "extract", status: "running" }],
+        },
+        {
+          document_id: "d2",
+          filename: "one-min.pdf",
+          title: null,
+          created_at: "2026-06-10T08:00:00Z",
+          processing_started_at: "2026-06-10T10:09:00Z",
+          features: [{ feature: "extract", status: "running" }],
+        },
+        {
+          document_id: "d3",
+          filename: "still-queued.pdf",
+          title: null,
+          created_at: "2026-06-10T08:00:00Z",
+          processing_started_at: null,
+          features: [{ feature: "extract", status: "pending" }],
+        },
+      ],
+    });
+    render(<OverviewPanel />);
+    await vi.waitFor(() => expect(screen.getByText("ten-sec.pdf")).toBeInTheDocument());
+    const timerOf = (name: string) =>
+      screen.getByText(name).closest("li")!.querySelector(".inflight-elapsed")!.textContent;
+
+    expect(timerOf("ten-sec.pdf")).toBe("0:10");
+    expect(timerOf("one-min.pdf")).toBe("1:00");
+    expect(timerOf("still-queued.pdf")).toBe("—");
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(timerOf("ten-sec.pdf")).toBe("0:12");
+    expect(timerOf("one-min.pdf")).toBe("1:02");
+    expect(timerOf("still-queued.pdf")).toBe("—");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a completed document lingers 30s with a full green bar, then leaves", async () => {
@@ -600,6 +663,9 @@ test("a completed document lingers 30s with a full green bar, then leaves", asyn
     await vi.advanceTimersByTimeAsync(5_500); // one poll later
     await vi.waitFor(() => expect(screen.getByText("done")).toBeInTheDocument());
     expect(screen.getByText("almost-done.pdf")).toBeInTheDocument(); // still visible
+    const departedRow = screen.getByText("almost-done.pdf").closest("li")!;
+    expect(departedRow.querySelectorAll(".stage-seg.seg-f-extract").length).toBe(1);
+    expect(departedRow.querySelectorAll(".stage-seg.seg-done").length).toBe(0);
 
     await vi.advanceTimersByTimeAsync(31_000); // past the 30s linger
     await vi.waitFor(() =>

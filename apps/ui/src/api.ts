@@ -1738,6 +1738,8 @@ export interface InflightDocument {
   filename: string;
   title: string | null;
   created_at: string;
+  /** When this run actually started feature processing; null while only queued (#920). */
+  processing_started_at?: string | null;
   features: { feature: string; status: string }[];
 }
 

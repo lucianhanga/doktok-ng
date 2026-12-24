@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   dismissIngestionJob,
@@ -237,43 +237,34 @@ const FEATURE_STAGE_LABELS: Record<string, string> = {
   structured_records: "Records",
 };
 
-/** Segmented per-stage bar for a document moving through the feature ledger (#848): done
- * segments gradient from accent blue toward green as the document advances; the running stage is
- * accent; failed is red; pending stays on the track. */
+/** Segmented per-stage bar for a document moving through the feature ledger (#920): fixed 10 stage
+ * slots sharing Stage queues' exact seg-f-* stage hues. Done = full stage hue, running = stage hue
+ * with pulse, failed = red, pending = bare track. */
 function FeatureStageBar({ features }: { features: InflightDocument["features"] }) {
-  const ordered = [...features].sort(
-    (a, b) =>
-      (FEATURE_STAGE_ORDER.indexOf(a.feature) === -1
-        ? 99
-        : FEATURE_STAGE_ORDER.indexOf(a.feature)) -
-      (FEATURE_STAGE_ORDER.indexOf(b.feature) === -1
-        ? 99
-        : FEATURE_STAGE_ORDER.indexOf(b.feature)),
-  );
-  const n = ordered.length;
+  const byFeature = new Map(features.map((f) => [f.feature, f.status]));
   return (
     <div className="flow-bar stage-bar">
-      {ordered.map((f, i) => {
-        // Done segments shade blue -> green as the document advances; the running stage pulses
-        // accent; a failed stage turns red; pending stays on the bare track.
-        const frac = n > 1 ? i / (n - 1) : 1;
+      {FEATURE_STAGE_ORDER.map((feature) => {
+        const status = byFeature.get(feature) ?? "pending";
         let cls = "stage-seg";
-        let style: CSSProperties | undefined;
-        if (f.status === "failed") {
-          cls += " filled seg-failed";
-        } else if (f.status === "running") {
-          cls += " filled seg-running";
-        } else if (f.status === "done") {
-          cls += " filled stage-grad";
-          style = {
-            background: `color-mix(in oklab, var(--accent) ${Math.round((1 - frac) * 100)}%, var(--success))`,
-          };
+        if (status === "failed") {
+          cls += " seg-failed";
+        } else if (status === "running") {
+          cls += ` seg-f-${feature} stage-running-pulse`;
+        } else if (status === "done") {
+          cls += ` seg-f-${feature}`;
         }
-        const label = FEATURE_STAGE_LABELS[f.feature] ?? f.feature;
-        return <i key={f.feature} className={cls} style={style} title={`${label}: ${f.status}`} />;
+        const label = FEATURE_STAGE_LABELS[feature] ?? feature;
+        return <i key={feature} className={cls} title={`${label}: ${status}`} />;
       })}
     </div>
   );
+}
+
+function ElapsedLabel({ start }: { start: string | null }) {
+  const [, setTick] = useState(0);
+  useInterval(() => setTick((n) => n + 1), start ? 1000 : null);
+  return <span className="inflight-elapsed muted">{elapsed(start)}</span>;
 }
 
 function docStage(features: InflightDocument["features"]): { label: string; failed: boolean } {
@@ -355,9 +346,11 @@ function InFlightList({
                 <span className={isBroken ? "inflight-stage is-failed" : "inflight-stage muted"}>
                   {isBroken ? brokenStage(job) : stage.label}
                 </span>
-                <span className="inflight-elapsed muted">
-                  {isBroken ? "" : elapsed(job.started_at)}
-                </span>
+                {isBroken ? (
+                  <span className="inflight-elapsed muted" />
+                ) : (
+                  <ElapsedLabel start={job.started_at} />
+                )}
                 {isBroken && (
                   <>
                     <button
@@ -408,15 +401,9 @@ function InFlightList({
               </span>
               <span className="inflight-elapsed muted" />
             </div>
-            <div className="flow-bar stage-bar">
-              {doc.features.map((f) => (
-                <i
-                  key={f.feature}
-                  className="stage-seg filled seg-done"
-                  title={`${FEATURE_STAGE_LABELS[f.feature] ?? f.feature}: done`}
-                />
-              ))}
-            </div>
+            <FeatureStageBar
+              features={doc.features.map((f) => ({ ...f, status: "done" }))}
+            />
           </li>
         ))}
         {docs.map((doc) => {
@@ -430,7 +417,7 @@ function InFlightList({
                 <span className={stage.failed ? "inflight-stage is-failed" : "inflight-stage muted"}>
                   {stage.label}
                 </span>
-                <span className="inflight-elapsed muted">{elapsed(doc.created_at)}</span>
+                <ElapsedLabel start={doc.processing_started_at ?? null} />
               </div>
               <FeatureStageBar features={doc.features} />
             </li>

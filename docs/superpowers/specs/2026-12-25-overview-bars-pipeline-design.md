@@ -57,3 +57,12 @@ Inside `.panel-box.pipeline-totals`, subheads `.pipeline-subhead muted` (`Docume
 - TDD unit tests: backend API serialization + SQL integration test (auto-skips without DB locally); UI stage hues, legend, tick cap 32 with exact labels/tooltips, both Pipeline groups using new fields, KPI Failed consistency, refresh updates.
 - Full UI suites (`vitest`, `tsc -b`, `eslint`, `vite build`) and real-Chrome `check-documents-layout.mjs` extended with large-count Overview Advanced containment checks (zero child rect outside bar bounds, ≤32 ticks per bar, desktop + phone no page overflow) and screenshots.
 - Targeted pytest for touched backend packages, ruff check/format, mypy on touched Python files.
+
+## Additional user-requested fix during implementation: individual In-flight timers
+User report: "for the 'in flight' list the time counter is the same for all the entries. it should be individual and started when the document starts to be processed, not when was put in the queue."
+
+Root cause: doc rows passed `doc.created_at` (document row creation / queue time) to `elapsed()`, so batch-queued/reprocessed documents shared near-identical start timestamps and counted queue wait instead of processing time. `/features/inflight` exposed no feature timestamps.
+
+Decision:
+- `/features/inflight` `InflightDocument` gains `processing_started_at: datetime | None = None`, computed in `emit()` as `min(last_attempt_at)` across feature rows with non-null `last_attempt_at` (feature claims set `last_attempt_at = now()` at actual work start, and resets clear it to NULL). When no feature has been attempted yet it is `None` (never falls back to `created_at`).
+- UI `InflightDocument.processing_started_at?: string | null` and doc rows render `<ElapsedLabel start={doc.processing_started_at ?? null} />`; `ElapsedLabel` renders existing `<span className="inflight-elapsed muted">` and ticks locally every 1s via `useInterval` (null start shows `—` via existing `elapsed()`). Pre-intake job rows use their existing `job.started_at` (set at pipeline start) through the same `ElapsedLabel`.

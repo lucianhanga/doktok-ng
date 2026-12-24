@@ -139,3 +139,24 @@ def test_inflight_requires_a_token() -> None:
         "/api/v1/features/inflight"
     )
     assert resp.status_code == 401
+
+
+def test_inflight_exposes_individual_processing_start_not_queue_created_at() -> None:
+    docs = InMemoryDocumentRepository()
+    features = InMemoryFeatureRepository()
+    for d in ("d-a", "d-b", "d-queued"):
+        _doc(docs, d, DocumentStatus.PROCESSING)
+        features.seed_for_document("tenant-a", d, [("extract", 1)])
+    by_doc = {row.document_id: row for row in features.rows}
+    by_doc["d-a"].status = FeatureStatus.RUNNING
+    by_doc["d-a"].last_attempt_at = datetime(2026, 6, 10, 10, 1, tzinfo=UTC)
+    by_doc["d-b"].status = FeatureStatus.RUNNING
+    by_doc["d-b"].last_attempt_at = datetime(2026, 6, 10, 10, 2, 30, tzinfo=UTC)
+
+    body = _client(docs, features).get("/api/v1/features/inflight", headers=AUTH).json()
+    entries = {e["document_id"]: e for e in body}
+    assert entries["d-a"]["processing_started_at"].startswith("2026-06-10T10:01:00")
+    assert entries["d-b"]["processing_started_at"].startswith("2026-06-10T10:02:30")
+    assert entries["d-a"]["processing_started_at"] != entries["d-b"]["processing_started_at"]
+    # Never attempted a feature yet: queued only -> no processing start (not doc created_at).
+    assert entries["d-queued"]["processing_started_at"] is None

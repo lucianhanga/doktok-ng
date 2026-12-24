@@ -137,6 +137,7 @@ class InflightDocument(BaseModel):
     filename: str
     title: str | None
     created_at: datetime
+    processing_started_at: datetime | None = None
     features: list[FeatureStageState]
 
 
@@ -161,6 +162,11 @@ def inflight_documents(tenant: Tenant, docs: DocRepo, repo: Repo) -> list[Inflig
             filename=doc.original_filename,
             title=doc.title,
             created_at=doc.created_at,
+            # Individual processing start (earliest feature attempt in this run), never queue
+            # creation time; None while every feature is still only queued (#920).
+            processing_started_at=min(
+                (t for r in rows if (t := r.last_attempt_at) is not None), default=None
+            ),
             features=[
                 FeatureStageState(feature=row.feature, status=row.status.value) for row in rows
             ],

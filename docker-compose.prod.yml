@@ -80,6 +80,14 @@ services:
       - archive_timeout=${DOKTOK_PG_ARCHIVE_TIMEOUT:-60}
       - -c
       - max_wal_size=2GB
+      - -c
+      - shared_buffers=${DOKTOK_PG_SHARED_BUFFERS:-128MB}
+      - -c
+      - work_mem=${DOKTOK_PG_WORK_MEM:-4MB}
+      - -c
+      - maintenance_work_mem=${DOKTOK_PG_MAINT_WORK_MEM:-64MB}
+      - -c
+      - "wal_compression=${DOKTOK_PG_WAL_COMPRESSION:-off}"
     environment:
       POSTGRES_USER: doktok
       POSTGRES_PASSWORD: ${DOKTOK_DB_PASSWORD:?set DOKTOK_DB_PASSWORD}
@@ -105,8 +113,8 @@ services:
     deploy:
       resources:
         limits:
-          memory: 768m
-          cpus: "1.0"
+          memory: ${DOKTOK_DB_MEM_LIMIT:-768m}
+          cpus: "${DOKTOK_DB_CPUS:-1.0}"
     restart: unless-stopped
 
   gotenberg:
@@ -199,7 +207,7 @@ services:
       resources:
         limits:
           memory: 768m
-          cpus: "1.0"
+          cpus: "${DOKTOK_BACKEND_CPUS:-1.0}"
     restart: unless-stopped
 
   worker:
@@ -248,8 +256,8 @@ services:
           # loaded, and each OCR pool child needs ~0.5-1 GB on top; 2560m OOM-killed pool children
           # mid-page (BrokenProcessPool on every document). Caps are limits, not reservations -
           # the other services' real usage stays far below their caps.
-          memory: 4096m
-          cpus: "2.0"
+          memory: ${DOKTOK_WORKER_MEM_LIMIT:-4096m}
+          cpus: "${DOKTOK_WORKER_CPUS:-2.0}"
     # Long enough for the SIGTERM -> PaddleOCR pool teardown to finish.
     stop_grace_period: 60s
     restart: unless-stopped

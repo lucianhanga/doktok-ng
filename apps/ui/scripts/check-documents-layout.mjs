@@ -126,6 +126,8 @@ let stats = makeStats(documents);
 let tags = makeTags(documents);
 let tagCatalog = [];
 const bulkTagCalls = [];
+let serveRealThumbnails = false;
+const handledPausedIds = new Set();
 const listRequests = [];
 
 function installDocuments(next) {
@@ -187,7 +189,12 @@ function documentPage(params) {
 function apiResponse(request) {
   const url = new URL(request.url);
   const { pathname, searchParams: params } = url;
-  if (pathname.endsWith("/thumbnail")) return { status: 404, body: "" };
+  if (pathname.endsWith("/thumbnail")) {
+    if (serveRealThumbnails) {
+      return { status: 200, rawBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", contentType: "image/png" };
+    }
+    return { status: 404, body: "" };
+  }
   if (pathname === "/health") return { status: 200, body: { status: "ok" } };
   if (pathname === "/api/v1/auth/config") return { status: 200, body: { login_enabled: false } };
   if (pathname === "/api/v1/preferences") return { status: 200, body: {} };
@@ -336,13 +343,18 @@ try {
       const { requestId, request } = message.params;
       const pathname = new URL(request.url).pathname;
       if (pathname.startsWith("/api/") || pathname === "/health") {
+        if (handledPausedIds.has(requestId)) {
+          return;
+        }
+        handledPausedIds.add(requestId);
         const response = apiResponse(request);
-        const body = typeof response.body === "string" ? response.body : JSON.stringify(response.body);
+        const isRawB64 = typeof response.rawBase64 === "string";
+        const body = isRawB64 ? response.rawBase64 : typeof response.body === "string" ? response.body : JSON.stringify(response.body);
         void send("Fetch.fulfillRequest", {
           requestId,
           responseCode: response.status,
-          responseHeaders: [{ name: "Content-Type", value: "application/json" }],
-          body: Buffer.from(body).toString("base64"),
+          responseHeaders: [{ name: "Content-Type", value: response.contentType ?? "application/json" }],
+          body: isRawB64 ? body : Buffer.from(body).toString("base64"),
         }).catch((error) => {
           const expected = String(error).includes("Invalid InterceptionId") || String(error).includes("CDP timeout: Fetch.fulfillRequest");
           if (!expected) throw error;
@@ -896,6 +908,57 @@ try {
   await waitFor("!document.querySelector('.tile-fields-popover')", "Escape from Fields trigger closes popover");
   assert.equal(await evaluate("document.activeElement?.classList.contains('tile-fields-btn')"), true, "Escape returns focus to Fields button");
   e2eChecks.push("Thumbnails keyboard grid arrows/Home/End/Enter, radio arrow keys, Fields focus-out and Escape");
+
+  // #899 lazy thumbnail network loading: below-fold cards deferred, cache reused on refresh and scroll.
+  serveRealThumbnails = true;
+  const fetchWrapScript = await send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    (() => {
+      const orig = window.fetch;
+      window.fetch = function(input, init) {
+        const u = typeof input === 'string' ? input : input && input.url;
+        if (u && u.includes('/thumbnail')) {
+          (window.__jsThumbFetches = window.__jsThumbFetches || []).push(u);
+        }
+        return orig.apply(this, arguments);
+      };
+    })();
+  ` });
+  const jsThumbFetches = async () => evaluate("window.__jsThumbFetches || []");
+  await evaluate(`localStorage.removeItem('documents-table-v2'); location.hash = '#/documents?view=thumbnails&order=newest'`);
+  await send("Page.reload", { ignoreCache: true });
+  await waitFor("document.querySelectorAll('.docs-grid article').length === 50", "50 thumbnail cards mounted after reload");
+  await delay(600);
+  const initialCalls = await jsThumbFetches();
+  const initialUniqueThumbs = new Set(initialCalls).size;
+  assert.ok(initialUniqueThumbs < 50, `offscreen thumbnails deferred initially ${initialUniqueThumbs}/50`);
+
+  const callsBeforeRefresh = (await jsThumbFetches()).length;
+  await clickButton("Refresh");
+  await delay(700);
+  const callsAfterRefresh = await jsThumbFetches();
+  assert.equal(new Set(callsAfterRefresh).size, initialUniqueThumbs, "refresh/poll did not re-download already requested thumbnails");
+  assert.equal(callsAfterRefresh.length, callsBeforeRefresh, "no duplicate JS fetch calls after refresh");
+
+  await evaluate(`(async () => {
+    const main = document.querySelector('.app-main');
+    for (let step = 1; step <= 14; step++) {
+      main.scrollTop = (main.scrollHeight - main.clientHeight) * (step / 14);
+      await new Promise((r) => setTimeout(r, 60));
+    }
+  })()`);
+  for (let i = 0; i < 30 && (await jsThumbFetches()).length < 50; i++) await delay(100);
+  const allCalls = await jsThumbFetches();
+  assert.equal(new Set(allCalls).size, 50, `scrolling loads all 50 distinct thumbnails ${new Set(allCalls).size}`);
+  assert.equal(allCalls.length, 50, `application issues exactly one fetch per thumbnail (got ${allCalls.length})`);
+  await waitFor("document.querySelectorAll('.docs-grid .doc-card-thumb[src^=\"blob:\"]').length === 50", "all 50 thumbnails rendered from blob cache");
+
+  await evaluate("document.querySelector('.app-main').scrollTop = 0");
+  await delay(250);
+  await capture("documents-thumbnails-lazy-loaded");
+  assert.equal((await jsThumbFetches()).length, 50, "scrolling back up reused cached blob URLs without new fetches");
+  serveRealThumbnails = false;
+  await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: fetchWrapScript.identifier });
+  e2eChecks.push("lazy thumbnails defer offscreen fetches, cache across refresh and scroll");
 
   await clickButton("Simple");
   await waitFor("document.querySelector('.panel[data-mode=\"simple\"] .docs-grid')", "desktop Simple Thumbnails");

@@ -4,7 +4,14 @@ import "@testing-library/jest-dom";
 // no-op stand-in keeps components that observe an element from crashing under test.
 if (typeof globalThis.IntersectionObserver === "undefined") {
   globalThis.IntersectionObserver = class {
-    observe() {}
+    private cb?: IntersectionObserverCallback;
+    constructor(cb?: IntersectionObserverCallback) {
+      this.cb = cb;
+    }
+    observe(target: Element) {
+      const cb = this.cb;
+      if (cb) queueMicrotask(() => cb([{ isIntersecting: true, intersectionRatio: 1, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver));
+    }
     unobserve() {}
     disconnect() {}
     takeRecords() {
@@ -58,3 +65,10 @@ if (typeof globalThis.localStorage === "undefined") {
     },
   } as Storage;
 }
+
+import { afterEach } from "vitest";
+import { clearThumbnailBlobCache } from "../authMedia";
+
+afterEach(() => {
+  clearThumbnailBlobCache();
+});

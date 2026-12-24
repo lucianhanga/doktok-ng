@@ -923,6 +923,8 @@ function DocumentCard({
             </span>
           ) : (
             <AuthImg
+              lazy
+              cacheKey={`${doc.ingested_at ?? doc.created_at}:${doc.status}`}
               className="doc-card-thumb"
               src={documentThumbnailUrl(doc.id)}
               alt={`Preview of ${title}`}
@@ -1059,29 +1061,39 @@ function DocumentCard({
   );
 }
 
-function useGridColumnCount(gridRef: { current: HTMLDivElement | null }, thumbSize: ThumbSize): number {
-  const [cols, setCols] = useState(1);
+// Mirrors .docs-grid --thumb-min values so the first render already uses the expected column count
+// (avoids re-chunking row wrappers right after mount, which would remount card subtrees needlessly).
+const GRID_MIN_TRACK_PX: Record<ThumbSize, number> = { s: 128, m: 180, l: 250 };
+
+function estimateInitialCols(thumbSize: ThumbSize): number {
+  if (typeof window === "undefined") return 1;
+  const minPx = GRID_MIN_TRACK_PX[thumbSize] ?? 180;
+  const approxWidth = Math.max(0, Math.round(window.innerWidth * 0.9) - 40);
+  return approxWidth > 0 ? Math.max(1, Math.floor((approxWidth + 12) / (minPx + 12))) : 1;
+}
+
+function useGridColumnCount(gridEl: HTMLDivElement | null, thumbSize: ThumbSize): number {
+  const [cols, setCols] = useState(() => estimateInitialCols(thumbSize));
   useLayoutEffect(() => {
-    const el = gridRef.current;
-    if (!el) return;
+    if (!gridEl) return;
     function measure() {
-      if (!el) return;
-      const style = getComputedStyle(el);
+      const width = gridEl!.clientWidth;
+      if (width <= 0) return;
+      const style = getComputedStyle(gridEl!);
       const minPx = parseFloat(style.getPropertyValue("--thumb-min")) || 180;
       const gap = parseFloat(style.columnGap || style.rowGap) || 12;
-      const width = el.clientWidth;
-      const next = width > 0 ? Math.max(1, Math.floor((width + gap) / (minPx + gap))) : 1;
+      const next = Math.max(1, Math.floor((width + gap) / (minPx + gap)));
       setCols((prev) => (prev === next ? prev : next));
     }
     measure();
     if (typeof ResizeObserver !== "undefined") {
       const observer = new ResizeObserver(measure);
-      observer.observe(el);
+      observer.observe(gridEl);
       return () => observer.disconnect();
     }
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [thumbSize]);
+  }, [gridEl, thumbSize]);
   return cols;
 }
 
@@ -1425,8 +1437,8 @@ export function DocumentsPanel({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expandedDocumentId, setExpandedDocumentId] = useState<string | null>(null);
   const [activeCellDocId, setActiveCellDocId] = useState<string | null>(null);
-  const thumbsGridRef = useRef<HTMLDivElement>(null);
-  const gridColumnCount = useGridColumnCount(thumbsGridRef, thumbSize);
+  const [thumbsGridEl, setThumbsGridEl] = useState<HTMLDivElement | null>(null);
+  const gridColumnCount = useGridColumnCount(thumbsGridEl, thumbSize);
   const expandedDocumentIdRef = useRef<string | null>(null);
   expandedDocumentIdRef.current = expandedDocumentId;
   const [selectionMode, setSelectionMode] = useState<SelectionMode>("manual");
@@ -2886,7 +2898,7 @@ export function DocumentsPanel({
             Use arrow keys between cards, Home and End for row edges, Ctrl plus Home or End for grid edges, Enter to open the focused card, and Tab to enter card controls. Press Escape inside card controls to return to card navigation.
           </span>
           <div
-            ref={thumbsGridRef}
+            ref={setThumbsGridEl}
             className="docs-grid"
             data-size={thumbSize}
             role="grid"

@@ -413,7 +413,10 @@ export function DocumentsFilterControls({
     }
     if (!disclosure) return;
     if (next) disclosure.showPopover();
-    else disclosure.hidePopover();
+    else {
+      disclosure.hidePopover();
+      triggerRef.current?.focus({ preventScroll: true });
+    }
   }
 
   function onPopoverToggle(event: SyntheticEvent<HTMLDivElement>) {

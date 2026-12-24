@@ -464,12 +464,6 @@ try {
     results.push({ mode, view: "list", horizontalKeyboardScroll: true, ...listMetrics });
 
     if (mode === "advanced") {
-      await clickButton("Columns");
-      await evaluate(`(() => {
-        const option = [...document.querySelectorAll('.datatable-cols-menu label')].find((item) => item.textContent.trim() === 'select');
-        option.querySelector('input').click();
-      })()`);
-      await clickButton("Columns");
       await evaluate(`document.querySelector('.datatable tbody input[aria-label^="Select "]').click()`);
       await waitFor("document.querySelector('[aria-label=\"Actions for selected documents\"]')", "Advanced mobile bulk actions");
       const bulkOverflow = await evaluate("document.documentElement.scrollWidth");
@@ -738,13 +732,7 @@ try {
   assert.ok(await evaluate("document.querySelector('.chip-legend')?.textContent.includes('semantic index') && document.querySelector('.chip-legend')?.textContent.includes('entities/keywords')"), "full Processing explanations");
   e2eChecks.push("Advanced DataTable customization and Processing explanations");
 
-  await clickButton("Columns");
-  await evaluate(`(() => {
-    const option = [...document.querySelectorAll('.datatable-cols-menu label')].find((item) => item.textContent.trim() === 'select');
-    option.querySelector('input').click();
-  })()`);
-  await clickButton("Columns");
-  await waitFor("document.querySelector('.datatable thead input[aria-label=\"Select all\"]')", "optional Selection column");
+  await waitFor("document.querySelector('.datatable thead input[aria-label=\"Select all\"]')", "visible Selection column");
   await evaluate("document.querySelector('.datatable thead input[aria-label=\"Select all\"]').click()");
   await clickButton("Select all 60 matching");
   await waitFor("document.querySelector('.select-all-banner')?.textContent.includes('All 60 matching are selected.')", "Advanced select-all-matching");
@@ -845,9 +833,13 @@ try {
       rowComputedHeight: getComputedStyle(rowElement).height,
       expanderHeight: getComputedStyle(rowElement.querySelector('.datatable-expander')).height,
       queryBottom: query.bottom,
+      queryHeight: query.height,
       filtersBottom: filters.bottom,
+      filtersHeight: filters.height,
       sortBottom: sort.bottom,
+      sortHeight: sort.height,
       reprocessBottom: reprocess.bottom,
+      reprocessHeight: reprocess.height,
       rowHeight: row.height,
       headers: [...document.querySelectorAll('.datatable thead th')].map((item) => item.textContent.trim()),
       documentWidth: document.documentElement.scrollWidth,
@@ -858,21 +850,71 @@ try {
   assert.ok(Math.abs(selectedDesign.queryBottom - selectedDesign.filtersBottom) <= 1, `search/Filters bottom alignment ${JSON.stringify(selectedDesign)}`);
   assert.ok(Math.abs(selectedDesign.filtersBottom - selectedDesign.sortBottom) <= 1, `Filters/Sort bottom alignment ${JSON.stringify(selectedDesign)}`);
   assert.ok(Math.abs(selectedDesign.sortBottom - selectedDesign.reprocessBottom) <= 1, `Sort/Reprocess bottom alignment ${JSON.stringify(selectedDesign)}`);
+  for (const key of ["queryHeight", "filtersHeight", "sortHeight", "reprocessHeight"]) {
+    assert.ok(Math.abs(selectedDesign[key] - 36) <= 1, `36px shared control height: ${key}`);
+  }
   assert.ok(Math.abs(selectedDesign.tableWidth - selectedDesign.scrollerWidth) <= 1, `desktop table fills available width ${JSON.stringify(selectedDesign)}`);
   assert.ok(Math.abs(selectedDesign.rowHeight - 38) <= 1, `compact row height ${JSON.stringify(selectedDesign)}`);
-  assert.deepEqual(selectedDesign.headers, ["", "Document", "Category", "Entities", "Imported ↓", "Status"], "Everyday compact columns");
+  assert.deepEqual(selectedDesign.headers, ["", "", "Document", "Category", "Entities", "Imported ↓", "Status"], "Everyday compact columns with Selection");
   assert.ok(selectedDesign.documentWidth <= 1280, "desktop has no page overflow");
   assert.equal(selectedDesign.reprocessStrip, false, "empty Reprocess strip removed");
   e2eChecks.push("compact toolbar, inline chips, 38px rows, and Everyday columns");
 
+  await clickButton("Filters (2)");
+  await waitFor("document.querySelector('.docs-filter-panel-header')", "grouped Filters panel");
+  const panelStructure = await evaluate(`(() => {
+    const panel = document.querySelector('.docs-filter-popover');
+    return {
+      title: panel.querySelector('.docs-filter-panel-header h2')?.textContent,
+      subtitle: panel.querySelector('.docs-filter-panel-header p')?.textContent,
+      close: panel.querySelector('[aria-label="Close filters"]') !== null,
+      groups: [...panel.querySelectorAll('.docs-filter-group legend')].map((item) => item.textContent),
+      footer: panel.querySelector('.docs-filter-panel-footer')?.textContent,
+    };
+  })()`);
+  assert.equal(panelStructure.title, "Filters");
+  assert.equal(panelStructure.subtitle, "Refine the current document set");
+  assert.equal(panelStructure.close, true);
+  assert.deepEqual(panelStructure.groups, ["Status", "Category", "Tags", "Document health"]);
+  assert.ok(panelStructure.footer.includes("Clear all") && panelStructure.footer.includes("Done"), "grouped panel footer actions");
+  await capture("documents-filters-desktop");
+  await clickButton("Done");
+  assert.equal(await evaluate("document.activeElement === document.querySelector('.docs-filter-disclosure > button')"), true, "Done restores Filters focus");
+  assert.equal(await evaluate("document.querySelector('.docs-filter-popover').dataset.open"), "false", "Done closes grouped panel");
+  e2eChecks.push("grouped Filters panel and focus restoration");
+
+  await evaluate("document.querySelector('.datatable tbody input[aria-label^=\"Select \"]').click()");
+  await waitFor("document.querySelector('[role=\"toolbar\"][aria-label=\"Actions for selected documents\"]')", "inline selected-actions toolbar");
+  const bulkStructure = await evaluate(`(() => {
+    const toolbar = document.querySelector('[role="toolbar"][aria-label="Actions for selected documents"]');
+    return {
+      count: toolbar.querySelector('span')?.textContent,
+      buttons: [...toolbar.querySelectorAll('button')].map((item) => item.textContent),
+      selectPresent: toolbar.querySelector('select[aria-label="Group or feature to reprocess"]') !== null,
+    };
+  })()`);
+  assert.equal(bulkStructure.count, "1 selected");
+  assert.deepEqual(bulkStructure.buttons, ["Tags…", "Reingest selected", "Reprocess", "Delete selected", "Clear"], "inline bulk action order");
+  assert.equal(bulkStructure.selectPresent, true, "stage-specific reprocess is available");
+  await setControlValue('select[aria-label="Group or feature to reprocess"]', "entities", "change");
+  assert.equal(await evaluate("document.querySelector('[role=\"toolbar\"] button:not(:disabled)') !== null"), true, "bulk action controls remain usable");
+  await capture("documents-bulk-actions");
+  await evaluate("window.confirm = () => false");
+  await clickButton("Delete selected");
+  assert.equal(await evaluate("document.querySelector('[role=\"toolbar\"][aria-label=\"Actions for selected documents\"]') !== null"), true, "cancelled delete preserves selection");
+  await evaluate("window.confirm = () => true");
+  await clickButton("Delete selected");
+  await waitFor("document.querySelector('[role=\"toolbar\"][aria-label=\"Actions for selected documents\"]') === null", "completed delete clears selection");
+  e2eChecks.push("inline bulk actions, delete confirmation, and after-action clearing");
+
   await clickButton("Columns");
   await clickButton("Move Category right");
-  assert.equal(await evaluate("document.querySelector('.datatable [role=\"status\"]').textContent"), "Category moved to position 3 of 5");
-  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.datatable thead th')].map((item) => item.textContent.trim())`), ["", "Document", "Entities", "Category", "Imported ↓", "Status"], "keyboard column reorder");
-  await waitFor("JSON.parse(localStorage.getItem('documents-table-v2') ?? '{}').columnOrder?.join(',') === 'name,entities,category,ingested,status,select,file,type,authored,tags,processing'", "reordered columns persisted");
+  assert.equal(await evaluate("document.querySelector('.datatable [role=\"status\"]').textContent"), "Category moved to position 4 of 6");
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.datatable thead th')].map((item) => item.textContent.trim())`), ["", "", "Document", "Entities", "Category", "Imported ↓", "Status"], "keyboard column reorder");
+   await waitFor("JSON.parse(localStorage.getItem('documents-table-v2') ?? '{}').columnOrder?.join(',') === 'select,name,entities,category,ingested,status,file,type,authored,tags,processing'", "reordered columns persisted");
   await send("Page.reload", { ignoreCache: true });
   await waitFor("document.querySelector('.panel[data-mode=\"advanced\"]')", "reordered columns after reload");
-  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.datatable thead th')].map((item) => item.textContent.trim())`), ["", "Document", "Entities", "Category", "Imported ↓", "Status"], "column order survives reload");
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.datatable thead th')].map((item) => item.textContent.trim())`), ["", "", "Document", "Entities", "Category", "Imported ↓", "Status"], "column order survives reload");
   await clickButton("Columns");
   await clickButton("Move Category left");
   await clickButton("Columns");
@@ -936,10 +978,12 @@ try {
   })()`);
   assert.ok(narrowMetrics.documentWidth <= 320, `320px document overflow ${JSON.stringify(narrowMetrics)}`);
   assert.ok(narrowMetrics.mainScrollWidth <= narrowMetrics.mainClientWidth, `320px app-main overflow ${JSON.stringify(narrowMetrics)}`);
+  await evaluate("document.querySelector('.datatable tbody input[aria-label^=\"Select \"]').click()");
+  await waitFor("document.querySelector('[role=\"toolbar\"][aria-label=\"Actions for selected documents\"]')", "mobile inline bulk toolbar");
   const mobileUsability = await evaluate(`(() => {
     const detail = document.querySelector('.doc-inline-details').getBoundingClientRect();
     const scroller = document.querySelector('.datatable-scroll').getBoundingClientRect();
-    const selectors = ['.datatable-expander', '.datatable-sort-button', '.datatable-drag-handle', '.doc-inline-processing > button', '.datatable-cols-toggle'];
+    const selectors = ['.datatable-expander', '.datatable-sort-button', '.datatable-drag-handle', '.doc-inline-processing > button', '.datatable-cols-toggle', '.bulk-bar[role="toolbar"] button'];
     return {
       detailLeft: detail.left,
       detailRight: detail.right,

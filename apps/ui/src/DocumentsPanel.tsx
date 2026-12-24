@@ -230,7 +230,6 @@ const DOCS_INITIAL_COLUMN_ORDER = [
   "entities",
   "ingested",
   "status",
-  "select",
   "file",
   "type",
   "authored",

@@ -6,6 +6,7 @@ Postgres adapter must match are pinned down without a database.
 
 import os
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 from doktok_api.main import create_app
@@ -436,7 +437,7 @@ def test_repeated_status_and_category_filters_match_list_and_ids() -> None:
     assert {d["id"] for d in legacy["items"]} == {"active", "other"}
 
 
-def test_list_enriches_size_for_failed_docs_from_metadata_and_disk(tmp_path) -> None:
+def test_list_enriches_size_for_failed_docs_from_metadata_and_disk(tmp_path: Path) -> None:
     staged = tmp_path / "staged-source.pdf"
     staged.write_bytes(b"x" * 12345)
     orig_dir = tmp_path / "failed-storage"

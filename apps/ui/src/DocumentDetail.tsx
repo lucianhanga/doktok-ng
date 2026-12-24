@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, Fragment } from "react";
+import { useCallback, useEffect, useRef, useState, Fragment } from "react";
 
 import {
   addDocumentNote,
@@ -11,6 +11,7 @@ import {
   fetchDocumentContent,
   fetchDocumentDetail,
   fetchDocumentEntities,
+  fetchDocumentLayout,
   fetchDocumentNotes,
   fetchDocumentRecords,
   fetchDocumentRelations,
@@ -33,6 +34,7 @@ import {
   type DocumentRecordSummary,
   type DocumentRelations,
   type ExtractedRecord,
+  type LayoutPage,
   type ProcessingStep,
   type ProcessingTelemetry,
   type SimilarDocument,
@@ -40,11 +42,13 @@ import {
 } from "./api";
 import { AuthImg } from "./AuthImg";
 import { DocumentPreviewModal } from "./DocumentPreviewModal";
+import { OcrBoxOverlay } from "./OcrBoxOverlay";
+import type { UiMode } from "./mode";
 import { entityTypeMeta } from "./entityTypes";
 import { currentUser } from "./session";
 import { tagChipStyle, tagColor } from "./tagPalette";
 
-type Tab = "content" | "entities" | "records" | "activity" | "notes";
+type Tab = "content" | "entities" | "records" | "activity" | "notes" | "details";
 
 // Named-entity types (PERSON/ORG/GPE/LOCATION/EMAIL/URL) get typed chips; CUSTOM_TOKEN is the
 // keyword/tag set. Anything that is NOT a keyword is treated as a named entity, so an unexpected new
@@ -252,7 +256,7 @@ function ProcessingTelemetrySection({
   extractionMethod,
 }: {
   telemetry: ProcessingTelemetry;
-  onRetry: (feature: string) => void;
+  onRetry?: (feature: string) => void;
   // Index + extraction facts (#732), from the detail payload (not the telemetry).
   chunkCount?: number;
   extractionMethod?: string;
@@ -986,16 +990,21 @@ function DocumentTagsRow({
 
 export function DocumentDetail({
   id,
+  mode = "advanced",
   onClose,
   onOpenDocument,
 }: {
   id: string;
+  mode?: UiMode;
   onClose: () => void;
   onOpenDocument?: (id: string) => void;
 }) {
   const [data, setData] = useState<DocumentDetailData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("content");
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Tab>>(
+    () => new Set<Tab>(["content"]),
+  );
   const [previewOpen, setPreviewOpen] = useState(false);
   const [fullContent, setFullContent] = useState<string | null>(null);
   const [fullEntities, setFullEntities] = useState<DocEntity[] | null>(null);
@@ -1013,6 +1022,15 @@ export function DocumentDetail({
   const [renameValue, setRenameValue] = useState("");
   const [renameSaving, setRenameSaving] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  // Inline split-desk preview (#900) and grouped Simple overflow menu.
+  const [layoutPages, setLayoutPages] = useState<LayoutPage[]>([]);
+  const [inlinePage, setInlinePage] = useState(1);
+  const [inlineBoxes, setInlineBoxes] = useState(false);
+  const [inlineImgFailed, setInlineImgFailed] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreWrapRef = useRef<HTMLDivElement>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const load = useCallback(
     (signal?: AbortSignal) => {
@@ -1034,6 +1052,30 @@ export function DocumentDetail({
     load(c.signal);
     return () => c.abort();
   }, [load]);
+
+  // Reset per-document view state when navigating between documents in place.
+  useEffect(() => {
+    setTab("content");
+    setVisitedTabs(new Set<Tab>(["content"]));
+    setInlinePage(1);
+    setInlineBoxes(false);
+    setInlineImgFailed(false);
+    setMoreOpen(false);
+    setRenaming(false);
+    setFullContent(null);
+    setFullEntities(null);
+  }, [id]);
+
+  // OCR geometry for the inline left preview (best-effort; empty for non-OCR documents).
+  useEffect(() => {
+    const c = new AbortController();
+    fetchDocumentLayout(id, c.signal)
+      .then((l) => {
+        if (!c.signal.aborted) setLayoutPages(Array.isArray(l.pages) ? l.pages : []);
+      })
+      .catch(() => undefined);
+    return () => c.abort();
+  }, [id]);
 
   // Semantic neighbors (#730): fetched once per document, best-effort (a failure just hides the
   // section).
@@ -1084,6 +1126,11 @@ export function DocumentDetail({
     };
   }, [id]);
 
+  function activateTab(next: Tab) {
+    setTab(next);
+    setVisitedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+  }
+
   // --- Notes (#736) ---------------------------------------------------------------
 
   function addNote() {
@@ -1110,12 +1157,43 @@ export function DocumentDetail({
       );
   }
 
-  // The Records tab only exists when the loaded document has records; if it does not (e.g. after
-  // navigating to a record-less document while the tab was open), fall back to Content.
   const recordsTotal = data?.records?.total ?? 0;
   useEffect(() => {
     if (tab === "records" && data && recordsTotal === 0) setTab("content");
   }, [tab, data, recordsTotal]);
+
+  useEffect(() => {
+    if (mode === "simple" && (tab === "activity" || tab === "details")) {
+      setTab("content");
+    }
+  }, [mode, tab]);
+
+  // Simple overflow menu: close on outside mousedown and on Escape (returning focus to trigger).
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (
+        moreWrapRef.current &&
+        e.target instanceof Node &&
+        !moreWrapRef.current.contains(e.target)
+      ) {
+        setMoreOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMoreOpen(false);
+        moreBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [moreOpen]);
 
   function retry(feature: string) {
     retryDocumentFeature(id, feature)
@@ -1125,7 +1203,7 @@ export function DocumentDetail({
 
   function reingest() {
     reingestDocument(id)
-      .then(onClose) // the failed record is removed; it reprocesses on the next worker run
+      .then(onClose)
       .catch((err: unknown) => setError(err instanceof Error ? err.message : "could not re-ingest"));
   }
 
@@ -1143,7 +1221,7 @@ export function DocumentDetail({
   function rotateRight() {
     if (!window.confirm("Rotate 90° clockwise and re-process this document?")) return;
     rotateDocument(id, 90)
-      .then(onClose) // the source is rotated + re-queued; it reprocesses on the next worker run
+      .then(onClose)
       .catch((err: unknown) => setError(err instanceof Error ? err.message : "could not rotate"));
   }
 
@@ -1197,17 +1275,15 @@ export function DocumentDetail({
 
   const doc = data?.document ?? null;
   const title = doc?.title ?? doc?.original_filename ?? id.slice(0, 8);
-  // The session user drives the notes composer (editor/admin) and per-note delete (author/admin).
   const user = currentUser();
+  const canWrite = user?.role !== "viewer";
 
-  // Structured-records rollup is eager on the detail payload; optional for pre-records backends, so
-  // a missing/empty summary means "no Records tab" rather than a crash.
   const records = data?.records;
   const hasRecords = (records?.total ?? 0) > 0;
   const lowConfidenceCount = records?.low_confidence_count ?? 0;
+  const isOcrKind =
+    doc?.detected_mime === "application/pdf" || doc?.detected_mime?.startsWith("image/") === true;
 
-  // Consolidated trust strip: ONE calm line. Unidentifiable is amber (a warning, not an error);
-  // low-confidence is an advisory to review totals. Both -> joined with " · ".
   const trustMessages: string[] = [];
   if (doc?.unidentifiable === true) {
     trustMessages.push("DokTok could not confidently identify this document.");
@@ -1220,10 +1296,20 @@ export function DocumentDetail({
     );
   }
 
-  // Fact ribbon chips for the hero band: a quick-glance line of category / date / location /
-  // entities / per-currency financial net / pages. Each is only added when known. Categories come
-  // rank-ordered from the backend: the first is the primary one (#732).
-  const pageCount = data?.processing?.page_count ?? (doc?.metadata?.page_count as number | undefined);
+  const pageCount =
+    data?.processing?.page_count ??
+    (typeof doc?.metadata?.page_count === "number" ? doc.metadata.page_count : undefined);
+  const inlinePageCount = Math.max(
+    typeof pageCount === "number" ? pageCount : 0,
+    layoutPages.reduce((m, p) => Math.max(m, p.page_number), 0),
+    1,
+  );
+  const safeInlinePage = Math.min(Math.max(1, inlinePage), inlinePageCount);
+
+  useEffect(() => {
+    if (inlinePage > inlinePageCount) setInlinePage(inlinePageCount);
+  }, [inlinePage, inlinePageCount]);
+
   const factChips: { key: string; label: string; primary?: boolean }[] = [];
   for (const [idx, c] of (data?.categories ?? []).entries()) {
     factChips.push({ key: `cat:${c.id}`, label: c.name, primary: idx === 0 });
@@ -1250,110 +1336,222 @@ export function DocumentDetail({
     });
   }
 
+  const visibleTabs: { key: Tab; label: string }[] = [
+    { key: "content", label: "Content" },
+    { key: "entities", label: `Entities (${data?.entities.total ?? 0})` },
+  ];
+  if (hasRecords && records) {
+    visibleTabs.push({
+      key: "records",
+      label: `Records (${records.total.toLocaleString()})`,
+    });
+  }
+  if (mode !== "simple") visibleTabs.push({ key: "activity", label: "Activity" });
+  visibleTabs.push({ key: "notes", label: `Notes (${notes?.length ?? 0})` });
+  if (mode !== "simple") {
+    visibleTabs.push({ key: "details", label: "Details & pipeline" });
+  }
+
+  function onTabKeyDown(e: React.KeyboardEvent, key: Tab) {
+    const idx = visibleTabs.findIndex((t) => t.key === key);
+    if (idx < 0) return;
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % visibleTabs.length;
+    else if (e.key === "ArrowLeft")
+      nextIdx = (idx - 1 + visibleTabs.length) % visibleTabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = visibleTabs.length - 1;
+    if (nextIdx != null) {
+      e.preventDefault();
+      const nextKey = visibleTabs[nextIdx].key;
+      activateTab(nextKey);
+      tabRefs.current[nextKey]?.focus();
+    }
+  }
+
+  const subLine = doc
+    ? [
+        doc.original_filename,
+        doc.detected_mime === "application/pdf"
+          ? "PDF"
+          : doc.detected_mime || null,
+        `${(pageCount && pageCount > 0 ? pageCount : inlinePageCount).toLocaleString()} page${(pageCount && pageCount > 0 ? pageCount : inlinePageCount) === 1 ? "" : "s"}`,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+
+  function runMenuAction(action: () => void) {
+    setMoreOpen(false);
+    action();
+  }
+
   return (
-    <section aria-label="Document detail" className="panel doc-card">
-      <header className="doc-card-head">
+    <section aria-label="Document detail" className="panel doc-card doc-detail">
+      <header className="doc-card-head doc-detail-head">
         <button type="button" className="link-button doc-back" onClick={onClose}>
           &larr; Back to documents
         </button>
-        {renaming ? (
-          <span className="doc-rename">
-            <input
-              aria-label="Document title"
-              value={renameValue}
-              disabled={renameSaving}
-              onChange={(e) => setRenameValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") saveRename();
-                if (e.key === "Escape") setRenaming(false);
-              }}
-            />
-            <button
-              type="button"
-              disabled={renameSaving || !renameValue.trim()}
-              onClick={saveRename}
-            >
-              {renameSaving ? "Saving…" : "Save"}
-            </button>
-            <button type="button" disabled={renameSaving} onClick={() => setRenaming(false)}>
-              Cancel
-            </button>
+        <div className="doc-detail-title-wrap">
+          <div className="doc-detail-title-row">
+            {renaming ? (
+              <span className="doc-rename">
+                <input
+                  aria-label="Document title"
+                  value={renameValue}
+                  disabled={renameSaving}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveRename();
+                    if (e.key === "Escape") setRenaming(false);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={renameSaving || !renameValue.trim()}
+                  onClick={saveRename}
+                >
+                  {renameSaving ? "Saving…" : "Save"}
+                </button>
+                <button
+                  type="button"
+                  disabled={renameSaving}
+                  onClick={() => setRenaming(false)}
+                >
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <h2 title={title}>
+                {title}
+                {doc && canWrite && (
+                  <button
+                    type="button"
+                    className="doc-rename-edit"
+                    aria-label="Rename document"
+                    title="Rename document"
+                    onClick={startRename}
+                  >
+                    ✎
+                  </button>
+                )}
+              </h2>
+            )}
+            {doc?.title_source === "manual" && !renaming && (
+              <span className="doc-renamed muted">
+                renamed
+                {canWrite && (
+                  <button
+                    type="button"
+                    className="link-button"
+                    disabled={renameSaving}
+                    onClick={resetTitle}
+                  >
+                    reset to auto
+                  </button>
+                )}
+              </span>
+            )}
+            {doc && (
+              <span className={`badge status-pill status-${doc.status}`}>{doc.status}</span>
+            )}
             {renameError && (
               <p role="alert" className="status-error">
                 {renameError}
               </p>
             )}
-          </span>
-        ) : (
-          <h2 title={title}>
-            {title}
-            {doc && (
-              <button
-                type="button"
-                className="doc-rename-edit"
-                aria-label="Rename document"
-                title="Rename document"
-                onClick={startRename}
-              >
-                ✎
-              </button>
-            )}
-          </h2>
-        )}
-        {doc?.title_source === "manual" && !renaming && (
-          <span className="doc-renamed muted">
-            renamed
-            <button
-              type="button"
-              className="link-button"
-              disabled={renameSaving}
-              onClick={resetTitle}
-            >
-              reset to auto
-            </button>
-          </span>
-        )}
-        {doc && <span className={`badge status-pill status-${doc.status}`}>{doc.status}</span>}
-        <div className="doc-actions">
+          </div>
           {doc && (
-            <>
-              <button type="button" onClick={() => setPreviewOpen(true)}>
-                Preview
-              </button>
-              <a href={documentFileUrl(id)} target="_blank" rel="noopener noreferrer">
-                Open ↗
-              </a>
-              <a
-                href={documentFileUrl(id, { disposition: "attachment" })}
-                download={doc.original_filename}
-              >
-                Download
-              </a>
-              {(doc.detected_mime === "application/pdf" ||
-                doc.detected_mime?.startsWith("image/")) && (
-                <>
-                  <button type="button" onClick={rotateRight} title="Rotate 90° clockwise + re-OCR">
-                    Rotate right ↻
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => reocr("standard")}
-                    title="Re-run OCR from the original"
-                  >
-                    Re-OCR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => reocr("enhanced")}
-                    title="Slower, higher-quality OCR: higher DPI + heavier models + orientation/unwarp"
-                  >
-                    Re-OCR enhanced
-                  </button>
-                </>
-              )}
-            </>
+            <p className="doc-detail-sub">
+              {subLine}
+              {!canWrite && <span className="doc-readonly-hint"> · viewer (read-only)</span>}
+            </p>
           )}
         </div>
+        {doc && (
+          <div className="doc-actions doc-detail-actions">
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => setPreviewOpen(true)}
+            >
+              Preview
+            </button>
+            <a href={documentFileUrl(id)} target="_blank" rel="noopener noreferrer">
+              Open ↗
+            </a>
+            <a
+              href={documentFileUrl(id, { disposition: "attachment" })}
+              download={doc.original_filename}
+            >
+              Download
+            </a>
+            {mode !== "simple" && canWrite && isOcrKind && (
+              <>
+                <button
+                  type="button"
+                  onClick={rotateRight}
+                  title="Rotate 90° clockwise + re-OCR"
+                >
+                  Rotate right ↻
+                </button>
+                <button
+                  type="button"
+                  onClick={() => reocr("standard")}
+                  title="Re-run OCR from the original"
+                >
+                  Re-OCR
+                </button>
+                <button
+                  type="button"
+                  onClick={() => reocr("enhanced")}
+                  title="Slower, higher-quality OCR: higher DPI + heavier models + orientation/unwarp"
+                >
+                  Re-OCR enhanced
+                </button>
+              </>
+            )}
+            {mode === "simple" && canWrite && isOcrKind && (
+              <div className="doc-more-wrap" ref={moreWrapRef}>
+                <button
+                  ref={moreBtnRef}
+                  type="button"
+                  aria-label="More actions"
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen((v) => !v)}
+                >
+                  ⋯
+                </button>
+                {moreOpen && (
+                  <div role="menu" aria-label="More actions" className="doc-more-menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => runMenuAction(rotateRight)}
+                    >
+                      Rotate right ↻
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => runMenuAction(() => reocr("standard"))}
+                    >
+                      Re-OCR
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => runMenuAction(() => reocr("enhanced"))}
+                    >
+                      Re-OCR enhanced
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </header>
 
       {doc?.status === "duplicate" && doc.duplicate_of && (
@@ -1367,9 +1565,11 @@ export function DocumentDetail({
       {doc?.status === "failed" && (
         <div className="banner-warning" role="status">
           <span>Ingestion failed for this document.</span>
-          <button type="button" onClick={reingest}>
-            Retry ingestion →
-          </button>
+          {canWrite && (
+            <button type="button" onClick={reingest}>
+              Retry ingestion →
+            </button>
+          )}
         </div>
       )}
       {error && (
@@ -1380,10 +1580,72 @@ export function DocumentDetail({
       {!data && !error && <p role="status">Loading document…</p>}
 
       {data && doc && (
-        <div className="doc-card-body">
-          <div className="doc-card-main">
-            <section className="doc-overview doc-hero" aria-label="Document understanding">
-              <DocumentThumbnail id={id} title={title} />
+        <div className="doc-detail-body">
+          <aside className="doc-detail-preview-pane" aria-label="Page preview">
+            <div className="doc-detail-preview-bar">
+              <span>
+                Page {safeInlinePage} / {inlinePageCount}
+              </span>
+              <div className="doc-detail-preview-controls">
+                <button
+                  type="button"
+                  aria-label="Previous page"
+                  disabled={safeInlinePage <= 1}
+                  onClick={() => setInlinePage((n) => Math.max(1, n - 1))}
+                >
+                  ‹
+                </button>
+                <button
+                  type="button"
+                  aria-label="Next page"
+                  disabled={safeInlinePage >= inlinePageCount}
+                  onClick={() =>
+                    setInlinePage((n) => Math.min(inlinePageCount, n + 1))
+                  }
+                >
+                  ›
+                </button>
+                {layoutPages.length > 0 && (
+                  <button
+                    type="button"
+                    aria-pressed={inlineBoxes}
+                    onClick={() => setInlineBoxes((v) => !v)}
+                  >
+                    Text regions
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => setPreviewOpen(true)}
+                >
+                  Expand
+                </button>
+              </div>
+            </div>
+            <div className="doc-detail-canvas">
+              {inlineImgFailed ? (
+                <DocumentThumbnail id={id} title={title} />
+              ) : (
+                <div className="doc-detail-canvas-paper">
+                  <OcrBoxOverlay
+                    embedded
+                    docId={id}
+                    pages={layoutPages}
+                    pageNumber={safeInlinePage}
+                    showBoxes={inlineBoxes}
+                    onImageError={() => setInlineImgFailed(true)}
+                  />
+                </div>
+              )}
+            </div>
+          </aside>
+
+          <div className="doc-detail-main">
+            <section
+              className="doc-overview doc-hero doc-detail-hero"
+              aria-label="Document understanding"
+            >
               <div className="doc-overview-text">
                 {doc.summary ? (
                   <p className="doc-hero-summary">{doc.summary}</p>
@@ -1393,14 +1655,23 @@ export function DocumentDetail({
                 {factChips.length > 0 && (
                   <ul className="fact-ribbon" aria-label="Key facts">
                     {factChips.map((f) => (
-                      <li key={f.key} className={f.primary ? "chip chip-primary" : "chip"}>
+                      <li
+                        key={f.key}
+                        className={f.primary ? "chip chip-primary" : "chip"}
+                      >
                         {f.label}
-                        {f.primary && <span className="chip-primary-mark"> · primary</span>}
+                        {f.primary && (
+                          <span className="chip-primary-mark"> · primary</span>
+                        )}
                       </li>
                     ))}
                   </ul>
                 )}
-                {doc && <DocumentTagsRow key={doc.id} docId={doc.id} initialTags={data.tags ?? []} />}
+                <DocumentTagsRow
+                  key={doc.id}
+                  docId={doc.id}
+                  initialTags={data.tags ?? []}
+                />
                 {trustMessages.length > 0 && (
                   <p
                     role="status"
@@ -1413,198 +1684,238 @@ export function DocumentDetail({
               </div>
             </section>
 
-            <nav className="tabs doc-tabs" aria-label="Document sections">
-              <button
-                type="button"
-                className={tab === "content" ? "active" : ""}
-                aria-pressed={tab === "content"}
-                onClick={() => setTab("content")}
-              >
-                Content
-              </button>
-              <button
-                type="button"
-                className={tab === "entities" ? "active" : ""}
-                aria-pressed={tab === "entities"}
-                onClick={() => setTab("entities")}
-              >
-                Entities ({data.entities.total})
-              </button>
-              {hasRecords && records && (
+            <div className="doc-detail-tabs" role="tablist" aria-label="Document sections">
+              {visibleTabs.map((t) => (
                 <button
+                  key={t.key}
+                  ref={(el) => {
+                    tabRefs.current[t.key] = el;
+                  }}
                   type="button"
-                  className={tab === "records" ? "active" : ""}
-                  aria-pressed={tab === "records"}
-                  onClick={() => setTab("records")}
+                  role="tab"
+                  id={`doc-tab-${t.key}`}
+                  aria-selected={tab === t.key}
+                  aria-controls={`doc-panel-${t.key}`}
+                  tabIndex={tab === t.key ? 0 : -1}
+                  className={tab === t.key ? "active" : ""}
+                  onClick={() => activateTab(t.key)}
+                  onKeyDown={(e) => onTabKeyDown(e, t.key)}
                 >
-                  Records ({records.total.toLocaleString()})
+                  {t.label}
                 </button>
-              )}
-              <button
-                type="button"
-                className={tab === "activity" ? "active" : ""}
-                aria-pressed={tab === "activity"}
-                onClick={() => setTab("activity")}
-              >
-                Activity
-              </button>
-              <button
-                type="button"
-                className={tab === "notes" ? "active" : ""}
-                aria-pressed={tab === "notes"}
-                onClick={() => setTab("notes")}
-              >
-                Notes ({notes?.length ?? 0})
-              </button>
-            </nav>
+              ))}
+            </div>
 
-            {tab === "content" && (
-              <div className="doc-section">
-                {data.content.length === 0 ? (
-                  <p className="empty">No extracted text.</p>
-                ) : (
+            {visibleTabs.map((t) => (
+              <div
+                key={t.key}
+                role="tabpanel"
+                id={`doc-panel-${t.key}`}
+                aria-labelledby={`doc-tab-${t.key}`}
+                hidden={tab !== t.key}
+                className="doc-tabpanel"
+              >
+                {visitedTabs.has(t.key) && (
                   <>
-                    <pre className="content" aria-label="Document content">
-                      {fullContent ?? data.content.excerpt}
-                    </pre>
-                    {fullContent === null && data.content.length > data.content.excerpt.length && (
-                      <button type="button" onClick={showFullText}>
-                        Show full text ({data.content.length.toLocaleString()} chars)
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-
-            {tab === "entities" && (
-              <div className="doc-section">
-                {data.entities.total === 0 ? (
-                  <p className="empty">No entities extracted.</p>
-                ) : (
-                  <>
-                    <EntitiesSplit
-                      byType={data.entities.by_type}
-                      entities={fullEntities ?? data.entities.top}
-                    />
-                    {fullEntities === null && data.entities.total > data.entities.top.length && (
-                      <button type="button" onClick={showAllEntities}>
-                        Show all {data.entities.total} entities
-                      </button>
-                    )}
-                  </>
-                )}
-                {relations !== null &&
-                  (relations.entities.length > 0 || relations.relations.length > 0) && (
-                    <section className="entity-group doc-relations">
-                      <h4>Relations</h4>
-                      {relations.entities.some((e) => e.mention_value !== e.node_label) && (
-                        <p className="muted doc-relations-canonical">
-                          Canonical names:{" "}
-                          {relations.entities
-                            .filter((e) => e.mention_value !== e.node_label)
-                            .map((e) => `${e.mention_value} → ${e.node_label}`)
-                            .join(" · ")}
-                        </p>
-                      )}
-                      {relations.relations.length > 0 && (
-                        <ul className="doc-relations-list">
-                          {relations.relations.map((r, i) => (
-                            <li key={`${r.subject}:${r.predicate}:${r.object}:${i}`}>
-                              <strong>{r.subject}</strong>{" "}
-                              <span className="doc-relation-predicate">
-                                {r.predicate.toLowerCase().replace(/_/g, " ")}
-                              </span>{" "}
-                              <strong>{r.object}</strong>
-                              {r.evidence_count > 1 && (
-                                <span className="tag-count muted">
-                                  {" "}
-                                  ×{r.evidence_count.toLocaleString()}
-                                </span>
+                    {t.key === "content" && (
+                      <div className="doc-section">
+                        {data.content.length === 0 ? (
+                          <p className="empty">No extracted text.</p>
+                        ) : (
+                          <>
+                            <pre className="content" aria-label="Document content">
+                              {fullContent ?? data.content.excerpt}
+                            </pre>
+                            {fullContent === null &&
+                              data.content.length > data.content.excerpt.length && (
+                                <button type="button" onClick={showFullText}>
+                                  Show full text ({data.content.length.toLocaleString()} chars)
+                                </button>
                               )}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </section>
-                  )}
-              </div>
-            )}
+                          </>
+                        )}
+                      </div>
+                    )}
 
-            {tab === "records" && records && (
-              <RecordsTab id={id} summary={records} />
-            )}
+                    {t.key === "entities" && (
+                      <div className="doc-section">
+                        {data.entities.total === 0 ? (
+                          <p className="empty">No entities extracted.</p>
+                        ) : (
+                          <>
+                            <EntitiesSplit
+                              byType={data.entities.by_type}
+                              entities={fullEntities ?? data.entities.top}
+                            />
+                            {fullEntities === null &&
+                              data.entities.total > data.entities.top.length && (
+                                <button type="button" onClick={showAllEntities}>
+                                  Show all {data.entities.total} entities
+                                </button>
+                              )}
+                          </>
+                        )}
+                        {relations !== null &&
+                          (relations.entities.length > 0 ||
+                            relations.relations.length > 0) && (
+                            <section className="entity-group doc-relations">
+                              <h4>Relations</h4>
+                              {relations.entities.some(
+                                (e) => e.mention_value !== e.node_label,
+                              ) && (
+                                <p className="muted doc-relations-canonical">
+                                  Canonical names:{" "}
+                                  {relations.entities
+                                    .filter((e) => e.mention_value !== e.node_label)
+                                    .map((e) => `${e.mention_value} → ${e.node_label}`)
+                                    .join(" · ")}
+                                </p>
+                              )}
+                              {relations.relations.length > 0 && (
+                                <ul className="doc-relations-list">
+                                  {relations.relations.map((r, i) => (
+                                    <li
+                                      key={`${r.subject}:${r.predicate}:${r.object}:${i}`}
+                                    >
+                                      <strong>{r.subject}</strong>{" "}
+                                      <span className="doc-relation-predicate">
+                                        {r.predicate.toLowerCase().replace(/_/g, " ")}
+                                      </span>{" "}
+                                      <strong>{r.object}</strong>
+                                      {r.evidence_count > 1 && (
+                                        <span className="tag-count muted">
+                                          {" "}
+                                          ×{r.evidence_count.toLocaleString()}
+                                        </span>
+                                      )}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </section>
+                          )}
+                      </div>
+                    )}
 
-            {tab === "activity" && (
-              <div className="doc-section">
-                {data.recent_activity.length === 0 ? (
-                  <p className="empty">No activity recorded.</p>
-                ) : (
-                  <ActivityTable events={data.recent_activity} />
-                )}
-              </div>
-            )}
+                    {t.key === "records" && records && (
+                      <RecordsTab id={id} summary={records} />
+                    )}
 
-            {tab === "notes" && (
-              <div className="doc-section doc-notes">
-                {(user?.role === "editor" || user?.role === "admin") && (
-                  <div className="doc-note-composer">
-                    <textarea
-                      aria-label="New note"
-                      placeholder="Add a note about this document…"
-                      rows={3}
-                      value={noteDraft}
-                      onChange={(e) => setNoteDraft(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      disabled={noteSaving || !noteDraft.trim()}
-                      onClick={addNote}
-                    >
-                      {noteSaving ? "Adding…" : "Add note"}
-                    </button>
-                  </div>
-                )}
-                {noteError && (
-                  <p role="alert" className="status-error">
-                    {noteError}
-                  </p>
-                )}
-                {notes === null ? (
-                  <p role="status">Loading notes…</p>
-                ) : notes.length === 0 ? (
-                  <p className="empty">No notes yet.</p>
-                ) : (
-                  <ul className="doc-notes-list">
-                    {notes.map((n) => (
-                      <li key={n.id} className="doc-note">
-                        <p className="doc-note-head muted">
-                          <strong>{n.author_email}</strong> ·{" "}
-                          <time dateTime={n.created_at} title={n.created_at}>
-                            {new Date(n.created_at).toLocaleString()}
-                          </time>
-                          {(user?.id === n.author_id || user?.role === "admin") && (
+                    {t.key === "activity" && (
+                      <div className="doc-section">
+                        {data.recent_activity.length === 0 ? (
+                          <p className="empty">No activity recorded.</p>
+                        ) : (
+                          <ActivityTable events={data.recent_activity} />
+                        )}
+                      </div>
+                    )}
+
+                    {t.key === "notes" && (
+                      <div className="doc-section doc-notes">
+                        {(user?.role === "editor" || user?.role === "admin") && (
+                          <div className="doc-note-composer">
+                            <textarea
+                              aria-label="New note"
+                              placeholder="Add a note about this document…"
+                              rows={3}
+                              value={noteDraft}
+                              onChange={(e) => setNoteDraft(e.target.value)}
+                            />
                             <button
                               type="button"
-                              className="link-button doc-note-delete"
-                              aria-label={`Delete note by ${n.author_email}`}
-                              onClick={() => removeNote(n.id)}
+                              disabled={noteSaving || !noteDraft.trim()}
+                              onClick={addNote}
                             >
-                              Delete
+                              {noteSaving ? "Adding…" : "Add note"}
                             </button>
-                          )}
-                        </p>
-                        <p className="doc-note-body">{n.body}</p>
-                      </li>
-                    ))}
-                  </ul>
+                          </div>
+                        )}
+                        {noteError && (
+                          <p role="alert" className="status-error">
+                            {noteError}
+                          </p>
+                        )}
+                        {notes === null ? (
+                          <p role="status">Loading notes…</p>
+                        ) : notes.length === 0 ? (
+                          <p className="empty">No notes yet.</p>
+                        ) : (
+                          <ul className="doc-notes-list">
+                            {notes.map((n) => (
+                              <li key={n.id} className="doc-note">
+                                <p className="doc-note-head muted">
+                                  <strong>{n.author_email}</strong> ·{" "}
+                                  <time
+                                    dateTime={n.created_at}
+                                    title={n.created_at}
+                                  >
+                                    {new Date(n.created_at).toLocaleString()}
+                                  </time>
+                                  {(user?.id === n.author_id ||
+                                    user?.role === "admin") && (
+                                    <button
+                                      type="button"
+                                      className="link-button doc-note-delete"
+                                      aria-label={`Delete note by ${n.author_email}`}
+                                      onClick={() => removeNote(n.id)}
+                                    >
+                                      Delete
+                                    </button>
+                                  )}
+                                </p>
+                                <p className="doc-note-body">{n.body}</p>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+
+                    {t.key === "details" && (
+                      <section className="doc-aside-section doc-processing-section">
+                        <h3>Processing</h3>
+                        {data.processing ? (
+                          <ProcessingTelemetrySection
+                            telemetry={data.processing}
+                            onRetry={canWrite ? retry : undefined}
+                            chunkCount={data.chunk_count}
+                            extractionMethod={data.extraction?.method || undefined}
+                          />
+                        ) : (
+                          <ul className="proc-list">
+                            {data.features.map((f) => (
+                              <li key={f.feature}>
+                                <span className="proc-label">
+                                  {FEATURE_LABELS[f.feature] ?? f.feature}
+                                </span>
+                                <span
+                                  className={`badge status-${f.status}`}
+                                  title={f.last_error ?? undefined}
+                                >
+                                  {f.status}
+                                </span>
+                                {canWrite && f.status !== "done" && (
+                                  <button
+                                    type="button"
+                                    className="link-button proc-retry"
+                                    onClick={() => retry(f.feature)}
+                                  >
+                                    Retry
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </section>
+                    )}
+                  </>
                 )}
               </div>
-            )}
-          </div>
+            ))}
 
-          <aside className="doc-card-aside">
-            <dl className="doc-meta">
+            <dl className="doc-meta doc-detail-meta">
               <div>
                 <dt>File</dt>
                 <dd title={doc.original_filename}>{doc.original_filename}</dd>
@@ -1615,7 +1926,7 @@ export function DocumentDetail({
               </div>
               <div>
                 <dt>Pages</dt>
-                <dd>{String(doc.metadata?.page_count ?? "-")}</dd>
+                <dd>{String(doc.metadata?.page_count ?? pageCount ?? "-")}</dd>
               </div>
               <div>
                 <dt>Document date</dt>
@@ -1625,7 +1936,9 @@ export function DocumentDetail({
               </div>
               <div>
                 <dt>Location</dt>
-                <dd className={doc.location ? undefined : "muted"}>{doc.location ?? "n/a"}</dd>
+                <dd className={doc.location ? undefined : "muted"}>
+                  {doc.location ?? "n/a"}
+                </dd>
               </div>
               <div>
                 <dt>Ingested</dt>
@@ -1633,11 +1946,8 @@ export function DocumentDetail({
               </div>
             </dl>
 
-            {/* Categories now lead the hero fact ribbon (top of the view), so the aside no longer
-                repeats them. */}
-
             {similar !== null && similar.length > 0 && (
-              <section className="doc-aside-section doc-similar">
+              <section className="doc-aside-section doc-similar doc-detail-similar">
                 <h3>Similar documents</h3>
                 <ul className="doc-similar-list">
                   {similar.map((s) => (
@@ -1661,46 +1971,7 @@ export function DocumentDetail({
                 </ul>
               </section>
             )}
-
-            <section className="doc-aside-section">
-              <h3>Processing</h3>
-              {/* One Processing timeline. Normally the backend always sends `processing`, so the rich
-                  per-step timeline (with Retry folded into each non-done feature row) is shown. If it
-                  is ever absent we fall back to the plain feature list so the section is never empty;
-                  the two are never rendered together. */}
-              {data.processing ? (
-                <ProcessingTelemetrySection
-                  telemetry={data.processing}
-                  onRetry={retry}
-                  chunkCount={data.chunk_count}
-                  extractionMethod={data.extraction?.method || undefined}
-                />
-              ) : (
-                <ul className="proc-list">
-                  {data.features.map((f) => (
-                    <li key={f.feature}>
-                      <span className="proc-label">{FEATURE_LABELS[f.feature] ?? f.feature}</span>
-                      <span
-                        className={`badge status-${f.status}`}
-                        title={f.last_error ?? undefined}
-                      >
-                        {f.status}
-                      </span>
-                      {f.status !== "done" && (
-                        <button
-                          type="button"
-                          className="link-button proc-retry"
-                          onClick={() => retry(f.feature)}
-                        >
-                          Retry
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </aside>
+          </div>
         </div>
       )}
 

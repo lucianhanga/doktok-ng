@@ -187,6 +187,7 @@ export default function App() {
           {openDoc && (
             <DocumentDetail
               id={openDoc}
+              mode={uiMode}
               onClose={() => setOpenDoc(null)}
               onOpenDocument={setOpenDoc}
             />

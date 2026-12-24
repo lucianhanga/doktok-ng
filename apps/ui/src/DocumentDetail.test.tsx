@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -57,6 +57,7 @@ function mockDetail(
   notes: Record<string, unknown>[] = [],
   tags: Record<string, unknown>[] = [],
   catalog: Record<string, unknown>[] = [],
+  layoutPages: Record<string, unknown>[] | null = null,
 ) {
   const calls: { url: string; method: string; body?: string }[] = [];
   const notesList = [...notes];
@@ -153,6 +154,10 @@ function mockDetail(
         }
         return new Response(JSON.stringify(notesList), { status: 200 });
       }
+      if (url.endsWith("/layout"))
+        return new Response(JSON.stringify({ document_id: "d1", pages: layoutPages ?? [] }), {
+          status: 200,
+        });
       if (url.endsWith("/similar"))
         return new Response(JSON.stringify(similar), { status: 200 });
       if (url.endsWith("/relations"))
@@ -206,7 +211,7 @@ test("entities tab shows a summary and loads the full list on demand", async () 
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
 
-  fireEvent.click(screen.getByRole("button", { name: /Entities \(9\)/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /Entities \(9\)/ }));
   expect(screen.getByText("a@b.com")).toBeInTheDocument(); // top entity
   await userEvent.click(screen.getByRole("button", { name: /Show all 9 entities/ }));
   await waitFor(() => expect(screen.getByText("e8@x.com")).toBeInTheDocument());
@@ -292,6 +297,7 @@ test("processing telemetry shows the summary strip, OCR outcome and per-step met
     },
   );
   render(<DocumentDetail id="d1" onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
   await waitFor(() => expect(screen.getByText("Processing")).toBeInTheDocument());
 
   // Summary strip
@@ -372,6 +378,7 @@ test("processing timeline shows each step once and retries a non-done feature st
     },
   );
   render(<DocumentDetail id="d1" onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
   await waitFor(() => expect(screen.getByText("Processing")).toBeInTheDocument());
 
   // Each step label appears exactly once (no duplicate legacy list).
@@ -391,6 +398,7 @@ test("processing timeline shows each step once and retries a non-done feature st
 test("processing telemetry degrades to nothing when absent", async () => {
   mockDetail(); // no `processing` key on the detail payload
   render(<DocumentDetail id="d1" onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
   await waitFor(() => expect(screen.getByText("Processing")).toBeInTheDocument());
   // None of the telemetry-only labels render
   expect(screen.queryByText("Total time")).not.toBeInTheDocument();
@@ -403,6 +411,7 @@ test("processing aside lists features and retries a failed one", async () => {
     { feature: "entities", status: "failed", feature_version: 1, attempts: 3, max_attempts: 3 },
   ]);
   render(<DocumentDetail id="d1" onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
   await waitFor(() => expect(screen.getByText("Processing")).toBeInTheDocument());
   expect(screen.getByText("RAG index")).toBeInTheDocument();
 
@@ -418,13 +427,13 @@ test("Records tab is absent when there are no records and present when records.t
   mockDetail(); // no `records` key -> no tab
   const { unmount } = render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  expect(screen.queryByRole("button", { name: /Records/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: /Records/ })).not.toBeInTheDocument();
   unmount();
 
   mockDetail([], {}, { records: summary({ total: 3 }) });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  expect(screen.getByRole("button", { name: /Records \(3\)/ })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: /Records \(3\)/ })).toBeInTheDocument();
 });
 
 test("totals card shows per-currency net + count and never sums across currencies", async () => {
@@ -443,7 +452,7 @@ test("totals card shows per-currency net + count and never sums across currencie
   );
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  await userEvent.click(screen.getByRole("button", { name: /Records \(16\)/ }));
+  await userEvent.click(screen.getByRole("tab", { name: /Records \(16\)/ }));
 
   // EUR net = 3000 - 15000 = -12000 -> -120.00 across 12 transactions.
   await waitFor(() => expect(screen.getByText(/across 12 transactions/)).toBeInTheDocument());
@@ -471,7 +480,7 @@ test("confidence chip shows only for scored rows; low rows are flagged and the f
   );
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  await userEvent.click(screen.getByRole("button", { name: /Records \(3\)/ }));
+  await userEvent.click(screen.getByRole("tab", { name: /Records \(3\)/ }));
 
   // The scored rows get word-led chips; the unscored row gets NO chip.
   await waitFor(() => expect(screen.getByText("HighCo")).toBeInTheDocument());
@@ -508,7 +517,7 @@ test("named entities and keywords render in distinct sections", async () => {
   );
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: /Entities \(2\)/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /Entities \(2\)/ }));
 
   expect(screen.getByRole("heading", { name: "Named entities" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Keywords" })).toBeInTheDocument();
@@ -604,7 +613,7 @@ test("named entities render grouped by type with friendly labels, counts and fre
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: /Entities \(3\)/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /Entities \(3\)/ }));
   // Friendly labels with counts - never the raw type strings.
   expect(screen.getByText("Person")).toBeInTheDocument();
   expect(screen.getByText("(2)")).toBeInTheDocument();
@@ -636,7 +645,7 @@ test("the entity filter narrows every group live (#538)", async () => {
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: /Entities \(7\)/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /Entities \(7\)/ }));
   fireEvent.change(screen.getByLabelText("Filter entities"), { target: { value: "ada" } });
   expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
   expect(screen.queryByText("Grace Hopper")).not.toBeInTheDocument();
@@ -653,7 +662,7 @@ test("an unknown entity type falls back to its raw label (#538)", async () => {
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: /Entities \(1\)/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /Entities \(1\)/ }));
   expect(screen.getByText("WEIRD_NEW_TYPE")).toBeInTheDocument();
   expect(screen.getByText("xy-42")).toBeInTheDocument();
 });
@@ -661,7 +670,7 @@ test("an unknown entity type falls back to its raw label (#538)", async () => {
 // ---- Activity subtab (#539) ----
 
 function openActivityTab() {
-  fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
+  fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
 }
 
 test("the Activity subtab renders a table with type, actor, severity and description (#539)", async () => {
@@ -746,6 +755,7 @@ test("the Processing summary shows chunk count + extraction method (#732)", asyn
     extraction: { method: "ocr", ocr_confidence: 0.91 },
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
   await waitFor(() => expect(screen.getByText("Indexed")).toBeInTheDocument());
   expect(screen.getByText("3 chunks")).toBeInTheDocument();
   expect(screen.getByText("Extraction")).toBeInTheDocument();
@@ -800,7 +810,7 @@ test("the Relations section renders triples and canonical-name hints (#731)", as
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: /Entities \(9\)/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /Entities \(9\)/ }));
   await waitFor(() =>
     expect(screen.getByRole("heading", { name: "Relations" })).toBeInTheDocument(),
   );
@@ -815,7 +825,7 @@ test("the Relations section stays hidden without a KG footprint (#731)", async (
   mockDetail();
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: /Entities \(9\)/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /Entities \(9\)/ }));
   await waitFor(() => expect(screen.getByText("a@b.com")).toBeInTheDocument());
   expect(screen.queryByRole("heading", { name: "Relations" })).not.toBeInTheDocument();
 });
@@ -842,7 +852,7 @@ const NOTE2 = {
 };
 
 function openNotesTab() {
-  fireEvent.click(screen.getByRole("button", { name: /Notes \(/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /Notes \(/ }));
 }
 
 test("the Notes tab lists entries newest-first with author and timestamp (#736)", async () => {
@@ -973,4 +983,176 @@ test("create-new-inline creates the tag then assigns it (#548)", async () => {
   expect(
     calls.some((c) => c.method === "PUT" && c.url.includes("/documents/d1/tags/")),
   ).toBe(true);
+});
+
+// ---- #900 Option A split desk, ARIA tabs, Simple/Advanced & RBAC ----
+
+test("ARIA tabs use roving tabindex, arrow keys and lazy visited panel mounting", async () => {
+  const calls = mockDetail([], {}, { records: summary({ total: 3 }) });
+  render(<DocumentDetail id="d1" mode="advanced" onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+
+  const contentTab = screen.getByRole("tab", { name: "Content" });
+  const entitiesTab = screen.getByRole("tab", { name: "Entities (9)" });
+  expect(contentTab).toHaveAttribute("aria-selected", "true");
+  expect(contentTab).toHaveAttribute("tabindex", "0");
+  expect(entitiesTab).toHaveAttribute("tabindex", "-1");
+  expect(contentTab.getAttribute("aria-controls")).toBe("doc-panel-content");
+  expect(document.getElementById("doc-panel-entities")).toHaveAttribute("hidden");
+  expect(document.querySelectorAll('[role="tabpanel"]').length).toBe(
+    screen.getAllByRole("tab").length,
+  );
+  // Records content is not mounted (and not fetched) before its tab is visited.
+  expect(calls.filter((c) => c.url.includes("/records"))).toHaveLength(0);
+
+  fireEvent.keyDown(contentTab, { key: "ArrowRight" });
+  expect(entitiesTab).toHaveAttribute("aria-selected", "true");
+  expect(document.activeElement).toBe(entitiesTab);
+  expect(document.getElementById("doc-panel-entities")).not.toHaveAttribute("hidden");
+
+  fireEvent.click(screen.getByRole("tab", { name: "Records (3)" }));
+  await waitFor(() => expect(calls.some((c) => c.url.includes("/records"))).toBe(true));
+  // Switch back to Content: visited Records panel stays mounted but hidden.
+  fireEvent.click(contentTab);
+  expect(document.getElementById("doc-panel-records")).not.toBeNull();
+  expect(document.getElementById("doc-panel-records")).toHaveAttribute("hidden");
+});
+
+test("Simple mode hides Activity and Details & pipeline and groups write actions in a keyboard-safe menu", async () => {
+  mockDetail([], { detected_mime: "application/pdf" });
+  render(<DocumentDetail id="d1" mode="simple" onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+
+  expect(screen.queryByRole("tab", { name: "Activity" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "Details & pipeline" })).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Entities (9)" })).toBeInTheDocument();
+
+  // Write actions are NOT inline in Simple; they live under More actions.
+  expect(screen.queryByRole("button", { name: /Rotate right/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Preview" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Download" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: /Open/ })).toBeInTheDocument();
+
+  const moreBtn = screen.getByRole("button", { name: "More actions" });
+  fireEvent.click(moreBtn);
+  const menu = screen.getByRole("menu");
+  expect(within(menu).getByRole("menuitem", { name: /Rotate right/ })).toBeInTheDocument();
+  expect(within(menu).getByRole("menuitem", { name: "Re-OCR" })).toBeInTheDocument();
+  expect(within(menu).getByRole("menuitem", { name: "Re-OCR enhanced" })).toBeInTheDocument();
+
+  fireEvent.keyDown(menu, { key: "Escape" });
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(moreBtn);
+
+  // Outside mousedown closes the reopened menu.
+  fireEvent.click(moreBtn);
+  expect(screen.getByRole("menu")).toBeInTheDocument();
+  fireEvent.mouseDown(document.body);
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+});
+
+test("switching from advanced to simple while on Activity resets to Content tab", async () => {
+  mockDetail();
+  const { rerender } = render(<DocumentDetail id="d1" mode="advanced" onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
+  expect(screen.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true");
+
+  rerender(<DocumentDetail id="d1" mode="simple" onClose={() => {}} />);
+  await waitFor(() =>
+    expect(screen.getByRole("tab", { name: "Content" })).toHaveAttribute("aria-selected", "true"),
+  );
+  expect(screen.queryByRole("tab", { name: "Activity" })).not.toBeInTheDocument();
+});
+
+test("viewer role hides write controls across header, banners and pipeline but keeps read links", async () => {
+  setSession("tok", { id: "u3", email: "v@x.com", role: "viewer", tenant_id: "t1" });
+  mockDetail(
+    [],
+    { detected_mime: "application/pdf", status: "failed", title_source: "manual" },
+    {
+      processing: {
+        steps: [
+          {
+            feature: "entities",
+            label: "Entities",
+            status: "failed",
+            started_at: null,
+            completed_at: null,
+            duration_ms: null,
+            prompt_tokens: null,
+            answer_tokens: null,
+            total_tokens: null,
+            model: null,
+            estimated: false,
+            attempts: 3,
+            last_error: "boom",
+          },
+        ],
+      },
+    },
+  );
+  render(<DocumentDetail id="d1" onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+
+  expect(screen.queryByRole("button", { name: "Rename document" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Rotate right/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Re-OCR/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "reset to auto" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry ingestion →" })).not.toBeInTheDocument();
+  expect(screen.getByText(/read-only/i)).toBeInTheDocument();
+
+  expect(screen.getByRole("button", { name: "Preview" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Download" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: /Open/ })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("tab", { name: "Details & pipeline" }));
+  await screen.findByText("Processing");
+  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+});
+
+test("left preview pane shows current page image with Text regions off by default and Expand opens modal", async () => {
+  mockDetail(
+    [],
+    { detected_mime: "application/pdf", metadata: { page_count: 1 } },
+    {},
+    { items: [], total: 0, next_offset: null },
+    [],
+    undefined,
+    [],
+    [],
+    [],
+    [
+      {
+        page_number: 1,
+        width_px: 1000,
+        height_px: 1400,
+        dpi: 150,
+        lines: [{ text: "ACME total", x0: 100, y0: 100, x1: 500, y1: 140 }],
+      },
+    ] as unknown as Record<string, unknown>[],
+  );
+  const { container } = render(<DocumentDetail id="d1" onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+  expect(container.querySelector(".doc-detail-body")).not.toBeNull();
+  const pane = container.querySelector(".doc-detail-preview-pane") as HTMLElement;
+  expect(pane).not.toBeNull();
+
+  expect(await within(pane).findByAltText("Page 1")).toBeInTheDocument();
+  expect(screen.getByText("Page 1 / 1")).toBeInTheDocument();
+  const inlineToggle = within(pane).getByRole("button", { name: "Text regions" });
+  expect(inlineToggle).toHaveAttribute("aria-pressed", "false");
+  expect(within(pane).queryByTitle("ACME total")).not.toBeInTheDocument();
+  fireEvent.click(inlineToggle);
+  expect(inlineToggle).toHaveAttribute("aria-pressed", "true");
+  expect(within(pane).getByTitle("ACME total")).toBeInTheDocument();
+
+  // Metadata <dt>Pages</dt> stays immediately adjacent to its <dd> outside hidden tabpanels.
+  const pagesDt = [...document.querySelectorAll("dt")].find((d) => d.textContent === "Pages");
+  expect(pagesDt?.nextElementSibling?.textContent).toBe("1");
+
+  fireEvent.click(within(pane).getByRole("button", { name: "Expand" }));
+  expect(await screen.findByLabelText("Close preview")).toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText("Close preview"));
+  expect(screen.getByRole("heading", { name: /note/ })).toBeInTheDocument();
 });

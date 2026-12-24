@@ -913,7 +913,8 @@ function DocumentCard({
         <button
           type="button"
           className="doc-card-preview"
-          aria-label={`Open ${title}`}
+          tabIndex={-1}
+          aria-label={`Open ${title} preview`}
           onClick={() => onOpen?.(doc.id)}
         >
           {imgFailed ? (
@@ -952,11 +953,11 @@ function DocumentCard({
         </span>
       )}
       <div className="doc-card-body">
-        <h3 className="doc-card-heading">
+        <h3 className="doc-card-heading" id={titleId}>
           <button
-            id={titleId}
             type="button"
             className="link-button doc-card-title"
+            aria-label={`Open ${title}`}
             title={title}
             onClick={() => onOpen?.(doc.id)}
           >
@@ -1058,6 +1059,71 @@ function DocumentCard({
   );
 }
 
+function useGridColumnCount(gridRef: { current: HTMLDivElement | null }, thumbSize: ThumbSize): number {
+  const [cols, setCols] = useState(1);
+  useLayoutEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    function measure() {
+      if (!el) return;
+      const style = getComputedStyle(el);
+      const minPx = parseFloat(style.getPropertyValue("--thumb-min")) || 180;
+      const gap = parseFloat(style.columnGap || style.rowGap) || 12;
+      const width = el.clientWidth;
+      const next = width > 0 ? Math.max(1, Math.floor((width + gap) / (minPx + gap))) : 1;
+      setCols((prev) => (prev === next ? prev : next));
+    }
+    measure();
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(measure);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [thumbSize]);
+  return cols;
+}
+
+function findSpatialTarget(current: HTMLElement, candidates: HTMLElement[], key: string): HTMLElement | null {
+  const cur = current.getBoundingClientRect();
+  const tol = 3;
+  if (key === "Home" || key === "End") {
+    const rowMates = candidates
+      .map((el) => ({ el, r: el.getBoundingClientRect() }))
+      .filter(({ r }) => r.top < cur.bottom - tol && r.bottom > cur.top + tol)
+      .sort((a, b) => a.r.left - b.r.left);
+    if (rowMates.length === 0) return null;
+    return key === "Home" ? rowMates[0].el : rowMates[rowMates.length - 1].el;
+  }
+  const dirFilter = (r: DOMRect): boolean => {
+    if (key === "ArrowRight") return r.left >= cur.right - tol;
+    if (key === "ArrowLeft") return r.right <= cur.left + tol;
+    if (key === "ArrowDown") return r.top >= cur.bottom - tol;
+    return r.bottom <= cur.top + tol;
+  };
+  const scored = candidates
+    .map((el) => ({ el, r: el.getBoundingClientRect() }))
+    .filter(({ r }) => r.width > 0 && r.height > 0 && dirFilter(r))
+    .map(({ el, r }) => {
+      const overlap = key === "ArrowLeft" || key === "ArrowRight"
+        ? r.top < cur.bottom - tol && r.bottom > cur.top + tol
+        : r.left < cur.right - tol && r.right > cur.left + tol;
+      const gap = key === "ArrowRight" ? Math.max(0, r.left - cur.right)
+        : key === "ArrowLeft" ? Math.max(0, cur.left - r.right)
+        : key === "ArrowDown" ? Math.max(0, r.top - cur.bottom)
+        : Math.max(0, cur.top - r.bottom);
+      const perpOffset = key === "ArrowLeft" || key === "ArrowRight"
+        ? Math.abs((r.top + r.height / 2) - (cur.top + cur.height / 2))
+        : Math.abs((r.left + r.width / 2) - (cur.left + cur.width / 2));
+      return { el, overlap, score: gap + 2 * perpOffset, gap, perpOffset };
+    });
+  const aligned = scored.filter((c) => c.overlap).sort((a, b) => a.gap - b.gap || a.perpOffset - b.perpOffset);
+  if (aligned.length > 0) return aligned[0].el;
+  const fallback = scored.sort((a, b) => a.score - b.score);
+  return fallback.length > 0 ? fallback[0].el : null;
+}
+
 /** Field-chooser popover for Advanced thumbnails, rendered next to the S/M/L size control.
  * Persisted to localStorage by the parent (mirrors the thumbSize pattern). */
 function FieldsControl({
@@ -1078,8 +1144,17 @@ function FieldsControl({
         setOpen(false);
       }
     }
+    function onFocusOutside(e: FocusEvent) {
+      if (containerRef.current && e.target instanceof Node && !containerRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    }
     document.addEventListener("mousedown", onOutside);
-    return () => document.removeEventListener("mousedown", onOutside);
+    document.addEventListener("focusin", onFocusOutside);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("focusin", onFocusOutside);
+    };
   }, [open]);
 
   function toggle(key: keyof TileFields) {
@@ -1094,7 +1169,17 @@ function FieldsControl({
   ];
 
   return (
-    <span className="tile-fields-control" ref={containerRef}>
+    <span
+      className="tile-fields-control"
+      ref={containerRef}
+      onKeyDown={(event) => {
+        if (!open || event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -1111,13 +1196,6 @@ function FieldsControl({
           className="tile-fields-popover"
           role="dialog"
           aria-label="Tile fields"
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            event.preventDefault();
-            event.stopPropagation();
-            setOpen(false);
-            triggerRef.current?.focus({ preventScroll: true });
-          }}
         >
           {FIELD_LABELS.map(([key, label]) => (
             <label key={key} className="tile-fields-item">
@@ -1170,12 +1248,27 @@ function ThumbSizeControl({
   onChange: (s: ThumbSize) => void;
 }) {
   return (
-    <span className="thumb-size" role="radiogroup" aria-label="Thumbnail size">
+    <span
+      className="thumb-size"
+      role="radiogroup"
+      aria-label="Thumbnail size"
+      onKeyDown={(event) => {
+        if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(event.key)) return;
+        event.preventDefault();
+        const order: ThumbSize[] = ["s", "m", "l"];
+        const dir = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+        const next = order[(order.indexOf(size) + dir + order.length) % order.length];
+        onChange(next);
+        const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+        buttons[order.indexOf(next)]?.focus();
+      }}
+    >
       {(["s", "m", "l"] as ThumbSize[]).map((s) => (
         <button
           key={s}
           type="button"
           role="radio"
+          tabIndex={size === s ? 0 : -1}
           aria-checked={size === s}
           aria-label={`${s === "s" ? "Small" : s === "m" ? "Medium" : "Large"} thumbnails`}
           onClick={() => onChange(s)}
@@ -1331,6 +1424,9 @@ export function DocumentsPanel({
   const [windowSize, setWindowSize] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expandedDocumentId, setExpandedDocumentId] = useState<string | null>(null);
+  const [activeCellDocId, setActiveCellDocId] = useState<string | null>(null);
+  const thumbsGridRef = useRef<HTMLDivElement>(null);
+  const gridColumnCount = useGridColumnCount(thumbsGridRef, thumbSize);
   const expandedDocumentIdRef = useRef<string | null>(null);
   expandedDocumentIdRef.current = expandedDocumentId;
   const [selectionMode, setSelectionMode] = useState<SelectionMode>("manual");
@@ -2786,31 +2882,104 @@ export function DocumentsPanel({
               </label>
             </div>
           )}
-          <div className="docs-grid" data-size={thumbSize}>
-            {docs.map((doc) => (
-              <DocumentCard
-                key={doc.id}
-                doc={doc}
-                features={state.features.get(doc.id) ?? []}
-                rollup={processingRollup(state.processing[doc.id])}
-                processing={state.processing[doc.id]}
-                category={state.stats[doc.id]?.category}
-                mode={mode}
-                selected={selected.has(doc.id)}
-                selectionEnabled={mode === "advanced"}
-                onToggle={toggle}
-                onOpen={onOpenDocument}
-                onReprocessFailed={reprocessFailedDocument}
-                reprocessDisabled={busy || !canReprocess}
-                onReprocessFeature={reprocessOne}
-                onReprocessFeatureGroup={reprocessOneGroup}
-                featureGroups={featureGroups}
-                thumbSize={thumbSize}
-                tileFields={tileFields}
-                anySelected={selected.size > 0}
-                tags={state.tags[doc.id] ?? []}
-                onClickTag={filterByTag}
-              />
+          <span id="docs-grid-keyboard-hint" className="visually-hidden">
+            Use arrow keys between cards, Home and End for row edges, Ctrl plus Home or End for grid edges, Enter to open the focused card, and Tab to enter card controls. Press Escape inside card controls to return to card navigation.
+          </span>
+          <div
+            ref={thumbsGridRef}
+            className="docs-grid"
+            data-size={thumbSize}
+            role="grid"
+            aria-label="Documents thumbnail grid"
+            aria-describedby="docs-grid-keyboard-hint"
+            aria-colcount={gridColumnCount}
+            onKeyDown={(event) => {
+              if (event.defaultPrevented || event.altKey || event.metaKey || event.shiftKey) return;
+              const grid = event.currentTarget as HTMLElement;
+              const cells = Array.from(grid.querySelectorAll<HTMLElement>('[role="gridcell"]')).filter(
+                (c) => c.getBoundingClientRect().width > 0,
+              );
+              const active = document.activeElement as HTMLElement | null;
+              if (!active || !grid.contains(active)) return;
+              const ownerCell = active.closest<HTMLElement>('[role="gridcell"]');
+              if (event.key === "Escape" && ownerCell && active !== ownerCell) {
+                if (active.closest('input:not([type="checkbox"]):not([type="radio"]), select, textarea, [role="combobox"]')) return;
+                if (grid.querySelector('[role="dialog"][data-open="true"]')) return;
+                event.preventDefault();
+                const ownerDocId = ownerCell.getAttribute("data-doc-id");
+                if (ownerDocId) setActiveCellDocId(ownerDocId);
+                ownerCell.focus({ preventScroll: true });
+                return;
+              }
+              if (active.getAttribute("role") !== "gridcell") return;
+
+              if (event.key === "Enter") {
+                event.preventDefault();
+                const activeDocId = active.getAttribute("data-doc-id");
+                if (activeDocId) onOpenDocument?.(activeDocId);
+                return;
+              }
+              if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+              let target: HTMLElement | null;
+              if (event.ctrlKey && event.key === "Home") target = cells[0] ?? null;
+              else if (event.ctrlKey && event.key === "End") target = cells[cells.length - 1] ?? null;
+              else target = findSpatialTarget(active, cells, event.key);
+              if (!target || target === active) return;
+              event.preventDefault();
+              const targetDocId = target.getAttribute("data-doc-id");
+              if (targetDocId) setActiveCellDocId(targetDocId);
+              target.focus({ preventScroll: true });
+              target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+            }}
+          >
+            {Array.from({ length: Math.ceil(docs.length / gridColumnCount) }, (_, rowIdx) => (
+              <div
+                role="row"
+                className="docs-grid-row"
+                key={docs[rowIdx * gridColumnCount]?.id ?? rowIdx}
+                style={{ gridTemplateColumns: `repeat(${gridColumnCount}, minmax(0, 1fr))` }}
+              >
+                {docs.slice(rowIdx * gridColumnCount, (rowIdx + 1) * gridColumnCount).map((doc, colIdx) => {
+                  const flatIndex = rowIdx * gridColumnCount + colIdx;
+                  const activeId = docs.some((d) => d.id === activeCellDocId) ? activeCellDocId : docs[0]?.id;
+                  return (
+                    <div
+                      key={doc.id}
+                      role="gridcell"
+                      className="doc-card-gridcell"
+                      tabIndex={doc.id === activeId ? 0 : -1}
+                      data-cell-index={flatIndex}
+                      data-doc-id={doc.id}
+                      onFocus={(e) => {
+                        if (e.target === e.currentTarget) setActiveCellDocId(doc.id);
+                      }}
+                    >
+                      <DocumentCard
+                        doc={doc}
+                        features={state.features.get(doc.id) ?? []}
+                        rollup={processingRollup(state.processing[doc.id])}
+                        processing={state.processing[doc.id]}
+                        category={state.stats[doc.id]?.category}
+                        mode={mode}
+                        selected={selected.has(doc.id)}
+                        selectionEnabled={mode === "advanced"}
+                        onToggle={toggle}
+                        onOpen={onOpenDocument}
+                        onReprocessFailed={reprocessFailedDocument}
+                        reprocessDisabled={busy || !canReprocess}
+                        onReprocessFeature={reprocessOne}
+                        onReprocessFeatureGroup={reprocessOneGroup}
+                        featureGroups={featureGroups}
+                        thumbSize={thumbSize}
+                        tileFields={tileFields}
+                        anySelected={selected.size > 0}
+                        tags={state.tags[doc.id] ?? []}
+                        onClickTag={filterByTag}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             ))}
           </div>
         </>

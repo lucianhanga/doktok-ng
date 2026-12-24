@@ -1716,7 +1716,7 @@ test("Simple thumbnail image failure falls back to a native MIME button", async 
   render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
   fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
 
-  const fallback = await screen.findByRole("button", { name: "Open report.pdf" });
+  const fallback = await screen.findByRole("button", { name: "Open report.pdf preview" });
   expect(fallback.tagName).toBe("BUTTON");
   expect(fallback).toHaveTextContent("PDF");
   fireEvent.click(fallback);
@@ -2623,4 +2623,157 @@ test("mouse click on +N trigger closes popover even when light-dismiss fired bef
       else delete (proto as unknown as Record<string, unknown>)[name];
     });
   }
+});
+
+function mockCellRects(grid: HTMLElement, cols = 2, cellW = 180, cellH = 200, gap = 20) {
+  const cells = Array.from(grid.querySelectorAll<HTMLElement>('[role="gridcell"]'));
+  cells.forEach((cell, i) => {
+    const left = (i % cols) * (cellW + gap);
+    const top = Math.floor(i / cols) * (cellH + gap);
+    cell.getBoundingClientRect = () => ({
+      left, top, width: cellW, height: cellH, right: left + cellW, bottom: top + cellH, x: left, y: top, toJSON: () => ({}),
+    } as DOMRect);
+  });
+  return cells;
+}
+
+test("Thumbnails grid supports roving tabindex, geometric arrow navigation, Home/End, and Enter to open (#898)", async () => {
+  const docs = Array.from({ length: 5 }, (_, i) => doc({ id: `d${i}`, title: `Doc ${i}`, original_filename: `d${i}.pdf` }));
+  const onOpen = vi.fn();
+  mockDocs(docs);
+  render(<DocumentsPanel mode="advanced" onOpenDocument={onOpen} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  await screen.findByRole("grid");
+
+  const grid = screen.getByRole("grid", { name: /thumbnail grid/i });
+  const cells = mockCellRects(grid);
+  expect(cells).toHaveLength(5);
+  expect(cells[0]).toHaveAttribute("tabindex", "0");
+  expect(cells[1]).toHaveAttribute("tabindex", "-1");
+
+  act(() => cells[0].focus());
+  fireEvent.keyDown(cells[0], { key: "ArrowRight" });
+  expect(document.activeElement).toBe(cells[1]);
+  expect(cells[1]).toHaveAttribute("tabindex", "0");
+  expect(cells[0]).toHaveAttribute("tabindex", "-1");
+
+  fireEvent.keyDown(cells[1], { key: "ArrowDown" });
+  expect(document.activeElement).toBe(cells[3]);
+
+  fireEvent.keyDown(cells[3], { key: "End" });
+  expect(document.activeElement).toBe(cells[3]); // last cell of its row (row 1: cells 2,3)
+  fireEvent.keyDown(cells[3], { key: "Home" });
+  expect(document.activeElement).toBe(cells[2]); // first cell of its row
+
+  fireEvent.keyDown(cells[2], { key: "End", ctrlKey: true });
+  expect(document.activeElement).toBe(cells[4]); // last cell in grid
+  fireEvent.keyDown(cells[4], { key: "Home", ctrlKey: true });
+  expect(document.activeElement).toBe(cells[0]); // first cell in grid
+
+  // Boundary key does not prevent native browser scrolling and keeps focus put.
+  const leftBoundary = new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true });
+  act(() => cells[0].dispatchEvent(leftBoundary));
+  expect(leftBoundary.defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(cells[0]);
+
+  fireEvent.keyDown(cells[0], { key: "Enter" });
+  expect(onOpen).toHaveBeenCalledWith("d0");
+});
+
+test("Thumbnails grid leaves inner-control arrow keys and Tab alone and Escape returns focus to gridcell (#898)", async () => {
+  mockDocs([
+    doc({ id: "d0", title: "Doc 0", original_filename: "d0.pdf" }),
+    doc({ id: "d1", title: "Doc 1", original_filename: "d1.pdf" }),
+  ]);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  const grid = await screen.findByRole("grid");
+  mockCellRects(grid, 2);
+  const cells = Array.from(grid.querySelectorAll<HTMLElement>('[role="gridcell"]'));
+  const innerCheckbox = within(cells[0]).getByRole("checkbox", { name: "Select d0.pdf" });
+  act(() => cells[0].focus());
+  act(() => innerCheckbox.focus());
+
+  const arrowEvent = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+  innerCheckbox.dispatchEvent(arrowEvent);
+  expect(arrowEvent.defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(innerCheckbox);
+
+  const tabEvent = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  cells[0].dispatchEvent(tabEvent);
+  expect(tabEvent.defaultPrevented).toBe(false);
+
+  fireEvent.keyDown(innerCheckbox, { key: "Escape" });
+  expect(document.activeElement).toBe(cells[0]);
+});
+
+test("Thumbnails open controls have distinct accessible names and one primary Tab stop (#898)", async () => {
+  mockDocs([doc({ id: "d0", title: "Alpha report", original_filename: "alpha.pdf" })]);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  const card = await screen.findByRole("article", { name: "Alpha report" });
+  expect(within(card).getByRole("button", { name: "Open Alpha report" })).toHaveProperty("tabIndex", 0);
+  const preview = card.querySelector(".doc-card-preview") as HTMLButtonElement;
+  expect(preview.getAttribute("aria-label")).toBe("Open Alpha report preview");
+  expect(preview).toHaveProperty("tabIndex", -1);
+});
+
+test("S/M/L radio group supports ArrowRight/Down and ArrowLeft/Up wrapping and roving tabindex (#898)", async () => {
+  mockDocs([doc({ id: "d0", title: "Doc 0", original_filename: "d0.pdf" })]);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  const group = await screen.findByRole("radiogroup", { name: "Thumbnail size" });
+  const s = within(group).getByRole("radio", { name: "Small thumbnails" });
+  const m = within(group).getByRole("radio", { name: "Medium thumbnails" });
+  const l = within(group).getByRole("radio", { name: "Large thumbnails" });
+
+  expect(m).toHaveAttribute("aria-checked", "true");
+  expect(m).toHaveAttribute("tabindex", "0");
+  expect(s).toHaveAttribute("tabindex", "-1");
+  expect(l).toHaveAttribute("tabindex", "-1");
+
+  act(() => m.focus());
+  fireEvent.keyDown(m, { key: "ArrowRight" });
+  expect(l).toHaveAttribute("aria-checked", "true");
+  expect(l).toHaveAttribute("tabindex", "0");
+  expect(l).toHaveFocus();
+  expect(m).toHaveAttribute("tabindex", "-1");
+
+  fireEvent.keyDown(l, { key: "ArrowRight" });
+  expect(s).toHaveAttribute("aria-checked", "true");
+  expect(s).toHaveFocus();
+
+  fireEvent.keyDown(s, { key: "ArrowLeft" });
+  expect(l).toHaveAttribute("aria-checked", "true");
+  expect(l).toHaveFocus();
+
+  fireEvent.keyDown(l, { key: "ArrowUp" });
+  expect(m).toHaveAttribute("aria-checked", "true");
+  expect(m).toHaveFocus();
+
+  fireEvent.keyDown(m, { key: "ArrowDown" });
+  expect(l).toHaveAttribute("aria-checked", "true");
+  expect(l).toHaveFocus();
+});
+
+test("Fields popover closes on focus moving outside without stealing focus, and Escape from trigger closes (#898)", async () => {
+  mockDocs([doc({ id: "d0", title: "Doc 0", original_filename: "d0.pdf" })]);
+  render(<DocumentsPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  const trigger = screen.getByRole("button", { name: "Choose tile fields" });
+
+  fireEvent.click(trigger);
+  expect(screen.getByRole("dialog", { name: "Tile fields" })).toBeInTheDocument();
+
+  const outside = screen.getByRole("button", { name: "Thumbnails" });
+  act(() => outside.focus());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Tile fields" })).not.toBeInTheDocument());
+  expect(outside).toHaveFocus();
+
+  act(() => trigger.focus());
+  fireEvent.click(trigger);
+  expect(screen.getByRole("dialog", { name: "Tile fields" })).toBeInTheDocument();
+  fireEvent.keyDown(trigger, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Tile fields" })).not.toBeInTheDocument();
+  expect(trigger).toHaveFocus();
 });

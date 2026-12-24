@@ -7,7 +7,6 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
-  type SyntheticEvent,
 } from "react";
 
 import {
@@ -413,12 +412,27 @@ export function DocumentsFilterControls({
     }
     if (!disclosure) return;
     if (next) disclosure.showPopover();
-    else disclosure.hidePopover();
+    else {
+      disclosure.hidePopover();
+      triggerRef.current?.focus({ preventScroll: true });
+    }
   }
 
-  function onPopoverToggle(event: SyntheticEvent<HTMLDivElement>) {
-    setDesktopOpen(event.currentTarget.matches(":popover-open"));
-  }
+  useEffect(() => {
+    if (!nativePopover) return;
+    const element = disclosureRef.current;
+    if (!element) return;
+    function handleToggle(event: Event) {
+      const target = event.currentTarget as HTMLElement;
+      const isOpen = target.matches(":popover-open");
+      setDesktopOpen(isOpen);
+      if (!isOpen && target.contains(document.activeElement)) {
+        triggerRef.current?.focus({ preventScroll: true });
+      }
+    }
+    element.addEventListener("toggle", handleToggle);
+    return () => element.removeEventListener("toggle", handleToggle);
+  }, [nativePopover, mobile]);
 
   function openMobile() {
     setDraft(migrateDocumentsUiPrefs(prefs));
@@ -512,7 +526,7 @@ export function DocumentsFilterControls({
 
   const fields = (
     <div className="docs-filter-fields">
-      <fieldset>
+      <fieldset className="docs-filter-group">
         <legend>Status</legend>
         {STATUSES.map((status) => (
           <label key={status}>
@@ -520,14 +534,14 @@ export function DocumentsFilterControls({
               type="checkbox"
               checked={current.statuses.includes(status)}
               onChange={() => update((value) => ({ ...value, statuses: toggleValue(value.statuses, status) }))}
-            />{" "}
-            {status[0].toUpperCase() + status.slice(1)}
+            />
+            <span className="docs-filter-option-text">{status[0].toUpperCase() + status.slice(1)}</span>
           </label>
         ))}
       </fieldset>
 
       {categoryValues.length > 0 && (
-        <fieldset>
+        <fieldset className="docs-filter-group">
           <legend>Category</legend>
           {categoryValues.map((category) => (
             <label key={category.name}>
@@ -535,15 +549,15 @@ export function DocumentsFilterControls({
                 type="checkbox"
                 checked={current.categories.includes(category.name)}
                 onChange={() => update((value) => ({ ...value, categories: toggleValue(value.categories, category.name) }))}
-              />{" "}
-              {category.name}{category.count === null ? "" : ` (${category.count})`}
+              />
+              <span className="docs-filter-option-text">{category.name}{category.count === null ? "" : ` (${category.count})`}</span>
             </label>
           ))}
         </fieldset>
       )}
 
       {tags.length > 0 && (
-        <fieldset>
+        <fieldset className="docs-filter-group docs-filter-group-wide">
           <legend>Tags</legend>
           <div role="radiogroup" aria-label="Tag match mode" className="docs-tag-match">
             <label>
@@ -571,30 +585,30 @@ export function DocumentsFilterControls({
                 type="checkbox"
                 checked={current.tags.includes(tag.id)}
                 onChange={() => update((value) => ({ ...value, tags: toggleValue(value.tags, tag.id) }))}
-              />{" "}
-              {tag.name}
+              />
+              <span className="docs-filter-option-text">{tag.name}</span>
             </label>
           ))}
         </fieldset>
       )}
 
-      <fieldset>
+      <fieldset className="docs-filter-group docs-filter-group-wide">
         <legend>Document health</legend>
         <label title="Documents with a failed feature, not ones still processing">
           <input
             type="checkbox"
             checked={current.needsAttention}
             onChange={(event) => update((value) => ({ ...value, needsAttention: event.target.checked }))}
-          />{" "}
-          Needs attention
+          />
+          <span className="docs-filter-option-text">Needs attention</span>
         </label>
         <label title="Extraction succeeded but the content is not meaningful">
           <input
             type="checkbox"
             checked={current.unidentifiable}
             onChange={(event) => update((value) => ({ ...value, unidentifiable: event.target.checked }))}
-          />{" "}
-          Unidentifiable
+          />
+          <span className="docs-filter-option-text">Unidentifiable</span>
         </label>
       </fieldset>
     </div>
@@ -635,12 +649,21 @@ export function DocumentsFilterControls({
             className="docs-filter-popover"
             data-fallback={!nativePopover}
             data-open={desktopOpen}
-            onToggle={onPopoverToggle}
           >
             {desktopOpen && (
               <>
-                {fields}
-                <button type="button" onClick={toggleDesktop}>Done</button>
+                <header className="docs-filter-panel-header">
+                  <div>
+                    <h2>Filters</h2>
+                    <p>Refine the current document set</p>
+                  </div>
+                  <button type="button" aria-label="Close filters" onClick={toggleDesktop}>×</button>
+                </header>
+                <div className="docs-filter-panel-body">{fields}</div>
+                <footer className="docs-filter-panel-footer">
+                  <button type="button" className="link-button" onClick={onClearAll}>Clear all</button>
+                  <button type="button" onClick={toggleDesktop}>Done</button>
+                </footer>
               </>
             )}
           </div>

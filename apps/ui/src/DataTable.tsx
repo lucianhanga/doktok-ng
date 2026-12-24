@@ -336,6 +336,7 @@ export function DataTable<T>({
                       className={
                         [
                           canSort ? "datatable-sortable" : "",
+                          header.column.id === "select" ? "datatable-select-col" : "",
                           draggingCol && draggingCol !== header.column.id
                             ? "datatable-drop-target"
                             : "",
@@ -356,7 +357,7 @@ export function DataTable<T>({
                       }}
                     >
                       <span className="datatable-th-content">
-                        {showColumnControls && header.column.getCanHide() && (
+                        {showColumnControls && header.column.getCanHide() && header.column.id !== "select" && (
                           <button
                             type="button"
                             className="datatable-drag-handle"
@@ -387,7 +388,7 @@ export function DataTable<T>({
                           </span>
                         )}
                       </span>
-                      {header.column.getCanResize() && (
+                      {header.column.getCanResize() && header.column.id !== "select" && (
                         <span
                           role="separator"
                           aria-orientation="vertical"
@@ -480,10 +481,14 @@ function FragmentRow<T>({
           </td>
         )}
         {row.getVisibleCells().map((cell) => (
-          <td key={cell.id} style={{ width: cell.column.getSize() }}>
-            <TruncatedCell>
-              {flexRender(cell.column.columnDef.cell, cell.getContext())}
-            </TruncatedCell>
+          <td
+            key={cell.id}
+            className={cell.column.id === "select" ? "datatable-select-col" : undefined}
+            style={{ width: cell.column.getSize() }}
+          >
+            {cell.column.id === "select"
+              ? flexRender(cell.column.columnDef.cell, cell.getContext())
+              : <TruncatedCell>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TruncatedCell>}
           </td>
         ))}
       </tr>

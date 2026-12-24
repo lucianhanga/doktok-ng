@@ -168,8 +168,7 @@ test("selecting a failed document shows reingest + delete bulk actions", async (
   mockDocs([doc({ id: "f1", status: "failed", original_filename: "broken.pdf" })]);
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("broken.pdf")).toBeInTheDocument());
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select broken.pdf"));
+   fireEvent.click(screen.getByLabelText("Select broken.pdf"));
   expect(screen.getByText("1 selected")).toBeInTheDocument();
   expect(screen.getByText("Reingest selected")).toBeInTheDocument();
   expect(screen.getByText("Delete selected")).toBeInTheDocument();
@@ -179,8 +178,7 @@ test("selecting an active document offers both reingest and delete", async () =>
   mockDocs([doc({ id: "a1", status: "active", original_filename: "ok.pdf" })]);
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("ok.pdf")).toBeInTheDocument());
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select ok.pdf"));
+   fireEvent.click(screen.getByLabelText("Select ok.pdf"));
   expect(screen.getByText("Reingest selected")).toBeInTheDocument(); // any status, not just failed
   expect(screen.getByText("Delete selected")).toBeInTheDocument();
 });
@@ -194,8 +192,7 @@ test("reprocess dropdown re-queues the chosen feature for selected documents", a
   vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("ok.pdf")).toBeInTheDocument());
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select ok.pdf"));
+   fireEvent.click(screen.getByLabelText("Select ok.pdf"));
 
   // The dropdown is populated from the catalog; choosing a feature + Reprocess posts the retry.
   fireEvent.change(screen.getByLabelText("Group or feature to reprocess"), {
@@ -231,8 +228,7 @@ test("preselects the failing feature when selecting documents that need attentio
   );
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("stmt.pdf")).toBeInTheDocument());
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select stmt.pdf"));
+   fireEvent.click(screen.getByLabelText("Select stmt.pdf"));
 
   const select = screen.getByLabelText("Group or feature to reprocess") as HTMLSelectElement;
   // The single failing feature is pre-selected, annotated with a count, and a hint is shown.
@@ -349,7 +345,7 @@ test("Thumbnails subtab shows a thumbnail grid for the same documents", async ()
   ).toBe(true);
 });
 
-test("Advanced defaults show Everyday compact columns and restore optional Selection for bulk actions", async () => {
+test("Advanced defaults show Everyday compact columns with Selection available for bulk actions", async () => {
   mockDocs(
     [doc({ id: "a", title: "Report", original_filename: "a.pdf" })],
     [],
@@ -364,6 +360,7 @@ test("Advanced defaults show Everyday compact columns and restore optional Selec
   const headers = document.querySelectorAll(".datatable thead th");
   expect([...headers].map((header) => header.textContent?.trim())).toEqual([
     "",
+    "",
     "Document",
     "Category",
     "Entities",
@@ -371,11 +368,44 @@ test("Advanced defaults show Everyday compact columns and restore optional Selec
     "Status",
   ]);
   expect(screen.getByText("7")).toBeInTheDocument();
-  expect(screen.queryByLabelText("Select all")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Select all")).toBeInTheDocument();
 
-  await showColumn("select");
   fireEvent.click(screen.getByLabelText("Select all"));
   expect(screen.getByText("1 selected")).toBeInTheDocument();
+});
+
+test("the inline selected-actions toolbar exposes every action in a stable order", async () => {
+  mockDocs([doc({ id: "a", original_filename: "report.pdf" })], [], [{ name: "entities", version: 3, label: "Entities", description: "..." }]);
+  render(<DocumentsPanel />);
+  await screen.findByText("report.pdf");
+  fireEvent.click(screen.getByLabelText("Select report.pdf"));
+
+  const toolbar = screen.getByRole("toolbar", { name: "Actions for selected documents" });
+  expect(toolbar).toHaveTextContent("1 selected");
+  const actions = within(toolbar).getAllByRole("button").map((button) => button.textContent);
+  expect(actions).toEqual(["Tags…", "Reingest selected", "Reprocess", "Delete selected", "Clear"]);
+  expect(within(toolbar).getByLabelText("Group or feature to reprocess")).toBeInTheDocument();
+});
+
+test("partial bulk failures clear selection after completion and preserve the outcome", async () => {
+  const base = mockDocs([doc({ id: "d0", original_filename: "d0.pdf" }), doc({ id: "d1", original_filename: "d1.pdf" })]);
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "DELETE") {
+      const failed = String(input).endsWith("/d0");
+      return new Response(null, { status: failed ? 500 : 204 });
+    }
+    return base(input);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<DocumentsPanel />);
+  await screen.findByText("d0.pdf");
+  fireEvent.click(screen.getByLabelText("Select all"));
+  fireEvent.click(screen.getByRole("button", { name: "Delete selected" }));
+
+  await screen.findByText("Delete: 1 succeeded, 1 failed.");
+  expect(screen.queryByRole("toolbar", { name: "Actions for selected documents" })).not.toBeInTheDocument();
+  expect(screen.queryByText("2 selected")).not.toBeInTheDocument();
 });
 
 test("Category header sorting maps to the server category field", async () => {
@@ -585,8 +615,7 @@ test("offers select-all-matching only when the page is full AND more match off-p
   // Nothing selected yet -> no banner.
   expect(screen.queryByRole("button", { name: /Select all 5 matching/ })).not.toBeInTheDocument();
 
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   expect(screen.getByText("All 2 on this page are selected.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Select all 5 matching" })).toBeInTheDocument();
 });
@@ -600,8 +629,7 @@ test("does not offer select-all-matching when total equals the loaded page", asy
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("d0.pdf")).toBeInTheDocument());
 
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   expect(screen.queryByText(/on this page are selected/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Select all .* matching/ })).not.toBeInTheDocument();
 });
@@ -616,8 +644,7 @@ test("select-all-matching fetches ids, shows the count, and a bulk action target
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("d0.pdf")).toBeInTheDocument());
 
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 5 matching" }));
 
   // The id endpoint is queried, and State B reports the cross-page count.
@@ -644,8 +671,7 @@ test("a truncated snapshot says 'first 10,000 of N' and never claims all", async
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("d0.pdf")).toBeInTheDocument());
 
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 25,000 matching" }));
 
   await waitFor(() =>
@@ -667,8 +693,7 @@ test("deselecting a row exits all-matching; a bulk action then targets only the 
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("d0.pdf")).toBeInTheDocument());
 
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 5 matching" }));
   await waitFor(() => expect(screen.getByText("All 5 matching are selected.")).toBeInTheDocument());
 
@@ -696,8 +721,7 @@ test("a bulk action fans out to every selected id under a bounded concurrency ca
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByText("x0.pdf")).toBeInTheDocument());
 
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 20 matching" }));
   await waitFor(() => expect(screen.getByText("All 20 matching are selected.")).toBeInTheDocument());
 
@@ -1268,8 +1292,7 @@ test("the bulk Tags dialog assigns the picked tags to the selection (#548)", asy
   );
   render(<DocumentsPanel />);
   await screen.findByText("a.txt");
-  await showColumn("select");
-  fireEvent.click(screen.getByRole("checkbox", { name: "Select a.txt" }));
+   fireEvent.click(screen.getByRole("checkbox", { name: "Select a.txt" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Select b.txt" }));
   fireEvent.click(screen.getByRole("button", { name: "Tags…" }));
   const dialog = await screen.findByRole("dialog", { name: "Bulk tag update" });
@@ -1449,7 +1472,7 @@ test("Simple hides advanced operations in both layouts but keeps Refresh", async
   await screen.findByText("report.pdf");
 
   expect(screen.queryByRole("checkbox", { name: /Select/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Bulk actions" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("toolbar", { name: "Actions for selected documents" })).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Reprocess all documents" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Columns" })).not.toBeInTheDocument();
   expect(document.querySelector(".chip-legend")).not.toBeInTheDocument();
@@ -1540,12 +1563,11 @@ test("mode changes preserve selection without exposing hidden Simple bulk action
   await waitFor(() =>
     expect(document.querySelector(".docs-filter-controls")).toHaveAttribute("aria-busy", "false"),
   );
-  await showColumn("select");
-  fireEvent.click(await screen.findByLabelText("Select report.pdf"));
+   fireEvent.click(await screen.findByLabelText("Select report.pdf"));
   expect(screen.getByText("1 selected")).toBeInTheDocument();
 
   rerender(<DocumentsPanel mode="simple" />);
-  expect(screen.queryByRole("region", { name: "Bulk actions" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("toolbar", { name: "Actions for selected documents" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Delete selected" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Reingest selected" })).not.toBeInTheDocument();
   expect(
@@ -1842,8 +1864,7 @@ test("the list and select-all-matching requests use the same unified multi-value
   });
   render(<DocumentsPanel />);
   await screen.findByText("d0.pdf");
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 2 matching" }));
   await screen.findByText("All 2 matching are selected.");
 
@@ -1879,8 +1900,7 @@ test("q and selected tokens compose in list and select-all requests", async () =
   });
   render(<DocumentsPanel />);
   await screen.findByText("d0.pdf");
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 2 matching" }));
   await screen.findByText("All 2 matching are selected.");
 
@@ -1952,8 +1972,7 @@ test("shift selection selects the inclusive loaded range", async () => {
   ]);
   render(<DocumentsPanel mode="advanced" />);
   await screen.findByText("d0.pdf");
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select d0.pdf"));
+   fireEvent.click(screen.getByLabelText("Select d0.pdf"));
   const shiftKeys: boolean[] = [];
   screen.getByLabelText("Select d2.pdf").addEventListener("click", (event) => {
     shiftKeys.push(event.shiftKey);
@@ -1976,8 +1995,7 @@ test("bulk actions expose live progress and a final outcome", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<DocumentsPanel mode="advanced" />);
   await screen.findByText("d0.pdf");
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByText("Delete selected"));
 
   await screen.findByText("Delete: 0/2…");
@@ -1995,8 +2013,7 @@ test("switching to Simple stops queued selection operations", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
   const { rerender } = render(<DocumentsPanel mode="advanced" />);
   await screen.findByText("d0.pdf");
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select all"));
+   fireEvent.click(screen.getByLabelText("Select all"));
   fireEvent.click(screen.getByRole("button", { name: "Select all 8 matching" }));
   await screen.findByText("All 8 matching are selected.");
   fireEvent.click(screen.getByText("Delete selected"));
@@ -2010,7 +2027,7 @@ test("switching to Simple stops queued selection operations", async () => {
   });
 
   expect(deleted).toHaveLength(BULK_CONCURRENCY);
-  expect(screen.queryByRole("region", { name: "Bulk actions" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("toolbar", { name: "Actions for selected documents" })).not.toBeInTheDocument();
 });
 
 test("result announcements are polite and debounced without delaying the visible count", async () => {
@@ -2048,8 +2065,7 @@ test("cancelling bulk tags restores focus to the Tags trigger", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   render(<DocumentsPanel mode="advanced" />);
   await screen.findByText("report.pdf");
-  await showColumn("select");
-  fireEvent.click(screen.getByLabelText("Select report.pdf"));
+   fireEvent.click(screen.getByLabelText("Select report.pdf"));
   const trigger = screen.getByRole("button", { name: "Tags…" });
   fireEvent.click(trigger);
   await screen.findByRole("dialog", { name: "Bulk tag update" });

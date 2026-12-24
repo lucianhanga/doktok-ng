@@ -217,7 +217,6 @@ const COLUMN_TO_SORT: Partial<Record<string, DocumentSort>> = {
 };
 
 const DOCS_INITIAL_VISIBILITY: Record<string, boolean> = {
-  select: false,
   file: false,
   type: false,
   authored: false,
@@ -225,12 +224,12 @@ const DOCS_INITIAL_VISIBILITY: Record<string, boolean> = {
   processing: false,
 };
 const DOCS_INITIAL_COLUMN_ORDER = [
+  "select",
   "name",
   "category",
   "entities",
   "ingested",
   "status",
-  "select",
   "file",
   "type",
   "authored",
@@ -1798,27 +1797,29 @@ export function DocumentsPanel({
   // --- Column definitions -----------------------------------------------------------------------
   const columns = useMemo<ColumnDef<DokDocument, unknown>[]>(
     () => [
-      // 1. Checkbox (select) column — not hideable, not sortable
+      // 1. Checkbox (select) column — hideable, not sortable
       {
         id: "select",
         enableSorting: false,
         enableHiding: true,
-        size: 40,
-        minSize: 40,
-        maxSize: 40,
+        size: 64,
+        minSize: 56,
+        maxSize: 72,
         header: () => (
-          <input
-            ref={selectAllRef}
-            type="checkbox"
-            aria-label="Select all"
-            checked={allLoadedSelected}
-            onChange={toggleAll}
-          />
+          <label className="datatable-select-label" onClick={(e) => e.stopPropagation()}>
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              aria-label="Select all"
+              checked={allLoadedSelected}
+              onChange={toggleAll}
+            />
+          </label>
         ),
         cell: ({ row }) => {
           const d = row.original;
           return (
-            <span onClick={(e) => e.stopPropagation()}>
+            <label className="datatable-select-label" onClick={(e) => e.stopPropagation()}>
               <input
                 type="checkbox"
                 aria-label={`Select ${d.original_filename}`}
@@ -1826,7 +1827,7 @@ export function DocumentsPanel({
                 onChange={() => undefined}
                 onClick={(e) => toggle(d.id, (e as React.MouseEvent).shiftKey)}
               />
-            </span>
+            </label>
           );
         },
       },
@@ -2204,7 +2205,7 @@ export function DocumentsPanel({
       />
 
       {mode === "advanced" && selected.size > 0 && (
-        <div className="bulk-bar" role="region" aria-label="Bulk actions">
+        <div className="bulk-bar" role="toolbar" aria-label="Actions for selected documents">
           <span>
             {bulkProgress
               ? `${bulkProgress.label}: ${bulkProgress.done.toLocaleString()}/${bulkProgress.total.toLocaleString()}…`
@@ -2233,18 +2234,6 @@ export function DocumentsPanel({
             }}
           >
             Reingest selected
-          </button>
-          <button
-            type="button"
-            className="danger"
-            disabled={busy}
-            onClick={() => {
-              if (window.confirm(`Delete ${selected.size} document(s)? This cannot be undone.`)) {
-                void runBulk(deleteDocument, "Delete");
-              }
-            }}
-          >
-            Delete selected
           </button>
           {(featureGroups.length > 0 || catalog.length > 0) && (
             <span className="bulk-reprocess">
@@ -2297,7 +2286,19 @@ export function DocumentsPanel({
               )}
             </span>
           )}
-          <button type="button" disabled={busy} onClick={clearSelection}>
+          <button
+            type="button"
+            className="danger"
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm(`Delete ${selected.size} document(s)? This cannot be undone.`)) {
+                void runBulk(deleteDocument, "Delete");
+              }
+            }}
+          >
+            Delete selected
+          </button>
+          <button type="button" className="clear-selection" disabled={busy} onClick={clearSelection}>
             Clear
           </button>
         </div>

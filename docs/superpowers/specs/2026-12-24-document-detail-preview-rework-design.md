@@ -200,7 +200,16 @@ defines Simple mode and viewer/editor roles explicitly below, following the A mo
   for viewer). Menu has `role="menu"` (or labelled disclosure `role="dialog"`), closes on Escape returning focus
   to `⋯` button and on outside mousedown, ≥44px touch items on coarse pointers.
 
-## One open question for user decision (recommended default Option 1)
+## Resolved user decision (2026-12-24)
+
+User approved implementation ("implement now what we decided on how the documents should be presented")
+and chose **Option 1** (paginated page-image canvas in `Document` mode for PDFs, `<iframe>` fallback when
+page images cannot load). Modal desktop size follows the approved v3 mockup (`min(1320px, 97vw)` × `95vh`).
+Metadata strip placement below hero/tabs remains always-visible in the DOM outside tabpanels so `<dt>Pages</dt>`
+and `Similar documents` never depend on opening a tab. `Open ↗` stays inline in Simple mode for all roles;
+Simple `⋯` renders only when `canWrite && isOcrKind` so the menu is never empty.
+
+## Original open question (superseded by Option 1 above)
 
 **In modal `Document` mode for PDFs and office PDFs, what should display?**
 - **Option 1 (recommended): Paginated page-image canvas** (same page PNG canvas as `Text regions`, without OCR

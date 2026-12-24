@@ -2616,6 +2616,7 @@ tr.row-selected {
 }
 .docs-filter-panel-header {
   top: 0;
+  padding: 0.875rem 1rem;
   border-bottom: 1px solid var(--border);
 }
 .docs-filter-panel-body {
@@ -2649,6 +2650,12 @@ tr.row-selected {
   bottom: 0;
   border-top: 1px solid var(--border);
 }
+.docs-filter-panel-footer > .link-button {
+  color: var(--accent);
+  font-size: 0.875rem;
+  min-height: 24px;
+  align-items: center;
+}
 .docs-filter-panel-footer > button:not(.link-button) {
   min-height: 34px;
   padding: 0.3rem 0.65rem;
@@ -2666,10 +2673,10 @@ tr.row-selected {
   margin: 0;
 }
 .docs-filter-popover[data-fallback="true"][data-open="true"] {
-  display: block;
+  display: flex;
 }
 .docs-filter-popover[popover]:is(:popover-open, .\:popover-open) {
-  display: block;
+  display: flex;
 }
 .docs-filter-disclosure > button {
   anchor-name: --docs-filters-trigger;
@@ -2706,22 +2713,41 @@ tr.row-selected {
   grid-column: 1 / -1;
 }
 .docs-filter-fields legend {
-  margin-bottom: 0.3rem;
-  font-weight: 600;
+  margin-bottom: 0.25rem;
+  padding: 0 0.25rem;
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 650;
 }
-.docs-filter-fields fieldset > label {
+.docs-filter-option-list {
+  display: grid;
+  gap: 3px;
+}
+.docs-filter-option-list > label {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   min-height: 30px;
-  padding: 0.15rem 0.25rem;
+  padding: 0.125rem 0.25rem;
   border-radius: 5px;
+  font-size: 0.8125rem;
   cursor: pointer;
 }
-.docs-filter-fields fieldset > label:hover {
+.docs-filter-option-list > label:hover {
   background: var(--selected-fill);
 }
-.docs-filter-fields input[type="checkbox"],
+.docs-filter-option-list input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.docs-filter-count {
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding-left: 0.5rem;
+  color: var(--muted);
+  font-size: 0.6875rem;
+}
 .docs-filter-fields input[type="radio"] {
   flex: 0 0 auto;
   accent-color: var(--accent);
@@ -2732,8 +2758,30 @@ tr.row-selected {
 }
 .docs-tag-match {
   display: flex;
-  gap: 0.75rem;
-  margin-bottom: 0.25rem;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 0.5rem;
+}
+.docs-tag-match label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.docs-tag-match label:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--selected-fill);
+  color: var(--text);
+}
+.docs-tag-match input {
+  margin: 0;
+  accent-color: var(--accent);
 }
 .docs-applied-filters,
 .docs-applied-filters ul {
@@ -8121,11 +8169,7 @@ tr.row-selected {
   margin-top: 0.2rem;
   min-width: 16rem;
 }
-.docs-tag-match {
-  display: flex;
-  gap: 1rem;
-  margin-bottom: 0.5rem;
-}
+
 
 /* ---------------------------------------------------------------------------
  * Overview rework (#848, stories 5.1/5.2): stat tiles, in-flight rows, status

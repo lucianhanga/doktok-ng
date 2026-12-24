@@ -15,11 +15,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 
 import { loadJSON, removeKey, saveJSON } from "./persist";
 
-interface PersistedTableState {
+export interface PersistedTableState {
   sorting?: SortingState;
   columnVisibility?: VisibilityState;
   columnSizing?: ColumnSizingState;
   columnOrder?: ColumnOrderState;
+  layoutVersion?: number;
 }
 
 export interface DataTableProps<T> {
@@ -34,6 +35,12 @@ export interface DataTableProps<T> {
   /** Initial column visibility. */
   initialVisibility?: VisibilityState;
   initialColumnOrder?: ColumnOrderState;
+  /** Layout schema version persisted in the envelope; layouts below this version run upgradeLayout once. */
+  layoutVersion?: number;
+  /** Stable function upgrading an older persisted layout envelope. */
+  upgradeLayout?: (saved: PersistedTableState) => Partial<PersistedTableState>;
+  /** Friendly column labels for the Columns menu and reorder announcements (for JSX headers). */
+  columnLabels?: Record<string, string>;
   emptyLabel?: string;
   /** localStorage key: when set, sorting/visibility/sizing persist across mounts and reloads. */
   persistKey?: string;
@@ -96,6 +103,9 @@ export function DataTable<T>({
   renderDetail,
   initialVisibility,
   initialColumnOrder,
+  layoutVersion,
+  upgradeLayout,
+  columnLabels,
   emptyLabel = "Nothing to show.",
   persistKey,
   resetNonce,
@@ -112,10 +122,16 @@ export function DataTable<T>({
   singleExpansion = false,
   detailIdPrefix = "datatable-detail",
 }: DataTableProps<T>) {
-  const persisted = useMemo<PersistedTableState>(
-    () => (persistKey ? loadJSON<PersistedTableState>(persistKey, {}) : {}),
-    [persistKey],
-  );
+  const { persisted, layoutMigrated } = useMemo<{ persisted: PersistedTableState; layoutMigrated: boolean }>(() => {
+    const saved = persistKey ? loadJSON<PersistedTableState>(persistKey, {}) : {};
+    if (layoutVersion !== undefined && Object.keys(saved).length > 0 && (saved.layoutVersion ?? 1) < layoutVersion) {
+      return {
+        persisted: { ...saved, ...(upgradeLayout ? upgradeLayout(saved) : {}), layoutVersion },
+        layoutMigrated: true,
+      };
+    }
+    return { persisted: saved, layoutMigrated: false };
+  }, [persistKey, layoutVersion, upgradeLayout]);
   const controlledSorting = sortingProp !== undefined;
   const [internalSorting, setInternalSorting] = useState<SortingState>(persisted.sorting ?? []);
   const sorting = controlledSorting ? sortingProp : internalSorting;
@@ -147,15 +163,17 @@ export function DataTable<T>({
   const lastSavedLayout = useRef<string | null>(null);
   useEffect(() => {
     if (!persistKey) return;
-    const envelope = {
+    const envelope: PersistedTableState = {
       sorting: controlledSorting ? persisted.sorting : internalSorting,
       columnVisibility,
       columnSizing,
       columnOrder,
+      ...(layoutVersion !== undefined ? { layoutVersion } : {}),
     };
     const serialized = JSON.stringify(envelope);
     if (lastSavedLayout.current === null) {
       lastSavedLayout.current = serialized;
+      if (layoutMigrated) saveJSON(persistKey, envelope);
       return;
     }
     if (lastSavedLayout.current === serialized) return;
@@ -169,6 +187,8 @@ export function DataTable<T>({
     columnVisibility,
     columnSizing,
     columnOrder,
+    layoutVersion,
+    layoutMigrated,
   ]);
 
   // Reset to factory defaults when the parent bumps resetNonce to a NEW value. The guard compares
@@ -226,7 +246,7 @@ export function DataTable<T>({
     const focusDirection = targetIndex === 0 ? 1 : targetIndex === visible.length - 1 ? -1 : direction;
     setColumnFocusRequest({ id, direction: focusDirection });
     const column = table.getAllLeafColumns().find((item) => item.id === id);
-    const label = typeof column?.columnDef.header === "string" ? column.columnDef.header : id;
+    const label = columnLabels?.[id] ?? (typeof column?.columnDef.header === "string" ? column.columnDef.header : id);
     setColumnAnnouncement(`${label} moved to position ${targetIndex + 1} of ${visible.length}`);
   };
 
@@ -264,7 +284,7 @@ export function DataTable<T>({
           {showColumns && (
             <div className="datatable-cols-menu" role="dialog" aria-label="Configure columns" ref={columnMenuRef}>
               {table.getAllLeafColumns().map((column) => {
-                const label = typeof column.columnDef.header === "string" ? column.columnDef.header : column.id;
+                const label = columnLabels?.[column.id] ?? (typeof column.columnDef.header === "string" ? column.columnDef.header : column.id);
                 const visible = table.getVisibleLeafColumns();
                 const index = visible.findIndex((item) => item.id === column.id);
                 return (

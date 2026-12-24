@@ -66,3 +66,33 @@ def test_staged_intake_creates_processing_document_and_seeds_the_ledger(tmp_path
     # Every stage is seeded pending (the dependency gate keeps all but extract waiting).
     seeded = {f.feature: f.status for f in features.list_for_document(TENANT, job.document_id)}
     assert seeded == {name: FeatureStatus.PENDING for name, _ in STAGES}
+
+
+def test_staged_intake_records_size_bytes_in_document_metadata(tmp_path: Path) -> None:
+    layout = FilesystemLayout(tmp_path, TENANT)
+    layout.ensure()
+    docs = InMemoryDocumentRepository()
+    features = InMemoryFeatureRepository()
+    services = IngestionServices(
+        tenant_id=TENANT,
+        job_repo=InMemoryIngestionJobRepository(),
+        document_repo=docs,
+        file_storage=LocalFileStorage(),
+        hash_service=Sha256HashService(),
+        mime_detector=FakeMime(),
+        security_policy=DefaultSecurityPolicy(max_file_mb=10),
+        quarantine_service=QuarantineService(layout),
+        text_extractor=DirectTextExtractor(),
+        pdf_extractor=PyMuPdfTextExtractor(),
+        layout=layout,
+        feature_repo=features,
+        staged_ingestion=True,
+        stage_ledger=STAGES,
+    )
+    payload = b"size tracked payload bytes"
+    (layout.ingest / "sized.txt").write_bytes(payload)
+
+    job = process_file(services, str(layout.ingest / "sized.txt"))
+    doc = docs.get(TENANT, job.document_id or "")
+    assert doc is not None
+    assert doc.metadata.get("size_bytes") == len(payload)

@@ -6,6 +6,7 @@ Postgres adapter must match are pinned down without a database.
 
 import os
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 from doktok_api.main import create_app
@@ -434,3 +435,61 @@ def test_repeated_status_and_category_filters_match_list_and_ids() -> None:
 
     legacy = client.get("/api/v1/documents?status=active&category=Invoices", headers=AUTH).json()
     assert {d["id"] for d in legacy["items"]} == {"active", "other"}
+
+
+def test_list_enriches_size_for_failed_docs_from_metadata_and_disk(tmp_path: Path) -> None:
+    staged = tmp_path / "staged-source.pdf"
+    staged.write_bytes(b"x" * 12345)
+    orig_dir = tmp_path / "failed-storage"
+    orig_dir.mkdir()
+    (orig_dir / "original.pdf").write_bytes(b"y" * 2048)
+    (orig_dir / "notes.txt").write_bytes(b"ignore")
+
+    a = Document(
+        id="a",
+        tenant_id="tenant-a",
+        sha256="a" * 64,
+        original_filename="a.pdf",
+        status=DocumentStatus.FAILED,
+        storage_path=None,
+        created_at=datetime.now(UTC),
+        metadata={"size_bytes": 4096, "error_code": "source_missing"},
+    )
+    b = Document(
+        id="b",
+        tenant_id="tenant-a",
+        sha256="b" * 64,
+        original_filename="b.pdf",
+        status=DocumentStatus.FAILED,
+        storage_path=None,
+        created_at=datetime.now(UTC),
+        metadata={"staged_source": str(staged), "error_code": "extract_interrupted"},
+    )
+    c = Document(
+        id="c",
+        tenant_id="tenant-a",
+        sha256="c" * 64,
+        original_filename="c.pdf",
+        status=DocumentStatus.FAILED,
+        storage_path=str(orig_dir),
+        created_at=datetime.now(UTC),
+        metadata={"original": "original.pdf", "error_code": "intake_interrupted"},
+    )
+    d = Document(
+        id="d",
+        tenant_id="tenant-a",
+        sha256="d" * 64,
+        original_filename="d.pdf",
+        status=DocumentStatus.FAILED,
+        storage_path=None,
+        created_at=datetime.now(UTC),
+        metadata={"staged_source": str(tmp_path / "gone.pdf"), "error_code": "source_missing"},
+    )
+    client = _client(_repo(a, b, c, d))
+    res = client.get("/api/v1/documents?status=failed", headers=AUTH)
+    assert res.status_code == 200
+    by_id = {item["id"]: item for item in res.json()["items"]}
+    assert by_id["a"]["metadata"]["size_bytes"] == 4096
+    assert by_id["b"]["metadata"]["size_bytes"] == 12345
+    assert by_id["c"]["metadata"]["size_bytes"] == 2048
+    assert "size_bytes" not in by_id["d"]["metadata"]

@@ -111,6 +111,36 @@ _TOP_ENTITIES = 12
 _VIEW_DEDUP_SECONDS = 5
 
 
+def _size_bytes_for_list(doc: Document) -> int | None:
+    """Return stored size_bytes or measure an existing source file on disk (never raises)."""
+    meta = doc.metadata or {}
+    existing = meta.get("size_bytes")
+    if isinstance(existing, (int, float)) and not isinstance(existing, bool) and existing >= 0:
+        return int(existing)
+    try:
+        candidates: list[Path] = []
+        sp = doc.storage_path
+        if sp:
+            base = Path(sp)
+            if base.is_file():
+                candidates.append(base)
+            elif base.is_dir():
+                orig = meta.get("original")
+                if isinstance(orig, str) and orig and (base / orig).is_file():
+                    candidates.append(base / orig)
+                else:
+                    candidates.extend(p for p in sorted(base.iterdir()) if p.is_file())
+        staged = meta.get("staged_source")
+        if isinstance(staged, str) and staged:
+            candidates.append(Path(staged))
+        for path in candidates:
+            if path.is_file():
+                return int(path.stat().st_size)
+    except OSError:
+        return None
+    return None
+
+
 _MAX_TOKENS = 20  # cap on token filters per request
 
 
@@ -210,6 +240,16 @@ def list_documents(
         tag_ids=tuple(tag or ()),
         tag_match=tag_match,
     )
+    enriched_items: list[Document] = []
+    for d in items:
+        sz = _size_bytes_for_list(d)
+        if sz is not None and (d.metadata or {}).get("size_bytes") != sz:
+            enriched_items.append(
+                d.model_copy(update={"metadata": {**(d.metadata or {}), "size_bytes": sz}})
+            )
+        else:
+            enriched_items.append(d)
+    items = enriched_items
     doc_ids = [d.id for d in items]
     # Per-document processing summary for the list tooltip. The metadata-derived fields are free
     # from each row; the done/failed feature counts come from ONE batched GROUP BY over this page's

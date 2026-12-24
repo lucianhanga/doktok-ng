@@ -530,7 +530,7 @@ function FragmentRow<T>({
             className={cell.column.id === "select" ? "datatable-select-col" : undefined}
             style={{ width: cell.column.getSize() }}
           >
-            {cell.column.id === "select"
+            {cell.column.id === "select" || (cell.column.id === "name" && (cell.row.original as { status?: string }).status === "failed")
               ? flexRender(cell.column.columnDef.cell, cell.getContext())
               : <TruncatedCell>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TruncatedCell>}
           </td>

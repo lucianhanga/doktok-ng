@@ -130,6 +130,8 @@ class ExtractStage:
         # The source mime when an office doc was converted to PDF (#313); absent otherwise.
         if result.normalized_from_mime:
             metadata["normalized_from"] = result.normalized_from_mime
+        if isinstance(document.metadata.get("size_bytes"), int):
+            metadata["size_bytes"] = document.metadata["size_bytes"]
         try:
             activated = self._documents.activate(
                 tenant_id, document_id, storage_path=artifacts.storage_path, metadata=metadata

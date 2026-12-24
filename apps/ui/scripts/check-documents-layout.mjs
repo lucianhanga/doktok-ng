@@ -118,7 +118,9 @@ let documents = [
   created_at: "2026-06-10T00:00:00Z",
   document_date: "2026-01-15",
   summary: "A summary used to exercise Advanced thumbnail metadata at narrow widths.",
-  metadata: { page_count: 1 },
+  metadata: doc.id === "failed"
+    ? { page_count: 3, size_bytes: 2048, error_code: "source_missing", error_message: "staged source file is gone" }
+    : { page_count: 1 },
 }));
 let features = makeFeatures(documents);
 let processing = makeProcessing(documents);
@@ -960,6 +962,29 @@ try {
   await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: fetchWrapScript.identifier });
   e2eChecks.push("lazy thumbnails defer offscreen fetches, cache across refresh and scroll");
 
+  // #905 failed documents show size and failure reason in List and Thumbnails without overflow
+  for (const doc of documents) {
+    if (doc.status === "failed") doc.metadata = { ...(doc.metadata || {}), size_bytes: 2048, error_code: "source_missing", error_message: "staged source file is gone", page_count: 3 };
+  }
+  await evaluate(`location.hash = '#/documents?view=list&status=failed&order=newest'`);
+  await waitFor("document.querySelector('.failed-doc-info')", "failed row info block visible in List");
+  const failedTexts = await evaluate("[...document.querySelectorAll('.failed-doc-info')].map((el) => el.textContent)");
+  assert.ok(failedTexts.some((t) => t.includes('2 KB') && t.includes('Source file missing')), `List failed row shows size and failure label: ${JSON.stringify(failedTexts)}`);
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true, "failed row block causes no page overflow");
+  await capture("documents-failed-list-info");
+
+  await evaluate(`location.hash = '#/documents?view=thumbnails&status=failed&order=newest'`);
+  await waitFor("document.querySelector('.failed-card-block')", "failed card block visible in Thumbnails");
+  const failedThumbOk = await evaluate(`[...document.querySelectorAll('.failed-card-block')].some((el) => {
+    const card = el.closest('article');
+    const thumb = card.querySelector('.doc-card-thumb-wrap').getBoundingClientRect();
+    return el.textContent.includes('2 KB') && el.textContent.includes('Source file missing') && el.getBoundingClientRect().top >= thumb.bottom - 1;
+  })`);
+  assert.equal(failedThumbOk, true, "Thumbnail failed card shows size and reason below preview");
+  await capture("documents-failed-thumb-info");
+
+  await evaluate(`location.hash = '#/documents?view=thumbnails&order=newest'`);
+  await waitFor("document.querySelectorAll('.docs-grid article').length > 3", "restored unfiltered thumbnails after failed checks");
   await clickButton("Simple");
   await waitFor("document.querySelector('.panel[data-mode=\"simple\"] .docs-grid')", "desktop Simple Thumbnails");
   assert.equal(await evaluate("document.querySelector('.tile-fields-control') !== null || document.querySelector('.docs-grid .feature-chips') !== null || document.querySelector('.doc-card-check') !== null"), false, "Simple thumbnails hide Advanced operations");

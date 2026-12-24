@@ -2599,6 +2599,11 @@ tr.row-selected {
 }
 .docs-filter-controls > .docs-query-combobox .docs-query-control {
   overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.docs-filter-controls > .docs-query-combobox .docs-query-control::-webkit-scrollbar {
+  display: none;
 }
 .docs-filter-dialog .docs-applied-chip {
   white-space: normal;
@@ -8904,4 +8909,39 @@ tr.row-selected {
   width: 100%;
   height: 100%;
   background: var(--track-fill, rgba(127, 127, 127, 0.14));
+}
+
+/* #905 failed document size and already-obtained metadata */
+.failed-doc-info {
+  margin-top: 0.15rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.05rem 0.55rem;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: var(--muted);
+  white-space: normal;
+}
+.failed-doc-summary {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.failed-card-block {
+  display: grid;
+  gap: 0.15rem;
+}
+.doc-card-body .failed-card-meta {
+  color: var(--text);
+  font-weight: 500;
+  font-size: 0.74rem;
+}
+.doc-card-fail-reason {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: var(--danger);
+  overflow-wrap: break-word;
 }

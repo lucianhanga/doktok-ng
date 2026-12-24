@@ -21,6 +21,7 @@ import logging
 import os
 import shutil
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -473,6 +474,8 @@ def process_file(services: IngestionServices, source_path: str) -> IngestionJob:
             return _handle_duplicate(services, job, original_document_id)
 
         size_bytes = os.path.getsize(dest)
+        job.metadata["size_bytes"] = size_bytes
+        services.job_repo.update(job)
         decision = services.security_policy.decide(job.detected_mime, size_bytes)
         if decision is SecurityDecision.QUARANTINE:
             return _quarantine(services, job, workdir)
@@ -509,7 +512,14 @@ def _create_processing_document(services: IngestionServices, job: IngestionJob) 
         title=Path(original_filename).stem or original_filename,
         status=DocumentStatus.PROCESSING,
         created_at=now,
-        metadata={"staged_source": job.source_path},  # workdir original; the extract stage reads it
+        metadata={
+            "staged_source": job.source_path,  # workdir original; the extract stage reads it
+            **(
+                {"size_bytes": job.metadata["size_bytes"]}
+                if job.metadata.get("size_bytes") is not None
+                else {}
+            ),
+        },
     )
     services.document_repo.add(document)
     assert services.feature_repo is not None  # guarded by the caller
@@ -601,6 +611,11 @@ def _activate(services: IngestionServices, job: IngestionJob, workdir: Path) -> 
             "language": language,
             "original": artifacts.original,
             "system_document": artifacts.system_document,
+            **(
+                {"size_bytes": job.metadata["size_bytes"]}
+                if job.metadata.get("size_bytes") is not None
+                else {}
+            ),
         },
     )
     try:
@@ -704,6 +719,11 @@ def _record_terminal_document(
     }
     if extra_metadata:
         metadata.update(extra_metadata)
+    if job.metadata.get("size_bytes") is not None:
+        metadata["size_bytes"] = job.metadata["size_bytes"]
+    elif storage_path and os.path.isfile(storage_path):
+        with suppress(OSError):
+            metadata["size_bytes"] = int(os.path.getsize(storage_path))
     services.document_repo.add(
         Document(
             id=document_id,

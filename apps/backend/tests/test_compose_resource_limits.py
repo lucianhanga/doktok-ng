@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -61,10 +62,24 @@ def _render(tmp_path: Path, extra: dict[str, str]) -> dict[str, Any]:
     return data
 
 
-@pytest.mark.skipif(
-    subprocess.run(["docker", "compose", "version"], capture_output=True).returncode != 0,
-    reason="docker compose unavailable",
-)
+def _compose_available() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    try:
+        return (
+            subprocess.run(
+                ["docker", "compose", "version"], capture_output=True, timeout=10
+            ).returncode
+            == 0
+        )
+    except OSError:
+        return False
+
+
+_COMPOSE_AVAILABLE = _compose_available()
+
+
+@pytest.mark.skipif(not _COMPOSE_AVAILABLE, reason="docker compose unavailable")
 def test_compose_limits_keep_n95_defaults(tmp_path: Path) -> None:
     data = _render(tmp_path, {})
     db_lim = data["services"]["db"]["deploy"]["resources"]["limits"]
@@ -74,13 +89,13 @@ def test_compose_limits_keep_n95_defaults(tmp_path: Path) -> None:
     assert int(w_lim["memory"]) == 4096 * 1024 * 1024
     assert float(w_lim["cpus"]) == 2.0
     cmd = " ".join(data["services"]["db"]["command"])
+    b_lim = data["services"]["backend"]["deploy"]["resources"]["limits"]
+    assert float(b_lim["cpus"]) == 1.0
     assert "shared_buffers=128MB" in cmd and "work_mem=4MB" in cmd
+    assert "maintenance_work_mem=64MB" in cmd and "wal_compression=off" in cmd
 
 
-@pytest.mark.skipif(
-    subprocess.run(["docker", "compose", "version"], capture_output=True).returncode != 0,
-    reason="docker compose unavailable",
-)
+@pytest.mark.skipif(not _COMPOSE_AVAILABLE, reason="docker compose unavailable")
 def test_compose_limits_honor_env_overrides(tmp_path: Path) -> None:
     data = _render(
         tmp_path,

@@ -15,8 +15,18 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 from doktok_contracts.media import LlmUsage
-from doktok_contracts.ports import AuditLogRepository, FeatureProcessor, FeatureRepository
-from doktok_contracts.schemas import AuditEventType, DocumentFeature, FeatureMetrics
+from doktok_contracts.ports import (
+    AuditLogRepository,
+    DocumentRepository,
+    FeatureProcessor,
+    FeatureRepository,
+)
+from doktok_contracts.schemas import (
+    AuditEventType,
+    DocumentFeature,
+    DocumentStatus,
+    FeatureMetrics,
+)
 
 from doktok_core.audit.logger import record_activity
 
@@ -49,9 +59,11 @@ class FeatureReconciler:
         lane_group_limits: Mapping[str, int] | None = None,
         clock: Callable[[], datetime] = _utcnow,
         audit_log: AuditLogRepository | None = None,
+        document_repo: DocumentRepository | None = None,
     ) -> None:
         self._repo = feature_repo
         self._audit_log = audit_log
+        self._documents = document_repo
         self._processors = {p.name: p for p in processors}
         self._registered = [(p.name, p.version) for p in processors]
         # (feature, prerequisite) edges: a stage is only claimed once each prerequisite is done.
@@ -107,15 +119,25 @@ class FeatureReconciler:
             lane_group_limits=self._lane_group_limits,
         )
 
-    def _process(self, tenant_id: str, row: DocumentFeature) -> None:
+    def _doc_open(self, tenant_id: str, document_id: str) -> bool:
+        if self._documents is None:
+            return True
+        doc = self._documents.get(tenant_id, document_id)
+        return doc is not None and doc.status in (DocumentStatus.PROCESSING, DocumentStatus.ACTIVE)
+
+    def _process(self, tenant_id: str, row: DocumentFeature) -> bool:
         processor = self._processors.get(row.feature)
         if processor is None:
             # No code for this feature (e.g. retired); don't leave the row stuck.
             self._repo.mark_done(row.id, feature_version=row.feature_version)
-            return
+            return True
         try:
             t0 = time.monotonic()
             processor.process(tenant_id, row.document_id)
+            # Stage failed the document itself and returned normally (e.g. ExtractStage terminal
+            # failure): don't mark the feature done or emit FEATURE_COMPLETED (#911 review).
+            if not self._doc_open(tenant_id, row.document_id):
+                return False
             duration_ms = round((time.monotonic() - t0) * 1000)
             metrics = self._metrics(processor, duration_ms)
             self._repo.mark_done(row.id, feature_version=processor.version, metrics=metrics)
@@ -138,7 +160,10 @@ class FeatureReconciler:
                 description=f"{row.feature} completed",
                 details=details,
             )
+            return True
         except Exception as exc:  # noqa: BLE001 - a feature failure retries, never crashes
+            if not self._doc_open(tenant_id, row.document_id):
+                return False
             backoff = self._backoff_base * (2 ** max(0, row.attempts - 1))
             self._repo.mark_failed(
                 row.id,
@@ -160,6 +185,7 @@ class FeatureReconciler:
                 description=f"{row.feature} failed: {exc}"[:240],
                 details={"feature": row.feature, "error": str(exc), "attempt": row.attempts},
             )
+            return True
 
     def _metrics(self, processor: FeatureProcessor, duration_ms: int) -> FeatureMetrics:
         """Build the per-run metrics: wall-clock duration always, plus token usage when the
@@ -220,8 +246,8 @@ class FeatureReconciler:
                 row = self._claim(tenant_id)
                 if row is None:
                     break
-                self._process(tenant_id, row)
-                processed += 1
+                if self._process(tenant_id, row):
+                    processed += 1
             return processed
         return self._drain_concurrent(tenant_id)
 
@@ -245,9 +271,10 @@ class FeatureReconciler:
                     with lock:
                         drained = True
                     return
-                self._process(tenant_id, row)
-                with lock:
-                    processed += 1
+                counted = self._process(tenant_id, row)
+                if counted:
+                    with lock:
+                        processed += 1
 
         with ThreadPoolExecutor(max_workers=self._concurrency) as pool:
             for _ in range(self._concurrency):

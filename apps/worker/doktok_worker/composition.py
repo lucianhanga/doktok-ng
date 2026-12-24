@@ -860,6 +860,7 @@ def build_services(
         lane_groups=lane_groups,
         lane_group_limits=lane_group_limits,
         audit_log=audit_log,
+        document_repo=document_repo,
     )
 
     # Settings reload: between reconcile passes (no feature in flight), drop the per-tenant client

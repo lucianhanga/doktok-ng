@@ -433,3 +433,41 @@ def test_claim_next_never_claims_features_of_failed_document_even_if_pending(db:
     repo.seed_for_document(TENANT, "ok1", [("extract", 1)])
     claimed = repo.claim_next(TENANT, now=now, reclaim_before=now - timedelta(seconds=900))
     assert claimed is not None and claimed.document_id == "ok1"
+
+
+def test_late_mark_done_and_mark_failed_cannot_overwrite_closed_features(db: Database) -> None:
+    docs = PostgresDocumentRepository(db)
+    _processing_doc(docs, "late1")
+    repo = PostgresFeatureRepository(db)
+    repo.seed_for_document(TENANT, "late1", [("extract", 1)])
+    now = datetime.now(UTC)
+    claimed = repo.claim_next(TENANT, now=now, reclaim_before=now - timedelta(seconds=900))
+    assert claimed is not None
+    assert docs.fail(TENANT, "late1", error_code="source_missing", error_message="gone") is True
+    before = {r.feature: r for r in repo.list_for_document(TENANT, "late1")}
+
+    # Late finisher must not flip closed feature to done or rewrite its error.
+    repo.mark_done(claimed.id, feature_version=1)
+    repo.mark_failed(
+        claimed.id, error="late failure error", next_attempt_at=now + timedelta(hours=1)
+    )
+
+    after = repo.list_for_document(TENANT, "late1")
+    assert len(after) == 1
+    assert after[0].status is FeatureStatus.FAILED
+    assert after[0].last_error == before["extract"].last_error
+    assert after[0].attempts == after[0].max_attempts
+    assert after[0].next_attempt_at is None
+
+
+def test_reset_refuses_features_of_failed_documents(db: Database) -> None:
+    docs = PostgresDocumentRepository(db)
+    _processing_doc(docs, "rst1")
+    repo = PostgresFeatureRepository(db)
+    repo.seed_for_document(TENANT, "rst1", [("extract", 1)])
+    assert docs.fail(TENANT, "rst1", error_code="source_missing", error_message="gone") is True
+
+    assert repo.reset(TENANT, "rst1", "extract") is False
+    rows = repo.list_for_document(TENANT, "rst1")
+    assert rows[0].status is FeatureStatus.FAILED
+    assert rows[0].attempts == rows[0].max_attempts

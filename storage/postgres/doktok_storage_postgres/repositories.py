@@ -2739,14 +2739,19 @@ class PostgresFeatureRepository:
         with self._db.connection() as conn:
             if metrics is None:
                 conn.execute(
-                    "UPDATE document_features SET status='done', feature_version=%s, "
-                    "completed_at=now(), last_error=NULL, updated_at=now() WHERE id=%s",
+                    "UPDATE document_features f SET status='done', feature_version=%s, "
+                    "completed_at=now(), last_error=NULL, updated_at=now() WHERE f.id=%s"
+                    " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                    "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
                     (feature_version, feature_id),
                 )
             else:
                 conn.execute(
-                    "UPDATE document_features SET status='done', feature_version=%s, "
-                    "completed_at=now(), last_error=NULL, metrics=%s, updated_at=now() WHERE id=%s",
+                    "UPDATE document_features f SET status='done', feature_version=%s, "
+                    "completed_at=now(), last_error=NULL, metrics=%s, "
+                    "updated_at=now() WHERE f.id=%s"
+                    " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                    "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
                     (feature_version, Json(metrics.model_dump()), feature_id),
                 )
 
@@ -2772,8 +2777,10 @@ class PostgresFeatureRepository:
     def mark_failed(self, feature_id: str, *, error: str, next_attempt_at: datetime) -> None:
         with self._db.connection() as conn:
             conn.execute(
-                "UPDATE document_features SET status='failed', last_error=%s, "
-                "next_attempt_at=%s, updated_at=now() WHERE id=%s",
+                "UPDATE document_features f SET status='failed', last_error=%s, "
+                "next_attempt_at=%s, updated_at=now() WHERE f.id=%s"
+                " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
                 (error[:2000], next_attempt_at, feature_id),
             )
 
@@ -2822,11 +2829,12 @@ class PostgresFeatureRepository:
     def reset(self, tenant_id: str, document_id: str, feature: str) -> bool:
         with self._db.connection() as conn:
             cur = conn.execute(
-                "UPDATE document_features SET status='pending', attempts=0, last_error=NULL, "
+                "UPDATE document_features f SET status='pending', attempts=0, last_error=NULL, "
                 "next_attempt_at=NULL, updated_at=now() "
-                "WHERE tenant_id=%s AND document_id=%s AND feature=%s "
-                "AND status <> 'running'",  # a running attempt must finish (or be reclaimed as
-                # orphaned); resetting it would run the feature twice on stale data
+                "WHERE f.tenant_id=%s AND f.document_id=%s AND f.feature=%s "
+                "AND f.status <> 'running' AND "  # running attempts finish (or reclaim) first
+                "EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
+                "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
                 (tenant_id, document_id, feature),
             )
             return cur.rowcount > 0

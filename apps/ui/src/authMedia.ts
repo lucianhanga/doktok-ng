@@ -77,3 +77,158 @@ export function downloadFile(url: string, filename: string): void {
     })
     .catch(() => undefined);
 }
+
+/** Bounded, reference-aware thumbnail blob cache shared by lazy thumbnails (#899).
+ * While refs > 0 a blob URL is pinned and never revoked. Unreferenced resolved URLs stay cached
+ * for reuse (no re-download on background polls or scroll-back) until evicted past the LRU cap. */
+export const THUMBNAIL_CACHE_LIMIT = 120;
+export const THUMBNAIL_ABORT_GRACE_MS = 1500;
+
+type ThumbEntry = {
+  key: string;
+  url: string | null;
+  promise: Promise<string>;
+  controller: AbortController;
+  refs: number;
+  revoked: boolean;
+  abortTimer?: ReturnType<typeof setTimeout>;
+};
+
+const thumbEntries = new Map<string, ThumbEntry>();
+
+function touchThumbEntry(entry: ThumbEntry): void {
+  thumbEntries.delete(entry.key);
+  thumbEntries.set(entry.key, entry);
+}
+
+function evictUnreferencedThumbnails(): void {
+  if (thumbEntries.size <= THUMBNAIL_CACHE_LIMIT) return;
+  for (const [key, entry] of thumbEntries) {
+    if (thumbEntries.size <= THUMBNAIL_CACHE_LIMIT) break;
+    if (entry.refs > 0 || entry.revoked || entry.url === null) continue;
+    entry.revoked = true;
+    URL.revokeObjectURL(entry.url);
+    thumbEntries.delete(key);
+  }
+}
+
+export function getCachedThumbnail(key: string): string | null {
+  const entry = thumbEntries.get(key);
+  return entry && entry.url && !entry.revoked ? entry.url : null;
+}
+
+export function acquireThumbnail(key: string, fetchUrl = key): Promise<string> {
+  const existing = thumbEntries.get(key);
+  if (existing) {
+    if (existing.abortTimer !== undefined) {
+      clearTimeout(existing.abortTimer);
+      existing.abortTimer = undefined;
+    }
+    existing.refs += 1;
+    touchThumbEntry(existing);
+    return existing.promise;
+  }
+
+  const controller = new AbortController();
+  const promise = fetch(fetchUrl, { signal: controller.signal })
+    .then((res) => {
+      if (!res.ok) throw new Error(`thumbnail fetch failed: ${res.status}`);
+      return res.blob();
+    })
+    .then((blob) => {
+      if (controller.signal.aborted || thumbEntries.get(key) !== entry) {
+        throw new DOMException("Thumbnail request was cancelled", "AbortError");
+      }
+      const url = URL.createObjectURL(blob);
+      entry.url = url;
+      evictUnreferencedThumbnails();
+      return url;
+    })
+    .catch((err: unknown) => {
+      if (thumbEntries.get(key) === entry) thumbEntries.delete(key);
+      throw err;
+    });
+
+  const entry: ThumbEntry = {
+    key,
+    url: null,
+    promise,
+    controller,
+    refs: 1,
+    revoked: false,
+  };
+  thumbEntries.set(key, entry);
+  touchThumbEntry(entry);
+  return promise;
+}
+
+export function releaseThumbnail(key: string): void {
+  const entry = thumbEntries.get(key);
+  if (!entry) return;
+  entry.refs = Math.max(0, entry.refs - 1);
+  if (entry.refs === 0 && entry.url === null) {
+    // Brief grace window prevents abort+refetch churn when React briefly remounts cards
+    // (row re-chunking, refresh reconciliation). Genuine unmounts abort shortly after.
+    if (entry.abortTimer === undefined) {
+      entry.abortTimer = setTimeout(() => {
+        entry.abortTimer = undefined;
+        const current = thumbEntries.get(entry.key);
+        if (current === entry && current.refs === 0 && current.url === null) {
+          thumbEntries.delete(key);
+          entry.controller.abort();
+        }
+      }, THUMBNAIL_ABORT_GRACE_MS);
+    }
+    return;
+  }
+}
+
+export function clearThumbnailBlobCache(): void {
+  for (const [, entry] of thumbEntries) {
+    if (entry.abortTimer !== undefined) clearTimeout(entry.abortTimer);
+    if (!entry.url) entry.controller.abort();
+    if (entry.url && !entry.revoked) {
+      entry.revoked = true;
+      URL.revokeObjectURL(entry.url);
+    }
+  }
+  thumbEntries.clear();
+}
+
+/** Lazy+cached counterpart of useAuthBlobUrl for thumbnails. Pass src=null until near viewport. */
+export function useLazyAuthBlobUrl(
+  src: string | null,
+  versionKey = "",
+): { blobUrl: string | null; error: boolean } {
+  const key = src ? `${src}|${versionKey}` : null;
+  const [blobUrl, setBlobUrl] = useState<string | null>(() =>
+    key ? getCachedThumbnail(key) : null,
+  );
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    if (!key || !src) {
+      setBlobUrl(null);
+      setError(false);
+      return;
+    }
+    let live = true;
+    setBlobUrl(getCachedThumbnail(key));
+    setError(false);
+    acquireThumbnail(key, src)
+      .then((url) => {
+        if (live) setBlobUrl(url);
+      })
+      .catch((err: unknown) => {
+        if (!live) return;
+        if ((err as { name?: string } | null)?.name === "AbortError") return;
+        setError(true);
+      });
+    return () => {
+      live = false;
+      releaseThumbnail(key);
+    };
+  }, [key, src]);
+
+  return { blobUrl, error };
+}

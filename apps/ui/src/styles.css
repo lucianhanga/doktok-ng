@@ -8891,3 +8891,17 @@ tr.row-selected {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* #899 lazy thumbnail wrapper and quiet fixed-size placeholder (wrapper keeps 3:4 frame size) */
+.auth-img-box {
+  display: block;
+  width: 100%;
+  height: 100%;
+  position: relative;
+}
+.auth-img-placeholder {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--track-fill, rgba(127, 127, 127, 0.14));
+}

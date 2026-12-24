@@ -1693,6 +1693,7 @@ export function ChatPanel({
                 <DocumentDetail
                   key={rail.docId}
                   id={rail.docId}
+                  mode={mode}
                   onClose={backFromPreview}
                   onOpenDocument={onOpenDocument}
                 />

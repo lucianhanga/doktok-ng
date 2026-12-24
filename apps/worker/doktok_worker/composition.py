@@ -126,6 +126,43 @@ def _resolve_ocr_settings(app_settings: AppSettingsRepository, env_concurrency: 
     return OcrSettings(ocr_concurrency=env_concurrency)
 
 
+def _reconciler_lanes(
+    ocr_concurrency: int, llm_cap: int
+) -> tuple[dict[str, int], dict[str, str], dict[str, int], int]:
+    """Per-stage WIP lanes and reconciler thread budget (#848, #915).
+
+    ``ocr_concurrency`` must be the DB/env-resolved value so the extract lane matches the OCR pool.
+    """
+    lane_limits = {
+        "extract": ocr_concurrency,
+        "thumbnail": 1,
+        "chunk_embed": 2,
+        # Serialized: two concurrent entity_graph runs deadlock on kg_entities (upsert + mention
+        # FK key-share + orphan prune take row locks in different orders; 2026-10-26). The stage
+        # is fast (~1s), so a single lane costs little.
+        "entity_graph": 1,
+        "entities": llm_cap,
+        "ner": llm_cap,
+        "relations": llm_cap,
+        "doc_metadata": llm_cap,
+        "doc_classify": llm_cap,
+        "structured_records": llm_cap,
+    }
+    llm_features = (
+        "entities",
+        "ner",
+        "relations",
+        "doc_metadata",
+        "doc_classify",
+        "structured_records",
+    )
+    lane_groups: dict[str, str] = dict.fromkeys(llm_features, "llm")
+    lane_group_limits = {"llm": llm_cap}
+    # One thread per unit of non-LLM lane capacity (+2 headroom), plus LLM group budget.
+    reconcile_concurrency = ocr_concurrency + 1 + 2 + 2 + llm_cap
+    return lane_limits, lane_groups, lane_group_limits, reconcile_concurrency
+
+
 def _torch_device() -> str | None:
     """Torch device for the local span models (``DOKTOK_NER_DEVICE``, e.g. cpu|cuda). None = cpu."""
     return os.environ.get("DOKTOK_NER_DEVICE") or None
@@ -819,33 +856,8 @@ def build_services(
     # work - no single global cap. Resource-bound stages get tight lanes (the OCR pool bounds
     # extract, the embedder bounds chunk_embed, the renderer bounds thumbnail); the LLM-backed
     # stages share the 'llm' group budget, which any one of them may use in full when alone.
-    lane_limits = {
-        "extract": settings.ocr_concurrency,
-        "thumbnail": 1,
-        "chunk_embed": 2,
-        # Serialized: two concurrent entity_graph runs deadlock on kg_entities (upsert + mention
-        # FK key-share + orphan prune take row locks in different orders; 2026-10-26). The stage
-        # is fast (~1s), so a single lane costs little.
-        "entity_graph": 1,
-        "entities": llm_cap,
-        "ner": llm_cap,
-        "relations": llm_cap,
-        "doc_metadata": llm_cap,
-        "doc_classify": llm_cap,
-        "structured_records": llm_cap,
-    }
-    llm_features = (
-        "entities",
-        "ner",
-        "relations",
-        "doc_metadata",
-        "doc_classify",
-        "structured_records",
-    )
-    lane_groups = dict.fromkeys(llm_features, "llm")
-    lane_group_limits = {"llm": llm_cap}
-    reconcile_concurrency = (
-        settings.ocr_concurrency + 1 + 2 + 2 + llm_cap  # one thread per unit of lane capacity
+    lane_limits, lane_groups, lane_group_limits, reconcile_concurrency = _reconciler_lanes(
+        ocr_concurrency, llm_cap
     )
     if use_openai_pipeline:
         logger.info(

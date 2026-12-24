@@ -310,6 +310,7 @@ function apiResponse(request) {
     };
   }
   if (pathname === "/api/v1/chat/threads") return { status: 200, body: [] };
+  if (pathname === "/api/v1/chat/memories") return { status: 200, body: [] };
   if (pathname === "/api/v1/features") return { status: 200, body: features };
   if (pathname === "/api/v1/categories") {
     const counts = new Map();
@@ -1715,6 +1716,107 @@ try {
     assert.ok(coarseCards.docW <= width, `${width}px thumbnails no page overflow`);
   }
   e2eChecks.push("360/834px coarse thumbnails persistent selection opacity=1 and >=44px targets");
+
+  // #910 responsive app shell checks (desktop / tablet / phone, More sheet, coarse targets, chat fit).
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await evaluate("location.hash = '#/documents'");
+  await waitFor("window.innerWidth === 1280 && document.querySelector('.app-header nav.tabs') && !document.querySelector('.app-bottom-nav')", "1280px desktop top nav");
+  await delay(150);
+  const desktopShell = await evaluate(`(() => {
+    const header = document.querySelector('.app-header').getBoundingClientRect();
+    const meta = document.querySelector('meta[name="viewport"]')?.content || '';
+    return { headerHeight: header.height, meta, scrollW: document.documentElement.scrollWidth };
+  })()`);
+  assert.ok(desktopShell.headerHeight < 80, `1280px header < 80px (${desktopShell.headerHeight})`);
+  assert.ok(desktopShell.meta.includes("viewport-fit=cover"), "viewport meta has viewport-fit=cover");
+  assert.ok(desktopShell.scrollW <= 1280, `1280px scrollWidth ${desktopShell.scrollW} <= 1280`);
+  await capture("shell-desktop-1280");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 834, height: 1112, deviceScaleFactor: 1, mobile: true });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await evaluate("location.hash = '#/overview'");
+  await waitFor("window.innerWidth === 834 && document.querySelector('.app-header nav.tabs') && !document.querySelector('.app-bottom-nav')", "834px tablet top nav");
+  await delay(150);
+  const tabletShell = await evaluate(`(() => {
+    const header = document.querySelector('.app-header').getBoundingClientRect();
+    const bar = document.querySelector('.app-header-bar').getBoundingClientRect();
+    const childrenRight = [...document.querySelector('.app-header-bar').children].map((el) => el.getBoundingClientRect().right);
+    return { headerHeight: header.height, barHeight: bar.height, childrenRight, scrollW: document.documentElement.scrollWidth };
+  })()`);
+  assert.ok(tabletShell.headerHeight <= 62, `834px header <= 62px (${tabletShell.headerHeight})`);
+  assert.ok(tabletShell.childrenRight.every((r) => r <= 835), `834px header children fit ${JSON.stringify(tabletShell.childrenRight)}`);
+  assert.ok(tabletShell.scrollW <= 834, `834px scrollWidth ${tabletShell.scrollW} <= 834`);
+  await capture("shell-tablet-834");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 800, deviceScaleFactor: 1, mobile: true });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await evaluate("location.hash = '#/overview'");
+  await waitFor("window.innerWidth === 360 && document.querySelector('.app-bottom-nav') && !document.querySelector('.app-header nav.tabs')", "360px phone bottom nav");
+  await delay(200);
+  const phoneShell = await evaluate(`(() => {
+    const header = document.querySelector('.app-header').getBoundingClientRect();
+    const nav = document.querySelector('.app-bottom-nav').getBoundingClientRect();
+    const sb = document.querySelector('.app-statusbar-compact').getBoundingClientRect();
+    const targets = [...document.querySelectorAll('.app-bottom-nav a, .app-bottom-nav button')].map((el) => {
+      const r = el.getBoundingClientRect();
+      return { w: r.width, h: r.height };
+    });
+    const modeBtns = [...document.querySelectorAll('.app-header .mode-toggle-btn')].map((el) => el.getBoundingClientRect().height);
+    const theme = document.querySelector('.app-header .theme-toggle').getBoundingClientRect();
+    return { headerH: header.height, navTop: nav.top, navBottom: nav.bottom, navLeft: nav.left, navRight: nav.right, sbH: sb.height, sbBottom: sb.bottom, innerH: window.innerHeight, scrollW: document.documentElement.scrollWidth, targets, modeBtns, themeW: theme.width, themeH: theme.height };
+  })()`);
+  assert.ok(phoneShell.headerH <= 90, `360px header <= 90px (${phoneShell.headerH})`);
+  assert.ok(phoneShell.navBottom <= phoneShell.innerH + 1 && phoneShell.navLeft >= -1 && phoneShell.navRight <= 361, `360px bottom nav inside viewport ${JSON.stringify(phoneShell)}`);
+  assert.ok(phoneShell.sbH <= 32 && phoneShell.sbBottom <= phoneShell.navTop + 1, `360px compact StatusBar <=32px above nav ${JSON.stringify({ sbH: phoneShell.sbH, sbBottom: phoneShell.sbBottom, navTop: phoneShell.navTop })}`);
+  assert.ok(phoneShell.scrollW <= 360, `360px scrollWidth ${phoneShell.scrollW} <= 360`);
+  assert.ok(phoneShell.targets.length === 5 && phoneShell.targets.every((t) => t.w >= 44 && t.h >= 44), `360px bottom nav targets >=44px ${JSON.stringify(phoneShell.targets)}`);
+  assert.ok(phoneShell.modeBtns.every((h) => h >= 44) && phoneShell.themeH >= 44 && phoneShell.themeW >= 44, `360px coarse header targets >=44px ${JSON.stringify(phoneShell)}`);
+  await capture("shell-phone-360");
+
+  await evaluate(`(() => {
+    const btn = document.querySelector('button[aria-label="More sections"]');
+    btn.focus();
+    btn.click();
+  })()`);
+  await waitFor("document.querySelector('.mobile-more-sheet[open]')", "360px More sheet open");
+  await delay(100);
+  await capture("shell-phone-more-sheet-360");
+  await evaluate(`document.querySelector('.mobile-more-sheet a[href="#/insights"]').click()`);
+  await waitFor("location.hash.includes('insights') && !document.querySelector('.mobile-more-sheet')", "More sheet Insights click closes sheet and navigates");
+  await evaluate("location.hash = '#/overview'");
+  await waitFor(`document.querySelector('.app-bottom-nav a[href="#/overview"]')?.getAttribute('aria-current') === 'page'`, "Overview aria-current after returning from More sheet");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 740, deviceScaleFactor: 1, mobile: true });
+  await waitFor("window.innerWidth === 320 && document.querySelector('.app-bottom-nav')", "320px phone bottom nav");
+  await delay(150);
+  const narrowShell = await evaluate(`({
+    scrollW: document.documentElement.scrollWidth,
+    headerH: document.querySelector('.app-header').getBoundingClientRect().height,
+  })`);
+  assert.ok(narrowShell.scrollW <= 320, `320px scrollWidth ${narrowShell.scrollW} <= 320`);
+  assert.ok(narrowShell.headerH <= 90, `320px header <= 90px (${narrowShell.headerH})`);
+  await capture("shell-phone-320");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 800, deviceScaleFactor: 1, mobile: true });
+  await evaluate("location.hash = '#/chat'");
+  await waitFor("document.querySelector('.chat-ask-input') && document.querySelector('.app-bottom-nav')", "360px chat composer and bottom nav");
+  await delay(200);
+  const phoneChat = await evaluate(`(() => {
+    const input = document.querySelector('.chat-ask-input').getBoundingClientRect();
+    const nav = document.querySelector('.app-bottom-nav').getBoundingClientRect();
+    const header = document.querySelector('.app-header').getBoundingClientRect();
+    return { top: input.top, bottom: input.bottom, navTop: nav.top, headerBottom: header.bottom };
+  })()`);
+  assert.ok(phoneChat.bottom <= phoneChat.navTop + 1, `360px chat composer above bottom nav ${JSON.stringify(phoneChat)}`);
+  assert.ok(phoneChat.top >= phoneChat.headerBottom - 1, `360px chat composer below header ${JSON.stringify(phoneChat)}`);
+  await capture("shell-phone-chat-360");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await evaluate("location.hash = '#/documents'");
+  await waitFor("document.querySelector('.datatable, .docs-grid')", "restore desktop documents view");
+  e2eChecks.push("Responsive shell desktop/tablet/phone nav, More sheet, compact StatusBar, coarse >=44px targets, chat composer fit");
 
   console.log(JSON.stringify({ viewport: 390, checks: results, paddedLabelSelection: true, overlayFocus: true, e2eChecks }, null, 2));
   console.log("Documents layout and real-App checks passed.");

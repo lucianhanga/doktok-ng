@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -549,6 +549,30 @@ test("mobile token chips stay in the draft until Apply", async () => {
   expect(onChange).toHaveBeenCalledWith(prefs({ tokens: ["Acme"], tokenMatch: "all" }));
 });
 
+
+test("desktop grouped filter panel has structured groups, actions, and focus restoration", () => {
+  renderControls();
+  const trigger = screen.getByRole("button", { name: "Filters" });
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole("dialog", { name: "Filters" });
+
+  expect(within(dialog).getByRole("heading", { name: "Filters" })).toBeInTheDocument();
+  expect(within(dialog).getByText("Refine the current document set")).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Close filters" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("group", { name: "Status" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("group", { name: "Category" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("group", { name: "Tags" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("group", { name: "Document health" })).toBeInTheDocument();
+
+  const footer = document.querySelector<HTMLElement>(".docs-filter-panel-footer");
+  expect(footer).not.toBeNull();
+  expect(within(footer!).getByRole("button", { name: "Clear all" })).toBeInTheDocument();
+  expect(within(footer!).getByRole("button", { name: "Done" })).toBeInTheDocument();
+
+  fireEvent.click(within(footer!).getByRole("button", { name: "Done" }));
+  expect(dialog).toHaveAttribute("data-open", "false");
+  expect(trigger).toHaveFocus();
+});
 
 test("desktop uses the native Popover API when it is available", () => {
   const prototype = HTMLElement.prototype;

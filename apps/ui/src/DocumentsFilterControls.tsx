@@ -512,7 +512,7 @@ export function DocumentsFilterControls({
 
   const fields = (
     <div className="docs-filter-fields">
-      <fieldset>
+      <fieldset className="docs-filter-group">
         <legend>Status</legend>
         {STATUSES.map((status) => (
           <label key={status}>
@@ -527,7 +527,7 @@ export function DocumentsFilterControls({
       </fieldset>
 
       {categoryValues.length > 0 && (
-        <fieldset>
+        <fieldset className="docs-filter-group">
           <legend>Category</legend>
           {categoryValues.map((category) => (
             <label key={category.name}>
@@ -543,7 +543,7 @@ export function DocumentsFilterControls({
       )}
 
       {tags.length > 0 && (
-        <fieldset>
+        <fieldset className="docs-filter-group docs-filter-group-wide">
           <legend>Tags</legend>
           <div role="radiogroup" aria-label="Tag match mode" className="docs-tag-match">
             <label>
@@ -578,7 +578,7 @@ export function DocumentsFilterControls({
         </fieldset>
       )}
 
-      <fieldset>
+      <fieldset className="docs-filter-group docs-filter-group-wide">
         <legend>Document health</legend>
         <label title="Documents with a failed feature, not ones still processing">
           <input
@@ -639,8 +639,18 @@ export function DocumentsFilterControls({
           >
             {desktopOpen && (
               <>
+                <header className="docs-filter-panel-header">
+                  <div>
+                    <h2>Filters</h2>
+                    <p>Refine the current document set</p>
+                  </div>
+                  <button type="button" aria-label="Close filters" onClick={toggleDesktop}>×</button>
+                </header>
                 {fields}
-                <button type="button" onClick={toggleDesktop}>Done</button>
+                <footer className="docs-filter-panel-footer">
+                  <button type="button" className="link-button" onClick={onClearAll}>Clear all</button>
+                  <button type="button" onClick={toggleDesktop}>Done</button>
+                </footer>
               </>
             )}
           </div>

@@ -2348,6 +2348,8 @@ tr.row-selected {
 }
 .docs-filter-disclosure > button,
 .docs-filter-actions :where(button, select) {
+  box-sizing: border-box;
+  height: 36px;
   min-height: 36px;
   padding: 0.35rem 0.65rem;
   border: 1px solid var(--border-strong);
@@ -2426,10 +2428,13 @@ tr.row-selected {
 }
 .docs-query-control {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 0.3rem;
+  box-sizing: border-box;
+  height: 36px;
   min-height: 36px;
+  overflow-x: auto;
   margin-top: 0.25rem;
   padding: 0.2rem 0.4rem;
   border: 1px solid var(--border-strong);
@@ -2496,7 +2501,8 @@ tr.row-selected {
 }
 .docs-query-tokens {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
   gap: 0.3rem;
   min-width: 0;
   max-width: 100%;
@@ -2511,15 +2517,64 @@ tr.row-selected {
   position: relative;
 }
 .docs-filter-popover {
-  width: min(34rem, calc(100vw - 2rem));
-  max-height: min(70vh, 36rem);
+  width: min(36.875rem, calc(100vw - 2rem));
+  max-height: min(470px, 70vh);
   overflow: auto;
-  padding: 0.75rem;
-  border: 1px solid rgba(127, 127, 127, 0.4);
-  border-radius: 8px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
   background: var(--surface);
   color: inherit;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 18px 48px var(--shadow);
+}
+.docs-filter-panel-header,
+.docs-filter-panel-footer {
+  position: sticky;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+}
+.docs-filter-panel-header {
+  top: 0;
+  border-bottom: 1px solid var(--border);
+}
+.docs-filter-panel-header h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+.docs-filter-panel-header p {
+  margin: 0.15rem 0 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.docs-filter-panel-header > button {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+.docs-filter-panel-header > button:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.docs-filter-panel-footer {
+  bottom: 0;
+  border-top: 1px solid var(--border);
+}
+.docs-filter-panel-footer > button:not(.link-button) {
+  min-height: 34px;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--selected-fill);
+  color: var(--text);
 }
 .docs-filter-popover[data-fallback="true"] {
   display: none;
@@ -2544,9 +2599,10 @@ tr.row-selected {
 }
 .docs-filter-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.75rem;
-  margin-bottom: 0.75rem;
+  margin-bottom: 0;
+  padding: 0.875rem 1rem;
 }
 .docs-filter-fields fieldset {
   min-width: 0;
@@ -2554,14 +2610,34 @@ tr.row-selected {
   border: 0;
   padding: 0;
 }
+.docs-filter-fields .docs-filter-group {
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.docs-filter-fields .docs-filter-group-wide {
+  grid-column: 1 / -1;
+}
 .docs-filter-fields legend {
   margin-bottom: 0.3rem;
   font-weight: 600;
 }
 .docs-filter-fields fieldset > label {
-  display: block;
-  min-height: 24px;
-  padding: 0.2rem 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 30px;
+  padding: 0.15rem 0.25rem;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.docs-filter-fields fieldset > label:hover {
+  background: var(--selected-fill);
+}
+.docs-filter-fields input[type="checkbox"],
+.docs-filter-fields input[type="radio"] {
+  accent-color: var(--accent);
 }
 .docs-tag-match {
   display: flex;
@@ -2649,6 +2725,11 @@ tr.row-selected {
   max-width: none;
   margin-bottom: 0.75rem;
 }
+.docs-filter-dialog-body .docs-query-control {
+  height: auto;
+  flex-wrap: wrap;
+  overflow-x: visible;
+}
 .docs-filter-dialog-actions {
   justify-content: flex-end;
   border-top: 1px solid rgba(127, 127, 127, 0.25);
@@ -2687,6 +2768,9 @@ tr.row-selected {
 @media (pointer: coarse) {
   .docs-filter-controls button,
   .docs-filter-controls input {
+    min-height: 44px;
+  }
+  .docs-filter-fields fieldset > label {
     min-height: 44px;
   }
   .docs-filter-fields input[type="checkbox"],

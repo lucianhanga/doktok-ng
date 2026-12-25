@@ -424,6 +424,7 @@ def test_agent_stream_persists_reasoning_and_metrics_without_step_duplicates(
 ) -> None:
     from doktok_api.routers import chat as chat_mod
     from doktok_contracts.schemas import TraceStep, TurnMetrics
+    from doktok_core.tools.base import ToolRegistry
 
     def fake_agent_stream(*args: object, **kwargs: object) -> Iterator[ChatEvent]:
         s = TraceStep(kind="decide", label="Choosing tool", id="a1", status="running")
@@ -447,6 +448,7 @@ def test_agent_stream_persists_reasoning_and_metrics_without_step_duplicates(
         yield ChatEvent(type="done", grounded=True)
 
     monkeypatch.setattr(chat_mod, "_agent_model", lambda http_request: object())
+    monkeypatch.setattr(chat_mod, "get_tool_registry", lambda http_request: ToolRegistry())
     monkeypatch.setattr(chat_mod, "run_agent_stream", fake_agent_stream)
     client = _client(FakeRagAnswerer())
     h = {"Authorization": "Bearer tok-a"}

@@ -1134,10 +1134,9 @@ class ChatRequest(BaseModel):
     # (Settings > AI > Document interrogation); True/False explicitly overrides it for this turn.
     # Enabling reasoning makes the answer noticeably slower (the model thinks before answering).
     reasoning: bool | None = None
-    # Chat mode (ADR-0022): "agent" = the single-agent tool-calling loop (default); "classic" = the
-    # deterministic RAG pipeline; "multi" = the LangGraph plan/gather/merge/critic graph. The
-    # agent/multi paths fall back to classic when the configured model can't do tool-calling, so a
-    # non-tool-calling model still works. A mis-behaving agent turn never crashes chat.
+    # Chat mode (#942): "quick" (L1 fast multilingual), "deep" (L2 RAG+KAG+reranker+CRAG-lite),
+    # "agentic" (L3 tools+judge; aliases "agent"/"multi", default). "classic" maps to "deep".
+    # The agentic path falls back to deep when the model lacks tool-calling.
     agent_mode: str = "agent"
     # Long-term memory (ADR-0022): when true, recall relevant facts from past conversations into the
     # context and store a memory after this turn. Default false = private ("incognito") - no recall,

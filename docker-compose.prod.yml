@@ -169,7 +169,7 @@ services:
       # DOKTOK_TENANT_TOKENS now comes from the shared anchor (worker needs it too).
       # Limited-prod hardening (APP-9/APP-10).
       DOKTOK_RATE_LIMIT_PER_MINUTE: ${DOKTOK_RATE_LIMIT_PER_MINUTE:-0}
-      DOKTOK_MAX_REQUEST_MB: ${DOKTOK_MAX_REQUEST_MB:-25}
+      DOKTOK_MAX_REQUEST_MB: ${DOKTOK_MAX_REQUEST_MB:-40}
       DOKTOK_CORS_ORIGINS: ${DOKTOK_CORS_ORIGINS:-[]}
       # Caddy fronts the API in this topology, so X-Forwarded-For is trustworthy for client IPs
       # (#621, F-10): per-IP login throttling and audit IPs key on real clients, not the proxy.

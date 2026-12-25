@@ -341,9 +341,9 @@ def test_maintenance_flag_parks_mutating_requests(tmp_path: Path) -> None:
 def test_preview_exempt_from_body_size_limit(tmp_path: Path) -> None:
     """A large body on the preview route is NOT rejected by the global body-size middleware (it is
     capped by DOKTOK_MAX_RESTORE_GB inside the route instead). A multi-MB body that would normally
-    trip the default max_request_mb=25 passes the global gate here and is handled by the route."""
+    trip smaller default JSON body caps passes the global gate here and is handled by the route."""
     client, _, _, _ = _make_client(tmp_path)
-    big_body = b"x" * (30 * 1024 * 1024)  # 30 MB > default max_request_mb (25) for normal routes
+    big_body = b"x" * (45 * 1024 * 1024)  # 45 MB > default max_request_mb (40) for normal routes
     resp = client.post(
         "/api/v1/settings/backup/restore/preview",
         files={"file": ("a.enc", big_body, "application/octet-stream")},

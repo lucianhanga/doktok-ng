@@ -7,14 +7,20 @@ Each tool is a thin wrapper over an existing port, deterministic and read-only. 
 
 from __future__ import annotations
 
+import logging
+import re
+from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 
 from doktok_contracts.ports import (
     CategoryRepository,
     DocumentRepository,
     EntityRepository,
+    FileStorage,
     GraphRetriever,
     RecordRepository,
+    Reranker,
     Retriever,
     StatsRepository,
 )
@@ -23,7 +29,10 @@ from pydantic import BaseModel, Field
 
 from doktok_core.aggregation.counting import CountIntent, count_answer, count_documents
 from doktok_core.aggregation.router import aggregation_answer
+from doktok_core.chat.pipeline_common import merge_candidate_hits
 from doktok_core.tools.base import Tool, ToolRegistry, ToolResult
+
+logger = logging.getLogger("doktok.tools.library")
 
 
 class _NoArgs(BaseModel):
@@ -91,11 +100,56 @@ class RetrievePassagesTool:
     )
     args_model: type[BaseModel] = RetrieveArgs
 
-    def __init__(self, retriever: Retriever) -> None:
+    def __init__(
+        self,
+        retriever: Retriever,
+        *,
+        reranker: Reranker | None = None,
+        graph_retriever: GraphRetriever | None = None,
+    ) -> None:
         self._retriever = retriever
+        self._reranker = reranker
+        self._graph = graph_retriever
 
     def run(self, tenant_id: str, args: RetrieveArgs) -> ToolResult:
-        hits = self._retriever.search(tenant_id, args.query, args.limit)
+        if self._reranker is None and self._graph is None:
+            hits = self._retriever.search(tenant_id, args.query, args.limit)
+            if not hits:
+                return ToolResult(self.name, summary=f"No passages found for '{args.query}'.")
+            citations = [
+                Citation(
+                    index=i + 1,
+                    document_id=h.document_id,
+                    chunk_id=h.chunk_id,
+                    original_filename=h.original_filename,
+                    title=h.title,
+                    page_start=h.page_start,
+                    page_end=h.page_end,
+                    snippet=h.snippet,
+                    source_kind="passage",
+                )
+                for i, h in enumerate(hits)
+            ]
+            summary = "\n".join(f"[{i + 1}] {h.snippet}" for i, h in enumerate(hits))
+            return ToolResult(
+                self.name, summary=summary, data={"count": len(hits)}, citations=citations
+            )
+
+        wide = max(args.limit * 3, 20)
+        primary = self._retriever.search(tenant_id, args.query, wide)
+        graph_hits = []
+        if self._graph is not None:
+            try:
+                graph_hits = list(
+                    self._graph.retrieve(tenant_id, args.query, limit=args.limit).hits
+                )
+            except Exception:  # noqa: BLE001 - graph signal is additive
+                logger.debug("graph retrieval failed in retrieve_passages", exc_info=True)
+        pool = merge_candidate_hits([primary, graph_hits], cap=max(wide, 48))
+        if self._reranker is not None and pool:
+            hits = self._reranker.rerank(args.query, pool, top_k=args.limit)
+        else:
+            hits = pool[: args.limit]
         if not hits:
             return ToolResult(self.name, summary=f"No passages found for '{args.query}'.")
         citations = [
@@ -112,7 +166,7 @@ class RetrievePassagesTool:
             )
             for i, h in enumerate(hits)
         ]
-        summary = "\n".join(f"[{i + 1}] {h.snippet}" for i, h in enumerate(hits))
+        summary = "\n".join(f"[{i + 1}] {(h.text or h.snippet)[:900]}" for i, h in enumerate(hits))
         return ToolResult(
             self.name, summary=summary, data={"count": len(hits)}, citations=citations
         )
@@ -261,6 +315,151 @@ class ListCategoriesTool:
         )
 
 
+# --- read_document_pages -----------------------------------------------------------------------
+
+_PAGE_RE = re.compile(r"^## Page (\d+)\s*$", re.MULTILINE)
+
+
+class ReadPagesArgs(BaseModel):
+    document_id: str = Field(description="The document id to read pages from.")
+    page_start: int | None = Field(default=None, ge=1, description="First page (1-based).")
+    page_end: int | None = Field(default=None, ge=1, description="Last page inclusive.")
+    query: str | None = Field(
+        default=None, description="Keywords to find the most relevant pages when range is omitted."
+    )
+    max_chars: int = Field(
+        default=4000, ge=500, le=12000, description="Maximum characters returned."
+    )
+
+
+class ReadDocumentPagesTool:
+    name = "read_document_pages"
+    description = (
+        "Read full page text of a document by page range or keywords. Use to inspect "
+        "tables, clauses, or surrounding context beyond search snippets."
+    )
+    args_model: type[BaseModel] = ReadPagesArgs
+
+    def __init__(
+        self,
+        documents: DocumentRepository,
+        *,
+        read_bytes: Callable[[str], bytes] | None = None,
+        files: FileStorage | None = None,
+    ) -> None:
+        self._documents = documents
+        if read_bytes is not None:
+            self._read_bytes = read_bytes
+        elif files is not None:
+            self._read_bytes = files.read_bytes
+        else:
+            self._read_bytes = lambda p: Path(p).read_bytes()
+
+    def run(self, tenant_id: str, args: ReadPagesArgs) -> ToolResult:
+        doc = self._documents.get(tenant_id, args.document_id)
+        if doc is None:
+            return ToolResult(
+                self.name, summary=f"Document {args.document_id} not found.", ok=False
+            )
+        if not doc.storage_path:
+            return ToolResult(
+                self.name, summary=f"Document {args.document_id} has no files.", ok=False
+            )
+        try:
+            raw = self._read_bytes(str(Path(doc.storage_path) / "content.md")).decode("utf-8")
+        except Exception:  # noqa: BLE001 - missing artifact handled as tool failure
+            return ToolResult(
+                self.name, summary="Document text (content.md) is unavailable.", ok=False
+            )
+        matches = list(_PAGE_RE.finditer(raw))
+        pages: list[tuple[int, str]] = []
+        for i, m in enumerate(matches):
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(raw)
+            pages.append((int(m.group(1)), raw[m.end() : end].strip()))
+        if not pages and raw.strip():
+            pages = [(1, raw.strip())]
+
+        chosen: list[tuple[int, str]]
+        if args.page_start is not None or args.page_end is not None:
+            lo = args.page_start if args.page_start is not None else 1
+            hi = args.page_end if args.page_end is not None else 10**9
+            chosen = [(n, body) for n, body in pages if lo <= n <= hi]
+        elif args.query:
+            words = [w.lower() for w in re.findall(r"\w+", args.query) if len(w) >= 3]
+            scored = [
+                (sum(1 for w in words if w in body.lower()), idx, n, body)
+                for idx, (n, body) in enumerate(pages)
+            ]
+            scored.sort(key=lambda x: (-x[0], x[1]))
+            best_idx = scored[0][1] if scored and scored[0][0] > 0 else 0
+            chosen = pages[max(0, best_idx) : max(0, best_idx) + 3]
+        else:
+            chosen = pages[:10]
+
+        if not chosen:
+            return ToolResult(self.name, summary="No pages matched the requested range.", ok=True)
+        blocks: list[str] = []
+        actual_start = chosen[0][0]
+        actual_end = actual_start
+        total = 0
+        for n, body in chosen:
+            block = f"## Page {n}\n{body}\n"
+            if total >= args.max_chars:
+                break
+            blocks.append(block)
+            actual_end = n
+            total += len(block)
+        text = "\n".join(blocks)[: args.max_chars]
+        return ToolResult(
+            tool=self.name,
+            summary=text,
+            data={"page_start": actual_start, "page_end": actual_end},
+            citations=[
+                Citation(
+                    index=1,
+                    document_id=doc.id,
+                    chunk_id=f"{doc.id}:pages:{actual_start}-{actual_end}",
+                    original_filename=doc.original_filename,
+                    title=doc.title,
+                    page_start=actual_start,
+                    page_end=actual_end,
+                    snippet=text[:300],
+                    source_kind="document",
+                )
+            ],
+        )
+
+
+# --- memory_search -------------------------------------------------------------------------------
+
+
+class MemorySearchArgs(BaseModel):
+    query: str = Field(description="What to recall about the user's preferences or past facts.")
+    limit: int = Field(default=5, ge=1, le=10)
+
+
+class MemorySearchTool:
+    name = "memory_search"
+    description = (
+        "Recall durable facts and preferences the user stated in earlier conversations. Results "
+        "are personal context, never cited document evidence."
+    )
+    args_model: type[BaseModel] = MemorySearchArgs
+
+    def __init__(self, recall_fn: Callable[[str, str, int], list[str]]) -> None:
+        self._recall = recall_fn
+
+    def run(self, tenant_id: str, args: MemorySearchArgs) -> ToolResult:
+        try:
+            items = self._recall(tenant_id, args.query, args.limit)
+        except Exception:  # noqa: BLE001 - memory tool failure never breaks loop
+            items = []
+        if not items:
+            return ToolResult(self.name, summary="No relevant memories.")
+        summary = "Memories:\n" + "\n".join(f"- {m}" for m in items)
+        return ToolResult(self.name, summary=summary, citations=[])
+
+
 def build_default_registry(
     *,
     documents: DocumentRepository,
@@ -270,14 +469,21 @@ def build_default_registry(
     graph_retriever: GraphRetriever,
     stats: StatsRepository,
     categories: CategoryRepository,
+    reranker: Reranker | None = None,
+    memory_recall: Callable[[str, str, int], list[str]] | None = None,
+    files: FileStorage | None = None,
+    read_bytes: Callable[[str], bytes] | None = None,
 ) -> ToolRegistry:
     """Wire the standard read-only tool set with a tenant's repositories (from composition)."""
     tools: list[Tool] = [
         CountDocumentsTool(documents, entities),
-        RetrievePassagesTool(retriever),
+        RetrievePassagesTool(retriever, reranker=reranker, graph_retriever=graph_retriever),
+        ReadDocumentPagesTool(documents, read_bytes=read_bytes, files=files),
         AggregateTransactionsTool(records, documents),
         GraphLookupTool(graph_retriever),
         CorpusStatsTool(stats),
         ListCategoriesTool(categories),
     ]
+    if memory_recall is not None:
+        tools.append(MemorySearchTool(memory_recall))
     return ToolRegistry(tools)

@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import {
+  chatStream,
   eventToTraceStep,
   fetchDocumentIds,
   fetchDocuments,
@@ -171,4 +172,48 @@ test("fetchDocuments returns optional per-document stats sidecars", async () => 
 
   const withoutStats = await fetchDocuments();
   expect(withoutStats.stats).toBeUndefined();
+});
+
+
+test("chatStream dispatches step_start, step completion, and step_progress handlers from SSE", async () => {
+  const enc = new TextEncoder();
+  const frames = [
+    "event: step_start\ndata: " + JSON.stringify({ type: "step_start", trace_step: { id: "x1", kind: "draft", label: "Drafting", status: "running" } }) + "\n\n",
+    "event: reasoning\ndata: " + JSON.stringify({ type: "reasoning", delta: "thinking" }) + "\n\n",
+    "event: step_progress\ndata: " + JSON.stringify({ type: "step_progress", step_id: "x1", delta: "draft text" }) + "\n\n",
+    "event: step\ndata: " + JSON.stringify({ type: "step", trace_step: { id: "x1", kind: "draft", label: "Draft 1", status: "done", duration_ms: 42, input_tokens: 100, output_tokens: 20 } }) + "\n\n",
+    "event: done\ndata: " + JSON.stringify({ type: "done", grounded: true }) + "\n\n",
+  ];
+  const raw = frames.join("");
+  // Split in the middle of a JSON payload to exercise incremental SSE buffering.
+  const mid = Math.floor(raw.length / 2) + 7;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(enc.encode(raw.slice(0, mid)));
+      controller.enqueue(enc.encode(raw.slice(mid)));
+      controller.close();
+    },
+  });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(stream, { status: 200 })));
+
+  const starts: string[] = [];
+  const doneSteps: (string | undefined)[] = [];
+  const progress: string[] = [];
+  let reasoning = "";
+  const res = await chatStream(
+    "q",
+    [],
+    undefined,
+    {
+      onStepStart: (s) => starts.push(s.id ?? ""),
+      onStepProgress: (id, d) => progress.push(`${id}:${d}`),
+      onStep: (s) => doneSteps.push(`${s.id}:${s.duration_ms}:${s.input_tokens}:${s.output_tokens}`),
+      onReasoning: (d) => (reasoning += d),
+    },
+  );
+  expect(res.grounded).toBe(true);
+  expect(starts).toEqual(["x1"]);
+  expect(progress).toEqual(["x1:draft text"]);
+  expect(doneSteps).toEqual(["x1:42:100:20"]);
+  expect(reasoning).toBe("thinking");
 });

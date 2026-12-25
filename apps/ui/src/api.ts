@@ -2103,6 +2103,16 @@ export interface TraceStep {
   role?: string | null;    // "planner" | "researcher" | "critic" | "verifier"
   verdict?: string | null; // "pass" | "revise" | "fail" (verification steps only)
   attempt?: number | null; // draft attempt number (1, 2, …); only on draft steps
+  // Live lifecycle + per-step telemetry (#922); optional for legacy persisted rows.
+  id?: string;
+  status?: string; // "running" | "done" | "failed"
+  duration_ms?: number | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  tokens_estimated?: boolean;
+  hit_count?: number | null;
+  input_summary?: string;
+  output_summary?: string;
 }
 
 export interface ChatEvent {
@@ -2117,6 +2127,7 @@ export interface ChatEvent {
   message?: string;
   ranking?: RankedChunk[];
   metrics?: TurnMetrics | null;
+  step_id?: string;
 }
 
 /** Coerce a `step` SSE frame to a TraceStep, tolerating older delta-only frames (label = delta). */
@@ -2152,7 +2163,9 @@ export function parseSse(buffer: string): { events: ChatEvent[]; rest: string } 
 
 export interface ChatStreamHandlers {
   onMeta?: (rewrittenQuery: string | null, filters: QueryFilters | null) => void;
+  onStepStart?: (step: TraceStep) => void;
   onStep?: (step: TraceStep) => void;
+  onStepProgress?: (stepId: string, delta: string) => void;
   onReasoning?: (delta: string) => void;
   onToken?: (delta: string) => void;
   onSources?: (citations: Citation[]) => void;
@@ -2221,11 +2234,19 @@ export async function chatStream(
         case "meta":
           handlers.onMeta?.(event.rewritten_query ?? null, event.filters ?? null);
           break;
+        case "step_start": {
+          const s = event.trace_step ?? (event.delta ? { kind: "step", label: event.delta } : null);
+          if (s) handlers.onStepStart?.({ status: "running", ...s });
+          break;
+        }
         case "step": {
           const traceStep = eventToTraceStep(event);
           if (traceStep) handlers.onStep?.(traceStep);
           break;
         }
+        case "step_progress":
+          if (event.step_id && event.delta) handlers.onStepProgress?.(event.step_id, event.delta);
+          break;
         case "reasoning":
           if (event.delta) handlers.onReasoning?.(event.delta);
           break;

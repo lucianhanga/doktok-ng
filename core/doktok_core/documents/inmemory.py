@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from functools import cmp_to_key
 from typing import Any
@@ -9,10 +10,12 @@ from typing import Any
 from doktok_contracts.errors import DuplicateActiveDocumentError
 from doktok_contracts.schemas import (
     Document,
+    DocumentEnumeration,
     DocumentNote,
     DocumentSort,
     DocumentStatus,
     EntityType,
+    EnumerationItem,
     ListAnchor,
     SortDir,
     TokenMatch,
@@ -377,6 +380,63 @@ class InMemoryDocumentRepository:
         doc = self._docs.get(document_id)
         if doc is not None and doc.tenant_id == tenant_id:
             del self._docs[document_id]
+
+    def enumerate_documents(
+        self,
+        tenant_id: str,
+        *,
+        title_regexes: Sequence[str],
+        exclude_regexes: Sequence[str] = (),
+        related_tsquery: str | None = None,
+        owner_regexes: Sequence[str] = (),
+        owner_doc_ids: Sequence[str] = (),
+        max_items: int = 100,
+    ) -> DocumentEnumeration:
+        import re as _re
+        from datetime import date as _date
+
+        owner_ids = set(owner_doc_ids)
+        matched: list[Document] = []
+        for d in self._docs.values():
+            if d.tenant_id != tenant_id or d.status is not DocumentStatus.ACTIVE:
+                continue
+            title = d.title or ""
+            if title_regexes and not any(
+                _re.search(rx, title, _re.IGNORECASE) for rx in title_regexes
+            ):
+                continue
+            if any(_re.search(rx, title, _re.IGNORECASE) for rx in exclude_regexes):
+                continue
+            if (
+                (owner_regexes or owner_ids)
+                and d.id not in owner_ids
+                and not any(_re.search(rx, title, _re.IGNORECASE) for rx in owner_regexes)
+            ):
+                continue
+            matched.append(d)
+        matched.sort(
+            key=lambda d: (
+                d.document_date is None,
+                d.document_date or _date.min,
+                (d.title or d.original_filename).lower(),
+            )
+        )
+        items = [
+            EnumerationItem(
+                document_id=d.id,
+                title=d.title,
+                original_filename=d.original_filename,
+                document_date=d.document_date,
+                owner_names=sorted(
+                    val
+                    for et, val in self.tokens_by_doc.get(d.id, set())
+                    if str(et).upper() in ("PERSON", "EntityType.PERSON") and val
+                ),
+            )
+            for d in matched[:max_items]
+        ]
+        # Body-FTS related count is exercised by Postgres integration tests (no chunk store here).
+        return DocumentEnumeration(strict_total=len(matched), related_only_total=0, items=items)
 
 
 class InMemoryDocumentNoteRepository:

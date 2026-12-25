@@ -24,7 +24,7 @@ from doktok_contracts.ports import (
     Retriever,
     StatsRepository,
 )
-from doktok_contracts.schemas import AggregationIntent, Citation
+from doktok_contracts.schemas import AggregationIntent, Citation, RagAnswer
 from pydantic import BaseModel, Field
 
 from doktok_core.aggregation.counting import CountIntent, count_answer, count_documents
@@ -48,7 +48,8 @@ class CountArgs(BaseModel):
         description="Entity/name to count documents about, e.g. 'm-net'. Null = the whole corpus.",
     )
     doc_type: str | None = Field(
-        default=None, description="Document type the user named, e.g. 'invoice' (informational)."
+        default=None,
+        description="Document kind to filter by (e.g. 'passport', 'invoice') — exact type count.",
     )
 
 
@@ -61,11 +62,32 @@ class CountDocumentsTool:
     )
     args_model: type[BaseModel] = CountArgs
 
-    def __init__(self, documents: DocumentRepository, entities: EntityRepository) -> None:
+    def __init__(
+        self,
+        documents: DocumentRepository,
+        entities: EntityRepository,
+        *,
+        enumerator: Callable[[str, str, str | None], RagAnswer | None] | None = None,
+    ) -> None:
         self._documents = documents
         self._entities = entities
+        self._enumerator = enumerator
 
     def run(self, tenant_id: str, args: CountArgs) -> ToolResult:
+        if (
+            self._enumerator is not None
+            and args.doc_type
+            and args.doc_type.strip().lower()
+            not in {"document", "documents", "file", "files", "pdf", "pdfs"}
+        ):
+            exact = self._enumerator(tenant_id, args.doc_type, args.entity)
+            if exact is not None:
+                return ToolResult(
+                    tool=self.name,
+                    summary=exact.answer,
+                    data={"exact_enumeration": True},
+                    citations=exact.citations,
+                )
         intent = CountIntent(entity=args.entity, doc_type=args.doc_type)
         report = count_documents(
             tenant_id, intent, documents=self._documents, entities=self._entities
@@ -477,10 +499,11 @@ def build_default_registry(
     memory_recall: Callable[[str, str, int], list[str]] | None = None,
     files: FileStorage | None = None,
     read_bytes: Callable[[str], bytes] | None = None,
+    document_enumerator: Callable[[str, str, str | None], RagAnswer | None] | None = None,
 ) -> ToolRegistry:
     """Wire the standard read-only tool set with a tenant's repositories (from composition)."""
     tools: list[Tool] = [
-        CountDocumentsTool(documents, entities),
+        CountDocumentsTool(documents, entities, enumerator=document_enumerator),
         RetrievePassagesTool(retriever, reranker=reranker, graph_retriever=graph_retriever),
         ReadDocumentPagesTool(documents, read_bytes=read_bytes, files=files),
         AggregateTransactionsTool(records, documents),

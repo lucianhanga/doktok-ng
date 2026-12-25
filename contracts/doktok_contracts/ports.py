@@ -47,6 +47,7 @@ from doktok_contracts.schemas import (
     DocumentArtifact,
     DocumentChunk,
     DocumentEntity,
+    DocumentEnumeration,
     DocumentFeature,
     DocumentNote,
     DocumentRecordSummary,
@@ -163,6 +164,22 @@ class DocumentRepository(Protocol):
         attribute, and all filters compose. Returns ``(items, total, next_anchor)``;
         ``next_anchor`` is None on the last page.
         """
+        ...
+
+    def enumerate_documents(
+        self,
+        tenant_id: str,
+        *,
+        title_regexes: Sequence[str],
+        exclude_regexes: Sequence[str] = (),
+        related_tsquery: str | None = None,
+        owner_regexes: Sequence[str] = (),
+        owner_doc_ids: Sequence[str] = (),
+        max_items: int = 100,
+    ) -> DocumentEnumeration:
+        """Exact SQL count/list of active docs by title regexes with exclusions and owner filter
+        (Phase 1 enumeration #957). ``related_only_total`` counts active documents whose chunk text
+        matches ``related_tsquery`` but which are NOT in the strict result."""
         ...
 
     def list_document_ids(

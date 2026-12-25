@@ -40,6 +40,10 @@ from doktok_core.aggregation import (
     parse_count_intent,
     route_to_intent,
 )
+from doktok_core.aggregation.enumeration import (
+    looks_like_enumeration,
+    run_enumeration_llm,
+)
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.chat.agentic import AgenticBudget, run_agentic_stream
 from doktok_core.chat.deep import run_deep_stream
@@ -79,10 +83,29 @@ router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 Threads = Annotated[ChatThreadRepository, Depends(get_chat_thread_repository)]
 
 
+def _try_llm_enumeration(question: str, http_request: Request, tenant_id: str) -> RagAnswer | None:
+    """Phase 1 exact type/enumeration count & list via fast slot-fill model + exact SQL (#957)."""
+    if http_request is None or not looks_like_enumeration(question):
+        return None
+    try:
+        return run_enumeration_llm(
+            tenant_id,
+            question,
+            model=get_quick_model(http_request),
+            documents=get_document_repository(http_request),
+            entities=get_entity_repository(http_request),
+        )
+    except Exception:  # noqa: BLE001 - enumeration is additive; fall back to legacy paths
+        logger.debug("LLM enumeration failed; falling back to legacy count", exc_info=True)
+        return None
+
+
 def _try_count(question: str, http_request: Request, tenant_id: str) -> RagAnswer | None:
-    """Deterministic document-count answer ("how many m-net invoices") via exact SQL COUNT, or None
-    to fall back. Tried before aggregation so a document count is never miscounted as transactions
-    (ADR-0022). Best-effort: any failure returns None so chat always degrades to RAG."""
+    """Deterministic document-count answer via exact SQL COUNT, or None to fall back. Tried before
+    aggregation so a document count is never miscounted as transactions (ADR-0022, #957)."""
+    enum_ans = _try_llm_enumeration(question, http_request, tenant_id)
+    if enum_ans is not None:
+        return enum_ans
     intent = parse_count_intent(question)
     if intent is None:
         return None

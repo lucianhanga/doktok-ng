@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Callable, Generator, Iterator, Sequen
 from contextlib import suppress
 from typing import Annotated
 
-from doktok_contracts.ports import ChatThreadRepository, ToolCallingChatModel
+from doktok_contracts.ports import ChatThreadRepository
 from doktok_contracts.schemas import (
     AuditEventType,
     ChatEvent,
@@ -45,7 +45,8 @@ from doktok_core.aggregation.enumeration import (
     run_enumeration_llm,
 )
 from doktok_core.audit.logger import actor_identity, record_activity
-from doktok_core.chat.agentic import AgenticBudget, run_agentic_stream
+from doktok_core.chat.agentic import AgenticBudget
+from doktok_core.chat.agentic_pai import run_agentic_pai_stream
 from doktok_core.chat.deep import run_deep_stream
 from doktok_core.chat.memory import recall_user_memories, schedule_memory_consolidation
 from doktok_core.chat.pipeline_common import drain_answer
@@ -60,6 +61,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 from doktok_api.dependencies import (
     Tenant,
+    get_agentic_model_bundle,
     get_audit_repository,
     get_chat_model,
     get_chat_thread_repository,
@@ -147,12 +149,6 @@ def _try_structured(question: str, http_request: Request, tenant_id: str) -> Rag
     return _try_count(question, http_request, tenant_id) or _try_aggregation(
         question, http_request, tenant_id
     )
-
-
-def _agent_model(http_request: Request) -> ToolCallingChatModel | None:
-    """The configured chat model if it supports tool-calling, else None (-> classic fallback)."""
-    model = get_chat_model(http_request)
-    return model if isinstance(model, ToolCallingChatModel) else None
 
 
 def normalize_chat_mode(agent_mode: str) -> str:
@@ -249,7 +245,7 @@ def _deep_events(
         recall_memories=recall_fn,
         history=history,
         limit=settings.chat_deep_top_k,
-        reasoning=request.reasoning,
+        reasoning=(request.reasoning if request.reasoning is not None else True),
         retrieve_k=settings.chat_deep_retrieve_k,
         cr_min_score=settings.chat_deep_cr_min_score,
     )
@@ -282,18 +278,22 @@ def _level_events(
         )
         return
     if level == "agentic":
-        agent = _agent_model(http_request)
-        if agent is not None:
-            registry = get_tool_registry(http_request, enable_memory=request.remember)
-            gateway, specs = ToolGateway(registry), registry.specs()
+        bundle = get_agentic_model_bundle(http_request)
+        if bundle is not None:
+            pai_model, pai_settings = bundle
+            registry = get_tool_registry(
+                http_request, enable_memory=request.remember, enable_web=True
+            )
+            tools = [t for n in registry.names() if (t := registry.get(n)) is not None]
             memories = list(recall_fn(question)) if recall_fn is not None else []
-            yield from run_agentic_stream(
+            yield from run_agentic_pai_stream(
                 tenant_id,
                 question,
-                model=agent,
-                gateway=gateway,
-                tool_specs=specs,
-                judge_model=get_quick_model(http_request),
+                model=pai_model,
+                model_settings=pai_settings,
+                judge_model=get_chat_model(http_request),
+                tools=tools,
+                tool_gateway=ToolGateway(registry),
                 memories=memories,
                 history=history,
                 reasoning=request.reasoning,
@@ -305,7 +305,7 @@ def _level_events(
                 ),
             )
             return
-        # Model cannot call tools -> Deep pipeline keeps chat working.
+        # Agentic model bundle unavailable (e.g. egress block) -> Deep pipeline keeps chat working.
     yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn)
 
 

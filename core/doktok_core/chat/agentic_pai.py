@@ -1,4 +1,4 @@
-"""Level 3 Agentic runtime built on Pydantic AI (mainstream typed agent framework, #966).
+"""Level 3 Agentic runtime built on Pydantic AI (mainstream typed agent framework, #963).
 
 Uses Pydantic AI's prebuilt agent loop (model tool-calling, Pydantic argument validation/retry,
 parallel tool execution, hard ``UsageLimits`` and native run timeout) and bridges its async event
@@ -24,7 +24,7 @@ import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from doktok_contracts.ports import ChatModelProvider
 from doktok_contracts.schemas import (
@@ -375,10 +375,10 @@ async def _drive(
     emit(step_event(u_step.model_copy(update={"status": "done", "duration_ms": 1})))
 
     settings = model_settings
-    if reasoning is True and settings is None:
-        settings = ModelSettings(thinking=True)
-    elif reasoning is False:
-        settings = ModelSettings(thinking=False)
+    if reasoning is not None:
+        merged = dict(settings or {})
+        merged["thinking"] = reasoning
+        settings = cast(ModelSettings, merged)
 
     prompt_tokens = answer_tokens = reasoning_tokens = 0
     estimated = False

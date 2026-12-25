@@ -1,4 +1,4 @@
-"""Internet search tool for Agentic chat (#966) — pure logic with injected search fetcher."""
+"""Internet search tool for Agentic chat (#963) — pure logic with injected search fetcher."""
 
 from __future__ import annotations
 

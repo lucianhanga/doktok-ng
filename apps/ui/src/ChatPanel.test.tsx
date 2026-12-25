@@ -1966,3 +1966,49 @@ test("S1 shows cited sources first plus also-retrieved consulted sources with or
   const text = region.textContent ?? "";
   expect(text.indexOf("b.pdf")).toBeLessThan(text.indexOf("a.pdf"));
 });
+
+test("web citations open external links in a new tab instead of internal preview", async () => {
+  vi.stubGlobal(
+    "fetch",
+    stubChat(() =>
+      sseResponse([
+        frame("meta", {}),
+        frame("token", { delta: "Web fact [1]." }),
+        frame("sources", {
+          citations: [
+            { index: 1, document_id: "web:abc", chunk_id: "web-abc", original_filename: "example.org", title: "Web Page", url: "https://example.org/a", snippet: "Web fact", source_kind: "web", cited: true },
+          ],
+        }),
+        frame("done", { grounded: true }),
+      ]),
+    ),
+  );
+  render(<ChatPanel />);
+  await userEvent.type(screen.getByLabelText("Question"), "external fact?");
+  await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+  const toggle = await screen.findByRole("button", { name: /Sources 1 document/ });
+  await userEvent.click(toggle);
+  const region = screen.getByRole("region", { name: "Used sources" });
+  const link = within(region).getByRole("link");
+  expect(link.getAttribute("href")).toBe("https://example.org/a");
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(link.getAttribute("rel")).toContain("noopener");
+});
+
+test("unchecking Show reasoning sends reasoning=false explicitly in advanced mode", async () => {
+  let streamBody: Record<string, unknown> | null = null;
+  vi.stubGlobal(
+    "fetch",
+    stubChat((init) => {
+      streamBody = JSON.parse((init?.body as string) ?? "{}");
+      return sseResponse([frame("token", { delta: "ok" }), frame("done", { grounded: true })]);
+    }),
+  );
+  render(<ChatPanel mode="advanced" />);
+  openOptionsMenu();
+  await userEvent.click(screen.getByLabelText("Show reasoning"));
+  await userEvent.type(screen.getByLabelText("Question"), "quick check");
+  await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(streamBody).not.toBeNull());
+  expect(streamBody!.reasoning).toBe(false);
+});

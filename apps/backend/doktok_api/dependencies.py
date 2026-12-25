@@ -12,7 +12,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
 from doktok_contracts.ports import (
     AppSettingsRepository,
@@ -712,7 +712,9 @@ def get_memory_repository(request: Request) -> MemoryRepository:
     return repository
 
 
-def get_tool_registry(request: Request, *, enable_memory: bool = False) -> ToolRegistry:
+def get_tool_registry(
+    request: Request, *, enable_memory: bool = False, enable_web: bool = False
+) -> ToolRegistry:
     """The agentic-chat tool set (ADR-0022 Phase 2b), wired to this tenant's repositories. Rebuilt
     per request (cheap) so it always reflects the current providers/settings."""
     from doktok_core.aggregation.enumeration import run_tool_type_enumeration
@@ -720,6 +722,14 @@ def get_tool_registry(request: Request, *, enable_memory: bool = False) -> ToolR
     from doktok_core.tools.library import build_default_registry
 
     settings = request.app.state.settings
+    web_searcher = None
+    if enable_web:
+        from doktok_api.web_search import build_web_searcher
+
+        app_settings = get_app_settings_repository(request)
+        tid = require_tenant(request, request.headers.get("authorization")).tenant_id
+        no_egress = effective_tenant_no_egress(app_settings, tid, settings)
+        web_searcher = build_web_searcher(settings, no_egress=no_egress)
 
     def _memory_recall(tid: str, query: str, limit: int) -> list[str]:
         return recall_user_memories(
@@ -741,6 +751,7 @@ def get_tool_registry(request: Request, *, enable_memory: bool = False) -> ToolR
         categories=get_category_repository(request),
         reranker=get_configured_reranker(request),
         memory_recall=_memory_recall if enable_memory else None,
+        web_searcher=web_searcher,
         document_enumerator=lambda tid, dt, ent: run_tool_type_enumeration(
             tid,
             dt,
@@ -926,3 +937,56 @@ def require_platform_admin(request: Request, tenant: Tenant) -> TenantContext:
 
 
 PlatformAdmin = Annotated[TenantContext, Depends(require_platform_admin)]
+
+
+def get_agentic_model_bundle(request: Request) -> tuple[Any, Any] | None:
+    """Build a Pydantic AI model + settings for Level 3 Agentic chat for the caller's tenant.
+
+    Uses the tenant's ``rag`` purpose model (frontier model with reasoning effort enabled by
+    default — Agentic synthesis needs reasoning). Returns None when off-host egress is blocked
+    (caller falls back to Deep which handles EgressBlocked cleanly).
+    """
+    from pydantic_ai.settings import ModelSettings
+
+    settings = request.app.state.settings
+    app_settings = get_app_settings_repository(request)
+    tenant = require_tenant(request, request.headers.get("authorization"))
+    ai_settings = effective_ai_settings(app_settings, tenant.tenant_id, settings)
+    rag = ai_settings.rag
+    openai_key = effective_openai_api_key(app_settings, tenant.tenant_id, settings)
+    no_egress = effective_tenant_no_egress(app_settings, tenant.tenant_id, settings)
+    use_openai = openai_egress_allowed(key=openai_key, no_egress=no_egress)
+
+    if no_egress and purpose_requires_egress(
+        rag.provider, rag.ollama_base_url, default_url=settings.ollama_base_url
+    ):
+        logger.error("Agentic destination is off-host but no-egress is on; refusing")
+        return None
+
+    effort = rag.reasoning if rag.reasoning in ("low", "medium", "high") else "medium"
+
+    if rag.provider == "openai" and use_openai:
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+        from pydantic_ai.providers.openai import OpenAIProvider
+
+        oai_settings = ModelSettings(
+            thinking=cast(Any, effort),
+            thinking_summary=True,
+            max_retries=1,
+            timeout=settings.rag_timeout_seconds,
+        )
+        model: Any = OpenAIResponsesModel(
+            rag.model,
+            provider=OpenAIProvider(base_url=settings.openai_base_url, api_key=openai_key),
+        )
+        return model, oai_settings
+
+    from pydantic_ai.models.ollama import OllamaModel
+    from pydantic_ai.providers.ollama import OllamaProvider
+
+    model_name = rag.model if rag.provider == "ollama" else settings.default_model
+    base_url = (rag.ollama_base_url or settings.ollama_base_url).rstrip("/")
+    if not base_url.endswith("/v1"):
+        base_url += "/v1"
+    model = OllamaModel(model_name, provider=OllamaProvider(base_url=base_url))
+    return model, ModelSettings(thinking=True, max_retries=1)

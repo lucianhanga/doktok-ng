@@ -867,7 +867,7 @@ class Citation(BaseModel):
     source_kind: str | None = None
     # True when the answer explicitly cited this passage with [n]; False = also retrieved (#961).
     cited: bool = True
-    # External URL for web sources (source_kind='web'); None for internal document sources (#966).
+    # External URL for web sources (source_kind='web'); None for internal document sources (#963).
     url: str | None = None
 
 

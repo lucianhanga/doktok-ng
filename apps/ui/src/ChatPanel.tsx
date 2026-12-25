@@ -158,6 +158,7 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
   graph: "Knowledge graph",
   document: "Document match",
   transaction: "Transaction",
+  web: "Web",
 };
 
 function SourceCard({
@@ -181,15 +182,8 @@ function SourceCard({
   // How this source reached the model (ADR-0022) - shown as a small badge so multi-source agent
   // answers are legible (a retrieved passage vs a knowledge-graph link vs a counted document).
   const kindLabel = SOURCE_KIND_LABELS[citation.source_kind ?? ""] ?? null;
-  return (
-    <li>
-      <button
-        type="button"
-        className="chat-source-card link-button"
-        onClick={() => onOpen?.(citation.document_id)}
-        disabled={!onOpen}
-        title={`Open ${label}`}
-      >
+  const cardBody = (
+    <>
         {pct != null && (
           <span className="chat-source-meter">
             <span
@@ -208,8 +202,10 @@ function SourceCard({
           </span>
         )}
         <span className="chat-source-main">
-          {imgFailed ? (
-            <span className="chat-source-thumb chat-source-thumb-fallback">DOC</span>
+          {imgFailed || citation.url ? (
+            <span className="chat-source-thumb chat-source-thumb-fallback">
+              {citation.url ? "WEB" : "DOC"}
+            </span>
           ) : (
             <AuthImg
               className="chat-source-thumb"
@@ -230,7 +226,31 @@ function SourceCard({
             {citation.snippet && <span className="snippet">{citation.snippet}</span>}
           </span>
         </span>
-      </button>
+      </>
+  );
+  return (
+    <li>
+      {citation.url ? (
+        <a
+          className="chat-source-card link-button"
+          href={citation.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={`Open ${label} (web)`}
+        >
+          {cardBody}
+        </a>
+      ) : (
+        <button
+          type="button"
+          className="chat-source-card link-button"
+          onClick={() => onOpen?.(citation.document_id)}
+          disabled={!onOpen}
+          title={`Open ${label}`}
+        >
+          {cardBody}
+        </button>
+      )}
     </li>
   );
 }
@@ -319,6 +339,11 @@ function InlineSourcesS1({
   const citedDocIds = new Set(
     citations.filter((c) => c.cited !== false).map((c) => c.document_id),
   );
+  const webUrlByDoc = new Map<string, string>(
+    citations
+      .filter((c) => typeof c.url === "string" && c.url.length > 0)
+      .map((c) => [c.document_id, c.url as string]),
+  );
   if (rows.length === 0) return null;
   const bestSnippet = (docId: string): string => {
     const cs = citations.filter((c) => c.document_id === docId);
@@ -345,45 +370,69 @@ function InlineSourcesS1({
             const strength =
               pct == null ? null : pct >= 80 ? "Strong" : pct >= 50 ? "Moderate" : "Weak";
             const snippet = bestSnippet(r.document_id);
+            const webUrl = webUrlByDoc.get(r.document_id);
+            const metaBase =
+              r.dominantKind === "web"
+                ? "Web source"
+                : strength && pct != null
+                  ? `${strength} · ${pct}% match`
+                  : "Document source";
+            const rowBody = (
+              <>
+                <div className="chat-s1-doc-top">
+                  <span className="chat-s1-name">{r.displayTitle}</span>
+                  {r.pageStart != null && <span className="chat-s1-page muted">p.{r.pageStart}</span>}
+                </div>
+                <div className="chat-s1-meta muted">
+                  {metaBase}
+                  {r.passageCount > 1 ? ` · ${r.passageCount} passages` : ""}
+                  {hasCitedFlags
+                    ? citedDocIds.has(r.document_id)
+                      ? " · cited"
+                      : " · also retrieved"
+                    : ""}
+                </div>
+                {pct != null && (
+                  <span
+                    className="chat-s1-meter"
+                    role="meter"
+                    aria-valuenow={pct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={`${r.displayTitle} relevance ${pct}%`}
+                  >
+                    <span className="chat-s1-fill" style={{ width: `${pct}%` }} />
+                  </span>
+                )}
+                {snippet && <div className="chat-s1-snippet muted">{snippet}</div>}
+              </>
+            );
             return (
               <div key={r.document_id} className="chat-s1-row">
                 <span className="chat-s1-letter" aria-hidden="true">
                   {r.displayTitle.slice(0, 1).toUpperCase() || "D"}
                 </span>
-                <button
-                  type="button"
-                  className="chat-s1-doc-btn"
-                  disabled={!onOpenDocument}
-                  title={`${r.fullTitle} — open document preview`}
-                  onClick={() => onOpenDocument?.(r.document_id)}
-                >
-                  <div className="chat-s1-doc-top">
-                    <span className="chat-s1-name">{r.displayTitle}</span>
-                    {r.pageStart != null && <span className="chat-s1-page muted">p.{r.pageStart}</span>}
-                  </div>
-                  <div className="chat-s1-meta muted">
-                    {strength && pct != null ? `${strength} · ${pct}% match` : "Document source"}
-                    {r.passageCount > 1 ? ` · ${r.passageCount} passages` : ""}
-                    {hasCitedFlags
-                      ? citedDocIds.has(r.document_id)
-                        ? " · cited"
-                        : " · also retrieved"
-                      : ""}
-                  </div>
-                  {pct != null && (
-                    <span
-                      className="chat-s1-meter"
-                      role="meter"
-                      aria-valuenow={pct}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-label={`${r.displayTitle} relevance ${pct}%`}
-                    >
-                      <span className="chat-s1-fill" style={{ width: `${pct}%` }} />
-                    </span>
-                  )}
-                  {snippet && <div className="chat-s1-snippet muted">{snippet}</div>}
-                </button>
+                {webUrl ? (
+                  <a
+                    className="chat-s1-doc-btn"
+                    href={webUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`${r.fullTitle} — open web source in new tab`}
+                  >
+                    {rowBody}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    className="chat-s1-doc-btn"
+                    disabled={!onOpenDocument}
+                    title={`${r.fullTitle} — open document preview`}
+                    onClick={() => onOpenDocument?.(r.document_id)}
+                  >
+                    {rowBody}
+                  </button>
+                )}
               </div>
             );
           })}
@@ -1101,7 +1150,7 @@ export function ChatPanel({
           q,
           history,
           // Advanced can force reasoning on; Simple follows the configured setting and hides it.
-          mode === "advanced" ? showReasoning || undefined : undefined,
+          mode === "advanced" ? showReasoning : undefined,
           {
             onMeta: (rq, flt) => patchThread(key, (s) => ({ ...s, rewrittenQuery: rq, filters: flt })),
             onStepStart: (step) =>

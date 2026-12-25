@@ -117,7 +117,7 @@ class Settings(BaseSettings):
     cohere_api_key: str | None = None
     cohere_rerank_model: str = "rerank-v3.5"
     cohere_base_url: str = "https://api.cohere.com/v2"
-    # Agentic internet search (#966): auto = Tavily key -> Brave key -> DuckDuckGo HTML (keyless).
+    # Agentic internet search (#963): auto = Tavily key -> Brave key -> DuckDuckGo HTML (keyless).
     web_search_provider: str = "auto"  # 'auto' | 'tavily' | 'brave' | 'duckduckgo' | 'off'
     tavily_api_key: str | None = None
     brave_search_api_key: str | None = None

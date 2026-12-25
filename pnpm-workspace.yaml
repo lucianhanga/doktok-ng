@@ -2,3 +2,7 @@ packages:
   - "apps/ui"
 allowBuilds:
   esbuild: true
+overrides:
+  gl-matrix: 3.3.0
+  terser: 5.51.4
+  parse5: 8.1.1

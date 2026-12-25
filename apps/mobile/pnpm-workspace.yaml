@@ -3,3 +3,9 @@
 # packages into the root node_modules - which breaks both the UI typecheck (React 18) and Metro's
 # module resolution. Mobile stays standalone on purpose (see README).
 packages: []
+overrides:
+  glob: 14.0.6
+  linkify-it: 5.0.2
+  markdown-it: 14.3.3
+  minimatch: 11.0.10
+  plist: 5.0.1

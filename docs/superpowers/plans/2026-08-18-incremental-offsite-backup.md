@@ -193,7 +193,7 @@ Append to `test_azure_restic_transport.py`:
 def test_offsite_restic_helper_is_mode_aware() -> None:
     assert "offsite_restic()" in LIB
     # compose mode delegates to the backup-runner image (which bakes restic)
-    assert 'run --rm' in LIB and 'backup-runner restic' in LIB
+    assert "run --rm" in LIB and "backup-runner restic" in LIB
     # restic's Azure backend env is mapped from the DOKTOK_* settings
     assert 'AZURE_ACCOUNT_NAME="${DOKTOK_AZURE_ACCOUNT' in LIB
     # sync and prune use different SAS tokens; the no-delete one is the default
@@ -282,7 +282,7 @@ def test_transport_is_restic_end_to_end() -> None:
     assert 'backup "$pg_src"' in SYNC
     # no runtime az/tarball machinery left in the restic path
     assert "az storage blob upload" not in SYNC
-    assert 'tar -czf' not in SYNC
+    assert "tar -czf" not in SYNC
 
 
 def test_gfs_is_restic_forget_metadata_not_duplicate_bytes() -> None:
@@ -835,7 +835,9 @@ Append to `test_azure_restic_transport.py`:
 
 ```python
 def test_hourly_cadence_and_env_wiring() -> None:
-    timer = (REPO_ROOT / "deploy" / "systemd" / "doktok-azure-sync.timer").read_text(encoding="utf-8")
+    timer = (REPO_ROOT / "deploy" / "systemd" / "doktok-azure-sync.timer").read_text(
+        encoding="utf-8"
+    )
     assert "OnCalendar=hourly" in timer  # 1h offsite RPO (#827); was daily 03:47
     mk = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
     assert "DOKTOK_AZURE_SAS_PRUNE" in mk and "DOKTOK_RESTIC_PASSWORD" in mk
@@ -894,9 +896,9 @@ OnCalendar=hourly
 ```python
 def test_drp_selftest_has_an_offsite_roundtrip_leg() -> None:
     st = (REPO_ROOT / "deploy" / "drp-selftest.sh").read_text(encoding="utf-8")
-    assert "selftest-" in st            # throwaway Azure prefix
-    assert "offsite_restic" in st       # uses the same transport helpers as the real sync
-    assert "restore latest" in st       # restores the seed tree back
+    assert "selftest-" in st  # throwaway Azure prefix
+    assert "offsite_restic" in st  # uses the same transport helpers as the real sync
+    assert "restore latest" in st  # restores the seed tree back
     # the make target passes the Azure env through, else the leg silently skips
     mk = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
     m = re.search(r"drp-selftest:.*?deploy/drp-selftest\.sh", mk, re.S)

@@ -8,20 +8,15 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 COPY . .
-# Install only the worker's dependency closure (--package doktok-worker). The cache mount keeps the
-# wheel downloads across builds: a code-only change no longer re-downloads the OCR runtimes.
+# Install the worker's complete frozen dependency closure, including PaddleOCR, RapidOCR/ONNX,
+# and RapidOCR/OpenVINO. Both engines use opencv-contrib-python for cv2; remove the duplicate
+# opencv-python distribution so installation order cannot change the runtime implementation.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --package doktok-worker
-# Bake the PaddleOCR runtime into the image so it can never be pruned by a later `uv sync` (the
-# extra is intentionally not in the lockfile; this mirrors `make ocr-paddle`). (#317)
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python paddleocr paddlepaddle pillow numpy
-# Also bake the RapidOCR engine options (M17 #375): same PP-OCR models, much faster on weak CPUs.
-# ONNX (any CPU) + OpenVINO (Intel; ~20x vs Paddle on the N95). rapidocr-openvino uses the old
-# `openvino.runtime` API removed in openvino 2025+, so pin openvino<2025. The OpenCV runtime libs
-# (libgl1/libglib2.0-0) are already installed below for PaddleOCR.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python rapidocr-onnxruntime rapidocr-openvino "openvino<2025"
+    uv sync --frozen --no-dev --package doktok-worker \
+    && CONTRIB_VERSION="$(/app/.venv/bin/python -c 'import importlib.metadata; print(importlib.metadata.version("opencv-contrib-python"))')" \
+    && uv pip uninstall --python /app/.venv/bin/python opencv-python \
+    && uv pip install --python /app/.venv/bin/python --no-deps --force-reinstall \
+        "opencv-contrib-python==${CONTRIB_VERSION}"
 
 FROM python:3.12-slim-bookworm AS runtime
 # libmagic1: MIME detection. libgl1/libglib2.0-0/libgomp1: PaddleOCR (OpenCV) runtime libraries.
@@ -31,6 +26,7 @@ RUN apt-get update \
 RUN useradd --create-home --uid 10001 doktok
 WORKDIR /app
 COPY --from=builder --chown=doktok:doktok /app /app
+RUN /app/.venv/bin/python -c 'import cv2; assert cv2.__version__.startswith("4.10."); from paddleocr import PaddleOCR; from rapidocr_onnxruntime import RapidOCR; print(cv2.__version__, PaddleOCR.__name__, RapidOCR.__name__)'
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 USER doktok

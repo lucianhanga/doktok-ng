@@ -16,7 +16,7 @@ dependencies = ["doktok-contracts", "doktok-core"]
 # `make ner-models`. rapidfuzz is optional (fuzzy gazetteers). NER, NuNER, and GLiNER-Relex
 # relations all run on base gliner's predict_entities - no gliner.multitask deps needed.
 [project.optional-dependencies]
-engine = ["gliner>=0.2.16", "rapidfuzz>=3.0.0"]
+engine = ["gliner>=0.2.16", "rapidfuzz>=3.0.0", "torch>=2.2,<2.16"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["doktok_provider_gliner"]

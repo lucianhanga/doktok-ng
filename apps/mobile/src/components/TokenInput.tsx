@@ -120,7 +120,7 @@ export function TokenInput({
                   <Text style={[typeScale.small, styles.loading]}>
                     +{suggestions.length - 6} more - keep typing
                   </Text>
-                ) : null
+                ) : undefined
               }
             />
           </View>

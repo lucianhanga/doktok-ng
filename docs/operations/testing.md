@@ -95,7 +95,13 @@ push and pull request:
     secret-shaped literal (the convention already used by the auth test fixtures). Reproduce the
     scan locally with:
     `git ls-files -z | xargs -0 uvx --from detect-secrets detect-secrets-hook --baseline .secrets.baseline`
-  - `pip-audit` (informational for now: advisories are reported but do not fail the build).
+  - `pip-audit` against the exported Python dependencies. This is a required gate: dependency
+    resolution errors and reported advisories fail the build. The PyTorch CPU wheel is resolved
+    from `https://download.pytorch.org/whl/cpu`; PyPI's audit API cannot audit that local-version
+    artifact and reports it as skipped. As of 2026-12-23, two upstream findings remain visible:
+    Transformers CVE-2026-145808 (GLiNER blocks the fixed release) and Pillow CVE-2026-137940
+    (no fixed release listed). The worker's complete OCR runtime is locked in `uv.lock`; its
+    installed image environment is audited separately during dependency upgrades.
 
 The same secret scan is also wired as a pre-commit hook
 ([`.pre-commit-config.yaml`](../../.pre-commit-config.yaml)).

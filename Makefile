@@ -78,10 +78,10 @@ kg-bench: ## Benchmark KG relations: current LLM vs local GLiNER-Relex (needs a 
 	@scripts/kg-bench.sh
 
 ner-models: ## Install the local GLiNER/NuNER/GLiNER-Relex runtime (doktok-provider-gliner[engine])
-	uv pip install gliner rapidfuzz
+	uv pip install gliner rapidfuzz "torch>=2.2,<2.16"
 
 reranker-models: ## Install the local Qwen3-Reranker runtime (doktok-provider-reranker[engine])
-	uv pip install "torch>=2.2" "transformers>=4.51"
+	uv pip install "torch>=2.2,<2.16" "transformers>=4.51"
 
 ocr-paddle: ## Install the PaddleOCR runtime (paddleocr extra; not in lockfile - re-run after any `uv sync`)
 	uv pip install paddleocr paddlepaddle pillow numpy

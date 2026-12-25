@@ -153,7 +153,7 @@ def test_enrichment_stages_cover_every_feature_processor() -> None:
 
     declared = {name for name, _ in ENRICHMENT_STAGES}
     discovered = {
-        obj.name
+        vars(obj)["name"]
         for _cls_name, obj in inspect.getmembers(processors, inspect.isclass)
         if _cls_name.endswith("Feature")
         and isinstance(getattr(obj, "name", None), str)

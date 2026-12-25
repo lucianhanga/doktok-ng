@@ -1002,8 +1002,10 @@ test("a resized Processing column survives leaving and remounting the panel (#52
   const widened = procHeader.style.width;
   expect(widened).not.toBe(before);
   // The layout was persisted before the unmount.
-  const saved = JSON.parse(localStorage.getItem("documents-table") ?? "{}");
-  expect(saved.columnSizing?.processing).toBeGreaterThan(0);
+  await waitFor(() => {
+    const saved = JSON.parse(localStorage.getItem("documents-table") ?? "{}");
+    expect(saved.columnSizing?.processing).toBeGreaterThan(0);
+  });
   first.unmount();
 
   render(<DocumentsPanel />);

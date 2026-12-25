@@ -1162,9 +1162,9 @@ export function DocumentsPanel({
       // Rebuild the current window (newest `windowSize`) from the top via keyset pages, so the poll
       // refreshes the whole loaded window in place - never resetting to one page, never blanking.
       let items: DokDocument[] = [];
-      let total = 0;
+      let total: number;
       let cursor: string | undefined;
-      let next: string | null = null;
+      let next: string | null;
       const processing: Record<string, ProcessingSummary> = {};
       const stats: NonNullable<DocumentPage["stats"]> = {};
       const tagsMap: Record<string, { id: string; name: string; color: string }[]> = {};

@@ -1,4 +1,4 @@
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 
 // jsdom does not implement IntersectionObserver (used for the chat jump-to-latest sentinel). A
 // no-op stand-in keeps components that observe an element from crashing under test.
@@ -30,12 +30,10 @@ if (typeof globalThis.matchMedia === "undefined") {
   })) as unknown as typeof globalThis.matchMedia;
 }
 
-// jsdom does not implement URL.createObjectURL/revokeObjectURL; AuthImg (authenticated media
-// loading via fetch -> blob) needs them whenever a test renders an image.
-if (typeof URL.createObjectURL === "undefined") {
-  URL.createObjectURL = () => "blob:mock";
-  URL.revokeObjectURL = () => {};
-}
+// AuthImg (authenticated fetch -> blob) needs deterministic object URLs across jsdom/Vitest
+// versions; newer combinations expose native implementations instead of leaving them undefined.
+URL.createObjectURL = () => "blob:mock";
+URL.revokeObjectURL = () => {};
 
 // jsdom in this setup does not expose a working localStorage; provide a minimal in-memory one so
 // UI code that persists settings (and tests that assert it) works under test.

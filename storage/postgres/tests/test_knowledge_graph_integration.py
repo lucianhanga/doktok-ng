@@ -573,7 +573,10 @@ def test_add_edges_drops_edges_whose_endpoints_were_pruned(db: Database) -> None
         [stale],
         [
             KgEdgeProvenance(
-                id="p-stale", tenant_id=TENANT, edge_id="edge-stale", document_id="d1",
+                id="p-stale",
+                tenant_id=TENANT,
+                edge_id="edge-stale",
+                document_id="d1",
                 evidence="ev",
             )
         ],

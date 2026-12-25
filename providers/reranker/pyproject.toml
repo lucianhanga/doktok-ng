@@ -13,7 +13,7 @@ dependencies = ["doktok-contracts"]
 # Install with `make reranker-models`. Importing the package is light; the model loads only when a
 # reranker is instantiated.
 [project.optional-dependencies]
-engine = ["torch>=2.2", "transformers>=4.51"]
+engine = ["torch>=2.2,<2.16", "transformers>=4.51"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["doktok_provider_reranker"]

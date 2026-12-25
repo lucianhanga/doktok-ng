@@ -15,8 +15,8 @@ dependencies = [
     "doktok-modalities-files",
     "doktok-provider-ollama",
     "doktok-provider-openai",
-    "doktok-provider-paddleocr",
-    "doktok-provider-rapidocr",
+    "doktok-provider-paddleocr[engine]",
+    "doktok-provider-rapidocr[engine,openvino]",
     "doktok-provider-projection",
     # The worker imports doktok_provider_gliner directly (local NER + KAG relations). Declare it with
     # the [engine] extra (gliner + rapidfuzz) so the local backends install with the worker rather

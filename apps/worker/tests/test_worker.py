@@ -170,3 +170,35 @@ def test_ingest_stream_scans_until_stopped() -> None:
     worker.run_once = fake_run_once  # type: ignore[method-assign]
     worker._ingest_loop(stop)
     assert len(calls) >= 3
+
+
+def test_lane_worker_respects_quiesce_and_drains_when_open() -> None:
+    import threading
+    from typing import cast
+
+    from doktok_core.features.reconciler import FeatureReconciler
+
+    calls: list[tuple[str, ...]] = []
+    stop = threading.Event()
+
+    class LaneRec:
+        def lane_pools(self) -> list[tuple[str, tuple[str, ...], int]]:
+            return [("extract", ("extract",), 1)]
+
+        def drain_next(self, features: tuple[str, ...]) -> int:
+            calls.append(tuple(features))
+            if len(calls) >= 3:
+                stop.set()
+            return 1
+
+    rec = cast(FeatureReconciler, LaneRec())
+    state = {"q": True}
+    worker = IngestionWorker(
+        [], reconciler=rec, reconcile_interval=0.01, is_quiesced=lambda: state["q"]
+    )
+    worker._run_lane_worker(("extract",), stop, max_iterations=3)
+    assert calls == [], "quiesced worker claimed lane work"
+
+    state["q"] = False
+    worker._run_lane_worker(("extract",), stop, max_iterations=3)
+    assert len(calls) >= 3

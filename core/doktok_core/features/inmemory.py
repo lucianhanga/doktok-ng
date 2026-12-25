@@ -132,7 +132,9 @@ class InMemoryFeatureRepository:
         lane_limits: Mapping[str, int] | None = None,
         lane_groups: Mapping[str, str] | None = None,
         lane_group_limits: Mapping[str, int] | None = None,
+        only_features: Sequence[str] | None = None,
     ) -> DocumentFeature | None:
+        wanted = set(only_features or ())
         lane_limits = lane_limits or {}
         lane_groups = lane_groups or {}
         lane_group_limits = lane_group_limits or {}
@@ -205,6 +207,8 @@ class InMemoryFeatureRepository:
             key=lambda r: (r.feature not in prereq_features, r.created_at),
         )
         for row in ordered:
+            if wanted and row.feature not in wanted:
+                continue
             due = (
                 row.status is FeatureStatus.PENDING
                 or (

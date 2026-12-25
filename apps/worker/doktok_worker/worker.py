@@ -215,11 +215,36 @@ class IngestionWorker:
             threading.Thread(target=self._ingest_loop, args=(stop,), name="ingest", daemon=True)
         ]
         if self._reconciler is not None:
-            threads.append(
-                threading.Thread(
-                    target=self._reconcile_loop, args=(stop,), name="reconcile", daemon=True
+            pools = self._reconciler.lane_pools() if hasattr(self._reconciler, "lane_pools") else []
+            if pools:
+                # Lane-isolated reconcile (#940): each pool claims ONLY its own feature(s), so a
+                # slow OpenAI repair on relations can never block extract/thumbnail/embed claims.
+                self._recover_features()
+                self._reconciler.ensure_seeded()
+                threads.append(
+                    threading.Thread(
+                        target=self._reconcile_housekeeping_loop,
+                        args=(stop,),
+                        name="reconcile-housekeeping",
+                        daemon=True,
+                    )
                 )
-            )
+                for pool_name, features, count in pools:
+                    for i in range(count):
+                        threads.append(
+                            threading.Thread(
+                                target=self._run_lane_worker,
+                                args=(features, stop),
+                                name=f"reconcile-{pool_name}-{i + 1}",
+                                daemon=True,
+                            )
+                        )
+            else:
+                threads.append(
+                    threading.Thread(
+                        target=self._reconcile_loop, args=(stop,), name="reconcile", daemon=True
+                    )
+                )
         if self._projection_runner is not None:
             threads.append(
                 threading.Thread(
@@ -338,6 +363,48 @@ class IngestionWorker:
                 last_post_reconcile = self._clock()
             # Keep draining while there is work; back off to a poll cadence when idle.
             stop.wait(0.1 if processed else self._reconcile_interval)
+
+    def _run_lane_worker(
+        self,
+        features: tuple[str, ...],
+        stop: threading.Event,
+        max_iterations: int | None = None,
+    ) -> None:
+        iterations = 0
+        while not stop.is_set():
+            if max_iterations is not None and iterations >= max_iterations:
+                return
+            iterations += 1
+            processed = 0
+            if not self._quiesced():
+                try:
+                    processed = self._reconciler.drain_next(features)  # type: ignore[union-attr]
+                except Exception:  # noqa: BLE001 - keep lane alive across unexpected errors
+                    logger.exception("lane worker drain failed")
+            stop.wait(0.05 if processed else self._reconcile_interval)
+
+    def _reconcile_housekeeping_loop(
+        self, stop: threading.Event
+    ) -> None:  # pragma: no cover - long-running loop helper
+        last_ai_reload = 0.0
+        last_post_reconcile = 0.0
+        while not stop.is_set():
+            try:
+                if not self._quiesced():
+                    self._reconciler.ensure_seeded()  # type: ignore[union-attr]
+                now = self._clock()
+                if now - last_ai_reload >= self._ai_reload_interval:
+                    self._safe_ai_reload()
+                    last_ai_reload = now
+                if (
+                    now - last_post_reconcile >= self._post_reconcile_interval
+                    and self._reconciler.active_count() == 0  # type: ignore[union-attr]
+                ):
+                    self._safe_post_reconcile()
+                    last_post_reconcile = now
+            except Exception:  # noqa: BLE001 - housekeeping must never take down the worker
+                logger.exception("reconcile housekeeping tick failed")
+            stop.wait(self._reconcile_interval)
 
     def _projection_loop(
         self, stop: threading.Event

@@ -1555,6 +1555,7 @@ class FeatureRepository(Protocol):
         lane_limits: Mapping[str, int] | None = None,
         lane_groups: Mapping[str, str] | None = None,
         lane_group_limits: Mapping[str, int] | None = None,
+        only_features: Sequence[str] | None = None,
     ) -> DocumentFeature | None:
         """Claim the next due feature row (pending / retryable-failed / stale-running). A row is
         only claimable once every ``(feature, prerequisite)`` edge in ``dependencies`` for its

@@ -2643,6 +2643,7 @@ class PostgresFeatureRepository:
         lane_limits: Mapping[str, int] | None = None,
         lane_groups: Mapping[str, str] | None = None,
         lane_group_limits: Mapping[str, int] | None = None,
+        only_features: Sequence[str] | None = None,
     ) -> DocumentFeature | None:
         lane_limits = lane_limits or {}
         lane_groups = lane_groups or {}
@@ -2659,6 +2660,7 @@ class PostgresFeatureRepository:
             "group_names": list(lane_groups.values()),
             "gcap_names": list(lane_group_limits),
             "gcap_maxes": list(lane_group_limits.values()),
+            "only_features": list(only_features) if only_features else [],
         }
         with self._db.connection() as conn:
             # Serialize claims per tenant on a session advisory lock: autocommit gives every
@@ -2708,6 +2710,8 @@ class PostgresFeatureRepository:
                     "        AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= %(now)s))"
                     "    OR (f.status='running' AND f.attempts < f.max_attempts "
                     "        AND f.last_attempt_at < %(reclaim_before)s))"
+                    "  AND (cardinality(%(only_features)s::text[]) = 0 "
+                    "       OR f.feature = ANY(%(only_features)s::text[]))"
                     # Lane gating (#848): each stage is its own queue with its own WIP limit; a full
                     # lane blocks only that feature, never the others.
                     "  AND (SELECT count(*) FROM document_features r WHERE r.tenant_id=f.tenant_id "

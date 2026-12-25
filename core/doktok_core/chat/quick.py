@@ -49,7 +49,7 @@ class QuickQueryPlan:
     filters: QueryFilters | None
     search_queries: list[str] = field(default_factory=list)
 
-    def retrieval_queries(self, max_queries: int = 4) -> list[str]:
+    def retrieval_queries(self, max_queries: int = 6) -> list[str]:
         out: list[str] = []
         for q in [self.standalone, *self.search_queries]:
             v = q.strip()
@@ -160,7 +160,7 @@ def run_quick_stream(
             tenant_id,
             plan.retrieval_queries(),
             per_query_limit=max(limit * 2, 20),
-            cap=max(36, limit * 4),
+            cap=max(48, limit * 5),
             filters=plan.filters,
         )
         f_fts = pool.submit(

@@ -11102,3 +11102,5 @@ tr.row-selected {
 .kg-inner-tab { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 0.4rem 0.85rem; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
 .kg-inner-tab:hover { background: var(--hover-fill); }
 .kg-inner-tab.active { background: var(--selected-fill); border-color: var(--accent); color: var(--accent); }
+
+.kgd-row-actions { display: flex; align-items: center; gap: 0.35rem; margin-left: auto; flex-wrap: wrap; }

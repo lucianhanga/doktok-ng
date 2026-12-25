@@ -382,6 +382,32 @@ export function KgDuplicatesPanel() {
     }
   }
 
+
+  function pairBasketItems(s: KgMergeSuggestion): BasketItem[] {
+    const cl = clusters.find((c) => c.canonical_id === s.canonical_id);
+    const canonLabel = cl?.canonical_label || s.canonical_value;
+    return [
+      {
+        id: s.canonical_id,
+        label: canonLabel,
+        value: s.canonical_value,
+        type: s.entity_type || "PERSON",
+        prevDisplayName: null,
+      },
+      {
+        id: s.alias_id,
+        label: s.alias_value,
+        value: s.alias_value,
+        type: s.entity_type || "PERSON",
+      },
+    ];
+  }
+
+  function openModalForSuggestion(s: KgMergeSuggestion) {
+    const items = pairBasketItems(s);
+    openModal(items, s.canonical_id);
+  }
+
   async function handleBulk(action: "approve" | "reject") {
     if (!report || busy) return;
     const selected = report.review.filter((s) => reviewChecked[pairKey(s)]);
@@ -644,6 +670,19 @@ export function KgDuplicatesPanel() {
                 >
                   Approve selected ({checkedReviewCount})
                 </button>
+                {checkedReviewCount === 1 && (
+                  <button
+                    type="button"
+                    className="btn-secondary kgd-btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      const sel = review.find((s) => reviewChecked[pairKey(s)]);
+                      if (sel) openModalForSuggestion(sel);
+                    }}
+                  >
+                    Approve &amp; name…
+                  </button>
+                )}
                 <button
                   type="button"
                   className="kgd-reject-btn"
@@ -678,6 +717,32 @@ export function KgDuplicatesPanel() {
                         {methodChipLabel(s.method)}
                       </span>
                       <span className="kgd-score">{s.score.toFixed(2)}</span>
+                      <div className="kgd-row-actions">
+                        <button
+                          type="button"
+                          className="kgd-approve-btn"
+                          disabled={busy !== null}
+                          onClick={() =>
+                            void executeUnite(
+                              pairBasketItems(s),
+                              s.canonical_id,
+                              "",
+                              false,
+                            )
+                          }
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary kgd-btn-sm"
+                          disabled={busy !== null}
+                          aria-label={`Approve and name merge of ${s.alias_value}`}
+                          onClick={() => openModalForSuggestion(s)}
+                        >
+                          Approve &amp; name…
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -837,6 +902,9 @@ export function KgDuplicatesPanel() {
                         setBasketNameEdited(true);
                       }}
                     />
+                    <span className="kgd-muted kgd-small">
+                      Edit this if the suggested name isn&apos;t right.
+                    </span>
                   </div>
                   {basketWarning && <div className="kgd-warn-box">{basketWarning}</div>}
                   <button
@@ -938,6 +1006,9 @@ export function KgDuplicatesPanel() {
                     setModalNameEdited(true);
                   }}
                 />
+                <span className="kgd-muted kgd-small">
+                  Edit this if the suggested name isn&apos;t right — you can give the united node any name you want.
+                </span>
               </div>
 
               {modalWarning ? (

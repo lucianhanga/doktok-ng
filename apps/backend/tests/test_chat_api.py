@@ -24,7 +24,8 @@ def _bridge_levels_to_fake_answerer(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(chat_mod, "run_quick_stream", bridge)
     monkeypatch.setattr(chat_mod, "run_deep_stream", bridge)
-    monkeypatch.setattr(chat_mod, "run_agentic_stream", bridge)
+    monkeypatch.setattr(chat_mod, "run_agentic_pai_stream", bridge)
+    monkeypatch.setattr(chat_mod, "get_agentic_model_bundle", lambda r: (object(), None))
     monkeypatch.setattr(chat_mod, "get_retriever", lambda r: object())
     monkeypatch.setattr(chat_mod, "get_configured_graph_retriever", lambda r: object())
     monkeypatch.setattr(chat_mod, "get_configured_reranker", lambda r: object())
@@ -469,9 +470,9 @@ def test_agent_stream_persists_reasoning_and_metrics_without_step_duplicates(
         yield ChatEvent(type="sources", citations=[])
         yield ChatEvent(type="done", grounded=True)
 
-    monkeypatch.setattr(chat_mod, "_agent_model", lambda http_request: object())
+    monkeypatch.setattr(chat_mod, "get_agentic_model_bundle", lambda http_request: (object(), None))
     monkeypatch.setattr(chat_mod, "get_tool_registry", lambda http_request, **kw: ToolRegistry())
-    monkeypatch.setattr(chat_mod, "run_agentic_stream", fake_agent_stream)
+    monkeypatch.setattr(chat_mod, "run_agentic_pai_stream", fake_agent_stream)
     client = _client(FakeRagAnswerer())
     h = {"Authorization": "Bearer tok-a"}
     tid = client.post("/api/v1/chat/threads", headers=h).json()["id"]

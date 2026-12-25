@@ -1985,6 +1985,8 @@ export interface Citation {
   source_kind?: string | null;
   // True when explicitly cited inline with [n]; false when also retrieved into context (#961).
   cited?: boolean;
+  // External URL for web sources (source_kind='web'); opens in a new tab, never internal preview.
+  url?: string | null;
 }
 
 export interface QueryFilters {

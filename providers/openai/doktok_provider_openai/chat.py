@@ -37,6 +37,9 @@ def _to_openai_message(msg: AgentMessage) -> dict[str, Any]:
     return out
 
 
+_REASONING_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
+
+
 class OpenAiChatModelProvider:
     """``ChatModelProvider`` backed by OpenAI's chat completions endpoint."""
 
@@ -55,6 +58,20 @@ class OpenAiChatModelProvider:
         self._timeout = timeout
         self._reasoning_effort = reasoning_effort
         self._last_usage: LlmUsage | None = None
+
+    def _effective_effort(self, think: bool | None) -> str | None:
+        """Per-call reasoning effort override: None uses configured default; False disables;
+        True enables (configured effort when set, else 'medium'). Non-reasoning models -> None."""
+        if not self._model.startswith(_REASONING_PREFIXES):
+            return None
+        off_effort = "none" if self._model.startswith("gpt-6") else "minimal"
+        if think is None:
+            return self._reasoning_effort
+        if think is False:
+            return off_effort
+        if self._reasoning_effort and self._reasoning_effort not in ("none", "minimal"):
+            return self._reasoning_effort
+        return "medium"
 
     def get_last_usage(self) -> LlmUsage | None:
         return self._last_usage
@@ -77,13 +94,12 @@ class OpenAiChatModelProvider:
 
         Reasoning summary deltas (``kind="reasoning"``) are emitted when ``reasoning_effort`` is
         set and the model supports it; otherwise only ``kind="answer"`` chunks arrive.  ``think``
-        is accepted for interface parity with the Ollama adapter but does not alter
-        ``reasoning_effort`` (that is fixed at construction time).
+        overrides the configured ``reasoning_effort`` per call (None = configured default).
 
         Falls back to a single non-streaming answer chunk if the Responses API is unavailable or
         returns an error so the chat path never breaks.
         """
-        _ = think
+        effort = self._effective_effort(think)
         usage_out: list[dict[str, Any]] = []
         t0 = time.monotonic()
         try:
@@ -94,7 +110,7 @@ class OpenAiChatModelProvider:
                 system="You are a careful assistant. Follow the user's instructions exactly.",
                 user=prompt,
                 timeout=self._timeout,
-                reasoning_effort=self._reasoning_effort,
+                reasoning_effort=effort,
                 _usage_out=usage_out,
             ):
                 yield ChatChunk(kind=kind, text=text)
@@ -126,13 +142,12 @@ class OpenAiChatModelProvider:
 
         Maps the accumulated conversation (system + history + tool results) to Responses API input
         items so the model has full context.  Yields reasoning-summary and answer chunks identically
-        to ``stream_complete``.  ``think`` is accepted for interface parity but does not alter
-        ``reasoning_effort`` (fixed at construction time).
+        to ``stream_complete``.  ``think`` overrides the configured ``reasoning_effort`` per call.
 
         Falls back to a single non-streaming answer chunk via the blocking ``complete()`` path if
         the Responses API is unavailable or returns an error, so agent mode never breaks.
         """
-        _ = think
+        effort = self._effective_effort(think)
         usage_out: list[dict[str, Any]] = []
         t0 = time.monotonic()
         try:
@@ -142,7 +157,7 @@ class OpenAiChatModelProvider:
                 model=self._model,
                 messages=messages,
                 timeout=self._timeout,
-                reasoning_effort=self._reasoning_effort,
+                reasoning_effort=effort,
                 _usage_out=usage_out,
             ):
                 yield ChatChunk(kind=kind, text=text)
@@ -170,7 +185,11 @@ class OpenAiChatModelProvider:
             )
 
     def chat_with_tools(
-        self, messages: list[AgentMessage], tools: list[dict[str, Any]]
+        self,
+        messages: list[AgentMessage],
+        tools: list[dict[str, Any]],
+        *,
+        think: bool | None = None,
     ) -> ToolCallTurn:
         message, usage = openai_chat_with_tools(
             api_key=self._api_key,
@@ -179,7 +198,7 @@ class OpenAiChatModelProvider:
             messages=[_to_openai_message(m) for m in messages],
             tools=tools,
             timeout=self._timeout,
-            reasoning_effort=self._reasoning_effort,
+            reasoning_effort=self._effective_effort(think),
         )
         self._last_usage = usage
         text = str(message.get("content") or "")

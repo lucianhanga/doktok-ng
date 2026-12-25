@@ -117,6 +117,12 @@ class Settings(BaseSettings):
     cohere_api_key: str | None = None
     cohere_rerank_model: str = "rerank-v3.5"
     cohere_base_url: str = "https://api.cohere.com/v2"
+    # Agentic internet search (#963): auto = Tavily key -> Brave key -> DuckDuckGo HTML (keyless).
+    web_search_provider: str = "auto"  # 'auto' | 'tavily' | 'brave' | 'duckduckgo' | 'off'
+    tavily_api_key: str | None = None
+    brave_search_api_key: str | None = None
+    web_search_max_results: int = 5
+    web_search_timeout_seconds: float = 12.0
     # Reranker: model for the listwise rerank call (defaults to the chat model; swap to a smaller
     # model to free the chat slot) and a tight output cap (it only emits a short JSON array).
     rerank_model: str = ""  # empty => use default_model

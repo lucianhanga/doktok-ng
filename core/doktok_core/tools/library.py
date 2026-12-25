@@ -24,13 +24,15 @@ from doktok_contracts.ports import (
     Retriever,
     StatsRepository,
 )
-from doktok_contracts.schemas import AggregationIntent, Citation, RagAnswer
+from doktok_contracts.schemas import AggregationIntent, Citation, RagAnswer, SearchHit
 from pydantic import BaseModel, Field
 
 from doktok_core.aggregation.counting import CountIntent, count_answer, count_documents
 from doktok_core.aggregation.router import aggregation_answer
 from doktok_core.chat.pipeline_common import merge_candidate_hits
+from doktok_core.knowledge_graph.retrieval import looks_relational
 from doktok_core.tools.base import Tool, ToolRegistry, ToolResult
+from doktok_core.tools.web_search import InternetSearchTool, WebSearchHit
 
 logger = logging.getLogger("doktok.tools.library")
 
@@ -114,6 +116,28 @@ class RetrieveArgs(BaseModel):
     limit: int = Field(default=8, ge=1, le=20, description="Maximum passages to return.")
 
 
+def _diversify_hits(hits: list[SearchHit], limit: int, per_doc: int = 2) -> list[SearchHit]:
+    """Cap chunks per document so several relevant files aren't crowded out by one file's chunks;
+    fill remaining slots in rank order if pool is small (single-doc queries unaffected)."""
+    out: list[SearchHit] = []
+    counts: dict[str, int] = {}
+    chosen: set[int] = set()
+    for idx, h in enumerate(hits):
+        if len(out) >= limit:
+            break
+        if counts.get(h.document_id, 0) < per_doc:
+            counts[h.document_id] = counts.get(h.document_id, 0) + 1
+            chosen.add(idx)
+            out.append(h)
+    if len(out) < limit:
+        for idx, h in enumerate(hits):
+            if len(out) >= limit:
+                break
+            if idx not in chosen:
+                out.append(h)
+    return out
+
+
 class RetrievePassagesTool:
     name = "retrieve_passages"
     description = (
@@ -160,7 +184,9 @@ class RetrievePassagesTool:
         wide = max(args.limit * 3, 20)
         primary = self._retriever.search(tenant_id, args.query, wide)
         graph_hits = []
-        if self._graph is not None:
+        # Graph linking loads the full entity/alias dictionary (seconds on 12k+ nodes) and pollutes
+        # top-k when reranker is passthrough; use only for relational queries (graph_lookup exists).
+        if self._graph is not None and looks_relational(args.query):
             try:
                 graph_hits = list(
                     self._graph.retrieve(tenant_id, args.query, limit=args.limit).hits
@@ -168,10 +194,12 @@ class RetrievePassagesTool:
             except Exception:  # noqa: BLE001 - graph signal is additive
                 logger.debug("graph retrieval failed in retrieve_passages", exc_info=True)
         pool = merge_candidate_hits([primary, graph_hits], cap=max(wide, 48))
-        if self._reranker is not None and pool:
-            hits = self._reranker.rerank(args.query, pool, top_k=args.limit)
-        else:
-            hits = pool[: args.limit]
+        reranked = (
+            self._reranker.rerank(args.query, pool, top_k=max(args.limit * 3, args.limit))
+            if self._reranker is not None and pool
+            else pool[:wide]
+        )
+        hits = _diversify_hits(reranked, args.limit, per_doc=2)
         if not hits:
             return ToolResult(self.name, summary=f"No passages found for '{args.query}'.")
         citations = [
@@ -191,7 +219,9 @@ class RetrievePassagesTool:
         lines = []
         for i, h in enumerate(hits):
             body = re.sub(r"\[(\d+)\]", r"(\1)", (h.text or h.snippet)[:900])
-            lines.append(f"[{i + 1}] {body}")
+            src = h.original_filename or h.title or h.document_id
+            pg = f", p.{h.page_start}" if h.page_start else ""
+            lines.append(f"[{i + 1}] ({src}{pg}, id={h.document_id}) {body}")
         summary = "\n".join(lines)
         return ToolResult(
             self.name, summary=summary, data={"count": len(hits)}, citations=citations
@@ -347,7 +377,9 @@ _PAGE_RE = re.compile(r"^## Page (\d+)\s*$", re.MULTILINE)
 
 
 class ReadPagesArgs(BaseModel):
-    document_id: str = Field(description="The document id to read pages from.")
+    document_id: str = Field(
+        description="Document id (hex) OR original filename (e.g. 0000367.pdf) to read pages from."
+    )
     page_start: int | None = Field(default=None, ge=1, description="First page (1-based).")
     page_end: int | None = Field(default=None, ge=1, description="Last page inclusive.")
     query: str | None = Field(
@@ -384,8 +416,24 @@ class ReadDocumentPagesTool:
     def run(self, tenant_id: str, args: ReadPagesArgs) -> ToolResult:
         doc = self._documents.get(tenant_id, args.document_id)
         if doc is None:
+            try:
+                candidates, _tot, _cur = self._documents.list_documents(
+                    tenant_id, limit=10, q=args.document_id
+                )
+                wanted = args.document_id.strip().lower()
+                exact = [d for d in candidates if (d.original_filename or "").lower() == wanted]
+                if exact:
+                    doc = exact[0]
+            except Exception:  # noqa: BLE001 - filename fallback is best-effort
+                doc = None
+        if doc is None:
             return ToolResult(
-                self.name, summary=f"Document {args.document_id} not found.", ok=False
+                self.name,
+                summary=(
+                    f"Document {args.document_id} not found. Use document_id or original_filename "
+                    "from retrieve_passages results."
+                ),
+                ok=False,
             )
         if not doc.storage_path:
             return ToolResult(
@@ -500,6 +548,7 @@ def build_default_registry(
     files: FileStorage | None = None,
     read_bytes: Callable[[str], bytes] | None = None,
     document_enumerator: Callable[[str, str, str | None], RagAnswer | None] | None = None,
+    web_searcher: Callable[[str, int], list[WebSearchHit]] | None = None,
 ) -> ToolRegistry:
     """Wire the standard read-only tool set with a tenant's repositories (from composition)."""
     tools: list[Tool] = [
@@ -513,4 +562,6 @@ def build_default_registry(
     ]
     if memory_recall is not None:
         tools.append(MemorySearchTool(memory_recall))
+    if web_searcher is not None:
+        tools.append(InternetSearchTool(web_searcher))
     return ToolRegistry(tools)

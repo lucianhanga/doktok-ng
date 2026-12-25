@@ -81,7 +81,7 @@ def test_router_agentic_memory_tool_gated_by_remember(
 ) -> None:
     flags: list[bool] = []
 
-    def fake_reg(r: Any, *, enable_memory: bool = False) -> ToolRegistry:
+    def fake_reg(r: Any, *, enable_memory: bool = False, enable_web: bool = False) -> ToolRegistry:
         flags.append(enable_memory)
         return ToolRegistry()
 
@@ -90,8 +90,8 @@ def test_router_agentic_memory_tool_gated_by_remember(
         yield ChatEvent(type="done", grounded=True)
 
     monkeypatch.setattr(chat_mod, "get_tool_registry", fake_reg)
-    monkeypatch.setattr(chat_mod, "run_agentic_stream", fake_agentic)
-    monkeypatch.setattr(chat_mod, "_agent_model", lambda r: object())
+    monkeypatch.setattr(chat_mod, "run_agentic_pai_stream", fake_agentic)
+    monkeypatch.setattr(chat_mod, "get_agentic_model_bundle", lambda r: (object(), None))
     h = {"Authorization": "Bearer tok-a"}
     r1 = client.post(
         "/api/v1/chat", json={"question": "q agentic 1", "agent_mode": "agentic"}, headers=h

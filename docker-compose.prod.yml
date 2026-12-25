@@ -170,6 +170,11 @@ services:
       # Limited-prod hardening (APP-9/APP-10).
       DOKTOK_RATE_LIMIT_PER_MINUTE: ${DOKTOK_RATE_LIMIT_PER_MINUTE:-0}
       DOKTOK_MAX_REQUEST_MB: ${DOKTOK_MAX_REQUEST_MB:-40}
+      # Agentic internet search (#963): auto = Tavily key -> Brave key -> keyless DuckDuckGo.
+      # Set DOKTOK_WEB_SEARCH_PROVIDER=off to disable internet search entirely.
+      DOKTOK_WEB_SEARCH_PROVIDER: ${DOKTOK_WEB_SEARCH_PROVIDER:-auto}
+      DOKTOK_TAVILY_API_KEY: ${DOKTOK_TAVILY_API_KEY:-}
+      DOKTOK_BRAVE_SEARCH_API_KEY: ${DOKTOK_BRAVE_SEARCH_API_KEY:-}
       DOKTOK_CORS_ORIGINS: ${DOKTOK_CORS_ORIGINS:-[]}
       # Caddy fronts the API in this topology, so X-Forwarded-For is trustworthy for client IPs
       # (#621, F-10): per-IP login throttling and audit IPs key on real clients, not the proxy.

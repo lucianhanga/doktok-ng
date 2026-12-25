@@ -134,10 +134,14 @@ def test_stream_dispatches_to_level_pipeline(
 
     monkeypatch.setattr(chat_mod, "run_quick_stream", fake_quick)
     monkeypatch.setattr(chat_mod, "run_deep_stream", fake_deep)
-    monkeypatch.setattr(chat_mod, "run_agentic_stream", fake_agentic)
-    monkeypatch.setattr(chat_mod, "_agent_model", lambda r: object())
+    monkeypatch.setattr(chat_mod, "run_agentic_pai_stream", fake_agentic)
+    monkeypatch.setattr(chat_mod, "get_agentic_model_bundle", lambda r: (object(), None))
     monkeypatch.setattr(
-        chat_mod, "get_tool_registry", lambda r, **kw: type("TR", (), {"specs": lambda s: []})()
+        chat_mod,
+        "get_tool_registry",
+        lambda r, **kw: __import__(
+            "doktok_core.tools.base", fromlist=["ToolRegistry"]
+        ).ToolRegistry(),
     )
     monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
 
@@ -160,14 +164,16 @@ def test_agentic_falls_back_to_deep_without_tool_model(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     called: list[str] = []
-    monkeypatch.setattr(chat_mod, "_agent_model", lambda r: None)
+    monkeypatch.setattr(chat_mod, "get_agentic_model_bundle", lambda r: None)
 
     def fake_deep(*a: Any, **k: Any) -> Iterator[ChatEvent]:
         called.append("deep")
         yield from _fake_stream()
 
     monkeypatch.setattr(chat_mod, "run_deep_stream", fake_deep)
-    monkeypatch.setattr(chat_mod, "run_agentic_stream", lambda *a, **k: pytest.fail("agentic ran"))
+    monkeypatch.setattr(
+        chat_mod, "run_agentic_pai_stream", lambda *a, **k: pytest.fail("agentic ran")
+    )
     resp = client.post(
         "/api/v1/chat",
         json={"question": "a content question without tools", "agent_mode": "agentic"},
@@ -303,3 +309,43 @@ def test_structured_shortcut_skips_level_pipeline(
         headers=AUTH,
     )
     assert resp.status_code == 200 and resp.json()["answer"] == "Exact count 7"
+
+
+def test_agentic_enables_web_tool_and_remember_memory_flag(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_kw: list[dict[str, Any]] = []
+    reg = type(
+        "Reg",
+        (),
+        {
+            "names": lambda self: [],
+            "get": lambda self, n: None,
+            "specs": lambda self: [],
+        },
+    )()
+
+    def fake_get_reg(r: Any, *, enable_memory: bool = False, enable_web: bool = False) -> Any:
+        seen_kw.append({"memory": enable_memory, "web": enable_web})
+        return reg
+
+    captured: list[Any] = []
+
+    def fake_pai(*a: Any, **k: Any) -> Iterator[ChatEvent]:
+        captured.append(k)
+        yield ChatEvent(type="token", delta="ok")
+        yield ChatEvent(type="done", grounded=True)
+
+    monkeypatch.setattr(chat_mod, "get_tool_registry", fake_get_reg)
+    monkeypatch.setattr(chat_mod, "get_agentic_model_bundle", lambda r: (object(), None))
+    monkeypatch.setattr(chat_mod, "run_agentic_pai_stream", fake_pai)
+    monkeypatch.setattr(chat_mod, "get_chat_model", lambda r: object())
+
+    r = client.post(
+        "/api/v1/chat",
+        json={"question": "agentic with web search?", "agent_mode": "agentic"},
+        headers=AUTH,
+    )
+    assert r.status_code == 200 and r.json()["answer"] == "ok"
+    assert seen_kw == [{"memory": False, "web": True}]
+    assert captured and captured[0]["tools"] == []

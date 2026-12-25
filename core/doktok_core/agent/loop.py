@@ -26,7 +26,7 @@ from doktok_contracts.schemas import (
 )
 
 from doktok_core.agent.merge import merge_evidence
-from doktok_core.agent.trace import step, step_event, tool_step
+from doktok_core.agent.trace import TraceTimer, step_event, step_start_event, tool_step
 from doktok_core.tools.base import ToolGateway, ToolSpec
 
 logger = logging.getLogger("doktok.agent")
@@ -138,10 +138,23 @@ def run_agent_stream(
         reasoning_tokens += getattr(turn_usage, "reasoning_tokens", 0)
         estimated = estimated or bool(getattr(turn_usage, "estimated", False))
 
-    yield step_event(step("understand", "Understanding your question"))
+    tr = TraceTimer()
+    u_s = tr.begin("understand", "Understanding your question")
+    yield step_start_event(u_s)
+    yield step_event(tr.end(u_s))
     for _ in range(max_iterations):
+        dec_s = tr.begin(
+            "decide",
+            "Choosing the next tool step",
+            input_summary=f"{len(tool_specs)} tools available, {len(messages)} context messages",
+        )
+        yield step_start_event(dec_s)
         turn = model.chat_with_tools(messages, tools)
         _accumulate(turn.usage)
+        chosen = (
+            ", ".join(c.name for c in turn.tool_calls) if turn.tool_calls else "Ready to answer"
+        )
+        yield step_event(tr.end(dec_s, usage=turn.usage, output_summary=chosen))
         if not turn.tool_calls:
             # Model is ready to answer; save its text as a fallback and exit the tool loop.
             _blocking_final = turn.text.strip()
@@ -150,8 +163,25 @@ def run_agent_stream(
             AgentMessage(role="assistant", content=turn.text, tool_calls=turn.tool_calls)
         )
         for call in turn.tool_calls:
-            yield step_event(tool_step(call.name, call.arguments))
+            t_base = tool_step(call.name, call.arguments)
+            t_s = tr.begin(
+                t_base.kind,
+                t_base.label,
+                detail=t_base.detail,
+                input_summary=t_base.detail or f"{call.name}({call.arguments})",
+            )
+            yield step_start_event(t_s)
             result = gateway.invoke(tenant_id, call.name, call.arguments)
+            yield step_event(
+                tr.end(
+                    t_s,
+                    status="done" if result.ok else "failed",
+                    output_summary=result.summary,
+                    hit_count=len(result.citations)
+                    if t_base.kind in ("retrieve", "graph")
+                    else None,
+                )
+            )
             messages.append(
                 AgentMessage(
                     role="tool", content=result.as_message(), tool_call_id=call.id, name=call.name
@@ -163,12 +193,16 @@ def run_agent_stream(
         # Budget exhausted with tools still pending: signal the model to answer now.
         messages.append(AgentMessage(role="user", content=_CLOSE_PROMPT))
 
-    yield step_event(step("compose", "Composing the answer"))
+    c_s = tr.begin(
+        "compose", "Composing the answer", input_summary=f"{len(tool_sources)} tool result sets"
+    )
+    yield step_start_event(c_s)
     ranked = merge_evidence(tool_sources)
 
     # --- Stream the final answer when possible; blocking fallback otherwise ---
     stream_fn = getattr(model, "stream_reply", None)
     answer = ""
+    compose_usage = None
     if stream_fn is not None:
         try:
             answer_parts: list[str] = []
@@ -182,7 +216,8 @@ def run_agent_stream(
             # Collect usage from the streaming call (best-effort).
             get_usage = getattr(model, "get_last_usage", None)
             if get_usage is not None:
-                _accumulate(get_usage())
+                compose_usage = get_usage()
+                _accumulate(compose_usage)
             if not answer:
                 # stream_reply yielded no text; treat as a failure and fall through.
                 raise RuntimeError("stream_reply produced no answer text")
@@ -198,6 +233,7 @@ def run_agent_stream(
         answer = _blocking_final or _force_blocking_answer(model, messages, _accumulate)
         yield ChatEvent(type="token", delta=answer)
 
+    yield step_event(tr.end(c_s, usage=compose_usage, output_summary=f"{len(answer)} characters"))
     yield ChatEvent(type="sources", citations=ranked)
     yield ChatEvent(
         type="metrics",

@@ -50,3 +50,14 @@ export function useMediaQuery(query: string): boolean {
   }, [query]);
   return matches;
 }
+
+/** Pixels by which the layout viewport bottom is covered by an on-screen keyboard (0 when none). */
+export function keyboardOffsetPx(
+  vvHeight: number | null | undefined,
+  vvOffsetTop?: number | null,
+  layoutHeight?: number | null,
+): number {
+  if (vvHeight == null || layoutHeight == null) return 0;
+  const offsetTop = vvOffsetTop ?? 0;
+  return Math.max(0, Math.round(layoutHeight - vvHeight - offsetTop));
+}

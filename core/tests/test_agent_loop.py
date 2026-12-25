@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import cast
 
+import pytest
 from doktok_contracts.media import AgentMessage, ChatChunk, LlmToolCall, LlmUsage, ToolCallTurn
 from doktok_contracts.ports import ToolCallingChatModel
 from doktok_contracts.schemas import Citation
@@ -419,3 +420,79 @@ def test_stream_reply_forced_close_uses_stream_reply() -> None:
     from doktok_core.agent.loop import _CLOSE_PROMPT
 
     assert last_msg.content == _CLOSE_PROMPT
+
+
+def test_loop_emits_running_then_done_steps_with_usage_and_tool_summaries() -> None:
+    turns = [
+        ToolCallTurn(
+            tool_calls=[LlmToolCall(id="1", name="count_documents", arguments={"entity": "x"})],
+            usage=LlmUsage(prompt_tokens=50, answer_tokens=5, reasoning_tokens=0),
+        ),
+        ToolCallTurn(
+            text="answer [1]", usage=LlmUsage(prompt_tokens=60, answer_tokens=8, reasoning_tokens=0)
+        ),
+    ]
+    model = cast(ToolCallingChatModel, ScriptedModel(turns))
+    events = list(run_agent_stream("t", "q", model=model, gateway=_gateway(), tool_specs=[]))
+    types = [e.type for e in events]
+    assert types[-1] == "done"
+
+    starts = [
+        (i, e.trace_step)
+        for i, e in enumerate(events)
+        if e.type == "step_start" and e.trace_step is not None
+    ]
+    dones = [
+        (i, e.trace_step)
+        for i, e in enumerate(events)
+        if e.type == "step" and e.trace_step is not None
+    ]
+    kinds = [s.kind for _, s in dones]
+    assert kinds[0] == "understand"
+    assert "count" in kinds
+    assert kinds[-1] == "compose"
+
+    count_start = next(s for _, s in starts if s.kind == "count")
+    c_idx, c_step = next((i, s) for i, s in dones if s.kind == "count")
+    assert c_step.id == count_start.id
+    start_pos = next(i for i, s in starts if s.id == c_step.id)
+    assert start_pos < c_idx
+    assert "x" in c_step.input_summary
+    assert "57" in c_step.output_summary
+    assert c_step.hit_count is None  # count tool: result is in output_summary, not a hits pill
+    assert c_step.duration_ms is not None
+
+    decide_dones = [s for _, s in dones if s.kind == "decide"]
+    assert decide_dones and decide_dones[0].input_tokens == 50
+
+    compose_done = [s for _, s in dones if s.kind == "compose"][0]
+    assert compose_done.duration_ms is not None
+    start_ids = {s.id: i for i, s in starts}
+    for i, d in dones:
+        if d.id in start_ids:
+            assert start_ids[d.id] < i
+
+
+def test_failed_tool_completion_marked_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections.abc import Mapping
+
+    from doktok_core.tools.base import ToolResult
+
+    def fake_invoke(tenant_id: str, name: str, raw_args: Mapping[str, object]) -> ToolResult:
+        return ToolResult(tool=name, ok=False, summary="lookup failed", citations=[])
+
+    gateway = _gateway()
+    monkeypatch.setattr(gateway, "invoke", fake_invoke)
+    model = _model(
+        [
+            ToolCallTurn(
+                tool_calls=[LlmToolCall(id="1", name="count_documents", arguments={"entity": "x"})]
+            ),
+            ToolCallTurn(text="Fallback answer."),
+        ]
+    )
+    events = list(run_agent_stream("t", "q", model=model, gateway=gateway, tool_specs=[]))
+    dones = [e.trace_step for e in events if e.type == "step" and e.trace_step is not None]
+    tool_done = next(s for s in dones if s.kind == "count")
+    assert tool_done.status == "failed"
+    assert tool_done.hit_count is None

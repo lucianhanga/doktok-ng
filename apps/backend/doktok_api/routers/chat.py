@@ -432,12 +432,20 @@ def chat_stream(
                     for event in agent_events:
                         if event.type == "token":
                             parts.append(event.delta)
+                        elif event.type == "reasoning":
+                            reason_parts.append(event.delta)
                         elif event.type == "sources":
                             citations = event.citations
+                        elif event.type == "ranking":
+                            ranking = event.ranking
+                        elif event.type == "metrics":
+                            metrics = event.metrics
                         elif event.type == "step":
                             steps.append(
                                 event.trace_step or TraceStep(kind="step", label=event.delta)
                             )
+                        # step_start and step_progress are forwarded live but never persisted
+                        # into `steps` (each logical step is stored once on its completion).
                         yield _sse(event)
                 elif structured is not None:
                     yield _sse(ChatEvent(type="meta"))

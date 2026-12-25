@@ -366,6 +366,27 @@ function apiResponse(request) {
       },
     };
   }
+  if (pathname === "/api/v1/chat/stream" && request.method === "POST") {
+    const chatDoc = documents.find((d) => d.id === "active") ?? documents[0];
+    const sseEvents = [
+      { type: "meta", rewritten_query: "invoice total" },
+      { type: "step_start", step_id: "s1", trace_step: { id: "s1", kind: "understand", label: "Understanding your question", status: "running" } },
+      { type: "reasoning", delta: "Checking invoice totals in the corpus." },
+      { type: "step", trace_step: { id: "s1", kind: "understand", label: "Understanding your question", status: "done", duration_ms: 420, input_tokens: 30, output_tokens: 12 } },
+      { type: "step_start", step_id: "s2", trace_step: { id: "s2", kind: "retrieve", label: "Searching and ranking your documents", status: "running" } },
+      { type: "step_progress", step_id: "s3", delta: "Drafting grounded answer…" },
+      { type: "step", trace_step: { id: "s2", kind: "retrieve", label: "Searching and ranking your documents", status: "done", duration_ms: 310, hit_count: 4 } },
+      { type: "token", delta: "The total is 42 EUR [1]." },
+      { type: "sources", citations: [{ index: 1, document_id: chatDoc.id, chunk_id: "chat-c1", original_filename: chatDoc.original_filename, snippet: "total 42 EUR", relevance: 0.95, page_start: 1 }] },
+      { type: "metrics", metrics: { prompt_tokens: 120, answer_tokens: 30, reasoning_tokens: 20, overhead_tokens: 0, reasoning_ms: 400, answer_ms: 800, total_ms: 1300, reused_previous_results: false, estimated: false } },
+      { type: "done", grounded: true },
+    ];
+    return {
+      status: 200,
+      contentType: "text/event-stream",
+      body: sseEvents.map((ev) => `data: ${JSON.stringify(ev)}\n\n`).join(""),
+    };
+  }
   if (pathname === "/api/v1/chat/threads") return { status: 200, body: [] };
   if (pathname === "/api/v1/chat/memories") return { status: 200, body: [] };
   if (pathname === "/api/v1/features") return { status: 200, body: features };
@@ -524,7 +545,7 @@ try {
     const changed = await evaluate(`(() => {
       const control = document.querySelector(${JSON.stringify(selector)});
       if (!control) return false;
-      const prototype = control instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      const prototype = control instanceof HTMLSelectElement ? HTMLSelectElement.prototype : control instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(prototype, 'value').set.call(control, ${JSON.stringify(value)});
       control.dispatchEvent(new Event(${JSON.stringify(eventType)}, { bubbles: true }));
       return true;
@@ -2005,6 +2026,107 @@ try {
   await evaluate("location.hash = '#/documents'");
   await waitFor("document.querySelector('.datatable, .docs-grid')", "final restore desktop documents view");
   e2eChecks.push("Upload byte progress bar and 44px Cancel abort on 360px coarse viewport");
+
+  // #922 Chat Option B + L2 live narration + S1 sources + + composer menu in real Chrome.
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await clickButton("Advanced");
+  await evaluate("location.hash = '#/chat'");
+  await waitFor("document.querySelector('.chat-page[data-mode=\"advanced\"] .chat-ask-input')", "Advanced chat composer");
+  await setControlValue(".chat-ask-input", "What is the invoice total?");
+  await clickButton("Ask");
+  await waitFor("document.querySelector('[data-testid=\"l2-summary\"]')?.getAttribute('aria-expanded') === 'false' && document.querySelector('.chat-s1-toggle')", "L2 auto-collapsed summary and S1 toggle after done");
+  await capture("chat-l2-s1-collapsed-1280");
+  await evaluate("document.querySelector('[data-testid=\"l2-summary\"]').click()");
+  await waitFor("document.querySelector('[data-testid=\"l2-summary\"]')?.getAttribute('aria-expanded') === 'true' && document.querySelectorAll('.chat-narr-reason').length >= 1", "L2 summary reopens with reasoning and steps");
+  const l2Meta = await evaluate(`({
+    cards: document.querySelectorAll('.chat-narr .chat-narr-step').length,
+    tokens: [...document.querySelectorAll('.chat-narr .chat-step-tokens')].map((n) => n.textContent.trim()),
+    times: [...document.querySelectorAll('.chat-narr .chat-step-time')].map((n) => n.textContent.trim()),
+    avatar: document.querySelector('.chat-ai-avatar')?.textContent.trim(),
+    menuBefore: Boolean(document.querySelector('.chat-composer-menu')),
+  })`);
+  assert.equal(l2Meta.cards, 2, `L2 deduplicates step_start + step by id (${l2Meta.cards})`);
+  assert.ok(l2Meta.tokens.some((t) => t.includes("↑") && t.includes("↓")), `Advanced token chips render ${JSON.stringify(l2Meta.tokens)}`);
+  assert.ok(l2Meta.times.some((t) => t.includes("0.4s") || t.includes("0.3s")), `Step durations render ${JSON.stringify(l2Meta.times)}`);
+  assert.equal(l2Meta.avatar, "D", "Option B AI avatar D renders");
+  assert.equal(l2Meta.menuBefore, false, "composer menu closed initially");
+  await capture("chat-l2-expanded-1280");
+
+  await evaluate("document.querySelector('.chat-s1-toggle').click()");
+  await waitFor("document.querySelector('[aria-label=\"Used sources\"]')", "S1 Used sources region opens");
+  await capture("chat-s1-open-1280");
+  await evaluate("document.querySelector('[aria-label=\"Used sources\"] .chat-s1-doc-btn').click()");
+  await waitFor("document.querySelector('aside[aria-label=\"Document preview\"]')", "S1 row opens Document preview in right rail");
+  await evaluate("[...document.querySelectorAll('.chat-rail-tabs [role=\"tab\"]')].find((t) => t.textContent.trim() === 'Activity')?.click()");
+  await waitFor("document.querySelector('aside[aria-label=\"Activity\"]') && !document.querySelector('.chat-rail-backdrop')", "Right rail returns to Activity");
+
+  await clickButton("Composer options");
+  await waitFor("document.querySelector('.chat-composer-menu') && document.querySelector('.chat-composer-menu [aria-label=\"Chat mode\"]')", "+ menu shows Chat mode");
+  await pressKey("Escape", "Escape", 27);
+  await waitFor("!document.querySelector('.chat-composer-menu')", "Escape closes composer options menu");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 800, deviceScaleFactor: 2, mobile: true });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await delay(250);
+  const phoneLayout = await evaluate(`(() => {
+    const input = document.querySelector('.chat-ask-input');
+    const nav = document.querySelector('.app-bottom-nav');
+    const topbar = document.querySelector('.chat-mobile-topbar');
+    const sidebars = [...document.querySelectorAll('.chat-layout > .chat-threads')].map((el) => getComputedStyle(el).display);
+    return {
+      innerW: window.innerWidth,
+      scrollW: document.documentElement.scrollWidth,
+      fontSize: parseFloat(getComputedStyle(input).fontSize),
+      composerBottom: input.closest('form').getBoundingClientRect().bottom,
+      navTop: nav.getBoundingClientRect().top,
+      topbarDisplay: getComputedStyle(topbar).display,
+      sidebars,
+      transcriptW: document.querySelector('.chat-transcript').getBoundingClientRect().width,
+      bubbleW: document.querySelector('.chat-user-bubble').getBoundingClientRect().width,
+      questionW: document.querySelector('.chat-question').getBoundingClientRect().width,
+    };
+  })()`);
+  assert.ok(phoneLayout.transcriptW >= 340, `phone chat transcript uses full width (${phoneLayout.transcriptW})`);
+  assert.ok(phoneLayout.bubbleW >= 300, `phone chat bubble uses full width (${phoneLayout.bubbleW})`);
+  assert.ok(phoneLayout.questionW >= 260, `phone chat question text keeps readable width (${phoneLayout.questionW})`);
+  assert.equal(phoneLayout.innerW, 360, "phone chat viewport 360");
+  assert.ok(phoneLayout.scrollW <= 360, `phone chat no horizontal overflow ${phoneLayout.scrollW}`);
+  assert.ok(phoneLayout.fontSize >= 16, `phone chat input >=16px (${phoneLayout.fontSize})`);
+  assert.ok(phoneLayout.composerBottom <= phoneLayout.navTop + 1, `phone chat composer above bottom nav ${JSON.stringify(phoneLayout)}`);
+  assert.notEqual(phoneLayout.topbarDisplay, "none", "phone chat mobile topbar visible");
+  assert.ok(phoneLayout.sidebars.every((d) => d === "none"), `phone chat inline sidebar hidden ${JSON.stringify(phoneLayout.sidebars)}`);
+  await capture("chat-phone-360");
+
+  await evaluate("document.querySelector('[aria-label=\"Open conversations\"]').click()");
+  await waitFor("document.querySelector('[role=\"dialog\"][aria-label=\"Conversations drawer\"]')", "Conversations drawer dialog opens");
+  await capture("chat-phone-drawer-360");
+  await pressKey("Escape", "Escape", 27);
+  await waitFor("!document.querySelector('[aria-label=\"Conversations drawer\"]')", "Escape closes Conversations drawer");
+
+  await evaluate("const b = document.querySelector('.chat-s1-toggle'); if (b.getAttribute('aria-expanded') !== 'true') b.click();");
+  await waitFor("document.querySelector('.chat-s1-list')", "S1 toggle opens on phone");
+  await evaluate("document.querySelector('.chat-s1-doc-btn').click()");
+  await waitFor("document.querySelector('.chat-right-pane[data-mobile-sheet=\"true\"][aria-label=\"Document preview\"]')", "Phone preview opens as bottom sheet");
+  await capture("chat-phone-preview-sheet-360");
+  await evaluate("document.querySelector('[aria-label=\"Close document preview\"]').click()");
+  await waitFor("!document.querySelector('[data-mobile-sheet=\"true\"]')", "Phone bottom sheet closes");
+
+  await clickButton("Simple");
+  await waitFor("document.querySelector('.chat-page[data-mode=\"simple\"]')", "Simple chat on phone");
+  const simplePhone = await evaluate(`({
+    activityTabs: [...document.querySelectorAll('[role="tab"]')].filter((t) => t.textContent.trim() === 'Activity').length,
+    scrollW: document.documentElement.scrollWidth,
+  })`);
+  assert.equal(simplePhone.activityTabs, 0, "Simple phone has no Activity tab");
+  assert.ok(simplePhone.scrollW <= 360, `Simple phone chat scrollWidth ${simplePhone.scrollW} <= 360`);
+  await capture("chat-phone-simple-360");
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await evaluate("location.hash = '#/documents'");
+  await waitFor("document.querySelector('.datatable, .docs-grid')", "restore desktop documents after chat checks");
+  e2eChecks.push("Chat Option B/L2 auto-collapse + tokens, S1 inline sources + right-rail preview, + menu Escape, phone drawer & bottom sheet & 16px composer");
 
   console.log(JSON.stringify({ viewport: 390, checks: results, paddedLabelSelection: true, overlayFocus: true, e2eChecks }, null, 2));
   console.log("Documents layout and real-App checks passed.");

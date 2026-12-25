@@ -36,6 +36,7 @@ from doktok_contracts.schemas import (
     TurnMetrics,
 )
 
+from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.knowledge_graph.retrieval import looks_relational
 from doktok_core.rag.capabilities import match_capability, now_local
 
@@ -521,15 +522,24 @@ class DefaultRagAnswerer:
             yield ChatEvent(type="done", grounded=True)
             return
 
-        yield ChatEvent(type="step", delta="Understanding your question")
+        tr = TraceTimer()
+        u_start = tr.begin("understand", "Understanding your question", input_summary=question)
+        yield step_start_event(u_start)
         # Stream the rewrite call's thinking so this phase isn't a silent wait (M8).
         standalone, filters = yield from self._understand_stream(history, question, reasoning)
         understand_usage = _last_usage(self._chat)
         rewritten = standalone if standalone != question else None
         question = standalone
-        if rewritten is not None:
-            reused = f"Considered the conversation; searching: {rewritten}"
-            yield ChatEvent(type="step", delta=reused)
+        u_done = tr.end(
+            u_start,
+            output_summary=(
+                f"Considered the conversation; searching: {rewritten}"
+                if rewritten
+                else "Using original question"
+            ),
+            usage=understand_usage,
+        )
+        yield step_event(u_done)
         yield ChatEvent(type="meta", rewritten_query=rewritten, filters=filters)
 
         # Catch a follow-up the rewrite turned into a capability question (e.g. "and the time?").
@@ -540,9 +550,13 @@ class DefaultRagAnswerer:
             yield ChatEvent(type="done", grounded=True)
             return
 
-        yield ChatEvent(type="step", delta="Searching and ranking your documents")
+        r_start = tr.begin(
+            "retrieve", "Searching and ranking your documents", input_summary=question
+        )
+        yield step_start_event(r_start)
         result = self._retrieve_candidates(tenant_id, question, limit, filters)
         if result is None:
+            yield step_event(tr.end(r_start, output_summary="No matching candidates"))
             yield ChatEvent(type="token", delta=REFUSAL)
             yield ChatEvent(type="sources", citations=[])
             yield ChatEvent(type="done", grounded=False)
@@ -552,7 +566,17 @@ class DefaultRagAnswerer:
         ranked = yield from self._stream_rerank(question, candidates, limit, reasoning)
         ranked = self._apply_rerank_threshold(ranked)
         hits, relevance, prompt, ranking = self._finalize(ranked, candidates, question, triples)
-        yield ChatEvent(type="step", delta="Composing the answer")
+        yield step_event(
+            tr.end(
+                r_start,
+                hit_count=len(hits),
+                output_summary=f"{len(hits)} source passages selected",
+            )
+        )
+        c_start = tr.begin(
+            "compose", "Composing the answer", input_summary=f"{len(hits)} source passages"
+        )
+        yield step_start_event(c_start)
 
         answer_parts: list[str] = []
         compose_start = time.monotonic()
@@ -568,6 +592,9 @@ class DefaultRagAnswerer:
                     yield ChatEvent(type="token", delta=chunk.text)
         except Exception:  # noqa: BLE001 - a mid-stream model failure degrades to a refusal
             logger.warning("RAG streaming model failed", exc_info=True)
+            yield step_event(
+                tr.end(c_start, status="failed", output_summary="Model failed while answering")
+            )
             yield ChatEvent(type="error", message="the model failed while answering")
             yield ChatEvent(type="done", grounded=False)
             return
@@ -578,6 +605,7 @@ class DefaultRagAnswerer:
         citations = self._citations(answer, hits, relevance) if grounded else []
         _mark_cited(ranking, citations)
         usage = _last_usage(self._chat)
+        yield step_event(tr.end(c_start, usage=usage, output_summary=f"{len(answer)} characters"))
         reasoning_ms = round(((first_answer_ts or end_ts) - compose_start) * 1000)
         answer_ms = round((end_ts - (first_answer_ts or end_ts)) * 1000)
         metrics = TurnMetrics(

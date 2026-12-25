@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import cast
 
+import pytest
 from doktok_api.orchestration import run_graph, run_graph_stream
 from doktok_contracts.media import AgentMessage, ToolCallTurn
 from doktok_contracts.ports import ToolCallingChatModel
@@ -261,3 +263,95 @@ def test_graph_trace_steps_carry_iso8601_timestamps() -> None:
         assert se.trace_step is not None
         assert se.trace_step.at is not None, f"step {se.trace_step.kind!r} is missing 'at'"
         datetime.fromisoformat(se.trace_step.at)  # raises if malformed
+
+
+def test_graph_stream_lifecycle_ids_durations_and_draft_progress() -> None:
+    model = _model([ToolCallTurn(text="grounded draft answer [1]"), ToolCallTurn(text="OK")])
+    events = list(
+        run_graph_stream("t", "what is the rent", model=model, gateway=_gateway(), tool_specs=[])
+    )
+    types = [e.type for e in events]
+    assert types[-3:] == ["token", "sources", "done"]
+    assert "metrics" in types and types.index("metrics") < types.index("token")
+
+    starts = [e.trace_step for e in events if e.type == "step_start" and e.trace_step is not None]
+    dones = [e.trace_step for e in events if e.type == "step" and e.trace_step is not None]
+    assert dones
+    for ds in dones:
+        assert ds.status == "done"
+        assert ds.id and isinstance(ds.duration_ms, int) and ds.duration_ms >= 0
+
+    for kind in ("retrieval", "draft", "critique"):
+        matches = [ds.id for ds in dones if ds.kind == kind]
+        assert matches, f"missing {kind} completion step"
+        for did in matches:
+            assert any(ss.id == did and ss.status == "running" for ss in starts)
+
+    draft_done = next(ds for ds in dones if ds.kind == "draft")
+    draft_stream = "".join(
+        e.delta for e in events if e.type == "step_progress" and e.step_id == draft_done.id
+    )
+    assert "grounded draft answer" in draft_stream
+
+
+def test_graph_revise_attempts_have_distinct_draft_ids_and_progress() -> None:
+    scripted = ScriptedModel(
+        [
+            ToolCallTurn(text="first draft"),
+            ToolCallTurn(text="REVISE: cite the source"),
+            ToolCallTurn(text="second draft [1]"),
+            ToolCallTurn(text="OK"),
+        ]
+    )
+    events = list(
+        run_graph_stream(
+            "t",
+            "what is the rent",
+            model=cast(ToolCallingChatModel, scripted),
+            gateway=_gateway(),
+            tool_specs=[],
+        )
+    )
+    drafts = [
+        e.trace_step
+        for e in events
+        if e.type == "step" and e.trace_step and e.trace_step.kind == "draft"
+    ]
+    assert len(drafts) == 2
+    assert [d.attempt for d in drafts] == [1, 2]
+    assert drafts[0].id and drafts[1].id and drafts[0].id != drafts[1].id
+    p1 = "".join(e.delta for e in events if e.type == "step_progress" and e.step_id == drafts[0].id)
+    p2 = "".join(e.delta for e in events if e.type == "step_progress" and e.step_id == drafts[1].id)
+    assert "first draft" in p1 and "second draft" not in p1
+    assert "second draft" in p2 and "first draft" not in p2
+
+
+def test_run_graph_accumulates_multiple_token_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    import doktok_api.orchestration.graph as graph_mod
+
+    def fake_stream(*args: object, **kwargs: object) -> Iterator[ChatEvent]:
+        yield ChatEvent(type="token", delta="hello ")
+        yield ChatEvent(type="token", delta="world")
+        yield ChatEvent(type="sources", citations=[])
+        yield ChatEvent(type="done", grounded=True)
+
+    monkeypatch.setattr(graph_mod, "run_graph_stream", fake_stream)
+    ans = run_graph("t", "q", model=_model([]), gateway=_gateway(), tool_specs=[])
+    assert ans.answer == "hello world"
+
+
+def test_graph_stream_grounded_false_when_draft_cites_nothing() -> None:
+    model = _model([ToolCallTurn(text="I do not know the answer."), ToolCallTurn(text="OK")])
+    events = list(
+        run_graph_stream("t", "unknown topic", model=model, gateway=_gateway(), tool_specs=[])
+    )
+    assert events[-1].type == "done"
+    assert events[-1].grounded is False
+    ans = run_graph(
+        "t",
+        "unknown topic",
+        model=_model([ToolCallTurn(text="I do not know the answer."), ToolCallTurn(text="OK")]),
+        gateway=_gateway(),
+        tool_specs=[],
+    )
+    assert ans.grounded is False

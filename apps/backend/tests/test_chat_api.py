@@ -1,4 +1,5 @@
 import os
+from collections.abc import Iterator
 
 import pytest
 from doktok_api.main import create_app
@@ -384,3 +385,84 @@ def test_aggregation_question_answered_from_records_not_rag() -> None:
     assert "85.00" in body["answer"] and "EUR" in body["answer"]  # deterministic total
     assert body["citations"][0]["document_id"] == "d1"
     assert answerer.seen is None  # RAG was bypassed
+
+
+def test_stream_forwards_step_start_and_persists_only_completed_steps() -> None:
+    from doktok_contracts.schemas import TraceStep
+
+    class LifecycleAnswerer(FakeRagAnswerer):
+        def answer_thread_stream(self, tenant_id, history, question, limit=8, *, reasoning=None):  # type: ignore[no-untyped-def]
+            s = TraceStep(kind="compose", label="Composing", id="c1", status="running")
+            yield ChatEvent(type="step_start", trace_step=s, delta=s.label)
+            yield ChatEvent(type="reasoning", delta="thinking")
+            d = TraceStep(kind="compose", label="Composing", id="c1", status="done", duration_ms=25)
+            yield ChatEvent(type="step", trace_step=d, delta=d.label)
+            yield ChatEvent(type="token", delta="Answer text")
+            yield ChatEvent(type="done", grounded=True)
+
+    client = _client(LifecycleAnswerer())
+    h = {"Authorization": "Bearer tok-a"}
+    tid = client.post("/api/v1/chat/threads", headers=h).json()["id"]
+    resp = client.post(
+        "/api/v1/chat/stream",
+        json={"question": "a plain lifecycle question", "thread_id": tid, "agent_mode": "classic"},
+        headers=h,
+    )
+    assert resp.status_code == 200
+    assert "event: step_start" in resp.text and "event: step\n" in resp.text
+    msgs = client.get(f"/api/v1/chat/threads/{tid}/messages", headers=h).json()
+    assistant = [m for m in msgs if m["role"] == "assistant"][0]
+    assert len(assistant["steps"]) == 1
+    assert assistant["steps"][0]["id"] == "c1"
+    assert assistant["steps"][0]["status"] == "done"
+    assert assistant["steps"][0]["duration_ms"] == 25
+    assert assistant["reasoning"] == "thinking"
+
+
+def test_agent_stream_persists_reasoning_and_metrics_without_step_duplicates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doktok_api.routers import chat as chat_mod
+    from doktok_contracts.schemas import TraceStep, TurnMetrics
+    from doktok_core.tools.base import ToolRegistry
+
+    def fake_agent_stream(*args: object, **kwargs: object) -> Iterator[ChatEvent]:
+        s = TraceStep(kind="decide", label="Choosing tool", id="a1", status="running")
+        yield ChatEvent(type="step_start", trace_step=s, delta=s.label)
+        yield ChatEvent(type="reasoning", delta="agent thought")
+        d = TraceStep(
+            kind="decide",
+            label="Choosing tool",
+            id="a1",
+            status="done",
+            duration_ms=12,
+            input_tokens=30,
+            output_tokens=7,
+        )
+        yield ChatEvent(type="step", trace_step=d, delta=d.label)
+        yield ChatEvent(type="token", delta="Agent answer")
+        yield ChatEvent(
+            type="metrics", metrics=TurnMetrics(prompt_tokens=30, answer_tokens=7, total_ms=40)
+        )
+        yield ChatEvent(type="sources", citations=[])
+        yield ChatEvent(type="done", grounded=True)
+
+    monkeypatch.setattr(chat_mod, "_agent_model", lambda http_request: object())
+    monkeypatch.setattr(chat_mod, "get_tool_registry", lambda http_request: ToolRegistry())
+    monkeypatch.setattr(chat_mod, "run_agent_stream", fake_agent_stream)
+    client = _client(FakeRagAnswerer())
+    h = {"Authorization": "Bearer tok-a"}
+    tid = client.post("/api/v1/chat/threads", headers=h).json()["id"]
+    resp = client.post(
+        "/api/v1/chat/stream",
+        json={"question": "agent question", "thread_id": tid, "agent_mode": "agent"},
+        headers=h,
+    )
+    assert resp.status_code == 200
+    assert "event: step_start" in resp.text
+    msgs = client.get(f"/api/v1/chat/threads/{tid}/messages", headers=h).json()
+    assistant = [m for m in msgs if m["role"] == "assistant"][0]
+    assert len(assistant["steps"]) == 1
+    assert assistant["steps"][0]["input_tokens"] == 30
+    assert assistant["reasoning"] == "agent thought"
+    assert assistant["metrics"] is not None and assistant["metrics"]["prompt_tokens"] == 30

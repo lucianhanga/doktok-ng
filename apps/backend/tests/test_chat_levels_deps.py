@@ -120,6 +120,7 @@ def test_get_tool_registry_registers_agentic_tools(monkeypatch: pytest.MonkeyPat
     reg = deps.get_tool_registry(req)
     names = reg.names()
     assert "read_document_pages" in names and "retrieve_passages" in names
-    assert "memory_search" in names
+    assert "memory_search" not in names
+    assert "memory_search" in deps.get_tool_registry(req, enable_memory=True).names()
     assert isinstance(deps.get_configured_graph_retriever(req), object)
     assert app.state.settings.cohere_rerank_model

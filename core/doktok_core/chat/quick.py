@@ -285,11 +285,14 @@ def run_quick_stream(
             yield ChatEvent(type="token", delta=chunk.text)
     end_ts = time.monotonic()
     answer = "".join(parts).strip()
+    if not answer:
+        answer = REFUSAL
+        yield ChatEvent(type="token", delta=answer)
     yield step_event(
         tr.end(c_s, usage=get_usage(answer_model), output_summary=f"{len(answer)} characters")
     )
 
-    grounded = bool(answer) and answer != REFUSAL
+    grounded = bool(answer) and REFUSAL not in answer
     cits = citations_for_answer(answer, hits, relevance, fallback_to_hits=grounded)
     m = turn_metrics(
         t0,

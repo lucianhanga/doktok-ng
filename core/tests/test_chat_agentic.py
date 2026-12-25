@@ -230,8 +230,7 @@ def test_draft_uses_step_progress_and_tokens_only_final_once() -> None:
 def test_revise_loop_respects_max_revisions() -> None:
     reg = ToolRegistry([])
     model = _Model(
-        [ToolCallTurn(text="First draft.")],
-        stream_chunks=[["Revised ", "answer."]],
+        [ToolCallTurn(text="First draft."), ToolCallTurn(text="Revised answer.")],
     )
     judge = _Judge(
         [
@@ -292,3 +291,27 @@ def test_catastrophic_model_error_still_emits_complete_sequence() -> None:
     )
     assert ans.answer == "OK." and ans.metrics is not None
     _ = Tool
+
+
+def test_revise_can_call_tools_for_more_evidence() -> None:
+    c2 = Citation(index=1, document_id="d2", chunk_id="cExtra", snippet="extra fact")
+    reg = ToolRegistry([_FnTool("search_extra", lambda a: "[1] extra detail", [c2])])
+    model = _Model(
+        [
+            ToolCallTurn(text="Initial draft."),
+            ToolCallTurn(tool_calls=[LlmToolCall(id="e1", name="search_extra", arguments={})]),
+        ],
+        stream_chunks=[["Revised draft with ", "[1]."]],
+    )
+    judge = _Judge(
+        [
+            json.dumps({"verdict": "revise", "grounded": False, "issues": "Need more evidence"}),
+            json.dumps({"verdict": "pass", "grounded": True, "issues": ""}),
+        ]
+    )
+    events = _run(reg, model, judge, AgenticBudget(max_revisions=1, max_llm_calls=12))
+    final = "".join(e.delta for e in events if e.type == "token")
+    assert final == "Revised draft with [1]."
+    assert model.stream_calls == 1
+    sources = [e for e in events if e.type == "sources"][-1].citations
+    assert any(c.index == 1 and c.document_id == "d2" for c in sources)

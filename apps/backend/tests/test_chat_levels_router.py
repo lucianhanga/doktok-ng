@@ -137,7 +137,7 @@ def test_stream_dispatches_to_level_pipeline(
     monkeypatch.setattr(chat_mod, "run_agentic_stream", fake_agentic)
     monkeypatch.setattr(chat_mod, "_agent_model", lambda r: object())
     monkeypatch.setattr(
-        chat_mod, "get_tool_registry", lambda r: type("TR", (), {"specs": lambda s: []})()
+        chat_mod, "get_tool_registry", lambda r, **kw: type("TR", (), {"specs": lambda s: []})()
     )
     monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
 

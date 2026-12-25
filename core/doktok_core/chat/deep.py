@@ -62,6 +62,8 @@ def needs_query_rewrite(question: str, history: Sequence[ChatTurn]) -> bool:
     q = question.strip()
     if not user_turns or not q:
         return False
+    if len(user_turns) < 2 and len(q) >= 12 and not _FOLLOWUP_RE.search(q):
+        return False
     if len(q) < 35:
         return True
     return bool(_FOLLOWUP_RE.search(q))
@@ -325,11 +327,14 @@ def run_deep_stream(
             yield ChatEvent(type="token", delta=chunk.text)
     end_ts = time.monotonic()
     answer = "".join(parts).strip()
+    if not answer:
+        answer = REFUSAL
+        yield ChatEvent(type="token", delta=answer)
     yield step_event(
         tr.end(c_s, usage=get_usage(answer_model), output_summary=f"{len(answer)} characters")
     )
 
-    grounded = bool(answer) and answer != REFUSAL
+    grounded = bool(answer) and REFUSAL not in answer
     cits = citations_for_answer(answer, hits, relevance, fallback_to_hits=grounded)
     m = turn_metrics(
         t0,

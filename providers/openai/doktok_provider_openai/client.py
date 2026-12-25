@@ -216,8 +216,9 @@ def openai_chat_with_tools(
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "tools": [{"type": "function", "function": spec} for spec in tools],
     }
+    if tools:
+        payload["tools"] = [{"type": "function", "function": spec} for spec in tools]
     if reasoning_effort is not None:
         payload["reasoning_effort"] = reasoning_effort
     else:

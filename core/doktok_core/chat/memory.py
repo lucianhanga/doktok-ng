@@ -76,6 +76,7 @@ def remember_turn(
 
 _EXECUTOR: ThreadPoolExecutor | None = None
 _EXECUTOR_LOCK = threading.Lock()
+_QUEUE_SEM = threading.BoundedSemaphore(6)
 
 
 def _get_executor() -> ThreadPoolExecutor:
@@ -135,6 +136,7 @@ def _build_consolidation_prompt(
         "- If a new fact contradicts an existing candidate memory, include that candidate's id "
         "in supersede_ids. Use ONLY candidate ids listed below.\n"
         "- Do not repeat facts already present verbatim in existing memories.\n"
+        "- Output AT MOST 3 facts, each AT MOST 180 characters. Strings only.\n"
         'Respond with JSON only: {"add": ["fact", ...], "supersede_ids": ["id", ...]}.\n\n'
         f"Existing memories (candidates):\n{cand_lines}\n\n"
         f"User: {question}\nAssistant: {answer}\n"
@@ -155,10 +157,10 @@ def consolidate_memory_now(
     """Distill durable user facts and supersede contradicted candidates (best-effort)."""
     if len(question.strip()) < 20 or len(answer.strip()) < 20 or answer.strip() == REFUSAL:
         return 0
-    del min_similarity
+    # Candidate recall stays unfiltered so contradictions with low-cosine wording surface.
     try:
-        q_vec = embeddings.embed([question])[0]
-        candidates = repo.recall(tenant_id, q_vec, limit=12, min_similarity=0.0)
+        q_vec = embeddings.embed([question + "\n" + answer[:600]])[0]
+        candidates = repo.recall(tenant_id, q_vec, limit=8, min_similarity=0.0)
         raw = llm.complete(_build_consolidation_prompt(question, answer, candidates))
         parsed: Any = parse_first_json(raw)
         if not isinstance(parsed, dict):
@@ -166,7 +168,9 @@ def consolidate_memory_now(
         add_raw = parsed.get("add")
         supersede_raw = parsed.get("supersede_ids")
         adds = (
-            [str(x).strip() for x in add_raw if str(x).strip()] if isinstance(add_raw, list) else []
+            [" ".join(x.split())[:180] for x in add_raw if isinstance(x, str) and x.strip()]
+            if isinstance(add_raw, list)
+            else []
         )
         supersede_ids = [str(x) for x in supersede_raw] if isinstance(supersede_raw, list) else []
         if not adds:
@@ -185,13 +189,14 @@ def consolidate_memory_now(
                 to_add.append(fact)
         if not to_add:
             return 0
+        to_add = to_add[:3]
         vectors = embeddings.embed(to_add)
         source = {"thread_id": thread_id} if thread_id else {}
         added = 0
         for fact, vec in zip(to_add, vectors, strict=True):
             repo.remember(
                 tenant_id,
-                Memory(id=uuid.uuid4().hex, kind="user_fact", text=fact[:1000], source=source),
+                Memory(id=uuid.uuid4().hex, kind="user_fact", text=fact[:180], source=source),
                 vec,
             )
             added += 1
@@ -220,6 +225,10 @@ def schedule_memory_consolidation(
     if len(question.strip()) < 20 or len(answer.strip()) < 20 or answer.strip() == REFUSAL:
         return
 
+    if not _QUEUE_SEM.acquire(blocking=False):
+        logger.debug("memory consolidation backlog full; dropping turn")
+        return
+
     def _run() -> None:
         try:
             consolidate_memory_now(
@@ -234,8 +243,11 @@ def schedule_memory_consolidation(
             )
         except Exception:  # noqa: BLE001 - never propagate out of background worker
             logger.debug("background memory consolidation failed", exc_info=True)
+        finally:
+            _QUEUE_SEM.release()
 
     try:
         _get_executor().submit(_run)
     except Exception:  # noqa: BLE001 - executor shutdown should never break a turn
+        _QUEUE_SEM.release()
         logger.debug("memory executor submit failed", exc_info=True)

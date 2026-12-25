@@ -282,7 +282,7 @@ def test_returns_grounded_answer_for_caller_tenant() -> None:
     assert body["grounded"] is True
     assert body["answer"] == "The total is 42 [1]."
     assert body["citations"][0]["document_id"] == "d1"
-    assert answerer.seen == ("tenant-a", "what is the total?", 5)
+    assert answerer.seen == ("tenant-a", "what is the total?", 10)  # chat_deep_top_k default
 
 
 def test_passes_conversation_history_for_followups() -> None:
@@ -470,7 +470,7 @@ def test_agent_stream_persists_reasoning_and_metrics_without_step_duplicates(
         yield ChatEvent(type="done", grounded=True)
 
     monkeypatch.setattr(chat_mod, "_agent_model", lambda http_request: object())
-    monkeypatch.setattr(chat_mod, "get_tool_registry", lambda http_request: ToolRegistry())
+    monkeypatch.setattr(chat_mod, "get_tool_registry", lambda http_request, **kw: ToolRegistry())
     monkeypatch.setattr(chat_mod, "run_agentic_stream", fake_agent_stream)
     client = _client(FakeRagAnswerer())
     h = {"Authorization": "Bearer tok-a"}

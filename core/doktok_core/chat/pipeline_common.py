@@ -39,7 +39,7 @@ def parse_first_json(text: str) -> object | None:
         if ch != "{":
             continue
         try:
-            obj, _end = decoder.raw_decode(text[i:])
+            obj, _end = decoder.raw_decode(text, i)
         except ValueError:
             continue
         if isinstance(obj, dict):

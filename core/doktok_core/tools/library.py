@@ -166,7 +166,11 @@ class RetrievePassagesTool:
             )
             for i, h in enumerate(hits)
         ]
-        summary = "\n".join(f"[{i + 1}] {(h.text or h.snippet)[:900]}" for i, h in enumerate(hits))
+        lines = []
+        for i, h in enumerate(hits):
+            body = re.sub(r"\[(\d+)\]", r"(\1)", (h.text or h.snippet)[:900])
+            lines.append(f"[{i + 1}] {body}")
+        summary = "\n".join(lines)
         return ToolResult(
             self.name, summary=summary, data={"count": len(hits)}, citations=citations
         )

@@ -712,7 +712,7 @@ def get_memory_repository(request: Request) -> MemoryRepository:
     return repository
 
 
-def get_tool_registry(request: Request) -> ToolRegistry:
+def get_tool_registry(request: Request, *, enable_memory: bool = False) -> ToolRegistry:
     """The agentic-chat tool set (ADR-0022 Phase 2b), wired to this tenant's repositories. Rebuilt
     per request (cheap) so it always reflects the current providers/settings."""
     from doktok_core.chat.memory import recall_user_memories
@@ -739,7 +739,7 @@ def get_tool_registry(request: Request) -> ToolRegistry:
         stats=get_stats_repository(request),
         categories=get_category_repository(request),
         reranker=get_configured_reranker(request),
-        memory_recall=_memory_recall,
+        memory_recall=_memory_recall if enable_memory else None,
     )
 
 

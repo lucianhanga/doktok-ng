@@ -212,7 +212,6 @@ def _deep_events(
     question: str,
     history: list[ChatTurn],
     recall_fn: Callable[[str], Sequence[str]] | None,
-    limit: int,
 ) -> Iterator[ChatEvent]:
     settings = http_request.app.state.settings
     yield from run_deep_stream(
@@ -226,7 +225,7 @@ def _deep_events(
         graph_retriever=get_configured_graph_retriever(http_request),
         recall_memories=recall_fn,
         history=history,
-        limit=limit,
+        limit=settings.chat_deep_top_k,
         reasoning=request.reasoning,
         retrieve_k=settings.chat_deep_retrieve_k,
         cr_min_score=settings.chat_deep_cr_min_score,
@@ -243,7 +242,6 @@ def _level_events(
     recall_fn: Callable[[str], Sequence[str]] | None,
 ) -> Iterator[ChatEvent]:
     settings = http_request.app.state.settings
-    limit = max(1, min(request.limit, 20))
     if level == "quick":
         quick_model = get_quick_model(http_request)
         yield from run_quick_stream(
@@ -263,7 +261,7 @@ def _level_events(
     if level == "agentic":
         agent = _agent_model(http_request)
         if agent is not None:
-            registry = get_tool_registry(http_request)
+            registry = get_tool_registry(http_request, enable_memory=request.remember)
             gateway, specs = ToolGateway(registry), registry.specs()
             memories = list(recall_fn(question)) if recall_fn is not None else []
             yield from run_agentic_stream(
@@ -285,7 +283,7 @@ def _level_events(
             )
             return
         # Model cannot call tools -> Deep pipeline keeps chat working.
-    yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn, limit)
+    yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn)
 
 
 def _load_thread(threads: Threads, tenant_id: str, thread_id: str, question: str) -> list[ChatTurn]:
@@ -505,26 +503,36 @@ def chat_stream(
                     parts.append(structured.answer)
                     citations = structured.citations
                 else:
-                    for event in _level_events(
-                        level, request, http_request, tenant_id, question, history, recall_fn
-                    ):
-                        if event.type == "token":
-                            parts.append(event.delta)
-                        elif event.type == "reasoning":
-                            reason_parts.append(event.delta)
-                        elif event.type == "sources":
-                            citations = event.citations
-                        elif event.type == "ranking":
-                            ranking = event.ranking
-                        elif event.type == "metrics":
-                            metrics = event.metrics
-                        elif event.type == "step":
-                            steps.append(
-                                event.trace_step or TraceStep(kind="step", label=event.delta)
+                    try:
+                        for event in _level_events(
+                            level, request, http_request, tenant_id, question, history, recall_fn
+                        ):
+                            if event.type == "token":
+                                parts.append(event.delta)
+                            elif event.type == "reasoning":
+                                reason_parts.append(event.delta)
+                            elif event.type == "sources":
+                                citations = event.citations
+                            elif event.type == "ranking":
+                                ranking = event.ranking
+                            elif event.type == "metrics":
+                                metrics = event.metrics
+                            elif event.type == "step":
+                                steps.append(
+                                    event.trace_step or TraceStep(kind="step", label=event.delta)
+                                )
+                            # step_start/step_progress stream live only; each step is
+                            # persisted once on its `step` completion.
+                            yield _sse(event)
+                    except Exception:  # noqa: BLE001 - mid-stream failure must close SSE cleanly
+                        logger.warning("chat stream pipeline failed mid-turn", exc_info=True)
+                        yield _sse(
+                            ChatEvent(
+                                type="error",
+                                message="The answer could not be completed (provider error).",
                             )
-                        # step_start and step_progress are forwarded live but never persisted into
-                        # `steps` (each logical step is stored once on its completion).
-                        yield _sse(event)
+                        )
+                        yield _sse(ChatEvent(type="done", grounded=False))
                 answer_text = "".join(parts).strip()
                 if request.remember and answer_text:
                     _schedule_memory(

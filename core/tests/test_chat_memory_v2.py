@@ -68,7 +68,7 @@ def test_consolidation_adds_facts_and_supersedes_only_candidates() -> None:
     assert repo.supersede("t1", ["old1"]) == 0
     new_mems = [m for m in repo.list_memories("t1") if m.text.startswith("User now prefers")]
     assert new_mems[0].kind == "user_fact" and new_mems[0].source.get("thread_id") == "th1"
-    assert "hallucinated-id" in llm.prompts[0] or True
+    assert "hallucinated-id" not in llm.prompts[0]
     assert "old1" in llm.prompts[0]
 
 

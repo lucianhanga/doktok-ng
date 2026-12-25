@@ -1,0 +1,247 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import { KgDuplicatesPanel } from "./KgDuplicatesPanel";
+import type { KgResolutionReport } from "./api";
+
+const BROWSE_NODES = [
+  {
+    id: "v-full",
+    tenant_id: "t1",
+    entity_type: "PERSON",
+    normalized_value: "viviana cornelia cotirlea",
+    display_name: "Viviana (Cornelia) Cotirlea",
+    metadata: {},
+  },
+  {
+    id: "v-6",
+    tenant_id: "t1",
+    entity_type: "PERSON",
+    normalized_value: "vivianacotirlea",
+    display_name: "Vivianacotirlea",
+    metadata: {},
+  },
+  {
+    id: "mag",
+    tenant_id: "t1",
+    entity_type: "PERSON",
+    normalized_value: "magdalena cotirlea",
+    display_name: "Magdalena Cotirlea",
+    metadata: {},
+  },
+];
+
+function makeReport(): KgResolutionReport {
+  return {
+    applied: false,
+    adjudicated_count: 0,
+    person_node_count: 5,
+    merge_count: 2,
+    clusters: [
+      {
+        canonical_id: "v-full",
+        canonical_label: "Viviana (Cornelia) Cotirlea",
+        canonical_value: "viviana cornelia cotirlea",
+        alias_ids: ["v-6"],
+        alias_labels: ["vivianacotirlea"],
+        alias_values: ["vivianacotirlea"],
+        canonical_docs: 1132,
+        alias_docs: [32],
+        methods: ["token_set"],
+        tier: "tier_a",
+      },
+    ],
+    review: [
+      {
+        tenant_id: "t1",
+        entity_type: "PERSON",
+        canonical_id: "v-full",
+        canonical_value: "viviana-cornelia cotirlea",
+        alias_id: "v-near",
+        alias_value: "cotirlea viviana-vornolia",
+        method: "ocr_near",
+        score: 0.66,
+      },
+    ],
+  };
+}
+
+function installFetchMock() {
+  const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method, body });
+
+      if (url.includes("/api/v1/entities/resolution/preview") && method === "POST") {
+        return new Response(JSON.stringify(makeReport()), { status: 200 });
+      }
+      if (url.includes("/api/v1/entities/nodes")) {
+        return new Response(JSON.stringify(BROWSE_NODES), { status: 200 });
+      }
+      if (url.endsWith("/api/v1/entities/unite") && method === "POST") {
+        const b = body as { canonical_id: string; alias_ids: string[]; display_name: string | null };
+        const base = BROWSE_NODES.find((n) => n.id === b.canonical_id) ?? BROWSE_NODES[0];
+        return new Response(
+          JSON.stringify({
+            canonical: {
+              ...base,
+              id: b.canonical_id,
+              display_name: b.display_name ?? base.display_name,
+            },
+            merged_count: b.alias_ids.length,
+            skipped: 0,
+            warnings: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (/\/api\/v1\/entities\/[^/]+\/split$/.test(url) && method === "POST") {
+        return new Response(JSON.stringify({ status: "split" }), { status: 200 });
+      }
+      if (/\/api\/v1\/entities\/[^/]+\/rename$/.test(url) && method === "POST") {
+        const b = body as { display_name: string };
+        return new Response(
+          JSON.stringify({ ...BROWSE_NODES[0], display_name: b.display_name || null }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/entities/merge-suggestions/bulk") && method === "POST") {
+        const b = body as { decisions: Array<{ action: string }> };
+        return new Response(
+          JSON.stringify({
+            approved: b.decisions.filter((d) => d.action === "approve").length,
+            rejected: b.decisions.filter((d) => d.action === "reject").length,
+            skipped: 0,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }),
+  );
+  return calls;
+}
+
+beforeEach(() => {
+  installFetchMock();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+test("renders Option D group card with survivor radios, doc counts and candidate pair chips", async () => {
+  render(<KgDuplicatesPanel />);
+  await waitFor(() =>
+    expect(screen.getByText("Viviana (Cornelia) Cotirlea", { selector: "strong" })).toBeInTheDocument(),
+  );
+  expect(screen.getByText("Suggested survivor")).toBeInTheDocument();
+  expect(screen.getByText("1132 docs")).toBeInTheDocument();
+  expect(screen.getByText("32 docs")).toBeInTheDocument();
+  expect(screen.getByRole("radio", { name: "Survivor vivianacotirlea" })).toBeInTheDocument();
+  expect(screen.getByText("OCR near")).toBeInTheDocument();
+});
+
+test("basket lets user type a custom new node name and sends it to /unite", async () => {
+  const user = userEvent.setup();
+  const calls = installFetchMock();
+  render(<KgDuplicatesPanel />);
+
+  await screen.findAllByText("+ Merge");
+  const addButtons = screen.getAllByRole("button", { name: /Add .* to Merge basket/ });
+  await user.click(addButtons[0]);
+  await user.click(addButtons[1]);
+
+  const basket = screen.getByRole("complementary", { name: "Merge basket" });
+  const nameInput = within(basket).getByLabelText("New node name") as HTMLInputElement;
+  await user.clear(nameInput);
+  await user.type(nameInput, "My Chosen Name For United Node");
+
+  await user.click(within(basket).getByRole("button", { name: "Unite 2 into one" }));
+
+  const dialog = screen.getByRole("dialog", { name: "Unite selected entities" });
+  const modalName = within(dialog).getByLabelText("New node name") as HTMLInputElement;
+  expect(modalName.value).toBe("My Chosen Name For United Node");
+
+  await user.click(
+    within(dialog).getByRole("checkbox", {
+      name: "I checked that these records belong to the same real-world entity",
+    }),
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Unite into one" }));
+
+  await waitFor(() => {
+    const uniteCall = calls.find((c) => c.url.endsWith("/api/v1/entities/unite"));
+    expect(uniteCall).toBeDefined();
+    expect(uniteCall!.body).toMatchObject({
+      canonical_id: "v-full",
+      alias_ids: ["v-6"],
+      display_name: "My Chosen Name For United Node",
+    });
+  });
+
+  const toast = await screen.findByRole("status", { name: "Merge result" });
+  expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+});
+
+test("modal survivor switch updates suggested name until user edits it manually", async () => {
+  const user = userEvent.setup();
+  render(<KgDuplicatesPanel />);
+  await user.click(await screen.findByRole("button", { name: "Unite this group" }));
+
+  const dialog = screen.getByRole("dialog", { name: "Unite selected entities" });
+  const input = within(dialog).getByLabelText("New node name") as HTMLInputElement;
+  expect(input.value).toBe("Viviana (Cornelia) Cotirlea");
+  // No false conflict warning for noisy/inverted variants of the same person.
+  expect(within(dialog).queryByText(/Possible different people/)).toBeNull();
+
+  await user.click(within(dialog).getByRole("radio", { name: "Unite survivor vivianacotirlea" }));
+  expect(input.value).toBe("vivianacotirlea");
+
+  await user.clear(input);
+  await user.type(input, "Custom Person Name");
+  await user.click(within(dialog).getByRole("radio", { name: "Unite survivor Viviana (Cornelia) Cotirlea" }));
+  expect((within(dialog).getByLabelText("New node name") as HTMLInputElement).value).toBe(
+    "Custom Person Name",
+  );
+});
+
+test("conflicting given names show soft warning without blocking manual unite", async () => {
+  const user = userEvent.setup();
+  render(<KgDuplicatesPanel />);
+  await screen.findAllByText("+ Merge");
+  // First node is Viviana (Cornelia) Cotirlea, third in BROWSE_NODES is Magdalena Cotirlea.
+  await user.click(screen.getByRole("button", { name: /Add Viviana \(Cornelia\) Cotirlea to Merge basket/ }));
+  await user.click(screen.getByRole("button", { name: /Add Magdalena Cotirlea to Merge basket/ }));
+
+  const basket = screen.getByRole("complementary", { name: "Merge basket" });
+  expect(within(basket).getByText(/Possible different people/)).toBeInTheDocument();
+  expect(
+    within(basket).getByRole("button", { name: "Unite 2 into one" }),
+  ).toBeEnabled();
+});
+
+test("bulk approve and reject call bulk endpoint and Undo triggers splits", async () => {
+  const user = userEvent.setup();
+  const calls = installFetchMock();
+  render(<KgDuplicatesPanel />);
+  await screen.findByText("OCR near");
+
+  await user.click(screen.getByRole("button", { name: "Approve selected (1)" }));
+  await waitFor(() =>
+    expect(calls.some((c) => c.url.endsWith("/api/v1/entities/merge-suggestions/bulk"))).toBe(true),
+  );
+  await screen.findByRole("status", { name: "Merge result" });
+
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(calls.some((c) => /\/entities\/[^/]+\/split$/.test(c.url))).toBe(true),
+  );
+  expect(await screen.findByText(/Undo complete — previous entities restored/)).toBeInTheDocument();
+});

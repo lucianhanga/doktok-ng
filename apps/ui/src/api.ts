@@ -2587,10 +2587,13 @@ export interface KgMergeSuggestion {
   canonical_value: string;
   alias_id: string;
   alias_value: string;
-  /** Matching algorithm that produced this suggestion. */
-  method: "token_set" | "fuzzy_trgm";
+  /** Matching algorithm that produced this suggestion (free text on backend). */
+  method: string;
   /** Similarity score in the range 0..1. */
   score: number;
+  llm_same?: boolean | null;
+  llm_confidence?: number | null;
+  llm_reason?: string | null;
 }
 
 /** Fetch entity merge suggestions from the resolution queue. */
@@ -2911,4 +2914,95 @@ export async function loginRequest(
     throw new LoginError("Invalid tenant, email, or password.", response.status);
   }
   return (await response.json()) as LoginResult;
+}
+
+// ---- Knowledge graph: tiered resolution preview/run, manual unite & bulk review (#970, #973) ----
+
+export interface KgResolutionCluster {
+  canonical_id: string;
+  canonical_label: string;
+  canonical_value: string;
+  alias_ids: string[];
+  alias_labels: string[];
+  alias_values?: string[];
+  canonical_docs?: number;
+  alias_docs?: number[];
+  methods: string[];
+  tier: string;
+}
+
+export interface KgResolutionReport {
+  applied: boolean;
+  person_node_count: number;
+  merge_count: number;
+  clusters: KgResolutionCluster[];
+  review: KgMergeSuggestion[];
+  adjudicated_count: number;
+}
+
+async function postEntityJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) {
+    throw friendlyHttpError(response.status);
+  }
+  return (await response.json()) as T;
+}
+
+export async function previewKgResolution(
+  opts: { use_llm?: boolean; max_llm_calls?: number } = {},
+  signal?: AbortSignal,
+): Promise<KgResolutionReport> {
+  return postEntityJson<KgResolutionReport>(
+    "/api/v1/entities/resolution/preview",
+    { use_llm: opts.use_llm ?? false, max_llm_calls: opts.max_llm_calls ?? 200 },
+    signal,
+  );
+}
+
+export async function runKgResolution(
+  opts: { use_llm?: boolean; max_llm_calls?: number } = {},
+): Promise<KgResolutionReport> {
+  return postEntityJson<KgResolutionReport>(
+    "/api/v1/entities/resolution/run",
+    { use_llm: opts.use_llm ?? false, max_llm_calls: opts.max_llm_calls ?? 200 },
+  );
+}
+
+export interface KgUniteResult {
+  canonical: KgEntity;
+  merged_count: number;
+  skipped: number;
+  warnings: string[];
+}
+
+export function uniteKgEntities(body: {
+  canonical_id: string;
+  alias_ids: string[];
+  display_name?: string | null;
+}): Promise<KgUniteResult> {
+  return postEntityJson<KgUniteResult>("/api/v1/entities/unite", body);
+}
+
+export interface BulkMergeDecision {
+  canonical_id: string;
+  alias_id: string;
+  action: "approve" | "reject";
+  method?: string;
+  score?: number;
+  canonical_value?: string;
+  alias_value?: string;
+}
+
+export function bulkMergeDecisions(
+  decisions: BulkMergeDecision[],
+): Promise<{ approved: number; rejected: number; skipped: number }> {
+  return postEntityJson<{ approved: number; rejected: number; skipped: number }>(
+    "/api/v1/entities/merge-suggestions/bulk",
+    { decisions },
+  );
 }

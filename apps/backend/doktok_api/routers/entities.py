@@ -328,6 +328,9 @@ class ResolutionClusterOut(BaseModel):
     alias_labels: list[str]
     methods: list[str]
     tier: str
+    canonical_docs: int = 0
+    alias_docs: list[int] = Field(default_factory=list)
+    alias_values: list[str] = Field(default_factory=list)
 
 
 class ResolutionReportOut(BaseModel):
@@ -348,6 +351,9 @@ def _cluster_out(cl: ResolutionCluster) -> ResolutionClusterOut:
         alias_labels=list(cl.alias_labels),
         methods=list(cl.methods),
         tier=cl.tier,
+        canonical_docs=cl.canonical_docs,
+        alias_docs=list(cl.alias_docs),
+        alias_values=list(cl.alias_values),
     )
 
 

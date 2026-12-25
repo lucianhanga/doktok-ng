@@ -18,6 +18,7 @@ export class FakeXMLHttpRequest {
   responseText = "";
   aborted = false;
   sent = false;
+  headers: Record<string, string> = {};
   upload: {
     onprogress: ((e: FakeProgressEvent) => void) | null;
   } = { onprogress: null };
@@ -33,6 +34,10 @@ export class FakeXMLHttpRequest {
   open(method: string, url: string): void {
     this.method = method;
     this.url = url;
+  }
+
+  setRequestHeader(name: string, value: string): void {
+    this.headers[name] = value;
   }
 
   send(body: FormData): void {

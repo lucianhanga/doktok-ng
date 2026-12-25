@@ -81,15 +81,7 @@ from doktok_contracts.schemas import (
     TurnMetrics,
     User,
 )
-from doktok_core.knowledge_graph.entity_resolution import (
-    METHOD_FUZZY_TRGM,
-    MatchCascade,
-    TokenSetStage,
-    TokenSubsetStage,
-    TokenTypoStage,
-    TrigramStage,
-    canonical_preference,
-)
+from doktok_core.knowledge_graph.person_match import propose_all_merges
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import entity_resolution_key
 from psycopg import errors as pg_errors
@@ -2241,77 +2233,10 @@ class PostgresKnowledgeGraphRepository:
         threshold: float = 0.6,
         limit: int = 50,
     ) -> list[KgMergeSuggestion]:
-        # Blocked by (tenant_id, entity_type); the `%%` join predicate probes the GIN trigram
-        # index per outer row (index-backed blocking), so this is never an O(n^2) tenant scan.
-        with self._db.connection() as conn, conn.transaction():
-            conn.execute(
-                "SELECT set_config('pg_trgm.similarity_threshold', %s, true)",
-                (str(threshold),),
-            )
-            cur = conn.cursor(row_factory=dict_row)
-            rows = cur.execute(
-                "SELECT a.entity_type, "
-                "a.id AS a_id, a.normalized_value AS a_value, "
-                "b.id AS b_id, b.normalized_value AS b_value, "
-                "similarity(a.normalized_value, b.normalized_value) AS score "
-                "FROM kg_entities a JOIN kg_entities b "
-                "ON b.tenant_id = a.tenant_id AND b.entity_type = a.entity_type "
-                "AND b.id > a.id AND b.normalized_value %% a.normalized_value "
-                "WHERE a.tenant_id = %s "
-                "AND (a.canonical_id IS NULL OR a.canonical_id = a.id) "
-                "AND (b.canonical_id IS NULL OR b.canonical_id = b.id) "
-                "AND similarity(a.normalized_value, b.normalized_value) >= %s "
-                "ORDER BY score DESC, a.id, b.id LIMIT %s",
-                (tenant_id, threshold, limit),
-            ).fetchall()
-        # Label each SQL candidate pair with the full deterministic cascade so the Postgres path
-        # carries the same methods/scores as the core one: token_set (certain, 1.0),
-        # token_subset (0.85, #533), token_typo (0.75, #534), else the fuzzy trigram tier.
-        # Note the SQL `%%` blocking is trigram-based: subset/typo pairs whose trigram similarity
-        # falls below `threshold` never reach this loop (a known recall bound of this path).
-        cascade = MatchCascade(
-            stages=(
-                TokenSetStage(),
-                TokenSubsetStage(),
-                TokenTypoStage(),
-                TrigramStage(threshold=threshold),
-            )
-        )
-        suggestions: list[KgMergeSuggestion] = []
-        for row in rows:
-            entity_type = EntityType(row["entity_type"])
-            a = KgEntity(
-                id=row["a_id"],
-                tenant_id=tenant_id,
-                entity_type=entity_type,
-                normalized_value=row["a_value"],
-            )
-            b = KgEntity(
-                id=row["b_id"],
-                tenant_id=tenant_id,
-                entity_type=entity_type,
-                normalized_value=row["b_value"],
-            )
-            canonical, alias = canonical_preference(a, b)
-            decision = cascade.score_pair(a, b)
-            # Defensive fallback: pg_trgm and the pure-Python trigram should agree, but if they
-            # ever disagree at the threshold edge, trust the SQL row rather than dropping it.
-            method, score = decision if decision else (METHOD_FUZZY_TRGM, float(row["score"]))
-            suggestions.append(
-                KgMergeSuggestion(
-                    tenant_id=tenant_id,
-                    entity_type=entity_type,
-                    canonical_id=canonical.id,
-                    canonical_value=canonical.normalized_value,
-                    alias_id=alias.id,
-                    alias_value=alias.normalized_value,
-                    method=method,
-                    score=score,
-                )
-            )
-        # Re-sort: the SQL ordered by trigram score, but relabeled stages carry their own scores.
-        suggestions.sort(key=lambda s: (-s.score, s.canonical_id, s.alias_id))
-        return suggestions
+        # Unified cascade (#969): pure-Python PERSON OCR cascade + legacy non-PERSON cascade over
+        # canonical nodes, so structural/OCR candidates below trigram 0.6 are never hidden by a
+        # SQL-only prefilter. Same deterministic output as the in-memory repository.
+        return propose_all_merges(self.list_entities(tenant_id), threshold=threshold, limit=limit)
 
     # ------------------------------------------------------------------ adjudication cache (#535)
 

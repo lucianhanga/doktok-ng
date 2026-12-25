@@ -635,9 +635,9 @@ def _auth() -> dict[str, str]:
 
 
 def _seeded_kg() -> InMemoryKnowledgeGraphRepository:
-    """KG seeded with 'lucian hanga' / 'lucianhanga': token counts differ and neither is a subset
-    or single-char typo of the other, so the cascade labels the pair ``fuzzy_trgm`` - the ONE tier
-    that still routes through the adjudicator (structural stages now bypass it)."""
+    """KG seeded with a ``fuzzy_trgm`` PERSON pair that is neither token_subset nor OCR typo:
+    'lucian hanga' / 'lucianne hanga' (2-char diff on 'lucian', single shared surname token), so it
+    still routes through the LLM adjudicator (#969)."""
     kg: InMemoryKnowledgeGraphRepository = InMemoryKnowledgeGraphRepository()
     kg.upsert_entities(
         [
@@ -651,7 +651,7 @@ def _seeded_kg() -> InMemoryKnowledgeGraphRepository:
                 id="e-alice2",
                 tenant_id=TENANT,
                 entity_type=EntityType.PERSON,
-                normalized_value="lucianhanga",
+                normalized_value="lucianne hanga",
             ),
         ]
     )

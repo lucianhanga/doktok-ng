@@ -1429,6 +1429,7 @@ class PostgresKnowledgeGraphRepository:
         )
 
     def upsert_entities(self, entities: list[KgEntity]) -> None:
+        self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
         if not entities:
             return
         # Identity (id) never mutates. Metadata merges (existing || new). Auto display_name is
@@ -1557,6 +1558,7 @@ class PostgresKnowledgeGraphRepository:
 
     def prune_orphan_entities(self, tenant_id: str) -> int:
         """Delete canonical entities with no remaining mentions (tenant-wide); return the count."""
+        self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
         # Alias nodes (canonical_id set elsewhere) are intentional zero-mention state - their
         # mentions were re-pointed on merge - NOT orphans; keep them so the merge stays reversible.
         with self._db.connection() as conn, conn.transaction():
@@ -1980,6 +1982,7 @@ class PostgresKnowledgeGraphRepository:
         return {(row[0], row[1]): row[2] for row in rows}
 
     def resolve_aliases(self, tenant_id: str, folds: list[AliasFold]) -> int:
+        self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
         if not folds:
             return 0
         # One transaction under a per-tenant advisory lock: concurrent workers serialize on the same
@@ -2122,6 +2125,7 @@ class PostgresKnowledgeGraphRepository:
         actor: str = "system",
     ) -> bool:
         # Same per-tenant advisory lock as resolve_aliases: merge passes serialize per tenant.
+        self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
         with self._db.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"kg_alias:{tenant_id}",))
             cur = conn.cursor(row_factory=dict_row)
@@ -2194,6 +2198,7 @@ class PostgresKnowledgeGraphRepository:
         return True
 
     def split_entity(self, tenant_id: str, alias_id: str, *, actor: str = "system") -> bool:
+        self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
         with self._db.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"kg_alias:{tenant_id}",))
             cur = conn.cursor(row_factory=dict_row)
@@ -2315,6 +2320,7 @@ class PostgresKnowledgeGraphRepository:
         return {row[0] for row in rows}
 
     def rename_entity(self, tenant_id: str, entity_id: str, display_name: str | None) -> bool:
+        self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
         clean = (display_name or "").strip() or None  # empty/blank clears the override
         with self._db.connection() as conn:
             cur = conn.execute(

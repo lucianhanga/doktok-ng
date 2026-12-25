@@ -59,8 +59,13 @@ class InMemoryKnowledgeGraphRepository:
         self._rejections: dict[str, set[str]] = {}
         # dismissed shared-surname pair keys (mirrors kg_family_dismissal, #609): tenant -> {key}
         self._family_dismissals: dict[str, set[str]] = {}
+        self._kg_epoch = 0
+
+    def _touch_kg(self) -> None:
+        self._kg_epoch += 1
 
     def upsert_entities(self, entities: list[KgEntity]) -> None:
+        self._touch_kg()
         for entity in entities:
             # Identity (id) is immutable; metadata merges and auto display_name refreshes unless
             # manually renamed (display_name_auto=false) - mirrors the Postgres upsert (#968).
@@ -183,6 +188,7 @@ class InMemoryKnowledgeGraphRepository:
         # Prune canonical entities with no remaining mentions; their edges + provenance cascade.
         # Alias nodes are intentional zero-mention state (their mentions were re-pointed at the
         # canonical on merge), NOT orphans - they are kept so the merge stays reversible.
+        self._touch_kg()
         live = {m.canonical_entity_id for m in self._mentions.values() if m.tenant_id == tenant_id}
         with_edges = {
             nid
@@ -453,6 +459,7 @@ class InMemoryKnowledgeGraphRepository:
         }
 
     def resolve_aliases(self, tenant_id: str, folds: list[AliasFold]) -> int:
+        self._touch_kg()
         merged = 0
         for fold in folds:
             # Record the mapping (so the merge survives re-ingestion) even if the node is already
@@ -502,6 +509,7 @@ class InMemoryKnowledgeGraphRepository:
         score: float | None = None,
         actor: str = "system",
     ) -> bool:
+        self._touch_kg()
         canonical = self._entities.get(canonical_id)
         alias = self._entities.get(alias_id)
         if (
@@ -549,6 +557,7 @@ class InMemoryKnowledgeGraphRepository:
         return True
 
     def split_entity(self, tenant_id: str, alias_id: str, *, actor: str = "system") -> bool:
+        self._touch_kg()
         node = self._entities.get(alias_id)
         if node is None or node.tenant_id != tenant_id or is_canonical(node):
             return False
@@ -617,6 +626,7 @@ class InMemoryKnowledgeGraphRepository:
         return set(self._rejections.get(tenant_id, set()))
 
     def rename_entity(self, tenant_id: str, entity_id: str, display_name: str | None) -> bool:
+        self._touch_kg()
         entity = self._entities.get(entity_id)
         if entity is None or entity.tenant_id != tenant_id:
             return False

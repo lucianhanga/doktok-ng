@@ -502,3 +502,24 @@ def test_reset_clears_attempt_times_and_stamps_run_batch(db: Database) -> None:
     # Claiming keeps that row's run_started_at unchanged so doc run start stays stable.
     after_claim = {r.feature: r for r in repo.list_for_document(TENANT, "d-run")}
     assert after_claim[claimed.feature].run_started_at == reset_row.run_started_at
+
+
+def test_claim_next_only_features_filter(db: Database) -> None:
+    docs = PostgresDocumentRepository(db)
+    _active_doc(docs, "only-f1")
+    repo = PostgresFeatureRepository(db)
+    repo.ensure_for_active(TENANT, [("entities", 1), ("chunk_embed", 1)])
+    now = datetime.now(UTC)
+    lease = now - timedelta(hours=1)
+
+    row1 = repo.claim_next(TENANT, now=now, reclaim_before=lease, only_features=["entities"])
+    assert row1 is not None and row1.feature == "entities"
+
+    # No more 'entities' rows claimable; chunk_embed must NOT be claimed for this lane query.
+    row2 = repo.claim_next(TENANT, now=now, reclaim_before=lease, only_features=["entities"])
+    assert row2 is None
+
+    row3 = repo.claim_next(
+        TENANT, now=now, reclaim_before=lease, only_features=["entities", "chunk_embed"]
+    )
+    assert row3 is not None and row3.feature == "chunk_embed"

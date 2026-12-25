@@ -308,3 +308,104 @@ def test_set_processors_swaps_the_active_processor() -> None:
     assert processed == 1
     assert old.calls == []  # the replaced processor is no longer used
     assert new.calls == ["d1"]  # the swapped-in processor handled the feature
+
+
+def test_lane_pools_group_llm_features_into_shared_budget_pool() -> None:
+    procs = []
+    for name in ("extract", "thumbnail", "relations", "entities", "ner"):
+        p = FakeProcessor()
+        p.name = name
+        procs.append(p)
+    rec = FeatureReconciler(
+        InMemoryFeatureRepository(active={"t1": []}),
+        procs,
+        ["t1"],
+        lane_limits={"extract": 2, "thumbnail": 1, "relations": 10, "entities": 10, "ner": 10},
+        lane_groups={"relations": "llm", "entities": "llm", "ner": "llm"},
+        lane_group_limits={"llm": 3},
+    )
+    pools = {name: (feats, count) for name, feats, count in rec.lane_pools()}
+    assert pools["extract"] == (("extract",), 2)
+    assert pools["thumbnail"] == (("thumbnail",), 1)
+    assert pools["group:llm"] == (("entities", "ner", "relations"), 3)
+    assert "relations" not in pools
+
+
+def test_lane_threads_finish_fast_lane_while_other_lane_is_blocked() -> None:
+    import threading
+    import time
+    import uuid as _uuid
+    from datetime import UTC
+    from datetime import datetime as _dt
+
+    from doktok_contracts.schemas import DocumentFeature, FeatureStatus
+
+    repo = InMemoryFeatureRepository(active={"t1": ["d1", "d2", "d3", "d4", "r1"]})
+    now = _dt.now(UTC)
+    for feat, doc in [
+        ("extract", "d1"),
+        ("extract", "d2"),
+        ("extract", "d3"),
+        ("extract", "d4"),
+        ("relations", "r1"),
+    ]:
+        repo.rows.append(
+            DocumentFeature(
+                id=_uuid.uuid4().hex,
+                tenant_id="t1",
+                document_id=doc,
+                feature=feat,
+                created_at=now,
+                updated_at=now,
+                status=FeatureStatus.PENDING,
+            )
+        )
+
+    started_slow = threading.Event()
+    release_slow = threading.Event()
+    extract_done: list[str] = []
+    lock = threading.Lock()
+
+    class SlowRelations:
+        name = "relations"
+        version = 1
+
+        def process(self, tenant_id: str, document_id: str) -> None:
+            started_slow.set()
+            release_slow.wait(timeout=8)
+
+    class FastExtract:
+        name = "extract"
+        version = 1
+
+        def process(self, tenant_id: str, document_id: str) -> None:
+            with lock:
+                extract_done.append(document_id)
+
+    rec = FeatureReconciler(
+        repo,
+        [SlowRelations(), FastExtract()],  # type: ignore[list-item]
+        ["t1"],
+        lane_limits={"relations": 1, "extract": 2},
+        poll_interval_seconds=0.02,
+    )
+    stop = threading.Event()
+    try:
+        threads = rec.start_lane_threads(stop)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and len(extract_done) < 4:
+            time.sleep(0.02)
+        assert started_slow.is_set(), "slow relations lane never started"
+        assert sorted(extract_done) == ["d1", "d2", "d3", "d4"], (
+            f"fast extract lane starved behind slow relations lane: {extract_done}"
+        )
+        # And the slow row was claimed exactly once (lane cap respected).
+        running_rel = [
+            r for r in repo.rows if r.feature == "relations" and r.status == FeatureStatus.RUNNING
+        ]
+        assert len(running_rel) == 1
+    finally:
+        release_slow.set()
+        stop.set()
+        for th in threads if "threads" in locals() else []:
+            th.join(timeout=3)

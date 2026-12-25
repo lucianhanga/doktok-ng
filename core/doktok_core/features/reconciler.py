@@ -57,6 +57,7 @@ class FeatureReconciler:
         lane_limits: Mapping[str, int] | None = None,
         lane_groups: Mapping[str, str] | None = None,
         lane_group_limits: Mapping[str, int] | None = None,
+        poll_interval_seconds: float = 1.0,
         clock: Callable[[], datetime] = _utcnow,
         audit_log: AuditLogRepository | None = None,
         document_repo: DocumentRepository | None = None,
@@ -79,11 +80,14 @@ class FeatureReconciler:
         self._lane_groups = lane_groups or {}
         self._lane_group_limits = lane_group_limits or {}
         self._clock = clock
+        self._poll_interval_seconds = poll_interval_seconds
+        self._active_lock = threading.Lock()
+        self._active_count = 0
 
     def set_processors(self, processors: Sequence[FeatureProcessor]) -> None:
-        """Swap the processor set in place (live AI-settings reload, M13 #371). The reconcile loop
-        calls this between passes (no feature in flight), so a plain reassignment is safe. Feature
-        names/versions are unchanged across a reload - only the underlying AI clients differ."""
+        """Swap the processor set atomically (live AI-settings reload, M13 #371). Plain reference
+        reassignment is safe: in-flight lane threads keep the processor they already resolved.
+        Feature names/versions are unchanged across a reload - only AI clients differ."""
         self._processors = {p.name: p for p in processors}
         self._registered = [(p.name, p.version) for p in processors]
         self._dependencies = tuple(
@@ -106,7 +110,9 @@ class FeatureReconciler:
         """
         return sum(self._repo.requeue_running(tenant_id) for tenant_id in self._tenant_ids)
 
-    def _claim(self, tenant_id: str) -> DocumentFeature | None:
+    def _claim(
+        self, tenant_id: str, only_features: Sequence[str] | None = None
+    ) -> DocumentFeature | None:
         now = self._clock()
         reclaim_before = now - timedelta(seconds=self._lease_seconds)
         return self._repo.claim_next(
@@ -117,6 +123,7 @@ class FeatureReconciler:
             lane_limits=self._lane_limits,
             lane_groups=self._lane_groups,
             lane_group_limits=self._lane_group_limits,
+            only_features=only_features,
         )
 
     def _doc_open(self, tenant_id: str, document_id: str) -> bool:
@@ -254,22 +261,21 @@ class FeatureReconciler:
     def _drain_concurrent(self, tenant_id: str) -> int:
         # Several workers each claim a distinct row (FOR UPDATE SKIP LOCKED) and process it; the
         # processors operate on different documents and use thread-safe repos, so this is safe.
+        # Each worker stops on its OWN empty claim - never via a shared flag that would abort
+        # siblings that could still claim rows in other lanes (#940).
         lock = threading.Lock()
         budget = self._max_per_pass
         processed = 0
-        drained = False
 
         def worker() -> None:
-            nonlocal budget, processed, drained
+            nonlocal budget, processed
             while True:
                 with lock:
-                    if drained or budget <= 0:
+                    if budget <= 0:
                         return
                     budget -= 1
                 row = self._claim(tenant_id)
                 if row is None:
-                    with lock:
-                        drained = True
                     return
                 counted = self._process(tenant_id, row)
                 if counted:
@@ -280,3 +286,86 @@ class FeatureReconciler:
             for _ in range(self._concurrency):
                 pool.submit(worker)
         return processed
+
+    def lane_pools(self) -> list[tuple[str, tuple[str, ...], int]]:
+        """Independent worker pools per non-grouped lane and per shared lane group (#940).
+
+        Group pools get ``lane_group_limits[group]`` threads so the shared external-call budget
+        is matched by thread count without oversubscription.
+        """
+        if not self._lane_limits:
+            return []
+        pools: list[tuple[str, tuple[str, ...], int]] = []
+        group_members: dict[str, list[str]] = {}
+        for feature, limit in self._lane_limits.items():
+            grp = self._lane_groups.get(feature)
+            if grp is not None:
+                group_members.setdefault(grp, []).append(feature)
+            else:
+                pools.append((feature, (feature,), max(1, limit)))
+        for grp, members in sorted(group_members.items()):
+            cap = max(1, self._lane_group_limits.get(grp, 1))
+            pools.append((f"group:{grp}", tuple(sorted(members)), cap))
+        return pools
+
+    def drain_next(self, features: Sequence[str]) -> int:
+        """Claim and process a small bounded batch of rows for ``features`` only (one per tenant
+        per round so tenants share fairly; never touches rows of other lanes)."""
+        limit = max(1, len(self._tenant_ids)) * 2
+        claimed = 0
+        for _ in range(limit):
+            progressed = False
+            for tenant_id in self._tenant_ids:
+                row = self._claim(tenant_id, only_features=features)
+                if row is None:
+                    continue
+                claimed += 1
+                progressed = True
+                with self._active_lock:
+                    self._active_count += 1
+                try:
+                    self._process(tenant_id, row)
+                finally:
+                    with self._active_lock:
+                        self._active_count -= 1
+            if not progressed or claimed >= limit:
+                break
+        return claimed
+
+    def active_count(self) -> int:
+        with self._active_lock:
+            return self._active_count
+
+    def ensure_seeded(self) -> None:
+        """Idempotently seed feature rows for active/processing documents across tenants."""
+        for tenant_id in self._tenant_ids:
+            try:
+                self._repo.ensure_for_active(tenant_id, self._registered)
+            except Exception:  # noqa: BLE001 - seeding is retried on next housekeeping tick
+                logger.warning("feature seeding failed for tenant %s", tenant_id, exc_info=True)
+
+    def run_lane_loop(
+        self, features: Sequence[str], stop: threading.Event
+    ) -> None:  # pragma: no cover - long-running loop helper
+        while not stop.is_set():
+            try:
+                processed = self.drain_next(features)
+            except Exception:  # noqa: BLE001 - keep the lane worker alive
+                logger.exception("lane drain failed for %s", features)
+                processed = 0
+            stop.wait(0.05 if processed else self._poll_interval_seconds)
+
+    def start_lane_threads(self, stop: threading.Event) -> list[threading.Thread]:
+        """Start independent daemon threads per lane pool (used directly by tests)."""
+        threads: list[threading.Thread] = []
+        for name, features, count in self.lane_pools():
+            for i in range(count):
+                th = threading.Thread(
+                    target=self.run_lane_loop,
+                    args=(features, stop),
+                    name=f"reconcile-{name}-{i + 1}",
+                    daemon=True,
+                )
+                th.start()
+                threads.append(th)
+        return threads

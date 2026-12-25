@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import cast
 
+import pytest
 from doktok_api.orchestration import run_graph, run_graph_stream
 from doktok_contracts.media import AgentMessage, ToolCallTurn
 from doktok_contracts.ports import ToolCallingChatModel
@@ -272,21 +274,20 @@ def test_graph_stream_lifecycle_ids_durations_and_draft_progress() -> None:
     assert types[-3:] == ["token", "sources", "done"]
     assert "metrics" in types and types.index("metrics") < types.index("token")
 
-    starts = [e for e in events if e.type == "step_start" and e.trace_step]
-    dones = [e for e in events if e.type == "step" and e.trace_step]
+    starts = [e.trace_step for e in events if e.type == "step_start" and e.trace_step is not None]
+    dones = [e.trace_step for e in events if e.type == "step" and e.trace_step is not None]
     assert dones
-    for d in dones:
-        ds = d.trace_step
+    for ds in dones:
         assert ds.status == "done"
         assert ds.id and isinstance(ds.duration_ms, int) and ds.duration_ms >= 0
 
     for kind in ("retrieval", "draft", "critique"):
-        matches = [d.trace_step.id for d in dones if d.trace_step.kind == kind]
+        matches = [ds.id for ds in dones if ds.kind == kind]
         assert matches, f"missing {kind} completion step"
         for did in matches:
-            assert any(s.trace_step.id == did and s.trace_step.status == "running" for s in starts)
+            assert any(ss.id == did and ss.status == "running" for ss in starts)
 
-    draft_done = next(d.trace_step for d in dones if d.trace_step.kind == "draft")
+    draft_done = next(ds for ds in dones if ds.kind == "draft")
     draft_stream = "".join(
         e.delta for e in events if e.type == "step_progress" and e.step_id == draft_done.id
     )
@@ -325,10 +326,10 @@ def test_graph_revise_attempts_have_distinct_draft_ids_and_progress() -> None:
     assert "second draft" in p2 and "first draft" not in p2
 
 
-def test_run_graph_accumulates_multiple_token_chunks(monkeypatch) -> None:
+def test_run_graph_accumulates_multiple_token_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     import doktok_api.orchestration.graph as graph_mod
 
-    def fake_stream(*args, **kwargs):
+    def fake_stream(*args: object, **kwargs: object) -> Iterator[ChatEvent]:
         yield ChatEvent(type="token", delta="hello ")
         yield ChatEvent(type="token", delta="world")
         yield ChatEvent(type="sources", citations=[])

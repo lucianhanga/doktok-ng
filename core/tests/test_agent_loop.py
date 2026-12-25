@@ -436,29 +436,37 @@ def test_loop_emits_running_then_done_steps_with_usage_and_tool_summaries() -> N
     types = [e.type for e in events]
     assert types[-1] == "done"
 
-    starts = [(i, e) for i, e in enumerate(events) if e.type == "step_start" and e.trace_step]
-    dones = [(i, e) for i, e in enumerate(events) if e.type == "step" and e.trace_step]
-    kinds = [e.trace_step.kind for _, e in dones]
+    starts = [
+        (i, e.trace_step)
+        for i, e in enumerate(events)
+        if e.type == "step_start" and e.trace_step is not None
+    ]
+    dones = [
+        (i, e.trace_step)
+        for i, e in enumerate(events)
+        if e.type == "step" and e.trace_step is not None
+    ]
+    kinds = [s.kind for _, s in dones]
     assert kinds[0] == "understand"
     assert "count" in kinds
     assert kinds[-1] == "compose"
 
-    count_start = next(s for _, s in starts if s.trace_step.kind == "count").trace_step
-    c_idx, c_step = next((i, e.trace_step) for i, e in dones if e.trace_step.kind == "count")
+    count_start = next(s for _, s in starts if s.kind == "count")
+    c_idx, c_step = next((i, s) for i, s in dones if s.kind == "count")
     assert c_step.id == count_start.id
-    start_pos = next(i for i, s in starts if s.trace_step.id == c_step.id)
+    start_pos = next(i for i, s in starts if s.id == c_step.id)
     assert start_pos < c_idx
     assert "x" in c_step.input_summary
     assert "57" in c_step.output_summary
     assert c_step.hit_count == 1
     assert c_step.duration_ms is not None
 
-    decide_dones = [e.trace_step for _, e in dones if e.trace_step.kind == "decide"]
+    decide_dones = [s for _, s in dones if s.kind == "decide"]
     assert decide_dones and decide_dones[0].input_tokens == 50
 
-    compose_done = [e.trace_step for _, e in dones if e.trace_step.kind == "compose"][0]
+    compose_done = [s for _, s in dones if s.kind == "compose"][0]
     assert compose_done.duration_ms is not None
-    start_ids = {s.trace_step.id: i for i, s in starts}
+    start_ids = {s.id: i for i, s in starts}
     for i, d in dones:
-        if d.trace_step.id in start_ids:
-            assert start_ids[d.trace_step.id] < i
+        if d.id in start_ids:
+            assert start_ids[d.id] < i

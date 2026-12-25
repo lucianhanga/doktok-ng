@@ -1,4 +1,5 @@
 import os
+from collections.abc import Iterator
 
 import pytest
 from doktok_api.main import create_app
@@ -418,11 +419,13 @@ def test_stream_forwards_step_start_and_persists_only_completed_steps() -> None:
     assert assistant["reasoning"] == "thinking"
 
 
-def test_agent_stream_persists_reasoning_and_metrics_without_step_duplicates(monkeypatch) -> None:
+def test_agent_stream_persists_reasoning_and_metrics_without_step_duplicates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from doktok_api.routers import chat as chat_mod
     from doktok_contracts.schemas import TraceStep, TurnMetrics
 
-    def fake_agent_stream(*args, **kwargs):
+    def fake_agent_stream(*args: object, **kwargs: object) -> Iterator[ChatEvent]:
         s = TraceStep(kind="decide", label="Choosing tool", id="a1", status="running")
         yield ChatEvent(type="step_start", trace_step=s, delta=s.label)
         yield ChatEvent(type="reasoning", delta="agent thought")

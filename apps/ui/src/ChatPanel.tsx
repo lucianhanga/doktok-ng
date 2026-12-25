@@ -32,6 +32,7 @@ import {
   type NarrationSegment,
 } from "./chatNarration";
 import { Markdown } from "./Markdown";
+import { keyboardOffsetPx, useMediaQuery } from "./hooks";
 import { loadJSON, saveJSON } from "./persist";
 import type { UiMode } from "./mode";
 
@@ -829,6 +830,7 @@ export function ChatPanel({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
   const [mobileRailSheetOpen, setMobileRailSheetOpen] = useState(false);
+  const isPhoneLayout = useMediaQuery("(max-width: 820px)");
   useEffect(() => {
     if (!optionsOpen && !mobileThreadsOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -840,6 +842,32 @@ export function ChatPanel({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [optionsOpen, mobileThreadsOpen]);
+  const pageRef = useRef<HTMLElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 32), 120)}px`;
+  }, [question, isPhoneLayout]);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const el = pageRef.current;
+    if (!vv || !el) return;
+    const update = () => {
+      el.style.setProperty(
+        "--chat-kb-inset",
+        `${keyboardOffsetPx(vv.height, vv.offsetTop, window.innerHeight)}px`,
+      );
+    };
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+    };
+  }, []);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
@@ -1298,12 +1326,13 @@ export function ChatPanel({
     setRail({ mode: "none" });
     setMobileRailSheetOpen(false);
   };
-  const backFromPreview = () =>
-    setRail((r) =>
-      r.mode === "preview" && r.from === "sources" && r.turnIndex !== null
-        ? { mode: "sources", turnIndex: r.turnIndex }
-        : { mode: "none" },
-    );
+  const backFromPreview = () => {
+    if (rail.mode === "preview" && rail.from === "sources" && rail.turnIndex !== null) {
+      setRail({ mode: "sources", turnIndex: rail.turnIndex });
+    } else {
+      closeRail();
+    }
+  };
   // Per-chat totals for the active conversation (M8 #11), from the server-computed thread figures.
   const activeThread = threads.find((t) => t.id === threadId);
   const threadTokens = activeThread?.total_tokens ?? 0;
@@ -1315,7 +1344,7 @@ export function ChatPanel({
   const isEmptyConversation = turns.length === 0;
 
   return (
-    <section aria-label="Chat" className="panel chat-page" data-mode={mode}>
+    <section ref={pageRef} aria-label="Chat" className="panel chat-page" data-mode={mode}>
       <div className="chat-layout">
         <ThreadList
           threads={threads}
@@ -1487,6 +1516,7 @@ export function ChatPanel({
               +
             </button>
             <textarea
+              ref={inputRef}
               className="chat-ask-input"
               rows={1}
               value={question}
@@ -1562,7 +1592,7 @@ export function ChatPanel({
         {mobileRailSheetOpen && (
           <div
             className="chat-rail-backdrop"
-            onClick={() => { setMobileRailSheetOpen(false); if (mode === "simple") closeRail(); else toggleRightPane(); }}
+            onClick={() => { setMobileRailSheetOpen(false); if (mode === "simple" || isPhoneLayout) closeRail(); else toggleRightPane(); }}
           />
         )}
         {/* Advanced keeps the persistent Activity rail; Simple opens sources/previews on demand. */}
@@ -1596,7 +1626,10 @@ export function ChatPanel({
                   : "Activity"
             }
           >
-            <div className="chat-rail-head chat-right-pane-head">
+            <div
+              className="chat-rail-head chat-right-pane-head"
+              data-sheet-title={rail.mode === "preview" ? "Document preview" : rail.mode === "sources" || rail.mode === "explore" ? "Sources" : "Activity"}
+            >
               {(() => {
                 const sourcesActive =
                   rail.mode === "sources" ||
@@ -1630,24 +1663,28 @@ export function ChatPanel({
               <button
                 type="button"
                 className="chat-threads-toggle-text"
-                onClick={() => { setMobileRailSheetOpen(false); if (mode === "simple") closeRail(); else toggleRightPane(); }}
-                aria-expanded={mode === "advanced" ? true : undefined}
+                onClick={() => {
+                  setMobileRailSheetOpen(false);
+                  if (mode === "simple" || isPhoneLayout) closeRail();
+                  else toggleRightPane();
+                }}
+                aria-expanded={mode === "advanced" && !isPhoneLayout ? true : undefined}
                 aria-label={
-                  mode === "advanced"
+                  mode === "advanced" && !isPhoneLayout
                     ? "Collapse activity panel"
                     : rail.mode === "preview"
                       ? "Close document preview"
                       : "Close sources panel"
                 }
                 title={
-                  mode === "advanced"
+                  mode === "advanced" && !isPhoneLayout
                     ? "Collapse activity panel"
                     : rail.mode === "preview"
                       ? "Close document preview"
                       : "Close sources panel"
                 }
               >
-                {mode === "simple" ? "×" : <>Collapse &#8250;</>}
+                {mode === "simple" || isPhoneLayout ? "×" : <>Collapse &#8250;</>}
               </button>
             </div>
             <div className="chat-right-pane-body">

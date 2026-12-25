@@ -489,25 +489,32 @@ def test_classic_stream_emits_lifecycle_steps_with_duration_tokens_and_hits() ->
     answerer = DefaultRagAnswerer(retriever, chat)
     events = list(answerer.answer_thread_stream("t1", [], "q", 3))
 
-    starts = [(i, e) for i, e in enumerate(events) if e.type == "step_start" and e.trace_step]
-    dones = [(i, e) for i, e in enumerate(events) if e.type == "step" and e.trace_step]
-    assert [e.trace_step.label for _, e in dones] == [
+    starts = [
+        (i, e.trace_step)
+        for i, e in enumerate(events)
+        if e.type == "step_start" and e.trace_step is not None
+    ]
+    dones = [
+        (i, e.trace_step)
+        for i, e in enumerate(events)
+        if e.type == "step" and e.trace_step is not None
+    ]
+    assert [ds.label for _, ds in dones] == [
         "Understanding your question",
         "Searching and ranking your documents",
         "Composing the answer",
     ]
-    for done_idx, done_ev in dones:
-        ds = done_ev.trace_step
+    for done_idx, ds in dones:
         assert ds.status == "done"
         assert ds.id and isinstance(ds.duration_ms, int) and ds.duration_ms >= 0
-        match = [(si, se) for si, se in starts if se.trace_step.id == ds.id]
+        match = [(si, ss) for si, ss in starts if ss.id == ds.id]
         assert len(match) == 1 and match[0][0] < done_idx
-        assert match[0][1].trace_step.status == "running"
+        assert match[0][1].status == "running"
 
-    assert dones[0][1].trace_step.input_tokens == 100
-    assert dones[0][1].trace_step.output_tokens == 25
-    assert dones[1][1].trace_step.hit_count is not None
-    assert dones[1][1].trace_step.input_tokens is None  # non-LLM retrieval/reranker step
-    assert dones[2][1].trace_step.input_tokens == 100
-    assert dones[2][1].trace_step.output_tokens == 25
+    assert dones[0][1].input_tokens == 100
+    assert dones[0][1].output_tokens == 25
+    assert dones[1][1].hit_count is not None
+    assert dones[1][1].input_tokens is None  # non-LLM retrieval/reranker step
+    assert dones[2][1].input_tokens == 100
+    assert dones[2][1].output_tokens == 25
     assert events[-1].type == "done"

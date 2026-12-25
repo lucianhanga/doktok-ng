@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { useMediaQuery } from "./hooks";
+import { keyboardOffsetPx, useMediaQuery } from "./hooks";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -60,4 +60,15 @@ test("useMediaQuery falls back to legacy addListener/removeListener", () => {
   expect(result.current).toBe(true);
   unmount();
   expect(removeListener).toHaveBeenCalledTimes(1);
+});
+
+test("keyboardOffsetPx computes keyboard coverage and clamps non-keyboard states to 0", () => {
+  expect(keyboardOffsetPx(undefined, 0, 800)).toBe(0);
+  expect(keyboardOffsetPx(null, 0, 800)).toBe(0);
+  expect(keyboardOffsetPx(800, 0, 800)).toBe(0);
+  expect(keyboardOffsetPx(820, 0, 800)).toBe(0);
+  expect(keyboardOffsetPx(500, 0, 800)).toBe(300);
+  expect(keyboardOffsetPx(480, 20, 800)).toBe(300);
+  expect(keyboardOffsetPx(480.4, 19.8, 800)).toBe(300);
+  expect(keyboardOffsetPx(500, 0, null)).toBe(0);
 });

@@ -35,11 +35,13 @@ import { DataTable, type PersistedTableState } from "./DataTable";
 import { DocumentsFilterControls } from "./DocumentsFilterControls";
 import { documentHealth } from "./documentsHealth";
 import {
+  applyDocumentsPreset,
   migrateDocumentsUiPrefs,
   orderToSort,
   parseDocumentsHash,
   serializeDocumentsHash,
   type DocumentOrder,
+  type DocumentsFilterPreset,
   type DocumentsUiPrefs,
 } from "./documentsState";
 import { useInterval } from "./hooks";
@@ -1484,18 +1486,23 @@ export function DocumentsPanel({
   mode = "advanced",
   initialNeedsAttention = false,
   initialCategory = "",
+  initialFilterPreset,
 }: {
   onOpenDocument?: (id: string) => void;
   mode?: UiMode;
   initialNeedsAttention?: boolean;
   initialCategory?: string;
+  initialFilterPreset?: DocumentsFilterPreset;
 }) {
   const [state, setState] = useState<DocsState>({ kind: "loading" });
   const [categories, setCategories] = useState<CategorySummary[]>([]);
   const [initialUi] = useState<DocumentsUiPrefs>(() => {
     const stored = migrateDocumentsUiPrefs(loadJSON<unknown>(DOCS_UI_KEY, {}));
     const parsed = parseDocumentsHash(window.location.hash, stored);
-    return withDocumentsDeepLinks(parsed.prefs, initialCategory, initialNeedsAttention);
+    return applyDocumentsPreset(
+      withDocumentsDeepLinks(parsed.prefs, initialCategory, initialNeedsAttention),
+      initialFilterPreset,
+    );
   });
   const [uiPrefs, setUiPrefs] = useState<DocumentsUiPrefs>(initialUi);
   const view = uiPrefs.view;
@@ -1591,7 +1598,10 @@ export function DocumentsPanel({
       const parsed = parseDocumentsHash(window.location.hash, stored);
       const next = parsed.explicit
         ? parsed.prefs
-        : withDocumentsDeepLinks(parsed.prefs, initialCategory, initialNeedsAttention);
+        : applyDocumentsPreset(
+            withDocumentsDeepLinks(parsed.prefs, initialCategory, initialNeedsAttention),
+            initialFilterPreset,
+          );
       const serialized = JSON.stringify(next);
       adoptedHashUi.current = serialized;
       setUiPrefs(next);
@@ -1602,7 +1612,7 @@ export function DocumentsPanel({
       window.removeEventListener("hashchange", adoptHash);
       window.removeEventListener("popstate", adoptHash);
     };
-  }, [initialCategory, initialNeedsAttention]);
+  }, [initialCategory, initialNeedsAttention, initialFilterPreset]);
 
   // The tag catalog for the filter popover (fetched once on mount).
   useEffect(() => {

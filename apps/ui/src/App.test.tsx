@@ -404,3 +404,45 @@ test("desktop shell keeps tablist and renders no bottom nav", async () => {
   await screen.findByRole("tablist", { name: "Sections" });
   expect(document.querySelector(".app-bottom-nav")).toBeNull();
 });
+
+test("Overview Failed tile jumps to Documents with only status=failed (clears stale prefs)", async () => {
+  localStorage.clear();
+  localStorage.setItem("doktok-ui-mode", '"advanced"');
+  localStorage.setItem(
+    "doktok.docs.ui",
+    JSON.stringify({ version: 2, view: "list", query: "stale", statuses: ["active"], categories: ["Finance"], needsAttention: false, tags: [], tagMatch: "all", sort: "acquired", dir: "desc" }),
+  );
+  mockRoutes();
+  const fetchMock = vi.mocked(fetch);
+  window.location.hash = "#/overview";
+  render(<App />);
+
+  fireEvent.click(await screen.findByRole("button", { name: /Failed: \d+/ }));
+  await waitFor(() => expect(window.location.hash).toBe("#/documents"));
+  await waitFor(() => {
+    const urls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/api/v1/documents?"));
+    expect(urls.some((u) => {
+      const p = new URL(u, "http://localhost").searchParams;
+      return p.getAll("status").includes("failed") && !p.has("q") && p.getAll("category").length === 0 && p.get("needs_attention") !== "true";
+    })).toBe(true);
+  });
+});
+
+test("Overview Needs attention tile jumps to Documents with needs_attention=true", async () => {
+  localStorage.clear();
+  localStorage.setItem("doktok-ui-mode", '"advanced"');
+  mockRoutes();
+  const fetchMock = vi.mocked(fetch);
+  window.location.hash = "#/overview";
+  render(<App />);
+
+  fireEvent.click(await screen.findByRole("button", { name: /Needs attention: \d+/ }));
+  await waitFor(() => expect(window.location.hash).toBe("#/documents"));
+  await waitFor(() => {
+    const urls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/api/v1/documents?"));
+    expect(urls.some((u) => {
+      const p = new URL(u, "http://localhost").searchParams;
+      return p.get("needs_attention") === "true" && p.getAll("status").length === 0;
+    })).toBe(true);
+  });
+});

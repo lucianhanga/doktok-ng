@@ -233,6 +233,8 @@ services:
       # N95 tuning (#324 DEVOPS-4): OCR on CPU with bounded parallelism; enrichment is remote so the
       # reconciler can fan out, but each reconcile also hits the local embedder - keep it moderate.
       DOKTOK_OCR_CONCURRENCY: ${DOKTOK_OCR_CONCURRENCY:-2}
+      # Ongoing background Tier-A person auto-merge (off until initial dry-run wave approved).
+      DOKTOK_KG_AUTO_MERGE: ${DOKTOK_KG_AUTO_MERGE:-false}
       DOKTOK_OCR_CPU_THREADS: ${DOKTOK_OCR_CPU_THREADS:-1}
       # Forward the engine choice from .env - without these passthroughs the worker silently ran
       # the paddleocr default even when .env asked for rapidocr (2026-10-24 OOM incident).

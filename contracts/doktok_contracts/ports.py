@@ -1314,10 +1314,12 @@ class KnowledgeGraphRepository(Protocol):
     def split_entity(self, tenant_id: str, alias_id: str, *, actor: str = "system") -> bool:
         """Undo a merge: promote ``alias_id`` back to its own canonical; True when it was an alias.
 
-        Clears ``canonical_id``, removes the node's ``kg_entity_aliases`` mapping (so future
-        ingests resolve the surface form back to its own node), and logs a ``split`` row.
-        Mentions/edges already re-pointed at the former canonical are restored by the next KG
-        feature reprocess (node ids are deterministic, so re-derivation lands them back here).
+        Clears ``canonical_id``, removes the merge's own ``kg_entity_aliases`` mappings, and
+        logs a ``split`` row. When per-merge lineage was recorded (#970), mentions and edge
+        provenance that came from this alias are moved back from the former canonical onto
+        ``alias_id`` (restoring merged-away duplicate edges) and chain child aliases are restored
+        to point at ``alias_id`` again. Merges made before lineage tracking fall back to the
+        legacy behavior (next KG feature reprocess re-derives mentions).
         """
         ...
 

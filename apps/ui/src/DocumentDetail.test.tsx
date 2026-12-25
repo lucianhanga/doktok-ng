@@ -1170,7 +1170,7 @@ test("Open and Download use authenticated blob fetch instead of navigating raw A
   openWindow.location.href = "";
   await userEvent.click(screen.getByRole("link", { name: /Open ↗/ }));
   await waitFor(() => expect(openWindow.location.href).toBe("blob:auth-file"));
-  expect(openSpy).toHaveBeenCalledWith("", "_blank", "noopener");
+  expect(openSpy).toHaveBeenCalledWith("", "_blank");
 
   const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   await userEvent.click(screen.getByRole("link", { name: "Download" }));

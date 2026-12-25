@@ -160,3 +160,55 @@ def test_inflight_exposes_individual_processing_start_not_queue_created_at() -> 
     assert entries["d-a"]["processing_started_at"] != entries["d-b"]["processing_started_at"]
     # Never attempted a feature yet: queued only -> no processing start (not doc created_at).
     assert entries["d-queued"]["processing_started_at"] is None
+
+
+def test_partial_group_reprocess_timer_ignores_prior_run_done_stages() -> None:
+    from datetime import timedelta
+
+    docs = InMemoryDocumentRepository()
+    features = InMemoryFeatureRepository()
+    _doc(docs, "d-grp", DocumentStatus.ACTIVE)
+    features.seed_for_document("tenant-a", "d-grp", [("extract", 1), ("ner", 1), ("relations", 1)])
+    rows = {r.feature: r for r in features.rows}
+    old_t = datetime(2026, 6, 10, 8, 0, tzinfo=UTC)
+    # Prior run: extract done and relations already done hours ago; ner failed earlier.
+    for name in ("extract", "relations"):
+        rows[name].status = FeatureStatus.DONE
+        rows[name].last_attempt_at = old_t
+        rows[name].run_started_at = old_t  # prior-run batch stamp (untouched by later reset)
+        rows[name].completed_at = old_t + timedelta(seconds=30)
+    rows["ner"].status = FeatureStatus.FAILED
+    rows["ner"].last_attempt_at = old_t + timedelta(hours=1)
+
+    # Group retry resets only ner and relations; extract stays prior-run DONE.
+    assert features.reset("tenant-a", "d-grp", "ner") is True
+    assert features.reset("tenant-a", "d-grp", "relations") is True
+
+    client = _client(docs, features)
+    entry = {
+        e["document_id"]: e for e in client.get("/api/v1/features/inflight", headers=AUTH).json()
+    }["d-grp"]
+    assert entry["processing_started_at"] is None  # queued for retry, not running yet
+
+    claim_t = datetime.now(UTC) + timedelta(seconds=1)
+    rows["ner"].status = FeatureStatus.RUNNING
+    rows["ner"].last_attempt_at = claim_t
+    entry = {
+        e["document_id"]: e for e in client.get("/api/v1/features/inflight", headers=AUTH).json()
+    }["d-grp"]
+    assert (
+        entry["processing_started_at"].startswith("2026")
+        and "08:00" not in entry["processing_started_at"]
+    )
+
+    # Once ner finishes and relations starts 30s later, run start must NOT jump forward.
+    rows["ner"].status = FeatureStatus.DONE
+    rows["ner"].completed_at = claim_t + timedelta(seconds=20)
+    rows["relations"].status = FeatureStatus.RUNNING
+    rows["relations"].last_attempt_at = claim_t + timedelta(seconds=30)
+    entry = {
+        e["document_id"]: e for e in client.get("/api/v1/features/inflight", headers=AUTH).json()
+    }["d-grp"]
+    from datetime import datetime as dt
+
+    assert dt.fromisoformat(entry["processing_started_at"]).timestamp() == claim_t.timestamp()

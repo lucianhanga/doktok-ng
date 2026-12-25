@@ -1012,6 +1012,8 @@ class DocumentFeature(BaseModel):
     max_attempts: int = 3
     last_error: str | None = None
     last_attempt_at: datetime | None = None
+    # Batch stamp for when this row was seeded/reset for the current run (#920); claim leaves it.
+    run_started_at: datetime | None = None
     completed_at: datetime | None = None
     next_attempt_at: datetime | None = None
     created_at: datetime

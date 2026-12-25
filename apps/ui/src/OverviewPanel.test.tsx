@@ -927,3 +927,17 @@ test("missing documents_failed/documents_duplicate in stats default to 0 ticks",
   const dup = screen.getByText("Duplicates (docs)", { selector: ".pipeline-total-name" });
   expect(dup.closest(".pipeline-total-row")).toHaveTextContent("0");
 });
+
+test("sampleGroupedTicks keeps at least one tick for tiny non-empty groups like failed", async () => {
+  const { sampleGroupedTicks } = await import("./OverviewPanel");
+  const groups = [
+    Array.from({ length: 500 }, (_, i) => `q${i}`),
+    Array.from({ length: 400 }, (_, i) => `b${i}`),
+    ["failed-only"],
+    Array.from({ length: 300 }, (_, i) => `bl${i}`),
+  ];
+  const ticks = sampleGroupedTicks(groups, 32);
+  expect(ticks.length).toBeLessThanOrEqual(32);
+  expect(ticks).toContain("failed-only");
+  expect(ticks.some((t) => String(t).startsWith("q"))).toBe(true);
+});

@@ -1916,6 +1916,7 @@ try {
       failedDocs: rowVal('Failed (docs)'),
       dupDocs: rowVal('Duplicates (docs)'),
       hasBothSubheads: root.querySelectorAll('.pipeline-subhead').length === 2,
+      legendLeft: legend ? legend.getBoundingClientRect().left : null,
       legendRight: legend ? legend.getBoundingClientRect().right : null,
       innerW: window.innerWidth,
       scrollW: document.documentElement.scrollWidth,
@@ -1930,10 +1931,8 @@ try {
     if (mobile) await clickButton("Advanced");
     await waitFor("document.querySelectorAll('section[aria-label=\"Overview\"] .pipeline-total-row').length === 19", `${width}px Overview renders 19 rows`);
     await delay(200);
-    if (!mobile) {
-      await evaluate(`document.querySelector('.status-legend-toggle').click()`);
-      await waitFor("document.querySelectorAll('.status-legend-stage-chip').length === 10", "legend opens with 10 stage chips");
-    }
+    await evaluate(`document.querySelector('.status-legend-toggle').click()`);
+    await waitFor("document.querySelectorAll('.status-legend-stage-chip').length === 10", "legend opens with 10 stage chips");
     const ov = await evaluate(overviewContainmentExpr);
     assert.equal(ov.outOfBounds, 0, `${width}px no bar segment leaves its track bounds ${JSON.stringify(ov)}`);
     assert.equal(ov.cardsOutsideBox, 0, `${width}px In-flight cards stay inside their panel box ${JSON.stringify(ov)}`);
@@ -1947,13 +1946,11 @@ try {
     assert.ok(ov.hasBothSubheads, `${width}px both Pipeline group subheads present`);
     assert.equal(ov.alerts, 0, `${width}px Overview loads cleanly without error alert`);
     assert.ok(ov.scrollW <= width, `${width}px Overview no page horizontal overflow (${ov.scrollW})`);
-    if (!mobile) {
-      assert.ok(ov.legendRight !== null && ov.legendRight <= width + 1, `legend popover fits viewport (${ov.legendRight})`);
-      await capture("overview-legend-open-1280");
-      await evaluate(`document.querySelector('.status-legend-toggle').click()`);
-      await waitFor("!document.querySelector('.status-legend')", "legend closes");
-      await delay(100);
-    }
+    assert.ok(ov.legendLeft !== null && ov.legendLeft >= -1 && ov.legendRight !== null && ov.legendRight <= width + 1, `${width}px legend popover fits viewport ${JSON.stringify({ left: ov.legendLeft, right: ov.legendRight, width })}`);
+    await capture(`overview-legend-open-${width}`);
+    await evaluate(`document.querySelector('.status-legend-toggle').click()`);
+    await waitFor("!document.querySelector('.status-legend')", "legend closes");
+    await delay(100);
     await capture(`overview-bars-advanced-${width}`);
   }
   e2eChecks.push("Overview stage-hue 10-slot bars, <=32 adaptive ticks inside bounds, two-group Pipeline real counts, legend chips");

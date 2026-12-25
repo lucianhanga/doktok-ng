@@ -471,3 +471,34 @@ def test_reset_refuses_features_of_failed_documents(db: Database) -> None:
     rows = repo.list_for_document(TENANT, "rst1")
     assert rows[0].status is FeatureStatus.FAILED
     assert rows[0].attempts == rows[0].max_attempts
+
+
+def test_reset_clears_attempt_times_and_stamps_run_batch(db: Database) -> None:
+    import time
+
+    docs = PostgresDocumentRepository(db)
+    _active_doc(docs, "d-run")
+    repo = PostgresFeatureRepository(db)
+    repo.seed_for_document(TENANT, "d-run", [("extract", 1), ("entities", 1)])
+    now = datetime.now(UTC)
+    claimed = repo.claim_next(TENANT, now=now, reclaim_before=now - timedelta(minutes=15))
+    assert claimed is not None
+    assert claimed.run_started_at is not None
+    run_batch_before = claimed.run_started_at
+    repo.mark_done(claimed.id, feature_version=1)
+
+    time.sleep(0.03)
+    assert repo.reset(TENANT, "d-run", claimed.feature) is True
+    after = {r.feature: r for r in repo.list_for_document(TENANT, "d-run")}
+    reset_row = after[claimed.feature]
+    assert reset_row.status is FeatureStatus.PENDING
+    assert reset_row.last_attempt_at is None
+    assert reset_row.completed_at is None
+    assert reset_row.run_started_at is not None and reset_row.run_started_at > run_batch_before
+
+    reclaim_t = now + timedelta(seconds=1)
+    reclaimed = repo.claim_next(TENANT, now=reclaim_t, reclaim_before=now - timedelta(minutes=15))
+    assert reclaimed is not None
+    # Claiming keeps that row's run_started_at unchanged so doc run start stays stable.
+    after_claim = {r.feature: r for r in repo.list_for_document(TENANT, "d-run")}
+    assert after_claim[claimed.feature].run_started_at == reset_row.run_started_at

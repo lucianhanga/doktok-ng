@@ -248,6 +248,30 @@ export function sampleQueueTicks<T>(items: readonly T[], max: number = MAX_BAR_T
   return Array.from({ length: cap }, (_, i) => items[Math.floor((i * items.length) / cap)]);
 }
 
+/** Group-aware tick sampling (#920): reserves >=1 tick per non-empty group so rare failed/running
+ * groups are never sampled away inside a huge queue, then distributes the rest proportionally. */
+export function sampleGroupedTicks<T>(
+  groups: readonly (readonly T[])[],
+  max: number = MAX_BAR_TICKS,
+): T[] {
+  const cap = Math.max(0, Math.floor(max));
+  const nonEmpty = groups.map((g) => [...g]).filter((g) => g.length > 0);
+  const total = nonEmpty.reduce((sum, g) => sum + g.length, 0);
+  if (cap === 0 || total === 0) return [];
+  if (total <= cap) return nonEmpty.flat();
+  const budgets = nonEmpty.map(() => 1);
+  let assigned = nonEmpty.length;
+  while (assigned < Math.min(cap, total)) {
+    let best = 0;
+    for (let i = 1; i < nonEmpty.length; i++) {
+      if (budgets[i] / nonEmpty[i].length < budgets[best] / nonEmpty[best].length) best = i;
+    }
+    budgets[best] += 1;
+    assigned += 1;
+  }
+  return nonEmpty.flatMap((g, i) => sampleQueueTicks(g, budgets[i]));
+}
+
 /** Segmented per-stage bar for a document moving through the feature ledger (#920): fixed 10 stage
  * slots sharing Stage queues' exact seg-f-* stage hues. Done = full stage hue, running = stage hue
  * with pulse, failed = red, pending = bare track. */
@@ -771,7 +795,15 @@ export function OverviewPanel({
                   title: `${stageLabel}: upstream-blocked`,
                 })),
               ];
-              const segments = sampleQueueTicks(items, MAX_BAR_TICKS);
+              const segments = sampleGroupedTicks(
+                [
+                  items.slice(0, q.running),
+                  items.slice(q.running, q.running + q.queued),
+                  items.slice(q.running + q.queued, q.running + q.queued + q.failed),
+                  items.slice(q.running + q.queued + q.failed),
+                ],
+                MAX_BAR_TICKS,
+              );
               const summary = [
                 `${q.running} running`,
                 `${q.queued} queued`,

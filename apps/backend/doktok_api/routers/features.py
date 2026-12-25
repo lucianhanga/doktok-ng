@@ -141,6 +141,25 @@ class InflightDocument(BaseModel):
     features: list[FeatureStageState]
 
 
+def _processing_started_at(rows: list[DocumentFeature]) -> datetime | None:
+    """Earliest actual claim time inside the current run batch (#920).
+
+    ``run_started_at`` is set at seed/reset time and left untouched by claims, so rows in the latest
+    batch (5s window covers one multi-feature reset loop) exclude untouched prior-run DONE rows.
+    Within that batch, non-null ``last_attempt_at`` exists only on rows claimed after the reset.
+    """
+    if not rows:
+        return None
+    latest_batch = max((r.run_started_at or r.created_at).timestamp() for r in rows)
+    candidates = [
+        t
+        for r in rows
+        if (t := r.last_attempt_at) is not None
+        and (r.run_started_at or r.created_at).timestamp() >= latest_batch - 5.0
+    ]
+    return min(candidates, key=lambda d: d.timestamp(), default=None)
+
+
 DocRepo = Annotated[DocumentRepository, Depends(get_document_repository)]
 
 
@@ -162,11 +181,9 @@ def inflight_documents(tenant: Tenant, docs: DocRepo, repo: Repo) -> list[Inflig
             filename=doc.original_filename,
             title=doc.title,
             created_at=doc.created_at,
-            # Individual processing start (earliest feature attempt in this run), never queue
-            # creation time; None while every feature is still only queued (#920).
-            processing_started_at=min(
-                (t for r in rows if (t := r.last_attempt_at) is not None), default=None
-            ),
+            # Individual processing start (earliest actual feature claim in the current run
+            # batch), never queue creation time or a prior run's untouched stages (#920).
+            processing_started_at=_processing_started_at(rows),
             features=[
                 FeatureStageState(feature=row.feature, status=row.status.value) for row in rows
             ],

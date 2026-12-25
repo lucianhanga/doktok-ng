@@ -2444,16 +2444,16 @@ class PostgresStatsRepository:
                     "dep_prereqs": [d[1] for d in dependencies],
                 },
             ).fetchall()
-        documents_failed = self._scalar(
-            cur,
-            "SELECT COUNT(*) AS n FROM documents WHERE tenant_id=%s AND status = 'failed'",
-            tenant_id,
-        )
-        documents_duplicate = self._scalar(
-            cur,
-            "SELECT COUNT(*) AS n FROM documents WHERE tenant_id=%s AND status = 'duplicate'",
-            tenant_id,
-        )
+            documents_failed = self._scalar(
+                cur,
+                "SELECT COUNT(*) AS n FROM documents WHERE tenant_id=%s AND status = 'failed'",
+                tenant_id,
+            )
+            documents_duplicate = self._scalar(
+                cur,
+                "SELECT COUNT(*) AS n FROM documents WHERE tenant_id=%s AND status = 'duplicate'",
+                tenant_id,
+            )
         return StatsSummary(
             documents=documents,
             jobs={row["status"]: int(row["n"]) for row in job_rows},
@@ -2518,7 +2518,8 @@ class PostgresLexicalTermExtractor:
 
 _FEATURE_COLUMNS = (
     "id, tenant_id, document_id, feature, feature_version, status, attempts, max_attempts, "
-    "last_error, last_attempt_at, completed_at, next_attempt_at, created_at, updated_at, metrics"
+    "last_error, last_attempt_at, run_started_at, completed_at, next_attempt_at, "
+    "created_at, updated_at, metrics"
 )
 _FEATURE_COLUMNS_F = ", ".join(f"f.{c}" for c in _FEATURE_COLUMNS.split(", "))
 
@@ -2537,6 +2538,7 @@ def _row_to_feature(row: dict[str, Any]) -> DocumentFeature:
         max_attempts=row["max_attempts"],
         last_error=row["last_error"],
         last_attempt_at=row["last_attempt_at"],
+        run_started_at=row["run_started_at"],
         completed_at=row["completed_at"],
         next_attempt_at=row["next_attempt_at"],
         created_at=row["created_at"],
@@ -2588,7 +2590,8 @@ class PostgresFeatureRepository:
                 # Version bump: reprocess documents whose completed feature is now stale.
                 cur = conn.execute(
                     "UPDATE document_features SET status='pending', feature_version=%s, "
-                    "attempts=0, last_error=NULL, next_attempt_at=NULL, updated_at=now() "
+                    "attempts=0, last_error=NULL, next_attempt_at=NULL, last_attempt_at=NULL, "
+                    "completed_at=NULL, run_started_at=now(), updated_at=now() "
                     "WHERE tenant_id=%s AND feature=%s AND status='done' AND feature_version < %s",
                     (version, tenant_id, name, version),
                 )
@@ -2842,7 +2845,8 @@ class PostgresFeatureRepository:
         with self._db.connection() as conn:
             cur = conn.execute(
                 "UPDATE document_features f SET status='pending', attempts=0, last_error=NULL, "
-                "next_attempt_at=NULL, updated_at=now() "
+                "next_attempt_at=NULL, last_attempt_at=NULL, completed_at=NULL, "
+                "run_started_at=now(), updated_at=now() "
                 "WHERE f.tenant_id=%s AND f.document_id=%s AND f.feature=%s "
                 "AND f.status <> 'running' AND "  # running attempts finish (or reclaim) first
                 "EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "

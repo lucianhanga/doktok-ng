@@ -9971,3 +9971,20 @@ tr.row-selected {
     text-overflow: ellipsis;
   }
 }
+
+@media (max-width: 640px) {
+  .status-legend {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: auto;
+    bottom: 84px;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    max-height: 65dvh;
+    overflow-y: auto;
+    box-sizing: border-box;
+    z-index: 30;
+  }
+}

@@ -132,3 +132,43 @@ def test_oversized_page_is_downscaled_within_pixel_cap(tmp_path: Path) -> None:
     (png,) = PyMuPdfRenderer().render_pages(path, dpi=200)
     image = Image.open(io.BytesIO(png))
     assert image.width * image.height <= MAX_PAGE_PIXELS
+
+
+def test_render_pages_subset_renders_only_requested_pages(tmp_path: Path) -> None:
+    import fitz
+
+    path = tmp_path / "five.pdf"
+    doc = fitz.open()
+    for i in range(5):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"page {i}")
+    doc.save(str(path))
+    doc.close()
+
+    out = PyMuPdfRenderer().render_pages_subset(str(path), [4, 1, 2], dpi=110)
+    assert set(out) == {4, 1, 2}
+    for png in out.values():
+        assert png.startswith(b"\x89PNG")
+
+
+def test_render_pages_subset_enforces_window_byte_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import doktok_modalities_files.render as render_mod
+    from doktok_contracts.errors import RenderLimitExceededError
+
+    monkeypatch.setattr(render_mod, "MAX_WINDOW_PNG_BYTES", 10)
+    path = _make_pdf(tmp_path, "some text")
+    with pytest.raises(RenderLimitExceededError):
+        PyMuPdfRenderer().render_pages_subset(path, [0], dpi=120)
+
+
+def test_searchable_pdf_builder_accepts_generator(tmp_path: Path) -> None:
+    image = PyMuPdfRenderer().render_pages(_make_pdf(tmp_path, "gen"), dpi=120)[0]
+    gen = (RenderedPage(image_png=image, text=f"word {i}") for i in range(2))
+    data = SearchablePdfBuilder().build(gen)
+    import fitz
+
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        assert doc.page_count == 2
+        assert "word 1" in doc[1].get_text()

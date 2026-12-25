@@ -9,7 +9,7 @@ See brief section 9 for the full list.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import date, datetime
 from typing import Any, Protocol, runtime_checkable
 
@@ -473,11 +473,14 @@ class OcrExtractor(Protocol):
 @runtime_checkable
 class PdfRenderer(Protocol):
     def render_pages(self, path: str, dpi: int = 200) -> list[bytes]: ...
+    def render_pages_subset(
+        self, path: str, page_indices: Sequence[int], dpi: int = 200
+    ) -> dict[int, bytes]: ...
 
 
 @runtime_checkable
 class SearchablePdfBuilder(Protocol):
-    def build(self, pages: list[RenderedPage]) -> bytes: ...
+    def build(self, pages: Iterable[RenderedPage]) -> bytes: ...
 
 
 @runtime_checkable

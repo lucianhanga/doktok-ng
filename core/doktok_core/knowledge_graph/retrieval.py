@@ -23,7 +23,11 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
+import weakref
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 from doktok_contracts.ports import DocumentRepository, KnowledgeGraphRepository
 from doktok_contracts.schemas import (
@@ -35,7 +39,7 @@ from doktok_contracts.schemas import (
     SearchHit,
 )
 
-from doktok_core.entities.ner import normalize_ner_name
+from doktok_core.knowledge_graph.person_name import clean_person_name
 
 logger = logging.getLogger("doktok.kag.retrieval")
 
@@ -61,6 +65,8 @@ _RRF_K = 60  # match the hybrid retriever so graph hit scores are comparable in 
 _SNIPPET_CHARS = 240
 _MIN_LINK_CHARS = 3  # ignore trivially short surface forms (matches the alias tier's guard)
 
+_SNIPPET_CHARS = 240
+
 
 def looks_relational(question: str) -> bool:
     """True if the question even might be relational/multi-hop - the gate before graph retrieval."""
@@ -72,13 +78,207 @@ def _snippet(text: str) -> str:
     return text[:_SNIPPET_CHARS] + ("..." if len(text) > _SNIPPET_CHARS else "")
 
 
-def _contains_phrase(haystack: str, needle: str) -> bool:
-    """Token-boundary phrase containment over whitespace-normalized, casefolded text.
+_LINK_PUNCT_RE = re.compile(r"[^\w\s]")
+_LINK_WS_RE = re.compile(r"\s+")
+_MAX_SORTED_WINDOW = 8  # surfaces up to 8 tokens matched via sorted token-window sets (O(1))
+_DICT_TTL_SECONDS = 60.0
+_MAX_TENANTS_PER_REPO_CACHE = 32
 
-    Padding both sides with a space makes the match align on word boundaries, so "ada" does not
-    match inside "adaptive" and a multi-word entity must appear as a contiguous phrase.
+
+def normalize_link_text(text: str) -> str:
+    """Normalize query/dictionary text: casefold, hyphens/punctuation -> space, collapse.
+
+    Unlike ``normalize_ner_name`` (whitespace-only), this treats ``viviana-cornelia`` and
+    ``viviana cornelia`` identically (#971).
     """
-    return f" {needle} " in f" {haystack} "
+    lowered = _LINK_PUNCT_RE.sub(" ", (text or "").casefold())
+    return _LINK_WS_RE.sub(" ", lowered).strip()
+
+
+def _phrase_in(haystack_norm: str, needle_norm: str) -> bool:
+    return f" {needle_norm} " in f" {haystack_norm} "
+
+
+@dataclass(frozen=True)
+class _LinkEntry:
+    sorted_tokens: tuple[str, ...]
+    phrase_len: int
+    phrase: str
+    node_id: str
+
+
+class KGLinkingDictionary:
+    """Precompiled, immutable entity-linking dictionary for one tenant (#971).
+
+    Matching is order-insensitive for contiguous token windows: a surface's sorted sub-token tuple
+    is looked up in the question's precomputed sorted token-window sets (which also subsumes exact
+    phrase containment, since contiguous phrases produce matching windows). Surfaces longer than
+    ``_MAX_SORTED_WINDOW`` tokens fall back to padded phrase containment. PERSON nodes additionally
+    expose a unique ``(given, family)`` surface so 'Viviana Cotirlea' links a canonical named
+    'Viviana (Cornelia) Cotirlea' (only when no other canonical person shares given+family).
+    """
+
+    def __init__(
+        self,
+        nodes: Sequence[KgEntity],
+        aliases: Mapping[tuple[str, str], str],
+        *,
+        min_chars: int = _MIN_LINK_CHARS,
+    ) -> None:
+        self.by_id: dict[str, KgEntity] = {n.id: n for n in nodes}
+        self._entries: list[_LinkEntry] = []
+        seen_pairs: set[tuple[str, tuple[str, ...]]] = set()
+
+        def add_surface(node_id: str, raw_surface: str) -> None:
+            norm = normalize_link_text(raw_surface)
+            if not norm or len(norm) < min_chars:
+                return
+            st = tuple(sorted(norm.split()))
+            if not st:
+                return
+            key = (node_id, st)
+            if key in seen_pairs:
+                return
+            seen_pairs.add(key)
+            self._entries.append(_LinkEntry(st, len(norm), norm, node_id))
+
+        # First pass: count PERSON (given, family) pairs to find unambiguous optional-middle pairs.
+        gf_counts: dict[tuple[str, str], int] = {}
+        person_pairs: dict[str, tuple[str, str] | None] = {}
+        for n in nodes:
+            if n.entity_type.value != "PERSON":
+                person_pairs[n.id] = None
+                continue
+            clean = clean_person_name(n.normalized_value)
+            meta_gn = n.metadata.get("given_name")
+            meta_fam = n.metadata.get("family_name")
+            gn = str(meta_gn or clean.given_name or "").split("-")[0].strip().casefold()
+            fam_raw = str(meta_fam or clean.family_name or "")
+            fam = fam_raw.casefold().split()[-1] if fam_raw.split() else ""
+            if gn and fam and len(gn) >= 2 and len(fam) >= 2:
+                pair = (gn, fam)
+                person_pairs[n.id] = pair
+                gf_counts[pair] = gf_counts.get(pair, 0) + 1
+            else:
+                person_pairs[n.id] = None
+
+        for n in nodes:
+            add_surface(n.id, n.normalized_value)
+            if n.display_name:
+                add_surface(n.id, n.display_name)
+            node_pair = person_pairs.get(n.id)
+            if node_pair is not None and gf_counts.get(node_pair, 0) == 1:
+                add_surface(n.id, f"{node_pair[0]} {node_pair[1]}")
+
+        for (_etype, alias_norm), canonical_id in aliases.items():
+            if canonical_id in self.by_id:
+                add_surface(canonical_id, alias_norm)
+
+        self._entries.sort(key=lambda e: (-e.phrase_len, e.node_id, e.sorted_tokens))
+        self._window_sizes = sorted(
+            {
+                len(e.sorted_tokens)
+                for e in self._entries
+                if len(e.sorted_tokens) <= _MAX_SORTED_WINDOW
+            }
+        )
+
+    def link(self, question: str, *, min_chars: int = _MIN_LINK_CHARS) -> list[KgEntity]:
+        norm_q = normalize_link_text(question)
+        q_tokens = norm_q.split()
+        if not q_tokens:
+            return []
+        windows: dict[int, set[tuple[str, ...]]] = {}
+        for k in self._window_sizes:
+            if k <= len(q_tokens):
+                windows[k] = {
+                    tuple(sorted(q_tokens[i : i + k])) for i in range(len(q_tokens) - k + 1)
+                }
+
+        seeds: dict[str, KgEntity] = {}
+        for entry in self._entries:
+            k = len(entry.sorted_tokens)
+            if k <= _MAX_SORTED_WINDOW:
+                ws = windows.get(k)
+                if ws is None or entry.sorted_tokens not in ws:
+                    continue
+            else:
+                if not _phrase_in(norm_q, entry.phrase):
+                    continue
+            if entry.node_id not in seeds:
+                seeds[entry.node_id] = self.by_id[entry.node_id]
+        return list(seeds.values())
+
+
+_CACHE_LOCK = threading.Lock()
+_DICT_CACHE: weakref.WeakKeyDictionary[
+    object, dict[tuple[str, int, int], tuple[float, KGLinkingDictionary]]
+] = weakref.WeakKeyDictionary()
+
+
+def get_kg_linking_dictionary(
+    kg_repo: KnowledgeGraphRepository,
+    tenant_id: str,
+    *,
+    min_chars: int = _MIN_LINK_CHARS,
+) -> KGLinkingDictionary:
+    """Return cached ``KGLinkingDictionary`` for ``(kg_repo, tenant_id, epoch, min_chars)``.
+
+    Cached per repository instance so per-request ``DefaultGraphRetriever`` constructions share
+    one dictionary across HTTP requests. Invalidated immediately via ``kg_repo._kg_epoch`` bumps on
+    node/alias writes, plus a 60s TTL backstop. Non-weakrefable repos simply skip caching.
+    """
+    epoch = int(getattr(kg_repo, "_kg_epoch", 0))
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        per_repo = None
+        try:
+            per_repo = _DICT_CACHE.get(kg_repo)
+        except TypeError:
+            per_repo = None
+        if per_repo is not None:
+            for k in list(per_repo.keys()):
+                if len(k) == 3 and k[0] == tenant_id and k[2] != epoch:
+                    per_repo.pop(k, None)
+            hit = per_repo.get((tenant_id, min_chars, epoch))
+            if hit is not None and now - hit[0] < _DICT_TTL_SECONDS:
+                return hit[1]
+
+    nodes = kg_repo.list_entities(tenant_id)
+    aliases = kg_repo.alias_map(tenant_id)
+    dictionary = KGLinkingDictionary(nodes, aliases, min_chars=min_chars)
+
+    with _CACHE_LOCK:
+        try:
+            per_repo = _DICT_CACHE.get(kg_repo)
+            if per_repo is None:
+                per_repo = {}
+                _DICT_CACHE[kg_repo] = per_repo
+            if len(per_repo) >= _MAX_TENANTS_PER_REPO_CACHE * 2:
+                oldest = min(per_repo.items(), key=lambda kv: kv[1][0])[0]
+                per_repo.pop(oldest, None)
+            per_repo[(tenant_id, min_chars, epoch)] = (now, dictionary)
+        except TypeError:
+            pass  # non-weakrefable custom repo: skip caching rather than fail retrieval
+    return dictionary
+
+
+def invalidate_kg_linking_cache(
+    kg_repo: KnowledgeGraphRepository, tenant_id: str | None = None
+) -> None:
+    """Explicitly drop cached linking dictionaries for a repository (all tenants or one)."""
+    with _CACHE_LOCK:
+        try:
+            if tenant_id is None:
+                _DICT_CACHE.pop(kg_repo, None)
+            else:
+                per_repo = _DICT_CACHE.get(kg_repo)
+                if per_repo:
+                    for k in list(per_repo.keys()):
+                        if k[0] == tenant_id:
+                            per_repo.pop(k, None)
+        except TypeError:
+            return
 
 
 def link_entities(
@@ -90,34 +290,16 @@ def link_entities(
     aliases: Mapping[tuple[str, str], str] | None = None,
     min_chars: int = _MIN_LINK_CHARS,
 ) -> list[KgEntity]:
-    """Resolve the question's terms to canonical knowledge-graph nodes (deterministic, no LLM).
-
-    Each known node's normalized value (and every folded alias surface form) is matched as a
-    token-boundary phrase against the normalized question; longest surface forms win first so a
-    multi-word entity beats its own prefix. ``nodes``/``aliases`` may be passed in to avoid re-
-    reading them when the caller already loaded them. Returns the linked canonical nodes (deduped).
-    """
-    node_list = list(nodes) if nodes is not None else kg_repo.list_entities(tenant_id)
-    alias_map = dict(aliases) if aliases is not None else kg_repo.alias_map(tenant_id)
-    by_id = {n.id: n for n in node_list}
-
-    surfaces: list[tuple[str, str]] = [
-        (normalize_ner_name(n.normalized_value), n.id) for n in node_list
-    ]
-    for (_etype, alias_norm), canonical_id in alias_map.items():
-        surfaces.append((normalize_ner_name(alias_norm), canonical_id))
-    # Longest surface first: a question naming "m-net telekommunikations gmbh" links the full org
-    # node, not the bare "m-net" alias prefix.
-    surfaces.sort(key=lambda s: len(s[0]), reverse=True)
-
-    haystack = normalize_ner_name(question)
-    seeds: dict[str, KgEntity] = {}
-    for surface, canonical_id in surfaces:
-        if len(surface) < min_chars or canonical_id not in by_id:
-            continue
-        if _contains_phrase(haystack, surface):
-            seeds.setdefault(canonical_id, by_id[canonical_id])
-    return list(seeds.values())
+    """Resolve the question's terms to canonical KG nodes (deterministic, cached dictionary)."""
+    if nodes is not None or aliases is not None:
+        node_list = list(nodes) if nodes is not None else kg_repo.list_entities(tenant_id)
+        alias_map = dict(aliases) if aliases is not None else kg_repo.alias_map(tenant_id)
+        return KGLinkingDictionary(node_list, alias_map, min_chars=min_chars).link(
+            question, min_chars=min_chars
+        )
+    return get_kg_linking_dictionary(kg_repo, tenant_id, min_chars=min_chars).link(
+        question, min_chars=min_chars
+    )
 
 
 class DefaultGraphRetriever:
@@ -149,24 +331,16 @@ class DefaultGraphRetriever:
         question = (question or "").strip()
         if not question:
             return GraphRetrieval()
-        nodes = self._kg.list_entities(tenant_id)
-        if not nodes:
+        dictionary = get_kg_linking_dictionary(self._kg, tenant_id, min_chars=self._min_link_chars)
+        if not dictionary.by_id:
             return GraphRetrieval()
-        aliases = self._kg.alias_map(tenant_id)
-        seeds = link_entities(
-            question,
-            self._kg,
-            tenant_id,
-            nodes=nodes,
-            aliases=aliases,
-            min_chars=self._min_link_chars,
-        )
+        seeds = dictionary.link(question, min_chars=self._min_link_chars)
         if not seeds:
             return GraphRetrieval()
         edges, provenance = self._traverse(tenant_id, seeds)
         if not edges:
             return GraphRetrieval()
-        return self._assemble(tenant_id, edges, provenance, {n.id: n for n in nodes}, limit)
+        return self._assemble(tenant_id, edges, provenance, dictionary.by_id, limit)
 
     def _traverse(
         self, tenant_id: str, seeds: list[KgEntity]

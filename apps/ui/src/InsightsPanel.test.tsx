@@ -285,3 +285,23 @@ test("Duplicates sub-tab opens the Option D duplicate resolution workbench", asy
     await screen.findByRole("region", { name: "Duplicate entities and merging" }),
   ).toBeInTheDocument();
 });
+
+
+test("Knowledge Graph tab contains inner tabs to open Duplicates inbox where users look for it", async () => {
+  mockFetch();
+  const user = userEvent.setup();
+  render(<InsightsPanel onFilterByCategory={vi.fn()} />);
+
+  await user.click(screen.getByRole("tab", { name: "Knowledge Graph" }));
+  const inner = screen.getByRole("tab", { name: "Duplicates inbox" });
+  expect(inner).toBeInTheDocument();
+  await user.click(inner);
+  expect(inner).toHaveAttribute("aria-selected", "true");
+  expect(
+    await screen.findByRole("region", { name: "Duplicate entities and merging" }),
+  ).toBeInTheDocument();
+
+  // Switch back to Graph view -> KnowledgeGraphPanel mounts again.
+  await user.click(screen.getByRole("tab", { name: "Graph view" }));
+  expect(screen.getByRole("tab", { name: "Graph view" })).toHaveAttribute("aria-selected", "true");
+});

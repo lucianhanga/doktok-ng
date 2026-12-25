@@ -13,15 +13,11 @@ import {
   fetchKgNeighborhood,
   fetchKgNodes,
   fetchKgStats,
-  fetchMergeSuggestions,
-  mergeEntities,
-  rejectMergeSuggestion,
   renameEntity,
   splitEntity,
   type DokDocument,
   type KgEdge,
   type KgEntity,
-  type KgMergeSuggestion,
   type KgNeighborhood,
   type KgStats,
   type KgSurnameGroup,
@@ -291,12 +287,7 @@ export function KnowledgeGraphPanel({
   const [stats, setStats] = useState<KgStats | null>(null);
   const [statsError, setStatsError] = useState<string | null>(null);
 
-  // Merge suggestions state
-  const [suggestions, setSuggestions] = useState<KgMergeSuggestion[]>([]);
-  const [suggLoading, setSuggLoading] = useState(false);
-  const [suggError, setSuggError] = useState<string | null>(null);
-  const [dismissedAliasIds, setDismissedAliasIds] = useState<Set<string>>(new Set());
-  const [approvingAliasId, setApprovingAliasId] = useState<string | null>(null);
+  // Shared status message for rename/decompose actions (joining lives in Duplicates inbox).
   const [mergeMsg, setMergeMsg] = useState<{ text: string; isError: boolean } | null>(null);
 
   // Possible-family (shared-surname) hints state (#532)
@@ -318,13 +309,6 @@ export function KnowledgeGraphPanel({
   const [splitPending, setSplitPending] = useState(false);
   const [splitError, setSplitError] = useState<string | null>(null);
 
-  // Manual-merge state: pick another same-type entity to fold into the selected node (#kg-manual).
-  const [mergePickerOpen, setMergePickerOpen] = useState(false);
-  const [mergeQuery, setMergeQuery] = useState("");
-  const [mergeCandidates, setMergeCandidates] = useState<KgEntity[]>([]);
-  const [mergeSearching, setMergeSearching] = useState(false);
-  const [mergeTarget, setMergeTarget] = useState<KgEntity | null>(null); // confirm step
-  const [mergePending, setMergePending] = useState(false);
   // Rename state: display-name override on the selected node (fix an OCR'd name).
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
@@ -496,7 +480,6 @@ export function KnowledgeGraphPanel({
 
   // Documents containing the selected entity: resolved by NODE ID via mentions, so a merged/folded
   // entity still shows the documents that mentioned its aliases (#kg-docs fix).
-  const selectedType = selectedNode?.entity.entity_type ?? null;
   const selectedDocsId = selectedNode?.entity.id ?? null;
   useEffect(() => {
     if (!selectedDocsId) {
@@ -521,38 +504,6 @@ export function KnowledgeGraphPanel({
       });
     return () => controller.abort();
   }, [selectedDocsId]);
-
-  // Manual-merge candidate search: same-type entities matching the query, excluding the selection.
-  const selectedId = selectedNode?.entity.id ?? null;
-  useEffect(() => {
-    if (!mergePickerOpen || !selectedType || !selectedId) return;
-    const controller = new AbortController();
-    setMergeSearching(true);
-    const timer = setTimeout(() => {
-      fetchKgNodes({ type: selectedType, q: mergeQuery, limit: 20 }, controller.signal)
-        .then(nodes => {
-          if (!controller.signal.aborted) {
-            setMergeCandidates(nodes.filter(n => n.id !== selectedId));
-          }
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) setMergeCandidates([]);
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setMergeSearching(false);
-        });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [mergePickerOpen, mergeQuery, selectedType, selectedId]);
-
-  // Suggestions with client-side rejected aliases filtered out
-  const visibleSuggestions = useMemo(
-    () => suggestions.filter(s => !dismissedAliasIds.has(s.alias_id)),
-    [suggestions, dismissedAliasIds],
-  );
 
   // Family groups with their still-undecided pairs: drop pairs already resolved server-side
   // (already related #608, or dismissed #609) and pairs dismissed this session, then drop any
@@ -624,24 +575,6 @@ export function KnowledgeGraphPanel({
         // Surface the real reason (status/message) - a bare "could not load stats" hid whether it
         // was auth, a restarting backend, or a server error.
         setStatsError(err instanceof Error ? `Could not load stats: ${err.message}` : "Could not load stats.");
-      });
-    return () => c.abort();
-  }, []);
-
-  // Merge suggestions (mount only)
-  useEffect(() => {
-    const c = new AbortController();
-    setSuggLoading(true);
-    setSuggError(null);
-    fetchMergeSuggestions(50, c.signal)
-      .then(data => {
-        setSuggestions(data);
-        setSuggLoading(false);
-      })
-      .catch(err => {
-        if (c.signal.aborted) return;
-        setSuggError(err instanceof Error ? err.message : "Could not load suggestions.");
-        setSuggLoading(false);
       });
     return () => c.abort();
   }, []);
@@ -944,37 +877,7 @@ export function KnowledgeGraphPanel({
     setSpread(SPREAD_DEFAULT); // also releases any drag-pinned nodes (graph is rebuilt fresh)
   }
 
-  // ---- Merge / split handlers ----
-
-  async function handleApprove(s: KgMergeSuggestion): Promise<void> {
-    setApprovingAliasId(s.alias_id);
-    setMergeMsg(null);
-    try {
-      await mergeEntities(s.canonical_id, s.alias_id, s.method, s.score);
-      // Remove all suggestions referencing this alias (it is now resolved)
-      setSuggestions(prev => prev.filter(x => x.alias_id !== s.alias_id));
-      setMergeMsg({
-        text: `Merged "${s.alias_value}" into "${s.canonical_value}".`,
-        isError: false,
-      });
-      setTimeout(() => setMergeMsg(null), 3000);
-    } catch (err) {
-      setMergeMsg({
-        text: err instanceof Error ? err.message : "Merge failed.",
-        isError: true,
-      });
-      setTimeout(() => setMergeMsg(null), 4000);
-    } finally {
-      setApprovingAliasId(null);
-    }
-  }
-
-  function handleReject(s: KgMergeSuggestion): void {
-    // Optimistically dismiss, then persist so the pair is not re-proposed on reload (#530). On a
-    // persistence failure the pair simply reappears next load - no worse than the old behavior.
-    setDismissedAliasIds(prev => new Set([...prev, s.alias_id]));
-    void rejectMergeSuggestion(s.canonical_value, s.alias_value).catch(() => {});
-  }
+  // ---- Split / rename / decompose handlers ----
 
   // ---- Possible-family (shared-surname) confirm handler (#532) ----
 
@@ -1036,18 +939,6 @@ export function KnowledgeGraphPanel({
     } finally {
       setSplitPending(false);
     }
-  }
-
-  function openMergePicker(): void {
-    setMergePickerOpen(true);
-    setMergeQuery("");
-    setMergeCandidates([]);
-    setMergeTarget(null);
-  }
-
-  function closeMergePicker(): void {
-    setMergePickerOpen(false);
-    setMergeTarget(null);
   }
 
   function openRename(): void {
@@ -1125,31 +1016,6 @@ export function KnowledgeGraphPanel({
       setTimeout(() => setMergeMsg(null), 4000);
     } finally {
       setSplitDecomposePending(false);
-    }
-  }
-
-  async function handleManualMerge(): Promise<void> {
-    if (!selectedNode || !mergeTarget) return;
-    setMergePending(true);
-    try {
-      // Fold the SELECTED (wrong) entity INTO the picked (correct) one: picked = canonical.
-      // Reversible via Split.
-      await mergeEntities(mergeTarget.id, selectedNode.entity.id, "manual");
-      setMergeMsg({
-        text: `Merged "${selectedNode.entity.normalized_value}" into "${mergeTarget.normalized_value}".`,
-        isError: false,
-      });
-      setTimeout(() => setMergeMsg(null), 3000);
-      closeMergePicker();
-      loadNeighborhood(mergeTarget.id); // focus the surviving (correct) canonical
-    } catch (err) {
-      setMergeMsg({
-        text: err instanceof Error ? err.message : "Merge failed.",
-        isError: true,
-      });
-      setTimeout(() => setMergeMsg(null), 4000);
-    } finally {
-      setMergePending(false);
     }
   }
 
@@ -1869,151 +1735,20 @@ export function KnowledgeGraphPanel({
                   </button>
                 )}
 
-                {/* Manual merge: fold another same-type entity into this one (not auto-suggested). */}
-                {!mergePickerOpen ? (
-                  <button type="button" className="kg-split-btn" onClick={openMergePicker}>
-                    Merge into...
-                  </button>
-                ) : mergeTarget ? (
-                  <div className="kg-split-confirm">
-                    <span className="kg-split-warn">
-                      Merge &quot;{selectedNode.entity.normalized_value}&quot; into &quot;
-                      {mergeTarget.normalized_value}&quot;?
-                    </span>
-                    <button
-                      type="button"
-                      className="kg-split-btn confirm"
-                      disabled={mergePending}
-                      onClick={() => void handleManualMerge()}
-                    >
-                      {mergePending ? "Merging..." : "Merge"}
-                    </button>
-                    <button
-                      type="button"
-                      className="kg-split-btn cancel"
-                      disabled={mergePending}
-                      onClick={() => setMergeTarget(null)}
-                    >
-                      Back
-                    </button>
-                  </div>
-                ) : (
-                  <div className="kg-merge-picker">
-                    <input
-                      type="search"
-                      className="kg-merge-search"
-                      placeholder={`Find the correct ${typeMeta(selectedNode.entity.entity_type).label} to merge into...`}
-                      aria-label="Search for the correct entity to merge this one into"
-                      value={mergeQuery}
-                      onChange={e => setMergeQuery(e.target.value)}
-                    />
-                    {mergeSearching ? (
-                      <p className="kg-status muted">Searching...</p>
-                    ) : mergeCandidates.length === 0 ? (
-                      <p className="kg-status muted">
-                        {mergeQuery ? "No matches." : "Type to search."}
-                      </p>
-                    ) : (
-                      <ul className="kg-merge-candidates">
-                        {mergeCandidates.map(c => (
-                          <li key={c.id}>
-                            <button
-                              type="button"
-                              className="kg-merge-cand"
-                              title={c.normalized_value}
-                              onClick={() => setMergeTarget(c)}
-                            >
-                              {c.normalized_value}
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    <button
-                      type="button"
-                      className="kg-split-btn cancel"
-                      onClick={closeMergePicker}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
           )}
         </aside>
       </div>
 
-      {/* Suggested merges review queue */}
-      <section className="kg-merge-section" aria-label="Suggested entity merges">
-        <h4 className="kg-detail-section-label">Suggested merges</h4>
-        {mergeMsg && (
-          <p
-            role={mergeMsg.isError ? "alert" : "status"}
-            className={`kg-status${mergeMsg.isError ? " status-error" : " kg-merge-success"}`}
-          >
-            {mergeMsg.text}
-          </p>
-        )}
-        {suggLoading ? (
-          <p role="status" className="kg-status muted">
-            Loading suggestions...
-          </p>
-        ) : suggError ? (
-          <p role="alert" className="kg-status status-error">
-            {suggError}
-          </p>
-        ) : visibleSuggestions.length === 0 ? (
-          <p className="kg-status muted">
-            No suggested merges - your entities look resolved.
-          </p>
-        ) : (
-          <ul className="kg-merge-list">
-            {visibleSuggestions.map(s => (
-              <li key={`${s.canonical_id}:${s.alias_id}`} className="kg-merge-card">
-                <div
-                  className="kg-merge-direction"
-                  aria-label={`${s.alias_value} folds into ${s.canonical_value}`}
-                >
-                  <span className="kg-merge-alias" title={s.alias_value}>{s.alias_value}</span>
-                  <span className="kg-merge-arrow" aria-hidden="true">{"→"}</span>
-                  <span className="kg-merge-canonical" title={s.canonical_value}>
-                    {s.canonical_value}
-                  </span>
-                </div>
-                <div className="kg-merge-meta">
-                  <span className="kg-merge-method-chip" data-method={s.method}>
-                    {s.method === "token_set" ? "Token match" : "Fuzzy"}
-                  </span>
-                  <span className="kg-merge-score muted">
-                    {Math.round(s.score * 100)}{"% confidence"}
-                  </span>
-                </div>
-                <div className="kg-merge-actions">
-                  <button
-                    type="button"
-                    className="kg-merge-btn approve"
-                    disabled={approvingAliasId === s.alias_id}
-                    aria-label={`Approve merge of ${s.alias_value} into ${s.canonical_value}`}
-                    onClick={() => void handleApprove(s)}
-                  >
-                    {approvingAliasId === s.alias_id ? "Approving..." : "Approve"}
-                  </button>
-                  <button
-                    type="button"
-                    className="kg-merge-btn reject"
-                    disabled={approvingAliasId === s.alias_id}
-                    aria-label={`Reject suggestion to merge ${s.alias_value}`}
-                    onClick={() => handleReject(s)}
-                  >
-                    Reject
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {mergeMsg && (
+        <p
+          role={mergeMsg.isError ? "alert" : "status"}
+          className={`kg-status${mergeMsg.isError ? " status-error" : " kg-merge-success"}`}
+        >
+          {mergeMsg.text}
+        </p>
+      )}
 
       {/* Possible-family (shared-surname) hints — below merges: a weaker, unscored signal (#532) */}
       <section className="kg-fam-section" aria-label="Possible family, shared surname">

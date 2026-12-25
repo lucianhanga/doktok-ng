@@ -41,6 +41,7 @@ import {
   type TagOut,
 } from "./api";
 import { AuthImg } from "./AuthImg";
+import { downloadFile, openInNewTab } from "./authMedia";
 import { DocumentPreviewModal } from "./DocumentPreviewModal";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";
 import type { UiMode } from "./mode";
@@ -1503,12 +1504,27 @@ export function DocumentDetail({
             >
               Preview
             </button>
-            <a href={documentFileUrl(id)} target="_blank" rel="noopener noreferrer">
+            <a
+              href={documentFileUrl(id)}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                openInNewTab(documentFileUrl(id));
+              }}
+            >
               Open ↗
             </a>
             <a
               href={documentFileUrl(id, { disposition: "attachment" })}
               download={doc.original_filename}
+              onClick={(e) => {
+                e.preventDefault();
+                downloadFile(
+                  documentFileUrl(id, { disposition: "attachment" }),
+                  doc.original_filename,
+                );
+              }}
             >
               Download
             </a>

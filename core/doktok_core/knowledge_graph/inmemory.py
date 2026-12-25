@@ -39,6 +39,7 @@ from doktok_core.knowledge_graph.entity_resolution import (
     trigram_similarity,
 )
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
+from doktok_core.knowledge_graph.resolve import entity_resolution_key
 
 
 class InMemoryKnowledgeGraphRepository:
@@ -65,17 +66,22 @@ class InMemoryKnowledgeGraphRepository:
 
     def upsert_entities(self, entities: list[KgEntity]) -> None:
         for entity in entities:
-            # Identity (id) is immutable, but metadata is merged so reprocess can populate name
-            # parts (#531) onto pre-existing nodes - new keys win, other keys and the node's
-            # canonical_id/display_name/normalized_value are preserved (mirrors the SQL upsert).
+            # Identity (id) is immutable; metadata merges and auto display_name refreshes unless
+            # manually renamed (display_name_auto=false) - mirrors the Postgres upsert (#968).
             existing = self._entities.get(entity.id)
             if existing is None:
                 self._entities[entity.id] = entity.model_copy(deep=True)
-            elif entity.metadata:
+            else:
                 merged = {**existing.metadata, **entity.metadata}
-                if merged != existing.metadata:
+                new_display = existing.display_name
+                if (
+                    entity.display_name is not None
+                    and str(existing.metadata.get("display_name_auto", True)).lower() != "false"
+                ):
+                    new_display = entity.display_name
+                if merged != existing.metadata or new_display != existing.display_name:
                     self._entities[entity.id] = existing.model_copy(
-                        update={"metadata": merged}, deep=True
+                        update={"metadata": merged, "display_name": new_display}, deep=True
                     )
 
     def replace_mentions_for_document(
@@ -182,10 +188,19 @@ class InMemoryKnowledgeGraphRepository:
         # Alias nodes are intentional zero-mention state (their mentions were re-pointed at the
         # canonical on merge), NOT orphans - they are kept so the merge stays reversible.
         live = {m.canonical_entity_id for m in self._mentions.values() if m.tenant_id == tenant_id}
+        with_edges = {
+            nid
+            for edge in self._edges.values()
+            if edge.tenant_id == tenant_id
+            for nid in (edge.src_entity_id, edge.dst_entity_id)
+        }
         orphans = [
             eid
             for eid, e in self._entities.items()
-            if e.tenant_id == tenant_id and eid not in live and is_canonical(e)
+            if e.tenant_id == tenant_id
+            and eid not in live
+            and eid not in with_edges
+            and is_canonical(e)
         ]
         for eid in orphans:
             del self._entities[eid]
@@ -505,8 +520,11 @@ class InMemoryKnowledgeGraphRepository:
         if canonical.id == alias.id:
             return False  # self-merge (directly or via the chain) is a no-op
         already_merged = alias.canonical_id == canonical.id
-        # Alias map entry: re-ingestion of this surface form resolves straight to the canonical.
-        self._aliases[(tenant_id, alias.entity_type.value, alias.normalized_value)] = canonical.id
+        # Alias map entry: store both canonical resolution key and raw value (#968).
+        etype_s = alias.entity_type.value
+        res_key = entity_resolution_key(etype_s, alias.normalized_value)
+        for alias_key in {res_key, alias.normalized_value}:
+            self._aliases[(tenant_id, etype_s, alias_key)] = canonical.id
         # Flatten chains: anything pointing at the alias now points at the canonical.
         for key, canon in list(self._aliases.items()):
             if key[0] == tenant_id and canon == alias.id:
@@ -540,7 +558,11 @@ class InMemoryKnowledgeGraphRepository:
             return False
         former_canonical = node.canonical_id or ""
         # Drop the alias mapping so future ingests resolve the surface back to its own node.
-        self._aliases.pop((tenant_id, node.entity_type.value, node.normalized_value), None)
+        etype_s = node.entity_type.value
+        res_key = entity_resolution_key(etype_s, node.normalized_value)
+        for key in {res_key, node.normalized_value}:
+            if self._aliases.get((tenant_id, etype_s, key)) == former_canonical:
+                self._aliases.pop((tenant_id, etype_s, key), None)
         self._entities[alias_id] = node.model_copy(update={"canonical_id": None})
         self._merge_log.append(
             {
@@ -612,7 +634,10 @@ class InMemoryKnowledgeGraphRepository:
         if entity is None or entity.tenant_id != tenant_id:
             return False
         clean = (display_name or "").strip() or None
-        self._entities[entity_id] = entity.model_copy(update={"display_name": clean})
+        meta = {**entity.metadata, "display_name_auto": False}
+        self._entities[entity_id] = entity.model_copy(
+            update={"display_name": clean, "metadata": meta}
+        )
         return True
 
     def _canonical_root(self, tenant_id: str, entity: KgEntity) -> KgEntity:

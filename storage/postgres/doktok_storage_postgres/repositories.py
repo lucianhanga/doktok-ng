@@ -91,6 +91,7 @@ from doktok_core.knowledge_graph.entity_resolution import (
     canonical_preference,
 )
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
+from doktok_core.knowledge_graph.resolve import entity_resolution_key
 from psycopg import errors as pg_errors
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
@@ -1438,23 +1439,29 @@ class PostgresKnowledgeGraphRepository:
     def upsert_entities(self, entities: list[KgEntity]) -> None:
         if not entities:
             return
-        # The node identity (id) is a deterministic function of type+value, so identity never
-        # mutates. Metadata DOES: reprocess populates name parts (#531) onto nodes that predate the
-        # feature, so we merge (existing || new) instead of DO NOTHING - new keys win, other keys
-        # (and canonical_id / display_name / normalized_value) are preserved. An empty metadata
-        # payload (non-PERSON) merges to a no-op.
+        # Identity (id) never mutates. Metadata merges (existing || new). Auto display_name is
+        # written/refreshed unless a human renamed the node (rename_entity sets display_name_auto
+        # to false in metadata, #968); normalized_value / canonical_id stay untouched.
         with self._db.connection() as conn, conn.transaction():
             for entity in entities:
                 conn.execute(
                     "INSERT INTO kg_entities "
-                    "(id, tenant_id, entity_type, normalized_value, metadata) "
-                    "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
-                    "metadata = kg_entities.metadata || EXCLUDED.metadata, updated_at = now()",
+                    "(id, tenant_id, entity_type, normalized_value, display_name, metadata) "
+                    "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
+                    "metadata = kg_entities.metadata || EXCLUDED.metadata, "
+                    "display_name = CASE "
+                    "  WHEN EXCLUDED.display_name IS NOT NULL "
+                    "   AND COALESCE(kg_entities.metadata->>'display_name_auto', 'true') "
+                    "       <> 'false' "
+                    "  THEN EXCLUDED.display_name "
+                    "  ELSE kg_entities.display_name END, "
+                    "updated_at = now()",
                     (
                         entity.id,
                         entity.tenant_id,
                         entity.entity_type.value,
                         entity.normalized_value,
+                        entity.display_name,
                         Json(entity.metadata),
                     ),
                 )
@@ -1565,7 +1572,10 @@ class PostgresKnowledgeGraphRepository:
                 "DELETE FROM kg_entities e WHERE e.tenant_id=%s "
                 "AND (e.canonical_id IS NULL OR e.canonical_id = e.id) AND NOT EXISTS ("
                 "SELECT 1 FROM kg_entity_mentions m "
-                "WHERE m.tenant_id = e.tenant_id AND m.canonical_entity_id = e.id)",
+                "WHERE m.tenant_id = e.tenant_id AND m.canonical_entity_id = e.id) "
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM kg_edges g WHERE g.tenant_id = e.tenant_id "
+                "AND (g.src_entity_id = e.id OR g.dst_entity_id = e.id))",
                 (tenant_id,),
             )
             return cur.rowcount or 0
@@ -2135,25 +2145,28 @@ class PostgresKnowledgeGraphRepository:
             if canonical["id"] == alias["id"]:
                 return False  # self-merge (directly or via the chain) is a no-op
             already_merged = alias["canonical_id"] == canonical["id"]
-            # 1. Alias map: re-ingestion of this surface form resolves straight to the canonical.
-            conn.execute(
-                "INSERT INTO kg_entity_aliases (tenant_id, entity_type, alias_normalized, "
-                "canonical_entity_id, surface_form, source, confidence) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (tenant_id, entity_type, alias_normalized) DO UPDATE SET "
-                "canonical_entity_id=EXCLUDED.canonical_entity_id, "
-                "surface_form=EXCLUDED.surface_form, source=EXCLUDED.source, "
-                "confidence=EXCLUDED.confidence",
-                (
-                    tenant_id,
-                    alias["entity_type"],
-                    alias["normalized_value"],
-                    canonical["id"],
-                    alias["normalized_value"],
-                    method,
-                    score,
-                ),
-            )
+            # 1. Alias map: store BOTH the canonical resolution key (#968 PERSON clean sort key)
+            # and the raw normalized_value key so legacy and new mention lookups both hit.
+            res_key = entity_resolution_key(alias["entity_type"], alias["normalized_value"])
+            for alias_key in dict.fromkeys((res_key, alias["normalized_value"])):
+                conn.execute(
+                    "INSERT INTO kg_entity_aliases (tenant_id, entity_type, alias_normalized, "
+                    "canonical_entity_id, surface_form, source, confidence) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (tenant_id, entity_type, alias_normalized) DO UPDATE SET "
+                    "canonical_entity_id=EXCLUDED.canonical_entity_id, "
+                    "surface_form=EXCLUDED.surface_form, source=EXCLUDED.source, "
+                    "confidence=EXCLUDED.confidence",
+                    (
+                        tenant_id,
+                        alias["entity_type"],
+                        alias_key,
+                        canonical["id"],
+                        alias["normalized_value"],
+                        method,
+                        score,
+                    ),
+                )
             # 2. Flatten chains: anything pointing at the alias now points at the canonical.
             conn.execute(
                 "UPDATE kg_entity_aliases SET canonical_entity_id=%s "
@@ -2196,10 +2209,17 @@ class PostgresKnowledgeGraphRepository:
             if node is None or not node["canonical_id"] or node["canonical_id"] == node["id"]:
                 return False
             # Drop the alias mapping so future ingests resolve the surface back to its own node.
+            res_key = entity_resolution_key(node["entity_type"], node["normalized_value"])
             conn.execute(
                 "DELETE FROM kg_entity_aliases "
-                "WHERE tenant_id=%s AND entity_type=%s AND alias_normalized=%s",
-                (tenant_id, node["entity_type"], node["normalized_value"]),
+                "WHERE tenant_id=%s AND entity_type=%s AND alias_normalized = ANY(%s) "
+                "AND canonical_entity_id=%s",
+                (
+                    tenant_id,
+                    node["entity_type"],
+                    list({res_key, node["normalized_value"]}),
+                    node["canonical_id"],
+                ),
             )
             conn.execute(
                 "UPDATE kg_entities SET canonical_id=NULL, updated_at=now() "
@@ -2373,8 +2393,9 @@ class PostgresKnowledgeGraphRepository:
         clean = (display_name or "").strip() or None  # empty/blank clears the override
         with self._db.connection() as conn:
             cur = conn.execute(
-                "UPDATE kg_entities SET display_name=%s, updated_at=now() "
-                "WHERE tenant_id=%s AND id=%s",
+                "UPDATE kg_entities SET display_name=%s, "
+                "metadata = metadata || '{\"display_name_auto\": false}'::jsonb, "
+                "updated_at=now() WHERE tenant_id=%s AND id=%s",
                 (clean, tenant_id, entity_id),
             )
             return (cur.rowcount or 0) > 0

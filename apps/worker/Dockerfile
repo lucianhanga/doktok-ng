@@ -41,14 +41,19 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # RapidOCR engines (M17 #375): ONNX (any CPU) + OpenVINO (<2025 API for rapidocr-openvino).
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --python /app/.venv/bin/python rapidocr-onnxruntime rapidocr-openvino "openvino<2025"
+# Static .pth links workspace source dirs in doktok-worker's non-dev closure into sys.path without
+# touching .venv after COPY (keeps the multi-GB .venv runtime layer cached). Entrypoint script
+# mirrors doktok-worker = "doktok_worker.main:main". (#926)
+RUN printf '%s\n' \
+      /app/apps/worker /app/contracts /app/core /app/modalities/files \
+      /app/providers/ollama /app/providers/openai /app/providers/paddleocr \
+      /app/providers/projection /app/providers/rapidocr /app/storage/filesystem \
+      /app/storage/postgres \
+      > /app/.venv/lib/python3.12/site-packages/doktok-workspace.pth \
+    && printf '#!/bin/sh\nexec /app/.venv/bin/python -c "from doktok_worker.main import main; main()" "$@"\n' \
+      > /app/.venv/bin/doktok-worker \
+    && chmod 755 /app/.venv/bin/doktok-worker
 COPY . .
-# Link only workspace source packages in doktok-worker's non-dev closure. --no-deps avoids any
-# dependency resolution or version overwrite of the OCR runtime above.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python --no-deps \
-    -e ./apps/worker -e ./contracts -e ./core -e ./modalities/files \
-    -e ./providers/ollama -e ./providers/openai -e ./providers/paddleocr \
-    -e ./providers/projection -e ./providers/rapidocr -e ./storage/filesystem -e ./storage/postgres
 
 FROM python:3.12-slim-bookworm AS runtime
 # libmagic1: MIME detection. libgl1/libglib2.0-0/libgomp1: PaddleOCR (OpenCV) runtime libraries.

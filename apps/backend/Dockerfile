@@ -33,16 +33,15 @@ COPY retrieval/hybrid/pyproject.toml retrieval/hybrid/pyproject.toml
 COPY tools/builtin/pyproject.toml tools/builtin/pyproject.toml
 COPY tools/mcp/pyproject.toml tools/mcp/pyproject.toml
 # Install only the backend's dependency closure (--package doktok-api): the API never runs
-# torch/GLiNER/OCR, so those stay out of the image.
+# torch/GLiNER/OCR, so those stay out of the image. A static .pth links workspace source dirs
+# into sys.path without touching .venv after COPY, so the runtime .venv layer stays cached (#926).
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --package doktok-api --no-install-workspace
+    uv sync --frozen --no-dev --package doktok-api --no-install-workspace \
+    && printf '%s\n' \
+      /app/apps/backend /app/contracts /app/core /app/modalities/files \
+      /app/providers/ollama /app/providers/openai /app/retrieval/hybrid /app/storage/postgres \
+      > /app/.venv/lib/python3.12/site-packages/doktok-workspace.pth
 COPY . .
-# Link only the workspace source packages in doktok-api's non-dev closure (--no-deps leaves the
-# already-installed third-party environment untouched and runs in a couple of seconds).
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python --no-deps \
-    -e ./apps/backend -e ./contracts -e ./core -e ./modalities/files \
-    -e ./providers/ollama -e ./providers/openai -e ./retrieval/hybrid -e ./storage/postgres
 
 FROM python:3.12-slim-bookworm AS runtime
 # libmagic1: content-based MIME detection (python-magic), used by the upload path.

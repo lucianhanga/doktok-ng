@@ -124,7 +124,8 @@ test("chat sends agent_mode=classic on the stream request", async () => {
   expect(streamBody).not.toBeNull();
   expect(streamBody!.agent_mode).toBe("classic");
   // the pipeline steps stream live and render (composition bar + timeline)
-  expect(screen.getAllByText("Searching and ranking your documents").length).toBeGreaterThan(0);
+  openL2Summaries();
+  expect(within(screen.getByTestId("chat-narration")).getAllByText("Searching and ranking your documents").length).toBeGreaterThan(0);
 });
 
 test("selecting Agent mode sends agent_mode=agent on the stream request", async () => {
@@ -326,6 +327,7 @@ test("shows the sources column with importance and opens a document", async () =
   const s1Toggle = screen.getByRole("button", { name: /Sources 2 documents/ });
   await userEvent.click(s1Toggle);
   expect(s1Toggle).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Activity panel" }));
   await userEvent.click(screen.getByRole("tab", { name: "Sources" }));
   const rail = screen.getByRole("complementary", { name: "Sources" });
   expect(rail.querySelector(".chat-source-list")).not.toBeNull();
@@ -524,9 +526,11 @@ test("streams pipeline steps into the activity window", async () => {
   await userEvent.type(screen.getByLabelText("Question"), "find it");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByText("Answer [1].")).toBeInTheDocument());
-  // Steps appear in the composition bar and also in the activity timeline.
-  expect(screen.getAllByText("Understanding your question").length).toBeGreaterThan(0);
-  expect(screen.getAllByText("Searching and ranking your documents").length).toBeGreaterThan(0);
+  // Steps render inline in L2 narration once reopened from the summary bar.
+  openL2Summaries();
+  expect(within(screen.getByTestId("chat-narration")).getAllByText("Understanding your question").length).toBeGreaterThan(0);
+  openL2Summaries();
+  expect(within(screen.getByTestId("chat-narration")).getAllByText("Searching and ranking your documents").length).toBeGreaterThan(0);
 });
 
 test("renames a conversation via the rename button", async () => {
@@ -660,7 +664,8 @@ test("reasoning panel shows a token/time summary and ranked chunks; ranked doc o
   expect(screen.queryByText(/weighing the rows/)).not.toBeInTheDocument();
   await userEvent.click(screen.getByTestId("l2-summary"));
   expect(screen.getByText(/weighing the rows/)).toBeInTheDocument();
-  // The selected source (win.pdf) appears in the Activity timeline sources node in the right rail.
+  // The selected source (win.pdf) appears in the on-demand Activity timeline in the right rail.
+  await userEvent.click(screen.getByRole("button", { name: "Activity panel" }));
   const rail = screen.getByRole("complementary", { name: "Activity" });
   const winBtn = within(rail).getByRole("button", { name: /win\.pdf/ });
   await userEvent.click(winBtn);
@@ -920,32 +925,29 @@ test("shows the usage footer and context composition from metrics", async () => 
   await waitFor(() => expect(screen.getByText(/Answer \[1\]\./)).toBeInTheDocument());
   // usage footer (350 total tokens summed locally) + 1.2s
   expect(screen.getByText(/350 tok · 1\.2s/)).toBeInTheDocument();
-  // context composition summary in the right-pane activity timeline
+  // context composition summary in the on-demand right-pane activity timeline
+  await userEvent.click(screen.getByRole("button", { name: "Activity panel" }));
   expect(screen.getByText(/~350 tok · 1% of budget/)).toBeInTheDocument();
   expect(screen.getByText(/Tool: retrieve_passages/)).toBeInTheDocument();
 });
 
-test("collapses and expands the right activity pane, expanding the chat column", async () => {
+test("Activity panel toggle opens and closes the on-demand right activity rail", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response("[]", { status: 200 })),
   );
   render(<ChatPanel />);
-  // The right pane is visible by default with the Activity label.
-  await waitFor(() =>
-    expect(screen.getByRole("complementary", { name: "Activity" })).toBeInTheDocument(),
-  );
-  // Collapse the right pane: only the expand button remains.
-  await userEvent.click(screen.getByRole("button", { name: "Collapse activity panel" }));
-  expect(screen.getByRole("button", { name: "Expand activity panel" })).toBeInTheDocument();
-  // The pane is still present as an aside (landmark), but collapsed.
+  // L2 clean layout: no right rail by default.
+  expect(screen.queryByRole("complementary", { name: "Activity" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Activity panel" }));
   expect(screen.getByRole("complementary", { name: "Activity" })).toBeInTheDocument();
-  // Expand it again: the header is visible once more.
-  await userEvent.click(screen.getByRole("button", { name: "Expand activity panel" }));
-  expect(screen.getByRole("button", { name: "Collapse activity panel" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Close activity panel" }));
+  expect(screen.queryByRole("complementary", { name: "Activity" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Activity panel" }));
+  expect(screen.getByRole("complementary", { name: "Activity" })).toBeInTheDocument();
 });
 
-test("right pane shows Activity by default and switches to DocumentDetail on source click", async () => {
+test("right rail opens Activity via toggle and switches to DocumentDetail on source click", async () => {
   vi.stubGlobal(
     "fetch",
     stubChat(() =>
@@ -968,7 +970,9 @@ test("right pane shows Activity by default and switches to DocumentDetail on sou
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByText(/See the document for details/)).toBeInTheDocument());
 
-  // Right pane defaults to Activity mode.
+  // Right rail opens on demand via the Activity toggle.
+  expect(screen.queryByRole("complementary", { name: "Activity" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Activity panel" }));
   expect(screen.getByRole("complementary", { name: "Activity" })).toBeInTheDocument();
   // Reasoning lives in the inline L2 narration (collapsed after done), not in the pane.
   await userEvent.click(screen.getByTestId("l2-summary"));
@@ -1178,6 +1182,7 @@ test("reasoning is not shown in the activity pane (it is inline in the transcrip
   // The reasoning text lives in L2 inside the transcript, not the activity pane.
   await userEvent.click(screen.getByTestId("l2-summary"));
   const log = screen.getByRole("log", { name: "Conversation" });
+  await userEvent.click(screen.getByRole("button", { name: "Activity panel" }));
   const rail = screen.getByRole("complementary", { name: "Activity" });
   expect(within(log).getByText(/Some reasoning\./)).toBeInTheDocument();
   expect(within(rail).queryByText(/Some reasoning\./)).not.toBeInTheDocument();
@@ -1669,27 +1674,24 @@ test("simple sources still open when the advanced right pane was previously coll
   expect(localStorage.getItem("doktok.chat.rightPaneCollapsed")).toBe("true");
 });
 
-test("collapsed advanced Sources reopen fully in Simple without changing the saved preference", async () => {
+test("advanced on-demand rail closes cleanly and Simple opens its own sources and preview", async () => {
   stubOneSourceAnswer();
   const { rerender } = render(<ChatPanel mode="advanced" />);
   await askForOneSourceAnswer();
+  expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Activity panel" }));
   await userEvent.click(screen.getByRole("tab", { name: "Sources" }));
-  await userEvent.click(screen.getByRole("button", { name: "Collapse activity panel" }));
-  expect(localStorage.getItem("doktok.chat.rightPaneCollapsed")).toBe("true");
+  expect(screen.getByRole("complementary", { name: "Sources" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Close sources panel" }));
+  expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
 
   rerender(<ChatPanel mode="simple" />);
-  const rail = screen.getByRole("complementary", { name: "Sources" });
-  expect(rail).toBeInTheDocument();
+  expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
   expect(screen.queryByRole("complementary", { name: "Activity" })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /Sources 1 document/ })).toHaveAttribute("aria-expanded", "false");
-
-  await userEvent.click(within(rail).getByRole("button", { name: /invoice\.txt/ }));
+  await userEvent.click(screen.getByRole("button", { name: /Sources 1 document/ }));
+  const s1Region = screen.getByRole("region", { name: "Used sources" });
+  await userEvent.click(within(s1Region).getByRole("button", { name: /invoice\.txt/ }));
   expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
-  expect(localStorage.getItem("doktok.chat.rightPaneCollapsed")).toBe("true");
-
-  rerender(<ChatPanel mode="advanced" />);
-  expect(screen.getByRole("button", { name: "Expand activity panel" })).toBeInTheDocument();
-  expect(localStorage.getItem("doktok.chat.rightPaneCollapsed")).toBe("true");
 });
 
 test("simple document preview closes to the transcript without exposing Activity", async () => {
@@ -1708,13 +1710,15 @@ test("simple document preview closes to the transcript without exposing Activity
   expect(screen.getByText(/See the invoice/)).toBeInTheDocument();
 });
 
-test("switching from simple to advanced reveals Activity without clearing the transcript", async () => {
+test("switching from simple to advanced keeps transcript and Activity opens on demand", async () => {
   stubOneSourceAnswer();
   const { rerender } = render(<ChatPanel mode="simple" />);
   await askForOneSourceAnswer();
   expect(screen.queryByRole("complementary", { name: "Activity" })).not.toBeInTheDocument();
 
   rerender(<ChatPanel mode="advanced" />);
+  expect(screen.queryByRole("complementary", { name: "Activity" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Activity panel" }));
   expect(screen.getByRole("complementary", { name: "Activity" })).toBeInTheDocument();
   expect(screen.getByText(/See the invoice/)).toBeInTheDocument();
 });

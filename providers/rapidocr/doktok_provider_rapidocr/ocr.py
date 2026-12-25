@@ -30,6 +30,13 @@ logger = logging.getLogger("doktok.ocr.rapid")
 # A wedged pool child (deadlock, stuck engine) must fail the page - not block the caller forever,
 # which previously hung the whole reconciler with a full pipe (2026-10-26 scanned-PDF incident).
 _PAGE_TIMEOUT_S = 600  # generous: ~15s/page is typical on an N95; 4-way vote paths stay under this
+# Hard input pixel cap before numpy decode and detection: RapidOCR's default limit_type='min'
+# NEVER downscales large pages (ratio=1.0), so 50 MP pages went straight into OpenVINO det and
+# ballooned a single pool child to 8.65 GB RSS until the cgroup OOM-killer killed it (#951).
+_MAX_INPUT_PIXELS = 12_000_000
+# Recycle pool children periodically to bound native OpenVINO heap fragmentation over long runs.
+_MAX_TASKS_PER_CHILD = 40
+_DET_MAX_SIDE = 2000
 
 _WORKER_ENGINE: Any = None
 
@@ -48,13 +55,25 @@ def _cap_cpu_threads(n: int) -> None:
         os.environ[var] = str(n)
 
 
-def _make_engine(backend: str) -> Any:
-    """Construct a RapidOCR engine for the chosen backend ('onnxruntime' or 'openvino')."""
+def _make_engine(backend: str, cpu_threads: int = 1) -> Any:
+    """Construct a RapidOCR engine capped at max-side 2000 px detection (limit_type='max') and
+    pinned to ``cpu_threads`` per model so pool workers do not multiply thread-local buffers."""
+    threads = max(1, cpu_threads)
     if backend == "openvino":
         from rapidocr_openvino import RapidOCR
-    else:
-        from rapidocr_onnxruntime import RapidOCR
-    return RapidOCR()
+
+        return RapidOCR(
+            det_limit_type="max",
+            det_limit_side_len=_DET_MAX_SIDE,
+            inference_num_threads=threads,
+        )
+    from rapidocr_onnxruntime import RapidOCR
+
+    return RapidOCR(
+        det_limit_type="max",
+        det_limit_side_len=_DET_MAX_SIDE,
+        intra_op_num_threads=threads,
+    )
 
 
 def _worker_init(lang: str, cpu_threads: int, backend: str) -> None:
@@ -63,7 +82,7 @@ def _worker_init(lang: str, cpu_threads: int, backend: str) -> None:
     logger.info(
         "RapidOCR worker engine (backend=%s, lang=%s, cpu_threads=%d)", backend, lang, cpu_threads
     )
-    _WORKER_ENGINE = _make_engine(backend)
+    _WORKER_ENGINE = _make_engine(backend, cpu_threads)
 
 
 def _worker_ocr(image_png: bytes) -> OcrPageResult:
@@ -97,8 +116,19 @@ def _run_ocr(engine: Any, image_png: bytes) -> OcrPageResult:
     import numpy as np
     from PIL import Image
 
-    rgb = np.array(Image.open(io.BytesIO(image_png)).convert("RGB"))
+    with Image.open(io.BytesIO(image_png)) as im:
+        rgb_img = im.convert("RGB")
+    orig_w, orig_h = rgb_img.size
+    if orig_w > 0 and orig_h > 0 and orig_w * orig_h > _MAX_INPUT_PIXELS:
+        scale = (_MAX_INPUT_PIXELS / (orig_w * orig_h)) ** 0.5
+        rgb_img = rgb_img.resize(
+            (max(1, int(orig_w * scale)), max(1, int(orig_h * scale))),
+            Image.Resampling.BILINEAR,
+        )
+    rgb = np.array(rgb_img)
     height, width = rgb.shape[:2]
+    sx = orig_w / width
+    sy = orig_h / height
     bgr = rgb[:, :, ::-1]  # RapidOCR/OpenCV convention
     result, _elapse = engine(bgr)
 
@@ -106,14 +136,16 @@ def _run_ocr(engine: Any, image_png: bytes) -> OcrPageResult:
     texts = [t for t, _, _ in ordered if t.strip()]
     scores = [s for _, s, _ in ordered if s is not None]
     lines = [
-        OcrTextLine(text=t, x0=b[0], y0=b[1], x1=b[2], y1=b[3]) for t, _, b in ordered if t.strip()
+        OcrTextLine(text=t, x0=b[0] * sx, y0=b[1] * sy, x1=b[2] * sx, y1=b[3] * sy)
+        for t, _, b in ordered
+        if t.strip()
     ]
     return OcrPageResult(
         text="\n".join(texts),
         confidence=(sum(scores) / len(scores)) if scores else None,
         lines=lines,
-        width=int(width),
-        height=int(height),
+        width=int(orig_w),
+        height=int(orig_h),
     )
 
 
@@ -174,6 +206,7 @@ class RapidOcr:
                 # startup per child, once per pool.
                 self._pool = ProcessPoolExecutor(
                     max_workers=self._pool_size,
+                    max_tasks_per_child=_MAX_TASKS_PER_CHILD,
                     mp_context=mp.get_context("spawn"),
                     initializer=_worker_init,
                     initargs=(self._lang, self._cpu_threads, self._backend),
@@ -207,4 +240,12 @@ class RapidOcr:
         if broken is not None:
             # A broken pool may raise on teardown; there is nothing to join, so don't block.
             with contextlib.suppress(Exception):
-                broken.shutdown(wait=False)
+                try:
+                    broken.shutdown(wait=False, cancel_futures=True)
+                except TypeError:
+                    broken.shutdown(wait=False)
+            # Kill lingering pool children stuck in native inference (holding multi-GB RAM).
+            for proc in list((getattr(broken, "_processes", None) or {}).values()):
+                with contextlib.suppress(Exception):
+                    if proc.is_alive():
+                        proc.kill()

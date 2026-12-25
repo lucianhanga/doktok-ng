@@ -245,3 +245,46 @@ test("bulk approve and reject call bulk endpoint and Undo triggers splits", asyn
   );
   expect(await screen.findByText(/Undo complete — previous entities restored/)).toBeInTheDocument();
 });
+
+test("candidate pair Approve & name lets user override suggested name before merging", async () => {
+  const user = userEvent.setup();
+  const calls = installFetchMock();
+  render(<KgDuplicatesPanel />);
+  await screen.findByText("OCR near");
+
+  await user.click(
+    screen.getByRole("button", {
+      name: "Approve and name merge of cotirlea viviana-vornolia",
+    }),
+  );
+  const dialog = screen.getByRole("dialog", { name: "Unite selected entities" });
+  const input = within(dialog).getByLabelText("New node name") as HTMLInputElement;
+  await user.clear(input);
+  await user.type(input, "Exact Person Name I Want");
+
+  await user.click(
+    within(dialog).getByRole("checkbox", {
+      name: "I checked that these records belong to the same real-world entity",
+    }),
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Unite into one" }));
+
+  await waitFor(() => {
+    const uniteCall = calls.find((c) => c.url.endsWith("/api/v1/entities/unite"));
+    expect(uniteCall).toBeDefined();
+    expect(uniteCall!.body).toMatchObject({
+      canonical_id: "v-full",
+      alias_ids: ["v-near"],
+      display_name: "Exact Person Name I Want",
+    });
+  });
+});
+
+test("name fields show explicit hint that suggested name can be changed", async () => {
+  render(<KgDuplicatesPanel />);
+  await userEvent.setup().click(
+    await screen.findByRole("button", { name: "Unite this group" }),
+  );
+  const dialog = screen.getByRole("dialog", { name: "Unite selected entities" });
+  expect(within(dialog).getByText(/Edit this if the suggested name/)).toBeInTheDocument();
+});

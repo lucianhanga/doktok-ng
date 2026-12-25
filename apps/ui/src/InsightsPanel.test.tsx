@@ -273,19 +273,27 @@ test("sub-tab choice is persisted to localStorage and restored on next render", 
   );
 });
 
-test("Duplicates sub-tab opens the Option D duplicate resolution workbench", async () => {
+test("there is one merge home: no separate sidebar Duplicates tab, but #/insights/duplicates deep-links inside KG", async () => {
   mockFetch();
-  const user = userEvent.setup();
   render(<InsightsPanel onFilterByCategory={vi.fn()} />);
 
-  const tab = screen.getByRole("tab", { name: "Duplicates" });
-  await user.click(tab);
-  expect(tab).toHaveAttribute("aria-selected", "true");
+  // Left sub-menu does NOT contain a separate Duplicates tab.
+  expect(screen.queryByRole("tab", { name: "Duplicates" })).not.toBeInTheDocument();
+
+  // Direct legacy link opens Duplicates inbox inside Knowledge Graph.
+  window.location.hash = "#/insights/duplicates";
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+
+  await waitFor(() =>
+    expect(screen.getByRole("tab", { name: "Duplicates inbox" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    ),
+  );
   expect(
     await screen.findByRole("region", { name: "Duplicate entities and merging" }),
   ).toBeInTheDocument();
 });
-
 
 test("Knowledge Graph tab contains inner tabs to open Duplicates inbox where users look for it", async () => {
   mockFetch();
@@ -301,7 +309,10 @@ test("Knowledge Graph tab contains inner tabs to open Duplicates inbox where use
     await screen.findByRole("region", { name: "Duplicate entities and merging" }),
   ).toBeInTheDocument();
 
-  // Switch back to Graph view -> KnowledgeGraphPanel mounts again.
+  // Switch back to Graph view -> KnowledgeGraphPanel mounts again, without legacy join UI.
   await user.click(screen.getByRole("tab", { name: "Graph view" }));
   expect(screen.getByRole("tab", { name: "Graph view" })).toHaveAttribute("aria-selected", "true");
+  await waitFor(() => expect(document.querySelector(".kg-panel")).not.toBeNull());
+  expect(screen.queryByRole("button", { name: "Merge into..." })).toBeNull();
+  expect(document.querySelector('[aria-label="Suggested entity merges"]')).toBeNull();
 });

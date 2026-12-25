@@ -12,7 +12,6 @@ import { loadJSON, saveJSON } from "./persist";
 type InsightsSub =
   | "memory"
   | "graph"
-  | "duplicates"
   | "map"
   | "cloud"
   | "categories"
@@ -21,7 +20,6 @@ type InsightsSub =
 const SUB_TABS: { id: InsightsSub; label: string }[] = [
   { id: "memory", label: "Memory" },
   { id: "graph", label: "Knowledge Graph" },
-  { id: "duplicates", label: "Duplicates" },
   { id: "map", label: "Embedding Map" },
   { id: "cloud", label: "Word Cloud" },
   { id: "categories", label: "Categories" },
@@ -37,7 +35,6 @@ const DEFAULT_SUB: InsightsSub = "memory";
 const SUB_INITIALS: Record<InsightsSub, string> = {
   memory: "M",
   graph: "KG",
-  duplicates: "DU",
   map: "EM",
   cloud: "WC",
   categories: "C",
@@ -47,11 +44,21 @@ const SUB_INITIALS: Record<InsightsSub, string> = {
 /** Extract the insights sub-tab from the current hash, e.g. "#/insights/map" -> "map".
  *  Returns null when the hash has no valid sub-segment. */
 function subFromHash(): InsightsSub | null {
-  const hash = window.location.hash.replace(/^#\/?/, ""); // "insights/map" or "insights"
+  const hash = window.location.hash.replace(/^#\/?/, "");
   const parts = hash.split("/");
+  // Legacy/direct link #/insights/duplicates opens the Duplicates inbox inside Knowledge Graph.
+  if (parts[0] === "insights" && parts[1] === "duplicates") return "graph";
   if (parts.length >= 2 && parts[0] === "insights" && SUB_IDS.has(parts[1] ?? "")) {
     return parts[1] as InsightsSub;
   }
+  return null;
+}
+
+function kgInnerFromHash(): "graph" | "duplicates" | null {
+  const parts = window.location.hash.replace(/^#\/?/, "").split("/");
+  if (parts[0] !== "insights") return null;
+  if (parts[1] === "duplicates") return "duplicates";
+  if (parts[1] === "graph") return "graph";
   return null;
 }
 
@@ -70,7 +77,9 @@ export function InsightsPanel({
   onOpenDocument?: (documentId: string) => void;
 }) {
   const [sub, setSub] = useState<InsightsSub>(initialSub);
-  const [kgInner, setKgInner] = useState<"graph" | "duplicates">("graph");
+  const [kgInner, setKgInner] = useState<"graph" | "duplicates">(
+    () => kgInnerFromHash() ?? "graph",
+  );
   const [collapsed, setCollapsed] = useState<boolean>(() =>
     loadJSON<boolean>(COLLAPSE_KEY, false),
   );
@@ -81,6 +90,8 @@ export function InsightsPanel({
     function onHashChange() {
       const fromHash = subFromHash();
       if (fromHash) setSub(fromHash);
+      const inner = kgInnerFromHash();
+      if (inner) setKgInner(inner);
     }
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -92,6 +103,7 @@ export function InsightsPanel({
     // Reflect the sub-tab in the hash so the user can share or bookmark a specific view.
     // App.tsx's sync() will fire, but viewFromHash() extracts "insights" (first segment)
     // so the top-level view stays unchanged.
+    if (next === "graph") setKgInner("graph");
     window.location.hash = `#/insights/${next}`;
   }
 
@@ -151,7 +163,7 @@ export function InsightsPanel({
                   role="tab"
                   aria-selected={kgInner === "graph"}
                   className={`kg-inner-tab${kgInner === "graph" ? " active" : ""}`}
-                  onClick={() => setKgInner("graph")}
+                  onClick={() => { setKgInner("graph"); window.location.hash = "#/insights/graph"; }}
                 >
                   Graph view
                 </button>
@@ -160,7 +172,7 @@ export function InsightsPanel({
                   role="tab"
                   aria-selected={kgInner === "duplicates"}
                   className={`kg-inner-tab${kgInner === "duplicates" ? " active" : ""}`}
-                  onClick={() => setKgInner("duplicates")}
+                  onClick={() => { setKgInner("duplicates"); window.location.hash = "#/insights/duplicates"; }}
                 >
                   Duplicates inbox
                 </button>
@@ -172,7 +184,6 @@ export function InsightsPanel({
               )}
             </>
           )}
-          {sub === "duplicates" && <KgDuplicatesPanel />}
           {sub === "map" && <EmbeddingMapPanel />}
           {sub === "cloud" && <WordCloudPanel />}
           {sub === "categories" && (

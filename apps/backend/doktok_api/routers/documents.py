@@ -704,22 +704,37 @@ def _document_dir(document: Document, files_root: Path) -> Path | None:
     return base if (root == base or root in base.parents) else None
 
 
+def _staged_source_path(document: Document, files_root: Path) -> Path | None:
+    """Staged file in this tenant's in.process tree (never outside it), or None."""
+    raw = (document.metadata or {}).get("staged_source")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    in_process = (files_root.resolve() / document.tenant_id / "in.process").resolve()
+    p = Path(raw).resolve()
+    return p if in_process in p.parents else None
+
+
 def _read_original(document: Document, files_root: Path) -> bytes:
-    """Read a document's original bytes (raises 404 if its files are gone)."""
+    """Read a document's original bytes (canonical original or surviving staged source).
+
+    Documents that fail before activation (e.g. extract_interrupted) never get a storage_path,
+    but their staged file in in.process/<job_id>/ is still intact and can be re-ingested."""
     base = _document_dir(document, files_root)
-    if base is None:
-        raise HTTPException(
-            status_code=404,
-            detail="original file is no longer stored (staged source lost); re-upload required",
-        )
-    rel = document.metadata.get("original") or document.original_filename
-    source = (base / str(rel)).resolve()
-    if (source != base and base not in source.parents) or not source.is_file():
-        raise HTTPException(
-            status_code=404,
-            detail="original file not found on server; please re-upload the file",
-        )
-    return source.read_bytes()  # read before purging, so nothing is lost
+    if base is not None:
+        rel = document.metadata.get("original") or document.original_filename
+        source = (base / str(rel)).resolve()
+        if (source == base or base in source.parents) and source.is_file():
+            return source.read_bytes()  # read before purging, so nothing is lost
+    staged = _staged_source_path(document, files_root)
+    if staged is not None and staged.is_file():
+        return staged.read_bytes()  # fallback for failed-before-activation docs
+    raise HTTPException(
+        status_code=404,
+        detail=(
+            "original file not found on server (no stored or staged source); "
+            "please re-upload the file"
+        ),
+    )
 
 
 def _purge_and_requeue(
@@ -736,10 +751,19 @@ def _purge_and_requeue(
     ``ingest_subdir`` selects the intake folder - "ingest" (standard) or "ingest.enhanced" (the
     worker's Enhanced re-OCR services watch the latter)."""
     base = _document_dir(document, files_root)
+    staged = _staged_source_path(document, files_root) if base is None else None
     jobs.delete_for_document(tenant_id, document.id)
     repo.delete(tenant_id, document.id)  # FK-cascades chunks/entities/features/links/records
     if base is not None:
         shutil.rmtree(base, ignore_errors=True)
+    elif staged is not None and staged.is_file():
+        # Source bytes were already read into memory by the caller; drop the old staged copy so
+        # nothing strands a stale workdir behind.
+        try:
+            staged.unlink(missing_ok=True)
+            staged.parent.rmdir()
+        except OSError:
+            pass
     ingest_dir = files_root / tenant_id / ingest_subdir
     ingest_dir.mkdir(parents=True, exist_ok=True)
     # Defense-in-depth: re-basename the stored filename so a crafted value can't escape ingest/.

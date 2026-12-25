@@ -297,3 +297,45 @@ def test_delete_is_idempotent_for_missing_document(tmp_path: Path) -> None:
         "/api/v1/documents/gone", headers=AUTH
     )
     assert resp.status_code == 200 and resp.json()["status"] == "deleted"
+
+
+def test_reingest_failed_extract_interrupted_reads_staged_source(tmp_path: Path) -> None:
+    files_root = tmp_path / "files"
+    staged = files_root / TENANT / "in.process" / "job123" / "source.pdf"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"%PDF-1.4 staged original bytes")
+
+    doc = _failed_doc("", status=DocumentStatus.FAILED).model_copy(
+        update={
+            "storage_path": None,
+            "original_filename": "0002763.pdf",
+            "metadata": {"staged_source": str(staged), "error_code": "extract_interrupted"},
+        }
+    )
+    docs = InMemoryDocumentRepository()
+    docs.add(doc)
+    job_repo = InMemoryIngestionJobRepository()
+
+    resp = _client(files_root, docs, job_repo).post("/api/v1/documents/d1/reingest", headers=AUTH)
+    assert resp.status_code == 200, resp.text
+    queued = files_root / TENANT / "ingest" / "0002763.pdf"
+    assert queued.read_bytes() == b"%PDF-1.4 staged original bytes"
+    assert docs.get(TENANT, "d1") is None  # failed row purged for fresh intake
+
+
+def test_reingest_staged_source_outside_files_root_refused(tmp_path: Path) -> None:
+    files_root = tmp_path / "files"
+    files_root.mkdir()
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(b"secret outside")
+    doc = _failed_doc("", status=DocumentStatus.FAILED).model_copy(
+        update={"storage_path": None, "metadata": {"staged_source": str(outside)}}
+    )
+    docs = InMemoryDocumentRepository()
+    docs.add(doc)
+
+    resp = _client(files_root, docs, InMemoryIngestionJobRepository()).post(
+        "/api/v1/documents/d1/reingest", headers=AUTH
+    )
+    assert resp.status_code == 404
+    assert outside.exists() and docs.get(TENANT, "d1") is not None

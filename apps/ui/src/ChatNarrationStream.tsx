@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 
 import type { TraceStep, TurnMetrics } from "./api";
 import {
+  legacyStepKey,
   narrationFromStored,
   resolveSegmentStep,
   type NarrationSegment,
@@ -45,6 +46,12 @@ function RunningElapsed({ at }: { at?: string | null }) {
   );
 }
 
+const VERDICT_COLORS: Record<string, string> = {
+  pass: "#1a7f37",
+  revise: "#b06f00",
+  fail: "#b00020",
+};
+
 function TokenChip({ step }: { step: TraceStep }) {
   const est = step.tokens_estimated ? "~" : "";
   const inTok = step.input_tokens ?? 0;
@@ -64,11 +71,13 @@ function StepCard({
   stepKey,
   mode,
   liveText,
+  superseded = false,
 }: {
   step: TraceStep;
   stepKey: string;
   mode: UiMode;
   liveText?: string;
+  superseded?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const status = step.status ?? "done";
@@ -91,7 +100,7 @@ function StepCard({
           </span>
           <span className="chat-narr-step-label">{step.label}</span>
           {role && (
-            <span className="chat-step-role" style={{ color: roleColor }}>
+            <span data-testid="step-role-tag" className="chat-step-role" style={{ color: roleColor }}>
               {role}
             </span>
           )}
@@ -118,10 +127,17 @@ function StepCard({
   }
 
   const ok = status !== "failed";
+  const draftTestId =
+    step.kind === "draft"
+      ? superseded
+        ? "draft-step-superseded"
+        : "draft-step-current"
+      : undefined;
   return (
     <div
-      className={`chat-narr-step ${ok ? "is-done" : "is-failed"}`}
+      className={`chat-narr-step ${ok ? "is-done" : "is-failed"}${superseded ? " is-superseded" : ""}`}
       data-step-key={stepKey}
+      data-testid={draftTestId}
     >
       <button
         type="button"
@@ -135,13 +151,23 @@ function StepCard({
           {ok ? "✓" : "!"}
         </span>
         <span className="chat-narr-step-label">{step.label}</span>
+        {step.kind === "draft" && step.attempt != null && (
+          <span className="chat-step-attempt muted tiny">attempt {step.attempt}</span>
+        )}
         {role && (
-          <span className="chat-step-role" style={{ color: roleColor }}>
+          <span data-testid="step-role-tag" className="chat-step-role" style={{ color: roleColor }}>
             {role}
           </span>
         )}
+        {superseded && <span className="muted tiny">(superseded)</span>}
         {step.verdict && (
-          <span className={`chat-step-verdict is-${step.verdict}`}>{step.verdict}</span>
+          <span
+            data-testid="verdict-badge"
+            className={`chat-step-verdict is-${step.verdict}`}
+            style={{ color: VERDICT_COLORS[step.verdict] }}
+          >
+            {step.verdict}
+          </span>
         )}
         <span className="chat-step-meta">
           {step.hit_count != null && step.input_tokens == null && (
@@ -199,14 +225,21 @@ export function ChatNarrationStream({
 }) {
   const [expandedAfter, setExpandedAfter] = useState(false);
 
-  if (!streaming && steps.length === 0) return null;
-
   const segs =
     segments && segments.length > 0
       ? segments
       : narrationFromStored(steps, reasoningFallback);
+  const hasReasoning = segs.some((s) => s.kind === "reasoning" && s.text.length > 0);
+  if (!streaming && steps.length === 0 && !hasReasoning && !rewrittenQuery && !filtersText) {
+    return null;
+  }
+
   const showFull = streaming || expandedAfter;
 
+  let lastDraftKey = "";
+  steps.forEach((s, i) => {
+    if (s.kind === "draft") lastDraftKey = legacyStepKey(s, i);
+  });
   const sumIn = steps.reduce((acc, s) => acc + (s.input_tokens ?? 0), 0);
   const sumOut = steps.reduce((acc, s) => acc + (s.output_tokens ?? 0), 0);
   const anyEst = steps.some((s) => s.tokens_estimated && s.input_tokens != null);
@@ -223,7 +256,9 @@ export function ChatNarrationStream({
         {streaming ? "◐" : "✓"}
       </span>
       <strong>
-        {steps.length} step{steps.length === 1 ? "" : "s"}
+        {steps.length > 0
+          ? `${steps.length} step${steps.length === 1 ? "" : "s"}`
+          : "Reasoning"}
       </strong>
       <span className="chat-l2-state">{streaming ? "in progress" : "completed"}</span>
       {totalMs > 0 && <span className="chat-step-time">{formatStepMs(totalMs)}</span>}
@@ -289,6 +324,11 @@ export function ChatNarrationStream({
               stepKey={seg.stepId}
               mode={mode}
               liveText={liveTextById[key] ?? (st.id ? liveTextById[st.id] : undefined)}
+              superseded={
+                st.kind === "draft" &&
+                lastDraftKey !== "" &&
+                legacyStepKey(st, steps.indexOf(st)) !== lastDraftKey
+              }
             />
           );
         })}

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -31,6 +31,17 @@ function sseResponse(frames: string[]): Response {
     status: 200,
     headers: { "Content-Type": "text/event-stream" },
   });
+}
+
+function openOptionsMenu() {
+  const btn = screen.getByRole("button", { name: "Composer options" });
+  if (btn.getAttribute("aria-expanded") !== "true") fireEvent.click(btn);
+}
+
+function openL2Summaries() {
+  for (const btn of screen.queryAllByTestId("l2-summary")) {
+    if (btn.getAttribute("aria-expanded") === "false") fireEvent.click(btn);
+  }
 }
 
 /** Route the chat-thread endpoints to JSON (so persistence works), delegating /chat/stream to
@@ -79,9 +90,12 @@ test("streams a grounded answer with sources", async () => {
   await waitFor(() => expect(screen.getByText(/The total is 42/)).toBeInTheDocument());
   // The inline [1] marker in the answer is a clickable citation reference (M8 #9).
   expect(screen.getByTitle("Open source [1]")).toBeInTheDocument();
-  // Sources live behind the per-turn chip; opening it shows the source in the right rail.
-  await userEvent.click(screen.getByRole("button", { name: /Sources \(1\)/ }));
-  expect(screen.getByText(/invoice.txt/)).toBeInTheDocument();
+  // S1: sources live in the per-turn inline Sources disclosure below the answer.
+  const s1Toggle = screen.getByRole("button", { name: /Sources 1 document/ });
+  expect(s1Toggle).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(s1Toggle);
+  const s1Region = screen.getByRole("region", { name: "Used sources" });
+  expect(within(s1Region).getByText(/invoice\.txt/)).toBeInTheDocument();
 });
 
 test("chat sends agent_mode=classic on the stream request", async () => {
@@ -129,6 +143,7 @@ test("selecting Agent mode sends agent_mode=agent on the stream request", async 
   );
 
   render(<ChatPanel />);
+  openOptionsMenu();
   await userEvent.selectOptions(screen.getByLabelText("Chat mode"), "agent");
   await userEvent.type(screen.getByLabelText("Question"), "what is tomorrow?");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
@@ -158,6 +173,7 @@ test("shows inferred retrieval filters from the meta event", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
   await waitFor(() => expect(screen.getByText("Late fees are 2% [1].")).toBeInTheDocument());
+  openL2Summaries();
   expect(screen.getByText(/filtered to: invoice . 2023-01-01/)).toBeInTheDocument();
 });
 
@@ -221,16 +237,20 @@ test("requests reasoning by default and renders it in a collapsible panel", asyn
   );
 
   render(<ChatPanel />);
-  // "Show reasoning" is checked by default, so no click is needed to opt in.
+  // "Show reasoning" is checked by default inside the + composer options menu.
+  openOptionsMenu();
   expect(screen.getByLabelText("Show reasoning")).toBeChecked();
   await userEvent.type(screen.getByLabelText("Question"), "what is the total?");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
   await waitFor(() => expect(screen.getByText("It is 42 [1].")).toBeInTheDocument());
-  // Reasoning is now shown INLINE under the assistant answer (issue #493), not in the side pane.
+  // Reasoning is shown inside L2 Live Narration; after done the panel auto-collapses to a summary bar.
+  expect(screen.queryByText(/Let me check the invoice totals\./)).not.toBeInTheDocument();
+  const l2 = screen.getByTestId("l2-summary");
+  expect(l2).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(l2);
   expect(screen.getByText(/Let me check the invoice totals\./)).toBeInTheDocument();
-  // The inline disclosure is rendered (defaultOpen=true while streaming, stays open after done).
-  expect(screen.getByTestId("inline-details")).toBeInTheDocument();
+  expect(l2).toHaveAttribute("aria-expanded", "true");
   // The stream request asked the model to think.
   expect(JSON.parse(String(streamInit?.body)).reasoning).toBe(true);
 });
@@ -270,6 +290,7 @@ test("keeps a transcript and threads follow-ups via thread_id", async () => {
 
   expect(screen.getByText("what is the total?")).toBeInTheDocument();
   expect(screen.getByText("what about March?")).toBeInTheDocument();
+  openL2Summaries();
   expect(screen.getByText(/searched for: spend in March 2026/)).toBeInTheDocument();
   // The follow-up is continued server-side via the thread; the client no longer resends history.
   const lastBody = JSON.parse(String(lastStreamInit?.body));
@@ -301,16 +322,20 @@ test("shows the sources column with importance and opens a document", async () =
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByText(/Total is 42/)).toBeInTheDocument());
 
-  // Open the per-turn Sources chip -> the shared right pane shows the ranked sources.
-  await userEvent.click(screen.getByRole("button", { name: /Sources \(2\)/ }));
-  expect(screen.getByLabelText("Sources")).toBeInTheDocument();
-  expect(screen.getByText(/100% . #1/)).toBeInTheDocument();
-  expect(screen.getByText(/25% . #2/)).toBeInTheDocument();
-  const meters = screen.getAllByRole("meter");
+  // S1 inline toggle aggregates and lists sources; the right-pane Sources tab ranks them too.
+  const s1Toggle = screen.getByRole("button", { name: /Sources 2 documents/ });
+  await userEvent.click(s1Toggle);
+  expect(s1Toggle).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(screen.getByRole("tab", { name: "Sources" }));
+  const rail = screen.getByRole("complementary", { name: "Sources" });
+  expect(rail.querySelector(".chat-source-list")).not.toBeNull();
+  expect(within(rail).getByText(/100% . #1/)).toBeInTheDocument();
+  expect(within(rail).getByText(/25% . #2/)).toBeInTheDocument();
+  const meters = within(rail).getAllByRole("meter");
   expect(meters[0].getAttribute("aria-valuenow")).toBe("100");
 
   // Clicking a source in the right pane opens DocumentDetail inside the pane (not the app handler).
-  await userEvent.click(screen.getByRole("button", { name: /top\.pdf/ }));
+  await userEvent.click(within(rail).getByRole("button", { name: /top\.pdf/ }));
   expect(screen.getByLabelText("Document preview")).toBeInTheDocument();
   // The inline [2] marker is clickable too.
   expect(screen.getByTitle("Open source [2]")).toBeInTheDocument();
@@ -423,18 +448,15 @@ test("lists saved conversations and resumes one into the transcript", async () =
   await waitFor(() => expect(screen.getByText("prior question")).toBeInTheDocument());
   await userEvent.click(screen.getByText("prior question"));
   await waitFor(() => expect(screen.getByText(/prior answer/)).toBeInTheDocument());
-  // Persisted reasoning is restored: the inline disclosure is present (collapsed by default for
-  // completed turns). Expanding it reveals the reasoning text.
-  const detailsToggle = screen.getByTestId("inline-details");
-  expect(detailsToggle).toBeInTheDocument();
-  // The disclosure starts collapsed for a completed (non-streaming) turn.
+  // Persisted reasoning is restored inside L2, collapsed to its summary bar for completed turns.
+  expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByText(/I weighed the invoice rows\./)).not.toBeInTheDocument();
-  // Expanding the disclosure reveals the persisted reasoning.
-  await userEvent.click(screen.getByRole("button", { name: "Expand details" }));
+  await userEvent.click(screen.getByTestId("l2-summary"));
   expect(screen.getByText(/I weighed the invoice rows\./)).toBeInTheDocument();
-  // The restored turn's sources are reachable via its Sources chip.
-  await userEvent.click(screen.getByRole("button", { name: /Sources \(1\)/ }));
-  expect(screen.getByRole("button", { name: /inv\.pdf/ })).toBeInTheDocument();
+  // The restored turn's sources are reachable via its S1 inline Sources toggle.
+  await userEvent.click(screen.getByRole("button", { name: /Sources 1 document/ }));
+  const s1Region = screen.getByRole("region", { name: "Used sources" });
+  expect(within(s1Region).getByRole("button", { name: /inv\.pdf/ })).toBeInTheDocument();
 });
 
 test("a conversation finishing while you are away shows an unread badge", async () => {
@@ -634,12 +656,14 @@ test("reasoning panel shows a token/time summary and ranked chunks; ranked doc o
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByText("Answer here.")).toBeInTheDocument());
 
-  // Reasoning is now shown INLINE under the assistant answer (issue #493).
+  // Reasoning is inside L2, auto-collapsed after done.
+  expect(screen.queryByText(/weighing the rows/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("l2-summary"));
   expect(screen.getByText(/weighing the rows/)).toBeInTheDocument();
-  // The selected source (win.pdf) appears in the timeline sources node.
-  expect(screen.getByRole("button", { name: /win\.pdf/ })).toBeInTheDocument();
-  // Clicking the source opens Document preview in the right pane.
-  await userEvent.click(screen.getByRole("button", { name: /win\.pdf/ }));
+  // The selected source (win.pdf) appears in the Activity timeline sources node in the right rail.
+  const rail = screen.getByRole("complementary", { name: "Activity" });
+  const winBtn = within(rail).getByRole("button", { name: /win\.pdf/ });
+  await userEvent.click(winBtn);
   expect(screen.getByLabelText("Document preview")).toBeInTheDocument();
 });
 
@@ -729,15 +753,16 @@ test("each resumed question shows its own sources, not just the last", async () 
   render(<ChatPanel />);
   await waitFor(() => expect(screen.getByText("prior")).toBeInTheDocument());
   await userEvent.click(screen.getByText("prior"));
-  // Each turn has its OWN Sources chip (per-question), not one shared set.
-  const chips = await screen.findAllByRole("button", { name: /Sources \(1\)/ });
-  expect(chips).toHaveLength(2);
-  // First turn's chip shows alpha.pdf in the rail...
-  await userEvent.click(chips[0]);
-  expect(screen.getByRole("button", { name: /alpha\.pdf/ })).toBeInTheDocument();
-  // ...the second turn's chip shows beta.pdf (its own sources).
-  await userEvent.click(chips[1]);
-  expect(screen.getByRole("button", { name: /beta\.pdf/ })).toBeInTheDocument();
+  // Each turn has its OWN S1 Sources toggle (per-question), not one shared set.
+  const toggles = await screen.findAllByRole("button", { name: /Sources 1 document/ });
+  expect(toggles).toHaveLength(2);
+  await userEvent.click(toggles[0]);
+  await userEvent.click(toggles[1]);
+  const regions = screen.getAllByRole("region", { name: "Used sources" });
+  expect(regions).toHaveLength(2);
+  expect(within(regions[0]).getByText("alpha.pdf")).toBeInTheDocument();
+  expect(within(regions[0]).queryByText("beta.pdf")).not.toBeInTheDocument();
+  expect(within(regions[1]).getByText("beta.pdf")).toBeInTheDocument();
 });
 
 test("the right rail toggles sources and switches to preview and back", async () => {
@@ -760,14 +785,15 @@ test("the right rail toggles sources and switches to preview and back", async ()
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByText(/Answer/)).toBeInTheDocument());
 
-  const chip = screen.getByRole("button", { name: /Sources \(1\)/ });
-  // Toggle the rail open (sources) and shut again.
-  await userEvent.click(chip);
-  expect(screen.getByLabelText("Sources")).toBeInTheDocument();
-  await userEvent.click(chip);
-  expect(screen.queryByLabelText("Sources")).not.toBeInTheDocument();
+  const s1Toggle = screen.getByRole("button", { name: /Sources 1 document/ });
+  await userEvent.click(s1Toggle);
+  expect(s1Toggle).toHaveAttribute("aria-expanded", "true");
+  expect(within(screen.getByRole("region", { name: "Used sources" })).getByText("z.pdf")).toBeInTheDocument();
+  await userEvent.click(s1Toggle);
+  expect(s1Toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("region", { name: "Used sources" })).not.toBeInTheDocument();
 
-  // An inline [n] marker opens the document preview in the same rail; Back closes it.
+  // An inline [n] marker opens the document preview in the right rail; Back closes it.
   await userEvent.click(screen.getByTitle("Open source [1]"));
   expect(screen.getByLabelText("Document preview")).toBeInTheDocument();
   await userEvent.click(screen.getByText(/Back to documents/));
@@ -944,15 +970,17 @@ test("right pane shows Activity by default and switches to DocumentDetail on sou
 
   // Right pane defaults to Activity mode.
   expect(screen.getByRole("complementary", { name: "Activity" })).toBeInTheDocument();
-  // Reasoning is now shown INLINE in the transcript under the answer (issue #493), not in the pane.
+  // Reasoning lives in the inline L2 narration (collapsed after done), not in the pane.
+  await userEvent.click(screen.getByTestId("l2-summary"));
   expect(screen.getByText(/Thinking about it\./)).toBeInTheDocument();
 
-  // Opening sources switches the pane to Sources mode.
-  await userEvent.click(screen.getByRole("button", { name: /Sources \(1\)/ }));
-  expect(screen.getByRole("complementary", { name: "Sources" })).toBeInTheDocument();
+  // Switching the right pane to the Sources tab shows ranked sources.
+  await userEvent.click(screen.getByRole("tab", { name: "Sources" }));
+  const rail = screen.getByRole("complementary", { name: "Sources" });
+  expect(rail).toBeInTheDocument();
 
   // Clicking a source in the right pane opens DocumentDetail there (not a new page).
-  await userEvent.click(screen.getByRole("button", { name: /ref\.pdf/ }));
+  await userEvent.click(within(rail).getByRole("button", { name: /ref\.pdf/ }));
   expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
 
   // The Activity tab returns the pane to Activity mode.
@@ -973,6 +1001,7 @@ test("incognito mode disables Remember (no persistence/recall)", async () => {
   );
 
   render(<ChatPanel />);
+  openOptionsMenu();
   const incognito = screen.getByLabelText("Incognito");
   expect(incognito).not.toBeChecked();
   // Remember is independent until incognito is on...
@@ -1049,7 +1078,7 @@ test("the local-first footer is shown at the bottom of the chat column", () => {
 
 // --- Inline reasoning disclosure (issue #493, personalAI MessageDetails parity) ---
 
-test("inline details disclosure is open while streaming so the user sees reasoning live", async () => {
+test("L2 narration is open while streaming so the user sees reasoning live and auto-collapses after done", async () => {
   const enc = new TextEncoder();
   let ctrl!: ReadableStreamDefaultController<Uint8Array>;
   vi.stubGlobal(
@@ -1072,13 +1101,10 @@ test("inline details disclosure is open while streaming so the user sees reasoni
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument());
 
-  // Emit a reasoning chunk — the inline disclosure must already be open (defaultOpen=streaming).
+  // Emit a reasoning chunk — L2 is expanded while streaming so reasoning is visible live.
   ctrl.enqueue(enc.encode(frame("reasoning", { delta: "Working through it now." })));
   await waitFor(() => expect(screen.getByText(/Working through it now\./)).toBeInTheDocument());
-
-  // The disclosure toggle button is rendered and shows aria-expanded=true.
-  const toggle = screen.getByRole("button", { name: "Collapse details" });
-  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "true");
 
   ctrl.enqueue(enc.encode(frame("token", { delta: "Answer." })));
   ctrl.enqueue(enc.encode(frame("sources", { citations: [] })));
@@ -1086,12 +1112,17 @@ test("inline details disclosure is open while streaming so the user sees reasoni
   ctrl.close();
   await waitFor(() => expect(screen.getByText("Answer.")).toBeInTheDocument());
 
-  // After streaming ends the disclosure stays open (user was watching; they can collapse manually).
-  expect(screen.getByRole("button", { name: "Collapse details" })).toBeInTheDocument();
+  // L2 auto-collapses to a summary bar when the turn finishes; clicking reopens it.
+  await waitFor(() =>
+    expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "false"),
+  );
+  expect(screen.queryByText(/Working through it now\./)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("l2-summary"));
+  expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByText(/Working through it now\./)).toBeInTheDocument();
 });
 
-test("inline details disclosure is collapsed by default for completed (non-streaming) turns", async () => {
+test("L2 summary bar is collapsed after done and toggles reasoning on click", async () => {
   vi.stubGlobal(
     "fetch",
     stubChat(() =>
@@ -1110,17 +1141,15 @@ test("inline details disclosure is collapsed by default for completed (non-strea
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByText("The answer.")).toBeInTheDocument());
 
-  // The disclosure toggle is present (reasoning was received).
-  const toggle = screen.getByTestId("inline-details");
-  expect(toggle).toBeInTheDocument();
-
-  // The reasoning text was streaming (disclosure was open); after done the component stays open.
-  // The user can manually collapse by clicking the toggle.
-  const toggleBtn = screen.getByRole("button", { name: "Collapse details" });
-  expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
-  await userEvent.click(toggleBtn);
-  expect(screen.getByRole("button", { name: "Expand details" })).toHaveAttribute("aria-expanded", "false");
-  // Reasoning text is hidden once collapsed.
+  // L2 auto-collapses to a summary bar after done; reasoning is hidden until reopened.
+  const summary = screen.getByTestId("l2-summary");
+  expect(summary).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText(/Hidden thinking\./)).not.toBeInTheDocument();
+  await userEvent.click(summary);
+  expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText(/Hidden thinking\./)).toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("l2-summary"));
+  expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByText(/Hidden thinking\./)).not.toBeInTheDocument();
 });
 
@@ -1146,10 +1175,12 @@ test("reasoning is not shown in the activity pane (it is inline in the transcrip
   // The activity pane (Activity tab) shows the timeline — which no longer contains reasoning.
   // The reasoning "Reasoning" filter chip must be absent from the pane.
   expect(screen.queryByRole("button", { name: "Reasoning" })).not.toBeInTheDocument();
-  // The reasoning text lives in the inline disclosure, not the activity pane.
-  expect(screen.getByText(/Some reasoning\./)).toBeInTheDocument();
-  // The inline disclosure is in the transcript, not the activity pane.
-  expect(screen.getByTestId("inline-details")).toBeInTheDocument();
+  // The reasoning text lives in L2 inside the transcript, not the activity pane.
+  await userEvent.click(screen.getByTestId("l2-summary"));
+  const log = screen.getByRole("log", { name: "Conversation" });
+  const rail = screen.getByRole("complementary", { name: "Activity" });
+  expect(within(log).getByText(/Some reasoning\./)).toBeInTheDocument();
+  expect(within(rail).queryByText(/Some reasoning\./)).not.toBeInTheDocument();
 });
 
 // --- Issue #494: personalAI-parity quick wins ---
@@ -1320,6 +1351,7 @@ test("selecting Multi mode sends agent_mode=multi on the stream request", async 
   );
 
   render(<ChatPanel />);
+  openOptionsMenu();
   await userEvent.selectOptions(screen.getByLabelText("Chat mode"), "multi");
   await userEvent.type(screen.getByLabelText("Question"), "multi test?");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
@@ -1347,11 +1379,10 @@ test("step with role renders agent tag in inline details", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
   await waitFor(() => expect(screen.getByText("Plan answer.")).toBeInTheDocument());
-  // The inline disclosure is open while streaming and stays open after done.
-  // A role=planner step should emit a "Planner" role header in the inline details.
-  // (The step label also appears in the composition bar and the Activity pane — use testid.)
-  expect(screen.getByTestId("inline-role-header")).toHaveTextContent("Planner");
-  expect(screen.getByTestId("inline-role-header")).toHaveStyle({ color: "#1558b0" });
+  // Reopen the collapsed L2 narration: role=planner renders a colored Planner role tag.
+  openL2Summaries();
+  expect(screen.getByTestId("step-role-tag")).toHaveTextContent("Planner");
+  expect(screen.getByTestId("step-role-tag")).toHaveStyle({ color: "#1558b0" });
 });
 
 test("verification step with verdict=pass renders green badge in inline details", async () => {
@@ -1375,6 +1406,7 @@ test("verification step with verdict=pass renders green badge in inline details"
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
   await waitFor(() => expect(screen.getByText("Verified answer.")).toBeInTheDocument());
+  openL2Summaries();
   const badge = screen.getByTestId("verdict-badge");
   expect(badge).toHaveTextContent("pass");
   expect(badge).toHaveStyle({ color: "#1a7f37" });
@@ -1401,6 +1433,7 @@ test("verification step with verdict=fail renders red badge in inline details", 
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
   await waitFor(() => expect(screen.getByText("Failed answer.")).toBeInTheDocument());
+  openL2Summaries();
   const badge = screen.getByTestId("verdict-badge");
   expect(badge).toHaveTextContent("fail");
   expect(badge).toHaveStyle({ color: "#b00020" });
@@ -1430,8 +1463,8 @@ test("draft step shows attempt N dimmed when superseded in inline details", asyn
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
   await waitFor(() => expect(screen.getByText("Final answer.")).toBeInTheDocument());
-  // Attempt 1 is superseded; attempt 2 is the current draft.
-  // Use testids to scope to the inline details (attempt labels also appear in the Activity pane).
+  // Reopen collapsed L2: attempt 1 is superseded; attempt 2 is the current draft.
+  openL2Summaries();
   const supersededEl = screen.getByTestId("draft-step-superseded");
   expect(supersededEl).toBeInTheDocument();
   expect(supersededEl).toHaveTextContent(/attempt 1/);
@@ -1475,6 +1508,8 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   );
 
   render(<ChatPanel mode="simple" />);
+  openOptionsMenu();
+  expect(screen.getByRole("region", { name: "Composer options menu" })).toBeInTheDocument();
   expect(screen.queryByLabelText("Chat mode")).not.toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Remember" })).toBeInTheDocument();
@@ -1484,7 +1519,8 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByText(/The total is 42/)).toBeInTheDocument());
 
-  expect(screen.getByRole("button", { name: /Sources \(1\)/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Sources 1 document/ })).toBeInTheDocument();
+  openL2Summaries();
   expect(screen.queryByText(/searched for: invoice total/)).not.toBeInTheDocument();
   expect(screen.queryByText(/filtered to: Finance/)).not.toBeInTheDocument();
   expect(screen.queryByTestId("inline-details")).not.toBeInTheDocument();
@@ -1522,6 +1558,7 @@ test("switching UI mode preserves the composer draft and changes the visible con
   vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
   const { rerender } = render(<ChatPanel mode="simple" />);
   await userEvent.type(screen.getByLabelText("Question"), "Draft worth keeping");
+  openOptionsMenu();
   expect(screen.queryByLabelText("Chat mode")).not.toBeInTheDocument();
 
   rerender(<ChatPanel mode="advanced" />);
@@ -1569,6 +1606,7 @@ test("switching UI mode preserves an active stream", async () => {
 test("ChatPanel defaults to advanced for existing callers", () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
   render(<ChatPanel />);
+  openOptionsMenu();
   expect(screen.getByLabelText("Chat mode")).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Show reasoning" })).toBeInTheDocument();
 });
@@ -1605,12 +1643,17 @@ test("simple mode hides Activity and opens and closes Sources on demand", async 
 
   await askForOneSourceAnswer();
   expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: /Sources \(1\)/ }));
-  expect(screen.getByRole("complementary", { name: "Sources" })).toBeInTheDocument();
+  const s1Toggle = screen.getByRole("button", { name: /Sources 1 document/ });
+  await userEvent.click(s1Toggle);
+  expect(s1Toggle).toHaveAttribute("aria-expanded", "true");
+  const s1Region = screen.getByRole("region", { name: "Used sources" });
+  expect(within(s1Region).getByText("invoice.txt")).toBeInTheDocument();
+  expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "Activity" })).not.toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Close sources panel" }));
-  expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
+  await userEvent.click(s1Toggle);
+  expect(s1Toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("region", { name: "Used sources" })).not.toBeInTheDocument();
 });
 
 test("simple sources still open when the advanced right pane was previously collapsed", async () => {
@@ -1619,9 +1662,10 @@ test("simple sources still open when the advanced right pane was previously coll
   render(<ChatPanel mode="simple" />);
   await askForOneSourceAnswer();
 
-  await userEvent.click(screen.getByRole("button", { name: /Sources \(1\)/ }));
-  expect(screen.getByRole("complementary", { name: "Sources" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /invoice\.txt/ })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Sources 1 document/ }));
+  const s1Region = screen.getByRole("region", { name: "Used sources" });
+  await userEvent.click(within(s1Region).getByRole("button", { name: /invoice\.txt/ }));
+  expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
   expect(localStorage.getItem("doktok.chat.rightPaneCollapsed")).toBe("true");
 });
 
@@ -1629,17 +1673,17 @@ test("collapsed advanced Sources reopen fully in Simple without changing the sav
   stubOneSourceAnswer();
   const { rerender } = render(<ChatPanel mode="advanced" />);
   await askForOneSourceAnswer();
-  await userEvent.click(screen.getByRole("button", { name: /Sources \(1\)/ }));
+  await userEvent.click(screen.getByRole("tab", { name: "Sources" }));
   await userEvent.click(screen.getByRole("button", { name: "Collapse activity panel" }));
   expect(localStorage.getItem("doktok.chat.rightPaneCollapsed")).toBe("true");
 
   rerender(<ChatPanel mode="simple" />);
-  expect(screen.getByRole("complementary", { name: "Sources" })).toBeInTheDocument();
+  const rail = screen.getByRole("complementary", { name: "Sources" });
+  expect(rail).toBeInTheDocument();
   expect(screen.queryByRole("complementary", { name: "Activity" })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /Sources \(1\)/ })).toHaveAttribute("aria-expanded", "true");
-  expect(screen.getByRole("button", { name: /invoice\.txt/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Sources 1 document/ })).toHaveAttribute("aria-expanded", "false");
 
-  await userEvent.click(screen.getByRole("button", { name: /invoice\.txt/ }));
+  await userEvent.click(within(rail).getByRole("button", { name: /invoice\.txt/ }));
   expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
   expect(localStorage.getItem("doktok.chat.rightPaneCollapsed")).toBe("true");
 
@@ -1652,8 +1696,9 @@ test("simple document preview closes to the transcript without exposing Activity
   stubOneSourceAnswer();
   render(<ChatPanel mode="simple" />);
   await askForOneSourceAnswer();
-  await userEvent.click(screen.getByRole("button", { name: /Sources \(1\)/ }));
-  await userEvent.click(screen.getByRole("button", { name: /invoice\.txt/ }));
+  await userEvent.click(screen.getByRole("button", { name: /Sources 1 document/ }));
+  const s1Region = screen.getByRole("region", { name: "Used sources" });
+  await userEvent.click(within(s1Region).getByRole("button", { name: /invoice\.txt/ }));
   expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Close document preview" }));
@@ -1672,4 +1717,116 @@ test("switching from simple to advanced reveals Activity without clearing the tr
   rerender(<ChatPanel mode="advanced" />);
   expect(screen.getByRole("complementary", { name: "Activity" })).toBeInTheDocument();
   expect(screen.getByText(/See the invoice/)).toBeInTheDocument();
+});
+
+test("S1 counts unique documents and opens preview from an aggregated row", async () => {
+  vi.stubGlobal(
+    "fetch",
+    stubChat(() =>
+      sseResponse([
+        frame("meta", {}),
+        frame("token", { delta: "Both passages agree [1][2]." }),
+        frame("sources", {
+          citations: [
+            { index: 1, document_id: "dSame", chunk_id: "c1", original_filename: "report.pdf", snippet: "weak snippet", relevance: 0.5, page_start: 2 },
+            { index: 2, document_id: "dSame", chunk_id: "c2", original_filename: "report.pdf", snippet: "best snippet", relevance: 0.9, page_start: 1 },
+          ],
+        }),
+        frame("done", { grounded: true }),
+      ]),
+    ),
+  );
+
+  render(<ChatPanel />);
+  await userEvent.type(screen.getByLabelText("Question"), "what do the reports say?");
+  await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(screen.getByText(/Both passages agree/)).toBeInTheDocument());
+
+  await userEvent.click(screen.getByRole("button", { name: /Sources 1 document/ }));
+  const s1Region = screen.getByRole("region", { name: "Used sources" });
+  expect(within(s1Region).getByText(/2 passages/)).toBeInTheDocument();
+  expect(within(s1Region).getByText(/p\.1/)).toBeInTheDocument();
+  expect(within(s1Region).getByText("best snippet")).toBeInTheDocument();
+  await userEvent.click(within(s1Region).getByRole("button", { name: /report\.pdf/ }));
+  expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
+});
+
+test("L2 renders one card per live step id, streams draft text, then shows duration and tokens", async () => {
+  const enc = new TextEncoder();
+  let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+  vi.stubGlobal(
+    "fetch",
+    stubChat((init) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          ctrl = c;
+          init?.signal?.addEventListener("abort", () =>
+            c.error(new DOMException("aborted", "AbortError")),
+          );
+        },
+      });
+      return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }),
+  );
+
+  const { container } = render(<ChatPanel />);
+  await userEvent.type(screen.getByLabelText("Question"), "stream a draft");
+  await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument());
+
+  ctrl.enqueue(enc.encode(frame("step_start", { step_id: "x1", trace_step: { id: "x1", kind: "compose", label: "Composing the answer", status: "running" } })));
+  ctrl.enqueue(enc.encode(frame("step_progress", { step_id: "x1", delta: "Drafting live text" })));
+  await waitFor(() => expect(screen.getByText("Drafting live text")).toBeInTheDocument());
+  expect(container.querySelectorAll('[data-step-key="x1"]')).toHaveLength(1);
+  expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "true");
+
+  ctrl.enqueue(enc.encode(frame("step", { trace_step: { id: "x1", kind: "compose", label: "Composing the answer", status: "done", duration_ms: 1200, input_tokens: 100, output_tokens: 20 } })));
+  ctrl.enqueue(enc.encode(frame("token", { delta: "Final answer." })));
+  ctrl.enqueue(enc.encode(frame("sources", { citations: [] })));
+  ctrl.enqueue(enc.encode(frame("done", { grounded: true })));
+  ctrl.close();
+
+  await waitFor(() => expect(screen.getByText("Final answer.")).toBeInTheDocument());
+  await waitFor(() =>
+    expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "false"),
+  );
+  const summary = screen.getByTestId("l2-summary");
+  expect(summary).toHaveTextContent("1 step");
+  expect(summary).toHaveTextContent("↑ 100 ↓ 20");
+
+  await userEvent.click(summary);
+  expect(container.querySelectorAll('[data-step-key="x1"]')).toHaveLength(1);
+  const card = container.querySelector('[data-step-key="x1"]') as HTMLElement;
+  expect(within(card).getByText("1.2s")).toBeInTheDocument();
+  expect(within(card).getByText("↑ 100 ↓ 20")).toBeInTheDocument();
+});
+
+test("Filter conversations narrows the sidebar thread list by title", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/chat/threads")) {
+        return new Response(
+          JSON.stringify([
+            { id: "t-a", title: "Invoice totals", created_at: "2026-06-14T00:00:00Z", updated_at: "2026-06-14T00:00:00Z", message_count: 2 },
+            { id: "t-b", title: "Holiday plan", created_at: "2026-06-14T00:00:00Z", updated_at: "2026-06-14T00:00:00Z", message_count: 2 },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    }),
+  );
+
+  render(<ChatPanel />);
+  await waitFor(() => expect(screen.getByText("Invoice totals")).toBeInTheDocument());
+  expect(screen.getByText("Holiday plan")).toBeInTheDocument();
+
+  await userEvent.type(screen.getByLabelText("Filter conversations"), "invoice");
+  expect(screen.getByText("Invoice totals")).toBeInTheDocument();
+  expect(screen.queryByText("Holiday plan")).not.toBeInTheDocument();
+
+  await userEvent.clear(screen.getByLabelText("Filter conversations"));
+  expect(screen.getByText("Holiday plan")).toBeInTheDocument();
 });

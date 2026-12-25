@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-import { ReasoningPanel } from "./ChatActivityTimeline";
 import {
   chatStream,
   createChatThread,
@@ -24,7 +23,14 @@ import { AuthImg } from "./AuthImg";
 import { ChatActivityTimeline } from "./ChatActivityTimeline";
 import { InfoHint } from "./InfoHint";
 import { DocumentDetail } from "./DocumentDetail";
-import { DocumentsUsedBar } from "./DocumentsUsedBar";
+import { aggregateCitations } from "./DocumentsUsedBar";
+import { ChatNarrationStream } from "./ChatNarrationStream";
+import {
+  narrationWithReasoning,
+  narrationWithStep,
+  upsertLiveStep,
+  type NarrationSegment,
+} from "./chatNarration";
 import { Markdown } from "./Markdown";
 import { loadJSON, saveJSON } from "./persist";
 import type { UiMode } from "./mode";
@@ -84,6 +90,8 @@ interface Exchange {
   answer: RagAnswer;
   reasoning?: string;
   steps?: TraceStep[]; // live chronological trace; persisted with the assistant message
+  segments?: NarrationSegment[];
+  stepLiveText?: Record<string, string>;
   ranking?: RankedChunk[];
   metrics?: TurnMetrics | null;
   stopped?: boolean; // the user pressed Stop (or Esc) mid-stream
@@ -96,6 +104,8 @@ interface Streaming {
   answer: string;
   reasoning: string;
   steps: TraceStep[];
+  segments?: NarrationSegment[];
+  stepLiveText?: Record<string, string>;
   citations: Citation[];
   rewrittenQuery: string | null;
   filters: QueryFilters | null;
@@ -110,6 +120,8 @@ interface TurnView {
   question: string;
   reasoning: string;
   steps: TraceStep[];
+  segments?: NarrationSegment[];
+  stepLiveText?: Record<string, string>;
   answer: string;
   citations: Citation[];
   rewrittenQuery: string | null;
@@ -139,18 +151,6 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
   document: "Document match",
   transaction: "Transaction",
 };
-
-/** Per-source-kind counts for the composition bar, e.g. [{label:"retrieved", count:4}, ...]. Falls
- * back to a single "source(s)" bucket for classic citations that carry no source_kind. */
-function sourceBreakdown(citations: Citation[]): { label: string; count: number }[] {
-  if (citations.length === 0) return [];
-  const counts = new Map<string, number>();
-  for (const c of citations) counts.set(c.source_kind ?? "", (counts.get(c.source_kind ?? "") ?? 0) + 1);
-  return [...counts.entries()].map(([kind, count]) => ({
-    label: (SOURCE_KIND_LABELS[kind] ?? "source").toLowerCase() + (kind ? "" : count === 1 ? "" : "s"),
-    count,
-  }));
-}
 
 function SourceCard({
   citation,
@@ -245,181 +245,6 @@ function SourcesList({
   );
 }
 
-// Per-role agent tag colors for the multi-agent trace (issue #495). Adapted from personalAI's
-// AGENT palette: planner=royal-blue, researcher=slate-gray, critic=amber, verifier=rose.
-const ROLE_COLORS: Record<string, string> = {
-  planner:    "#1558b0",
-  researcher: "#6b7280",
-  critic:     "#b06f00",
-  verifier:   "#c2185b",
-};
-
-const ROLE_LABELS: Record<string, string> = {
-  planner:    "Planner",
-  researcher: "Researcher",
-  critic:     "Critic",
-  verifier:   "Verifier",
-};
-
-// Verdict badge colors: reserved semantic hues distinct from role identity colors.
-// pass=success-green, revise=warning-amber, fail=danger-red (mirrors personalAI's TRACE.ok/err).
-const VERDICT_COLORS: Record<string, string> = {
-  pass:   "#1a7f37",
-  revise: "#b06f00",
-  fail:   "#b00020",
-};
-
-/** Inline step list with multi-agent enrichments: role-change headers, verdict badges, draft
- * dimming, and stage heartbeat muting. Replaces the plain label-only step rows (issue #495). */
-function EnrichedStepList({ steps }: { steps: TraceStep[] }): React.ReactElement {
-  // Find the last draft step index so all earlier drafts can be marked superseded.
-  let lastDraftIdx = -1;
-  for (let j = steps.length - 1; j >= 0; j--) {
-    if (steps[j].kind === "draft") { lastDraftIdx = j; break; }
-  }
-
-  const rows: React.ReactElement[] = [];
-  let prevRole: string | null = null;
-
-  steps.forEach((step, i) => {
-    const role = step.role ?? null;
-
-    // Insert a role header whenever the agent changes (non-null role only).
-    if (role !== null && role !== prevRole) {
-      rows.push(
-        <div
-          key={`rh-${i}`}
-          className="chat-inline-role-header"
-          style={{ color: ROLE_COLORS[role] ?? "#6b7280" }}
-          data-testid="inline-role-header"
-        >
-          {ROLE_LABELS[role] ?? role}
-        </div>,
-      );
-    }
-    prevRole = role;
-
-    if (step.kind === "stage") {
-      rows.push(
-        <div key={i} className="chat-inline-step chat-inline-step--stage">
-          <span className="chat-inline-step-label">{step.label}…</span>
-        </div>,
-      );
-      return;
-    }
-
-    if (step.kind === "draft") {
-      const isSuperseded = lastDraftIdx !== -1 && i !== lastDraftIdx;
-      const draftLabel =
-        step.attempt != null
-          ? `${step.label} · attempt ${step.attempt}`
-          : step.label;
-      rows.push(
-        <div
-          key={i}
-          className={`chat-inline-step${isSuperseded ? " chat-inline-step--draft-superseded" : ""}`}
-          data-testid={isSuperseded ? "draft-step-superseded" : "draft-step-current"}
-        >
-          <span className="chat-inline-step-label">{draftLabel}</span>
-          {isSuperseded && (
-            <span className="chat-inline-step-detail muted"> (superseded)</span>
-          )}
-          {step.detail && !isSuperseded && (
-            <span className="chat-inline-step-detail muted"> · {step.detail}</span>
-          )}
-        </div>,
-      );
-      return;
-    }
-
-    if (step.kind === "verification") {
-      const verdict = step.verdict ?? null;
-      const verdictColor = verdict ? (VERDICT_COLORS[verdict] ?? "#6b7280") : undefined;
-      rows.push(
-        <div key={i} className="chat-inline-step" data-testid="verification-step">
-          <span className="chat-inline-step-label">{step.label}</span>
-          {verdict && (
-            <span
-              className="chat-inline-verdict-badge"
-              data-testid="verdict-badge"
-              style={{ color: verdictColor, fontWeight: 600 }}
-            >
-              {" "}({verdict})
-            </span>
-          )}
-          {step.detail && (
-            <span className="chat-inline-step-detail muted"> · {step.detail}</span>
-          )}
-        </div>,
-      );
-      return;
-    }
-
-    // Default: all other kinds (plan, retrieval, compose, finalize, understand, recall, …)
-    rows.push(
-      <div key={i} className="chat-inline-step">
-        <span className="chat-inline-step-label">{step.label}</span>
-        {step.detail && (
-          <span className="chat-inline-step-detail muted"> · {step.detail}</span>
-        )}
-      </div>,
-    );
-  });
-
-  return <div className="chat-inline-steps">{rows}</div>;
-}
-
-/**
- * Collapsible per-answer inline disclosure (personalAI MessageDetails parity): the model's
- * reasoning text + step trace shown inline under the assistant answer, BEFORE the Markdown body.
- * Open by default while streaming (so the user watches reasoning token-by-token in the chat
- * window); collapsed by default for completed turns. Respects the "Show reasoning" toggle.
- */
-function InlineReasoningDetails({
-  reasoning,
-  steps,
-  showReasoning: reasoningEnabled,
-  defaultOpen,
-}: {
-  reasoning: string;
-  steps: TraceStep[];
-  showReasoning: boolean;
-  defaultOpen: boolean;
-}): React.ReactElement | null {
-  const [open, setOpen] = useState(defaultOpen);
-
-  const hasReasoning = reasoningEnabled && reasoning.length > 0;
-  const hasSteps = steps.length > 0;
-  if (!hasReasoning && !hasSteps) return null;
-
-  const summary = [
-    hasReasoning ? "Reasoning" : null,
-    hasSteps ? `${steps.length} step${steps.length > 1 ? "s" : ""}` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-
-  return (
-    <div className="chat-inline-details" data-testid="inline-details">
-      <button
-        type="button"
-        className="chat-inline-details-toggle"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        aria-label={open ? "Collapse details" : "Expand details"}
-      >
-        {open ? "▾" : "▸"} {summary}
-      </button>
-      {open && (
-        <div className="chat-inline-details-body">
-          {hasReasoning && <ReasoningPanel text={reasoning} />}
-          {hasSteps && <EnrichedStepList steps={steps} />}
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** Collapsed-by-default context breakdown under the assistant answer footer (personalAI
  * MessageContext parity). Shows per-turn context window composition from turn.metrics.context. */
 function InlineContextDisclosure({ metrics }: { metrics: TurnMetrics | null }): React.ReactElement | null {
@@ -466,11 +291,87 @@ function InlineContextDisclosure({ metrics }: { metrics: TurnMetrics | null }): 
 }
 
 /** The per-turn ranked candidate chunks (M8 #4/#7): winners first, with RRF score + rank %. */
+function InlineSourcesS1({
+  citations,
+  onOpenDocument,
+}: {
+  citations: Citation[];
+  onOpenDocument?: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rows = aggregateCitations(citations);
+  if (rows.length === 0) return null;
+  const bestSnippet = (docId: string): string => {
+    const cs = citations.filter((c) => c.document_id === docId);
+    cs.sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
+    return cs[0]?.snippet ?? "";
+  };
+  return (
+    <div className="chat-s1-sources">
+      <button
+        type="button"
+        className="chat-s1-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+        <span>Sources</span>
+        <strong>{rows.length}</strong>
+        <span className="muted">{rows.length === 1 ? "document" : "documents"}</span>
+      </button>
+      {open && (
+        <div className="chat-s1-list" role="region" aria-label="Used sources">
+          {rows.map((r) => {
+            const pct = r.bestRelevance != null ? Math.round(r.bestRelevance * 100) : null;
+            const strength =
+              pct == null ? null : pct >= 80 ? "Strong" : pct >= 50 ? "Moderate" : "Weak";
+            const snippet = bestSnippet(r.document_id);
+            return (
+              <div key={r.document_id} className="chat-s1-row">
+                <span className="chat-s1-letter" aria-hidden="true">
+                  {r.displayTitle.slice(0, 1).toUpperCase() || "D"}
+                </span>
+                <button
+                  type="button"
+                  className="chat-s1-doc-btn"
+                  disabled={!onOpenDocument}
+                  title={`${r.fullTitle} — open document preview`}
+                  onClick={() => onOpenDocument?.(r.document_id)}
+                >
+                  <div className="chat-s1-doc-top">
+                    <span className="chat-s1-name">{r.displayTitle}</span>
+                    {r.pageStart != null && <span className="chat-s1-page muted">p.{r.pageStart}</span>}
+                  </div>
+                  <div className="chat-s1-meta muted">
+                    {strength && pct != null ? `${strength} · ${pct}%` : "Document source"}
+                    {r.passageCount > 1 ? ` · ${r.passageCount} passages` : ""}
+                  </div>
+                  {pct != null && (
+                    <span
+                      className="chat-s1-meter"
+                      role="meter"
+                      aria-valuenow={pct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label={`${r.displayTitle} relevance ${pct}%`}
+                    >
+                      <span className="chat-s1-fill" style={{ width: `${pct}%` }} />
+                    </span>
+                  )}
+                  {snippet && <div className="chat-s1-snippet muted">{snippet}</div>}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AnswerBlock({
   turn,
   onOpenDocument,
-  sourcesActive = false,
-  onShowSources,
   onEdit,
   onDelete,
   onCopyQuestion,
@@ -481,16 +382,11 @@ function AnswerBlock({
 }: {
   turn: TurnView;
   onOpenDocument?: (id: string) => void;
-  sourcesActive?: boolean;
-  onShowSources?: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
-  /** Re-load this turn's question into the composer for a quick re-ask (no truncation). */
   onCopyQuestion?: () => void;
   canModify?: boolean;
-  /** Mirror the "Show reasoning" toggle so the inline disclosure respects the user's preference. */
   showReasoning?: boolean;
-  /** Number of turns (this + all later ones) removed when Edit/Delete is confirmed. */
   turnsToRemove?: number;
   mode: UiMode;
 }) {
@@ -499,17 +395,12 @@ function AnswerBlock({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmingEdit, setConfirmingEdit] = useState(false);
   const confirmCancelRef = useRef<HTMLButtonElement>(null);
-  // Focus the Cancel button when a confirm dialog opens so accidental Enter dismisses it.
   useEffect(() => {
     if (confirmingDelete || confirmingEdit) confirmCancelRef.current?.focus();
   }, [confirmingDelete, confirmingEdit]);
   const isLongQuestion = turn.question.length > 200;
-  // Map citation index -> document, so a clicked [n] marker in the answer opens that document.
   const citeMap = new Map(turn.citations.map((c) => [c.index, c.document_id]));
   const citationIndices = new Set(turn.citations.map((c) => c.index));
-  // "Ungrounded" (warn + dim) means the answer is backed by NOTHING: not only does it not cite a
-  // [n] marker (turn.grounded), it also has no sources at all. A count/aggregate answer carries
-  // document/graph/transaction sources without inline [n] markers - those ARE grounded.
   const ungrounded = !turn.grounded && turn.citations.length === 0;
   const onCitationClick =
     onOpenDocument && citeMap.size > 0
@@ -518,11 +409,11 @@ function AnswerBlock({
           if (docId) onOpenDocument(docId);
         }
       : undefined;
+
   return (
-    <div className="chat-answer-block">
-      <div className="chat-question-bubble">
+    <div className="chat-answer-block chat-b-turn">
+      <div className="chat-user-bubble">
         <div className="chat-question-row">
-          {/* Collapse toggle: hides the AI answer section, leaving the question visible. */}
           <button
             type="button"
             className="chat-collapse-toggle"
@@ -537,8 +428,6 @@ function AnswerBlock({
             className={`chat-question${isLongQuestion && !questionExpanded ? " is-clamped" : ""}`}
             title={turn.question}
           >
-            <span className="chat-turn-who">You:</span>
-            {" "}
             {turn.question}
           </p>
           <div className="chat-question-actions">
@@ -550,17 +439,6 @@ function AnswerBlock({
               >
                 {fmtRelTime(turn.startedAt)}
               </time>
-            )}
-            {turn.citations.length > 0 && onShowSources && (
-              <button
-                type="button"
-                className="chat-sources-chip"
-                aria-expanded={sourcesActive}
-                aria-controls="chat-right-pane"
-                onClick={onShowSources}
-              >
-                Sources ({turn.citations.length})
-              </button>
             )}
             {canModify && !turn.streaming && onCopyQuestion && (
               <button
@@ -657,59 +535,28 @@ function AnswerBlock({
         )}
       </div>
       {!collapsed && (
-        <>
-          {mode === "advanced" && turn.rewrittenQuery && (
-            <p className="muted chat-rewritten">searched for: {turn.rewrittenQuery}</p>
-          )}
-          {mode === "advanced" && describeFilters(turn.filters) && (
-            <p className="muted chat-rewritten">filtered to: {describeFilters(turn.filters)}</p>
-          )}
-          {mode === "advanced" && turn.steps.length > 0 && (
-            <div className="chat-composition" aria-label="How this answer was built">
-              {turn.steps.map((step, i) => (
-                <span
-                  key={i}
-                  className={`chat-composition-chip chat-step-${step.kind}`}
-                  title={step.detail || undefined}
-                >
-                  {step.label}
-                </span>
-              ))}
-              {sourceBreakdown(turn.citations).map((part) => (
-                <span key={part.label} className="chat-composition-chip is-sources">
-                  {part.count} {part.label}
-                </span>
-              ))}
-            </div>
-          )}
-          <DocumentsUsedBar
-            citations={turn.citations}
+        <div className="chat-b-ai">
+          <div className="chat-ai-head">
+            <span className="chat-ai-avatar" aria-hidden="true">D</span>
+            <span className="chat-turn-who chat-turn-who--ai">DokTok</span>
+          </div>
+          <ChatNarrationStream
             steps={turn.steps}
+            segments={turn.segments}
             streaming={turn.streaming}
-            onOpen={onOpenDocument}
-            onShowAll={onShowSources}
-            isLatest={turn.streaming}
+            reasoningFallback={turn.reasoning}
+            showReasoning={mode === "advanced" && showReasoning}
+            mode={mode}
+            liveTextById={turn.stepLiveText}
+            rewrittenQuery={turn.rewrittenQuery}
+            filtersText={describeFilters(turn.filters)}
+            metrics={turn.metrics}
           />
-          {!turn.streaming && ungrounded && !turn.stopped && (
-            <p role="status" className="banner-warning">
-              This answer isn't grounded in your documents - no supporting sources were found, so
-              treat it with caution.
-            </p>
-          )}
-          {mode === "advanced" && (
-            <InlineReasoningDetails
-              reasoning={turn.reasoning}
-              steps={turn.steps}
-              showReasoning={showReasoning}
-              defaultOpen={turn.streaming}
-            />
-          )}
           <div
             className={!ungrounded || turn.streaming ? "answer" : "answer empty"}
             aria-live={turn.streaming ? "polite" : undefined}
             aria-atomic={turn.streaming ? "false" : undefined}
           >
-            <p className="chat-turn-who chat-turn-who--ai">AI:</p>
             <Markdown citationIndices={citationIndices} onCitationClick={onCitationClick}>
               {turn.answer}
             </Markdown>
@@ -717,11 +564,18 @@ function AnswerBlock({
               <span className="chat-caret" aria-hidden="true" />
             )}
           </div>
+          {!turn.streaming && ungrounded && !turn.stopped && (
+            <p role="status" className="banner-warning">
+              This answer isn&apos;t grounded in your documents - no supporting sources were found, so
+              treat it with caution.
+            </p>
+          )}
           {!turn.streaming && turn.stopped && (
             <p role="note" className="chat-stopped">
               Generation stopped.
             </p>
           )}
+          {!turn.streaming && <InlineSourcesS1 citations={turn.citations} onOpenDocument={onOpenDocument} />}
           {mode === "advanced" && !turn.streaming && turn.metrics && metricsTotalTokens(turn.metrics) > 0 && (
             <p
               className="muted chat-usage"
@@ -735,7 +589,7 @@ function AnswerBlock({
           {mode === "advanced" && !turn.streaming && (
             <InlineContextDisclosure metrics={turn.metrics} />
           )}
-        </>
+        </div>
       )}
     </div>
   );
@@ -869,6 +723,10 @@ function ThreadList({
   onRename: (id: string, title: string) => void;
   onNew: () => void;
 }) {
+  const [filterText, setFilterText] = useState("");
+  const q = filterText.trim().toLowerCase();
+  const filteredThreads = q ? threads.filter((th) => (th.title || "Untitled conversation").toLowerCase().includes(q)) : threads;
+
   if (collapsed) {
     // personalAI parity: a small top-aligned text button "Conversations ›" (not an icon strip).
     return (
@@ -903,8 +761,16 @@ function ThreadList({
       <button type="button" className="chat-thread-new" onClick={onNew}>
         + New conversation
       </button>
+      <input
+        type="search"
+        className="chat-thread-filter"
+        aria-label="Filter conversations"
+        placeholder="Filter conversations…"
+        value={filterText}
+        onChange={(e) => setFilterText(e.target.value)}
+      />
       <ol className="chat-thread-list">
-        {threads.map((t) => (
+        {filteredThreads.map((t) => (
           <ThreadRow
             key={t.id}
             thread={t}
@@ -918,6 +784,9 @@ function ThreadList({
         ))}
         {threads.length === 0 && (
           <li className="muted chat-thread-empty">No saved conversations yet.</li>
+        )}
+        {threads.length > 0 && filteredThreads.length === 0 && (
+          <li className="muted chat-thread-empty">No matching conversations</li>
         )}
       </ol>
     </aside>
@@ -957,6 +826,20 @@ export function ChatPanel({
   // Incognito (personalAI parity): this conversation is not persisted - no thread is created (the
   // backend is stateless without a thread_id) and nothing is stored or recalled from memory.
   const [incognito, setIncognito] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
+  const [mobileRailSheetOpen, setMobileRailSheetOpen] = useState(false);
+  useEffect(() => {
+    if (!optionsOpen && !mobileThreadsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOptionsOpen(false);
+        setMobileThreadsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [optionsOpen, mobileThreadsOpen]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
@@ -1075,6 +958,8 @@ export function ChatPanel({
         question: s.question,
         reasoning: s.reasoning || undefined,
         steps: s.steps,
+        segments: s.segments,
+        stepLiveText: s.stepLiveText,
         ranking: s.ranking,
         metrics: s.metrics,
         stopped: s.stopped,
@@ -1116,6 +1001,8 @@ export function ChatPanel({
       answer: "",
       reasoning: "",
       steps: [],
+      segments: [],
+      stepLiveText: {},
       citations: [],
       rewrittenQuery: null,
       filters: null,
@@ -1160,8 +1047,27 @@ export function ChatPanel({
           mode === "advanced" ? showReasoning || undefined : undefined,
           {
             onMeta: (rq, flt) => patchThread(key, (s) => ({ ...s, rewrittenQuery: rq, filters: flt })),
-            onStep: (step) => patchThread(key, (s) => ({ ...s, steps: [...s.steps, step] })),
-            onReasoning: (d) => patchThread(key, (s) => ({ ...s, reasoning: s.reasoning + d })),
+            onStepStart: (step) =>
+              patchThread(key, (s) => {
+                const r = upsertLiveStep(s.steps, { ...step, status: "running" });
+                return { ...s, steps: r.steps, segments: narrationWithStep(s.segments ?? [], r.key) };
+              }),
+            onStep: (step) =>
+              patchThread(key, (s) => {
+                const r = upsertLiveStep(s.steps, step);
+                return { ...s, steps: r.steps, segments: narrationWithStep(s.segments ?? [], r.key) };
+              }),
+            onStepProgress: (stepId, d) =>
+              patchThread(key, (s) => ({
+                ...s,
+                stepLiveText: { ...(s.stepLiveText ?? {}), [stepId]: (s.stepLiveText?.[stepId] ?? "") + d },
+              })),
+            onReasoning: (d) =>
+              patchThread(key, (s) => ({
+                ...s,
+                reasoning: s.reasoning + d,
+                segments: narrationWithReasoning(s.segments ?? [], d),
+              })),
             onToken: (d) => patchThread(key, (s) => ({ ...s, answer: s.answer + d })),
             onSources: (c) => patchThread(key, (s) => ({ ...s, citations: c })),
             onRanking: (r) => patchThread(key, (s) => ({ ...s, ranking: r })),
@@ -1324,6 +1230,8 @@ export function ChatPanel({
     question: ex.question,
     reasoning: ex.reasoning ?? "",
     steps: ex.steps ?? [],
+    segments: ex.segments,
+    stepLiveText: ex.stepLiveText,
     answer: ex.answer.answer,
     citations: ex.answer.citations,
     rewrittenQuery: ex.answer.rewritten_query ?? null,
@@ -1340,6 +1248,8 @@ export function ChatPanel({
       question: streaming.question,
       reasoning: streaming.reasoning,
       steps: streaming.steps,
+      segments: streaming.segments,
+      stepLiveText: streaming.stepLiveText,
       answer: streaming.answer,
       citations: streaming.citations,
       rewrittenQuery: streaming.rewrittenQuery,
@@ -1358,18 +1268,11 @@ export function ChatPanel({
 
   // Right-rail handlers. The "Sources (n)" chip opens a turn's sources; a citation/source-card
   // opens the document preview. Both share one rail track (never two right columns at once).
-  const showSources = (turnIndex: number) => {
-    expandRightPane();
-    setRail((r) =>
-      r.mode === "sources" && r.turnIndex === turnIndex
-        ? { mode: "none" }
-        : { mode: "sources", turnIndex },
-    );
-  };
   // The "Sources" tab of the right pane: show the most recent turn that has sources
   // (falling back to the last turn). Activity vs Sources is the pane's local tab menu.
   const showSourcesTab = () => {
     expandRightPane();
+    setMobileRailSheetOpen(true);
     let idx = -1;
     for (let i = turns.length - 1; i >= 0; i--) {
       if (turns[i].citations.length > 0) {
@@ -1383,6 +1286,7 @@ export function ChatPanel({
   };
   const openInRail = (docId: string) => {
     expandRightPane();
+    setMobileRailSheetOpen(true);
     setRail((r) => ({
       mode: "preview",
       docId,
@@ -1390,7 +1294,10 @@ export function ChatPanel({
       turnIndex: r.mode === "sources" ? r.turnIndex : null,
     }));
   };
-  const closeRail = () => setRail({ mode: "none" });
+  const closeRail = () => {
+    setRail({ mode: "none" });
+    setMobileRailSheetOpen(false);
+  };
   const backFromPreview = () =>
     setRail((r) =>
       r.mode === "preview" && r.from === "sources" && r.turnIndex !== null
@@ -1423,6 +1330,17 @@ export function ChatPanel({
           onNew={reset}
         />
         <div className="chat-main">
+          <div className="chat-mobile-topbar">
+            <button
+              type="button"
+              className="chat-mobile-menu-btn"
+              aria-label="Open conversations"
+              onClick={() => setMobileThreadsOpen(true)}
+            >
+              ☰ Conversations
+            </button>
+            {hasTitle && <span className="chat-mobile-title ellip">{columnTitle}</span>}
+          </div>
           {hasTitle && (
             <div className="result-head">
               <h3 className="chat-column-title" title={columnTitle}>
@@ -1453,8 +1371,6 @@ export function ChatPanel({
                 <AnswerBlock
                   turn={turn}
                   onOpenDocument={openInRail}
-                  sourcesActive={rail.mode === "sources" && rail.turnIndex === i}
-                  onShowSources={() => showSources(i)}
                   canModify={streaming === null}
                   onEdit={() => editQuestion(i)}
                   onDelete={() => deleteQuestion(i)}
@@ -1476,10 +1392,12 @@ export function ChatPanel({
             </button>
           )}
 
-          <div className="chat-toggle-row">
+          <form onSubmit={ask} className="search-form chat-ask-form chat-b-form">
+            {optionsOpen && (
+              <div className="chat-composer-menu" role="region" aria-label="Composer options menu">
             {mode === "advanced" && (
               <>
-                <span className="chat-toggle">
+                <span className="chat-menu-item">
                   <label className="chat-reasoning-toggle">
                     <span className="muted">Mode</span>
                     <select
@@ -1502,7 +1420,7 @@ export function ChatPanel({
                   </InfoHint>
                 </span>
 
-                <span className="chat-toggle">
+                <span className="chat-menu-item">
                   <label className="chat-reasoning-toggle">
                     <input
                       type="checkbox"
@@ -1521,7 +1439,7 @@ export function ChatPanel({
               </>
             )}
 
-            <span className="chat-toggle">
+            <span className="chat-menu-item">
               <label className="chat-reasoning-toggle">
                 <input
                   type="checkbox"
@@ -1539,7 +1457,7 @@ export function ChatPanel({
               </InfoHint>
             </span>
 
-            <span className="chat-toggle">
+            <span className="chat-menu-item">
               <label className="chat-reasoning-toggle">
                 <input
                   type="checkbox"
@@ -1555,19 +1473,22 @@ export function ChatPanel({
                 memory. Available only on a <strong>new conversation</strong>.
               </InfoHint>
             </span>
-          </div>
 
-          {incognito && (
-            <p role="status" className="banner-warning chat-incognito-note">
-              Incognito is on - this conversation will not be saved, and nothing is recalled or
-              remembered.
-            </p>
-          )}
-
-          <form onSubmit={ask} className="search-form chat-ask-form">
+              </div>
+            )}
+            <button
+              type="button"
+              className="chat-options-btn"
+              aria-label="Composer options"
+              aria-expanded={optionsOpen}
+              title="Mode, reasoning &amp; memory options"
+              onClick={() => setOptionsOpen((o) => !o)}
+            >
+              +
+            </button>
             <textarea
               className="chat-ask-input"
-              rows={3}
+              rows={1}
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               onKeyDown={(e) => {
@@ -1586,13 +1507,20 @@ export function ChatPanel({
               disabled={streaming !== null}
             />
             {streaming !== null ? (
-              <button type="button" onClick={stop}>
+              <button type="button" onClick={stop} className="chat-ask-submit is-stop">
                 Stop
               </button>
             ) : (
-              <button type="submit">Ask</button>
+              <button type="submit" className="chat-ask-submit">Ask</button>
             )}
           </form>
+
+          {incognito && (
+            <p role="status" className="banner-warning chat-incognito-note">
+              Incognito is on - this conversation will not be saved, and nothing is recalled or
+              remembered.
+            </p>
+          )}
 
           {errorMsg && (
             <p role="alert" className="status-error">
@@ -1604,6 +1532,39 @@ export function ChatPanel({
             Local-first. Network egress is disabled by default.
           </p>
         </div>
+        {mobileThreadsOpen && (
+          <div className="chat-mobile-drawer-wrap">
+            <div className="chat-drawer-backdrop" onClick={() => setMobileThreadsOpen(false)} />
+            <div className="chat-mobile-drawer" role="dialog" aria-label="Conversations drawer">
+              <button
+                type="button"
+                className="chat-drawer-close"
+                aria-label="Close conversations drawer"
+                onClick={() => setMobileThreadsOpen(false)}
+              >
+                ×
+              </button>
+              <ThreadList
+                threads={threads}
+                activeId={threadId}
+                streamingIds={streamingThreads}
+                unreadIds={unreadThreads}
+                collapsed={false}
+                onToggleCollapse={() => setMobileThreadsOpen(false)}
+                onResume={(id) => { setMobileThreadsOpen(false); resume(id); }}
+                onDelete={removeThread}
+                onRename={renameThread}
+                onNew={() => { setMobileThreadsOpen(false); reset(); }}
+              />
+            </div>
+          </div>
+        )}
+        {mobileRailSheetOpen && (
+          <div
+            className="chat-rail-backdrop"
+            onClick={() => { setMobileRailSheetOpen(false); if (mode === "simple") closeRail(); else toggleRightPane(); }}
+          />
+        )}
         {/* Advanced keeps the persistent Activity rail; Simple opens sources/previews on demand. */}
         {(mode === "advanced" || rail.mode !== "none") && (mode === "advanced" && rightPaneCollapsed ? (
           <aside
@@ -1625,6 +1586,7 @@ export function ChatPanel({
         ) : (
           <aside
             id="chat-right-pane"
+            data-mobile-sheet={mobileRailSheetOpen ? "true" : undefined}
             className="chat-right-pane"
             aria-label={
               rail.mode === "preview"
@@ -1668,7 +1630,7 @@ export function ChatPanel({
               <button
                 type="button"
                 className="chat-threads-toggle-text"
-                onClick={mode === "simple" ? closeRail : toggleRightPane}
+                onClick={() => { setMobileRailSheetOpen(false); if (mode === "simple") closeRail(); else toggleRightPane(); }}
                 aria-expanded={mode === "advanced" ? true : undefined}
                 aria-label={
                   mode === "advanced"

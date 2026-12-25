@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { UniteEntitiesModal, manualUniteWarning } from "./UniteEntitiesModal";
+import type { UniteCandidate, UniteCompletedInfo } from "./UniteEntitiesModal";
+
 import {
   entityDisplayName,
   fetchKgNodes,
@@ -14,14 +17,9 @@ import {
   type KgResolutionReport,
 } from "./api";
 
-interface BasketItem {
-  id: string;
-  label: string;
-  value: string;
-  type: string;
-  docs?: number;
-  prevDisplayName?: string | null;
-}
+export { manualUniteWarning };
+
+type BasketItem = UniteCandidate;
 
 interface UndoPair {
   canonicalId: string;
@@ -49,63 +47,6 @@ function methodChipClass(method: string): string {
   if (method === "ocr_typo" || method === "token_typo") return "ocr";
   if (method === "ocr_near") return "near";
   return "fuzzy";
-}
-
-function firstGivenWord(label: string): string {
-  const cleaned = label
-    .replace(/[(),/]/g, " ")
-    .trim()
-    .toLowerCase()
-    .replace(/^(frau|herr|herrn|mrs|mr|ms|miss|dr|prof)\s+/, "");
-  const first = cleaned.split(/\s+/)[0] ?? "";
-  return first.replace(/-.*$/, "");
-}
-
-function editDistanceAtLeast3(a: string, b: string): boolean {
-  if (Math.abs(a.length - b.length) > 2) return false;
-  // Damerau-Levenshtein small helper; returns true when distance > 2.
-  const m = a.length;
-  const n = b.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, (_, i) =>
-    Array.from({ length: n + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)),
-  );
-  for (let i = 1; i <= m; i += 1) {
-    for (let j = 1; j <= n; j += 1) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
-      }
-    }
-  }
-  return dp[m][n] > 2;
-}
-
-/** Soft warning for manual selection; never blocks a human steward's unite. */
-function isCleanNameLabel(label: string): boolean {
-  const words = label.trim().split(/\s+/).filter(Boolean);
-  // Clean human-readable names only: letters/spaces/parentheses/hyphens, no OCR digits or commas.
-  return words.length >= 2 && !/[\d,/@]/.test(label);
-}
-
-export function manualUniteWarning(items: BasketItem[]): string | null {
-  const persons = items.filter((i) => i.type === "PERSON" && isCleanNameLabel(i.label));
-  const wordsOf = (l: string) =>
-    l.replace(/[()]/g, " ").toLowerCase().split(/\s+/).filter(Boolean);
-  for (let i = 0; i < persons.length; i += 1) {
-    for (let j = i + 1; j < persons.length; j += 1) {
-      const ga = firstGivenWord(persons[i].label);
-      const gb = firstGivenWord(persons[j].label);
-      const wa = wordsOf(persons[i].label);
-      const wb = wordsOf(persons[j].label);
-      // Skip inverted order ("Cotirlea Viviana") where the other name's word is in this name.
-      if (wa.includes(gb) || wb.includes(ga)) continue;
-      if (ga.length >= 3 && gb.length >= 3 && ga !== gb && editDistanceAtLeast3(ga, gb)) {
-        return `Possible different people: "${persons[i].label}" and "${persons[j].label}" have different given names. Unite only if you are sure they are the same person.`;
-      }
-    }
-  }
-  return null;
 }
 
 function pairKey(s: KgMergeSuggestion): string {
@@ -136,8 +77,6 @@ function clusterMembers(cl: KgResolutionCluster): BasketItem[] {
 
 function bestSurvivorId(items: BasketItem[]): string {
   if (!items.length) return "";
-  const preferred = items.find((i) => i.label === "Viviana (Cornelia) Cotirlea");
-  if (preferred) return preferred.id;
   return items.slice().sort((a, b) => (b.docs ?? 0) - (a.docs ?? 0))[0].id;
 }
 
@@ -165,12 +104,11 @@ export function KgDuplicatesPanel() {
   const [basketName, setBasketName] = useState("");
   const [basketNameEdited, setBasketNameEdited] = useState(false);
 
-  const [modalItems, setModalItems] = useState<BasketItem[] | null>(null);
-  const [modalSurvivor, setModalSurvivor] = useState("");
-  const [modalName, setModalName] = useState("");
-  const [modalNameEdited, setModalNameEdited] = useState(false);
-  const [modalAck, setModalAck] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
+  const [modalConfig, setModalConfig] = useState<{
+    items: BasketItem[];
+    survivorId?: string;
+    customName?: string;
+  } | null>(null);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [undoRecord, setUndoRecord] = useState<UndoRecord | null>(null);
@@ -312,22 +250,49 @@ export function KgDuplicatesPanel() {
   }
 
   function openModal(items: BasketItem[], preferredSurvivor?: string, customName?: string) {
-    const survivor = preferredSurvivor && items.some((i) => i.id === preferredSurvivor)
-      ? preferredSurvivor
-      : bestSurvivorId(items);
-    const survivorLabel =
-      items.find((i) => i.id === survivor)?.label ?? customName ?? "";
-    setModalItems(items);
-    setModalSurvivor(survivor);
-    setModalName(customName !== undefined ? customName : survivorLabel);
-    setModalNameEdited(customName !== undefined);
-    setModalAck(false);
-    setModalError(null);
+    const survivor =
+      preferredSurvivor && items.some((i) => i.id === preferredSurvivor)
+        ? preferredSurvivor
+        : bestSurvivorId(items);
+    setModalConfig({ items, survivorId: survivor, customName });
   }
 
   function closeModal() {
-    if (busy) return;
-    setModalItems(null);
+    setModalConfig(null);
+  }
+
+  async function handleUniteSuccess(
+    res: import("./api").KgUniteResult,
+    items: BasketItem[],
+    survivorId: string,
+    finalName: string,
+    clearBasketAfter: boolean,
+  ) {
+    const others = items.map((i) => i.id).filter((id) => id !== survivorId);
+    const pairs: UndoPair[] = others.map((aid) => ({ canonicalId: res.canonical.id, aliasId: aid }));
+    const prevNames: Record<string, string | null> = finalName.trim()
+      ? { [res.canonical.id]: prevDisplayNameFor(survivorId, items) }
+      : {};
+    const newName = res.canonical.display_name || finalName || res.canonical.normalized_value;
+    setBasket((prev) =>
+      clearBasketAfter ? [] : prev.filter((b) => !others.includes(b.id)),
+    );
+    if (clearBasketAfter) {
+      setBasketSurvivorId(null);
+      setBasketNameEdited(false);
+      setBasketName("");
+    }
+    closeModal();
+    setBrowseNonce((n) => n + 1);
+    await loadPreview();
+    showUndoToast(
+      {
+        message: `United ${items.length} records into “${newName}”.`,
+        pairs,
+        previousDisplayNames: prevNames,
+      },
+      res.warnings && res.warnings.length ? res.warnings.join(" ") : null,
+    );
   }
 
   async function executeUnite(
@@ -339,7 +304,6 @@ export function KgDuplicatesPanel() {
     const others = items.map((i) => i.id).filter((id) => id !== survivorId);
     if (!others.length) return;
     setBusy("unite");
-    setModalError(null);
     try {
       const res = await uniteKgEntities({
         canonical_id: survivorId,
@@ -347,41 +311,13 @@ export function KgDuplicatesPanel() {
         display_name: finalName.trim() ? finalName.trim() : null,
       });
       if (!mountedRef.current) return;
-      const pairs: UndoPair[] = others.map((aid) => ({ canonicalId: res.canonical.id, aliasId: aid }));
-      const prevNames: Record<string, string | null> =
-        finalName.trim()
-          ? { [res.canonical.id]: prevDisplayNameFor(survivorId, items) }
-          : {};
-      const newName = res.canonical.display_name || finalName || res.canonical.normalized_value;
-      setBasket((prev) =>
-        clearBasketAfter ? [] : prev.filter((b) => !others.includes(b.id)),
-      );
-      if (clearBasketAfter) {
-        setBasketSurvivorId(null);
-        setBasketNameEdited(false);
-        setBasketName("");
-      }
-      setModalItems(null);
-      setBrowseNonce((n) => n + 1);
-      await loadPreview();
-      showUndoToast(
-        {
-          message: `United ${items.length} records into “${newName}”.`,
-          pairs,
-          previousDisplayNames: prevNames,
-        },
-        res.warnings && res.warnings.length ? res.warnings.join(" ") : null,
-      );
+      await handleUniteSuccess(res, items, survivorId, finalName, clearBasketAfter);
     } catch (err) {
-      if (!mountedRef.current) return;
-      const msg = errorMessage(err);
-      setModalError(msg);
-      setError(msg);
+      if (mountedRef.current) setError(errorMessage(err));
     } finally {
       if (mountedRef.current) setBusy(null);
     }
   }
-
 
   function pairBasketItems(s: KgMergeSuggestion): BasketItem[] {
     const cl = clusters.find((c) => c.canonical_id === s.canonical_id);
@@ -489,12 +425,6 @@ export function KgDuplicatesPanel() {
   const review = report?.review ?? [];
   const checkedReviewCount = review.filter((s) => reviewChecked[pairKey(s)]).length;
   const allReviewChecked = review.length > 0 && checkedReviewCount === review.length;
-  const modalMembers = modalItems ?? [];
-  const modalSurvItem = modalMembers.find((m) => m.id === modalSurvivor);
-  const effectiveModalName = modalNameEdited
-    ? modalName
-    : (modalSurvItem?.label ?? modalName);
-  const modalWarning = manualUniteWarning(modalMembers);
 
   return (
     <section className="kgd-root" aria-label="Duplicate entities and merging" role="region">
@@ -931,137 +861,22 @@ export function KgDuplicatesPanel() {
         </aside>
       </div>
 
-      {modalItems && (
-        <div
-          className="admin-dialog-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeModal();
+      {modalConfig && (
+        <UniteEntitiesModal
+          items={modalConfig.items}
+          initialSurvivorId={modalConfig.survivorId}
+          initialName={modalConfig.customName}
+          onClose={closeModal}
+          onCompleted={async (info: UniteCompletedInfo) => {
+            await handleUniteSuccess(
+              info.result,
+              info.items,
+              info.survivorId,
+              info.finalName,
+              false,
+            );
           }}
-        >
-          <div
-            className="kgd-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Unite selected entities"
-          >
-            <div className="kgd-modal-head">
-              <strong>Unite {modalMembers.length} records into one</strong>
-              <button
-                type="button"
-                className="kgd-icon-btn"
-                aria-label="Close unite dialog"
-                disabled={busy !== null}
-                onClick={closeModal}
-              >
-                ✕
-              </button>
-            </div>
-            <div className="kgd-modal-body">
-              <p className="kgd-muted kgd-small kgd-modal-lead">
-                Choose which record survives, then give the united node any name you want.
-              </p>
-              <div className="kgd-modal-cands">
-                {modalMembers.map((m) => {
-                  const isSurv = m.id === modalSurvivor;
-                  return (
-                    <label className={`kgd-cand-card${isSurv ? " chosen" : ""}`} key={m.id}>
-                      <input
-                        type="radio"
-                        name="modal-survivor"
-                        checked={isSurv}
-                        aria-label={`Unite survivor ${m.label}`}
-                        onChange={() => {
-                          setModalSurvivor(m.id);
-                          if (!modalNameEdited) {
-                            setModalName(m.label);
-                          }
-                        }}
-                      />
-                      <div className="kgd-cand-info">
-                        <div className="kgd-cand-title">
-                          <strong>{m.label}</strong>
-                          {isSurv && <span className="kgd-chip tok_set">Survives</span>}
-                        </div>
-                        <div className="kgd-muted kgd-small">
-                          <code>{m.value}</code>
-                          {m.docs !== undefined ? ` · ${m.docs} docs` : ""}
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-
-              <div className="kgd-name-field">
-                <label htmlFor="kgd-modal-name" className="kgd-name-label">
-                  New node name
-                </label>
-                <input
-                  id="kgd-modal-name"
-                  className="kgd-input"
-                  type="text"
-                  value={effectiveModalName}
-                  onChange={(e) => {
-                    setModalName(e.target.value);
-                    setModalNameEdited(true);
-                  }}
-                />
-                <span className="kgd-muted kgd-small">
-                  Edit this if the suggested name isn&apos;t right — you can give the united node any name you want.
-                </span>
-              </div>
-
-              {modalWarning ? (
-                <div className="kgd-warn-box">{modalWarning}</div>
-              ) : (
-                <div className="kgd-ok-box">
-                  All selected names look compatible. Old names remain searchable aliases, and you
-                  can undo this merge afterwards.
-                </div>
-              )}
-
-              {modalError && (
-                <p role="alert" className="status-error kgd-error">
-                  {modalError}
-                </p>
-              )}
-
-              <label className="kgd-ack-check">
-                <input
-                  type="checkbox"
-                  checked={modalAck}
-                  onChange={(e) => setModalAck(e.target.checked)}
-                />
-                I checked that these records belong to the same real-world entity
-              </label>
-            </div>
-            <div className="kgd-modal-foot">
-              <button
-                type="button"
-                className="btn-secondary kgd-btn"
-                disabled={busy !== null}
-                onClick={closeModal}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="kgd-primary-btn"
-                disabled={!modalAck || busy !== null || modalMembers.length < 2}
-                onClick={() =>
-                  void executeUnite(
-                    modalMembers,
-                    modalSurvivor,
-                    effectiveModalName,
-                    false,
-                  )
-                }
-              >
-                {busy === "unite" ? "Uniting…" : "Unite into one"}
-              </button>
-            </div>
-          </div>
-        </div>
+        />
       )}
 
       {undoToastVisible && undoRecord && (

@@ -55,6 +55,9 @@ class ResolutionCluster:
     alias_labels: tuple[str, ...]
     methods: tuple[str, ...]
     tier: str
+    canonical_docs: int = 0
+    alias_docs: tuple[int, ...] = ()
+    alias_values: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -257,6 +260,9 @@ def plan_person_merges(
                 alias_labels=tuple(_display_label(by_id[a.alias_id]) for a in actions_for_cluster),
                 methods=methods,
                 tier="tier_a_llm" if has_tier_b else "tier_a",
+                canonical_docs=support.get(root.id, (0, 0))[0],
+                alias_docs=tuple(support.get(a.alias_id, (0, 0))[0] for a in actions_for_cluster),
+                alias_values=tuple(by_id[a.alias_id].normalized_value for a in actions_for_cluster),
             )
         )
 

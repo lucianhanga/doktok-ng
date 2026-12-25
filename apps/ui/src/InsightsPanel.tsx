@@ -3,16 +3,25 @@ import { useEffect, useState } from "react";
 import { CategoriesPanel } from "./CategoriesPanel";
 import { EmbeddingMapPanel } from "./EmbeddingMapPanel";
 import { KnowledgeGraphPanel } from "./KnowledgeGraphPanel";
+import { KgDuplicatesPanel } from "./KgDuplicatesPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { TagsPanel } from "./TagsPanel";
 import { WordCloudPanel } from "./WordCloudPanel";
 import { loadJSON, saveJSON } from "./persist";
 
-type InsightsSub = "memory" | "graph" | "map" | "cloud" | "categories" | "tags";
+type InsightsSub =
+  | "memory"
+  | "graph"
+  | "duplicates"
+  | "map"
+  | "cloud"
+  | "categories"
+  | "tags";
 
 const SUB_TABS: { id: InsightsSub; label: string }[] = [
   { id: "memory", label: "Memory" },
   { id: "graph", label: "Knowledge Graph" },
+  { id: "duplicates", label: "Duplicates" },
   { id: "map", label: "Embedding Map" },
   { id: "cloud", label: "Word Cloud" },
   { id: "categories", label: "Categories" },
@@ -28,6 +37,7 @@ const DEFAULT_SUB: InsightsSub = "memory";
 const SUB_INITIALS: Record<InsightsSub, string> = {
   memory: "M",
   graph: "KG",
+  duplicates: "DU",
   map: "EM",
   cloud: "WC",
   categories: "C",
@@ -133,6 +143,7 @@ export function InsightsPanel({
         <div className="settings-pane">
           {sub === "memory" && <MemoryPanel />}
           {sub === "graph" && <KnowledgeGraphPanel onOpenDocument={onOpenDocument} />}
+          {sub === "duplicates" && <KgDuplicatesPanel />}
           {sub === "map" && <EmbeddingMapPanel />}
           {sub === "cloud" && <WordCloudPanel />}
           {sub === "categories" && (

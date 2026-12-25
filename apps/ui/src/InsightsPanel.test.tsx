@@ -272,3 +272,16 @@ test("sub-tab choice is persisted to localStorage and restored on next render", 
     "true",
   );
 });
+
+test("Duplicates sub-tab opens the Option D duplicate resolution workbench", async () => {
+  mockFetch();
+  const user = userEvent.setup();
+  render(<InsightsPanel onFilterByCategory={vi.fn()} />);
+
+  const tab = screen.getByRole("tab", { name: "Duplicates" });
+  await user.click(tab);
+  expect(tab).toHaveAttribute("aria-selected", "true");
+  expect(
+    await screen.findByRole("region", { name: "Duplicate entities and merging" }),
+  ).toBeInTheDocument();
+});

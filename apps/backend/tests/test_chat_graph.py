@@ -261,3 +261,79 @@ def test_graph_trace_steps_carry_iso8601_timestamps() -> None:
         assert se.trace_step is not None
         assert se.trace_step.at is not None, f"step {se.trace_step.kind!r} is missing 'at'"
         datetime.fromisoformat(se.trace_step.at)  # raises if malformed
+
+
+def test_graph_stream_lifecycle_ids_durations_and_draft_progress() -> None:
+    model = _model([ToolCallTurn(text="grounded draft answer [1]"), ToolCallTurn(text="OK")])
+    events = list(
+        run_graph_stream("t", "what is the rent", model=model, gateway=_gateway(), tool_specs=[])
+    )
+    types = [e.type for e in events]
+    assert types[-3:] == ["token", "sources", "done"]
+    assert "metrics" in types and types.index("metrics") < types.index("token")
+
+    starts = [e for e in events if e.type == "step_start" and e.trace_step]
+    dones = [e for e in events if e.type == "step" and e.trace_step]
+    assert dones
+    for d in dones:
+        ds = d.trace_step
+        assert ds.status == "done"
+        assert ds.id and isinstance(ds.duration_ms, int) and ds.duration_ms >= 0
+
+    for kind in ("retrieval", "draft", "critique"):
+        matches = [d.trace_step.id for d in dones if d.trace_step.kind == kind]
+        assert matches, f"missing {kind} completion step"
+        for did in matches:
+            assert any(s.trace_step.id == did and s.trace_step.status == "running" for s in starts)
+
+    draft_done = next(d.trace_step for d in dones if d.trace_step.kind == "draft")
+    draft_stream = "".join(
+        e.delta for e in events if e.type == "step_progress" and e.step_id == draft_done.id
+    )
+    assert "grounded draft answer" in draft_stream
+
+
+def test_graph_revise_attempts_have_distinct_draft_ids_and_progress() -> None:
+    scripted = ScriptedModel(
+        [
+            ToolCallTurn(text="first draft"),
+            ToolCallTurn(text="REVISE: cite the source"),
+            ToolCallTurn(text="second draft [1]"),
+            ToolCallTurn(text="OK"),
+        ]
+    )
+    events = list(
+        run_graph_stream(
+            "t",
+            "what is the rent",
+            model=cast(ToolCallingChatModel, scripted),
+            gateway=_gateway(),
+            tool_specs=[],
+        )
+    )
+    drafts = [
+        e.trace_step
+        for e in events
+        if e.type == "step" and e.trace_step and e.trace_step.kind == "draft"
+    ]
+    assert len(drafts) == 2
+    assert [d.attempt for d in drafts] == [1, 2]
+    assert drafts[0].id and drafts[1].id and drafts[0].id != drafts[1].id
+    p1 = "".join(e.delta for e in events if e.type == "step_progress" and e.step_id == drafts[0].id)
+    p2 = "".join(e.delta for e in events if e.type == "step_progress" and e.step_id == drafts[1].id)
+    assert "first draft" in p1 and "second draft" not in p1
+    assert "second draft" in p2 and "first draft" not in p2
+
+
+def test_run_graph_accumulates_multiple_token_chunks(monkeypatch) -> None:
+    import doktok_api.orchestration.graph as graph_mod
+
+    def fake_stream(*args, **kwargs):
+        yield ChatEvent(type="token", delta="hello ")
+        yield ChatEvent(type="token", delta="world")
+        yield ChatEvent(type="sources", citations=[])
+        yield ChatEvent(type="done", grounded=True)
+
+    monkeypatch.setattr(graph_mod, "run_graph_stream", fake_stream)
+    ans = run_graph("t", "q", model=_model([]), gateway=_gateway(), tool_specs=[])
+    assert ans.answer == "hello world"

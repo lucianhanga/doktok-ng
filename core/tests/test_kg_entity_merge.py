@@ -235,9 +235,9 @@ def test_split_reverses_a_merge() -> None:
     assert kg.entity_count(TENANT) == 2
     # The alias mapping is gone: future ingests resolve the surface back to its own node.
     assert (EntityType.PERSON.value, "lucianhanga") not in kg.alias_map(TENANT)
-    # Mentions are NOT walked back by split (port contract): the next KG feature reprocess
-    # re-derives them onto the restored node via the deterministic ids.
-    assert {m.document_id for m in kg.mentions_for_entity(TENANT, "canon")} == {"d1"}
+    # Lineage-backed rollback (#970): the alias's mentions move back from canonical to alias.
+    assert {m.document_id for m in kg.mentions_for_entity(TENANT, "alias")} == {"d1"}
+    assert kg.mentions_for_entity(TENANT, "canon") == []
     # A split audit row follows the merge row.
     assert [row["action"] for row in kg._merge_log] == ["merge", "split"]
     assert kg._merge_log[-1]["alias_id"] == "alias"

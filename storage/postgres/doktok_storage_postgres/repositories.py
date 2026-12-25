@@ -2141,10 +2141,15 @@ class PostgresKnowledgeGraphRepository:
             if canonical["id"] == alias["id"]:
                 return False  # self-merge (directly or via the chain) is a no-op
             already_merged = alias["canonical_id"] == canonical["id"]
-            # 1. Alias map: store BOTH the canonical resolution key (#968 PERSON clean sort key)
-            # and the raw normalized_value key so legacy and new mention lookups both hit.
+            lineage: dict[str, Any] | None = None
+            if not already_merged:
+                lineage = self._capture_merge_lineage(cur, tenant_id, alias["id"])
+            # 1. Alias map: BOTH canonical resolution key (#968) and raw normalized_value key.
             res_key = entity_resolution_key(alias["entity_type"], alias["normalized_value"])
-            for alias_key in dict.fromkeys((res_key, alias["normalized_value"])):
+            own_keys = list(dict.fromkeys((res_key, alias["normalized_value"])))
+            if lineage is not None:
+                lineage["own_alias_keys"] = own_keys
+            for alias_key in own_keys:
                 conn.execute(
                     "INSERT INTO kg_entity_aliases (tenant_id, entity_type, alias_normalized, "
                     "canonical_entity_id, surface_form, source, confidence) "
@@ -2173,29 +2178,97 @@ class PostgresKnowledgeGraphRepository:
                 "UPDATE kg_entities SET canonical_id=%s WHERE tenant_id=%s AND canonical_id=%s",
                 (canonical["id"], tenant_id, alias["id"]),
             )
-            # 3. Re-point the alias's mentions and edges onto the canonical (edge duplicates merge
-            #    by moving provenance and recomputing evidence counts).
+            # 3. Re-point mentions and edges onto canonical (duplicates merge provenance).
             conn.execute(
                 "UPDATE kg_entity_mentions SET canonical_entity_id=%s "
                 "WHERE tenant_id=%s AND canonical_entity_id=%s",
                 (canonical["id"], tenant_id, alias["id"]),
             )
             self._repoint_edges(conn, tenant_id, alias["id"], canonical["id"])
-            # 4. Keep the alias node (reversibility) - it just points at its canonical now.
+            # 4. Keep the alias node (reversibility) - points at its canonical now.
             conn.execute(
                 "UPDATE kg_entities SET canonical_id=%s, updated_at=now() "
                 "WHERE tenant_id=%s AND id=%s",
                 (canonical["id"], tenant_id, alias["id"]),
             )
             if already_merged:
-                return False  # idempotent re-merge: state re-asserted, nothing new to log
+                return False
+            merge_log_id = uuid.uuid4().hex
             conn.execute(
                 "INSERT INTO kg_entity_merge_log "
                 "(id, tenant_id, action, canonical_id, alias_id, method, score, actor) "
                 "VALUES (%s, %s, 'merge', %s, %s, %s, %s, %s)",
-                (uuid.uuid4().hex, tenant_id, canonical["id"], alias["id"], method, score, actor),
+                (merge_log_id, tenant_id, canonical["id"], alias["id"], method, score, actor),
             )
+            if lineage is not None:
+                conn.execute(
+                    "INSERT INTO kg_merge_lineage "
+                    "(merge_log_id, tenant_id, canonical_id, alias_id, lineage) "
+                    "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (merge_log_id) DO NOTHING",
+                    (
+                        merge_log_id,
+                        tenant_id,
+                        canonical["id"],
+                        alias["id"],
+                        Json(lineage),
+                    ),
+                )
         return True
+
+    def _capture_merge_lineage(self, cur: Any, tenant_id: str, alias_id: str) -> dict[str, Any]:
+        mention_ids = [
+            r["mention_id"]
+            for r in cur.execute(
+                "SELECT mention_id FROM kg_entity_mentions "
+                "WHERE tenant_id=%s AND canonical_entity_id=%s",
+                (tenant_id, alias_id),
+            ).fetchall()
+        ]
+        prior_alias_keys = [
+            r["alias_normalized"]
+            for r in cur.execute(
+                "SELECT alias_normalized FROM kg_entity_aliases "
+                "WHERE tenant_id=%s AND canonical_entity_id=%s",
+                (tenant_id, alias_id),
+            ).fetchall()
+        ]
+        edges: list[dict[str, Any]] = []
+        edge_rows = cur.execute(
+            "SELECT id, src_entity_id, predicate, dst_entity_id FROM kg_edges "
+            "WHERE tenant_id=%s AND (src_entity_id=%s OR dst_entity_id=%s)",
+            (tenant_id, alias_id, alias_id),
+        ).fetchall()
+        for erow in edge_rows:
+            eid = erow["id"]
+            prov_ids = [
+                r["id"]
+                for r in cur.execute(
+                    "SELECT id FROM kg_edge_provenance WHERE edge_id=%s", (eid,)
+                ).fetchall()
+            ]
+            edges.append(
+                {
+                    "id": eid,
+                    "src": erow["src_entity_id"],
+                    "predicate": erow["predicate"],
+                    "dst": erow["dst_entity_id"],
+                    "prov_ids": prov_ids,
+                }
+            )
+        child_node_ids = [
+            r["id"]
+            for r in cur.execute(
+                "SELECT id FROM kg_entities WHERE tenant_id=%s AND canonical_id=%s",
+                (tenant_id, alias_id),
+            ).fetchall()
+        ]
+        return {
+            "mention_ids": mention_ids,
+            "prior_alias_keys": prior_alias_keys,
+            "own_alias_keys": [],
+            "child_node_ids": child_node_ids,
+            "edges": edges,
+        }
 
     def split_entity(self, tenant_id: str, alias_id: str, *, actor: str = "system") -> bool:
         self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
@@ -2205,31 +2278,130 @@ class PostgresKnowledgeGraphRepository:
             node = self._node_row(cur, tenant_id, alias_id)
             if node is None or not node["canonical_id"] or node["canonical_id"] == node["id"]:
                 return False
-            # Drop the alias mapping so future ingests resolve the surface back to its own node.
-            res_key = entity_resolution_key(node["entity_type"], node["normalized_value"])
-            conn.execute(
-                "DELETE FROM kg_entity_aliases "
-                "WHERE tenant_id=%s AND entity_type=%s AND alias_normalized = ANY(%s) "
-                "AND canonical_entity_id=%s",
-                (
-                    tenant_id,
-                    node["entity_type"],
-                    list({res_key, node["normalized_value"]}),
-                    node["canonical_id"],
-                ),
-            )
-            conn.execute(
+            root_id = node["canonical_id"]
+            lin_row = cur.execute(
+                "SELECT merge_log_id, lineage FROM kg_merge_lineage "
+                "WHERE tenant_id=%s AND alias_id=%s AND canonical_id=%s "
+                "ORDER BY created_at DESC LIMIT 1",
+                (tenant_id, alias_id, root_id),
+            ).fetchone()
+            lineage = lin_row["lineage"] if lin_row else None
+
+            mention_ids = (lineage or {}).get("mention_ids") or []
+            if mention_ids:
+                cur.execute(
+                    "UPDATE kg_entity_mentions SET canonical_entity_id=%s "
+                    "WHERE tenant_id=%s AND canonical_entity_id=%s AND mention_id = ANY(%s)",
+                    (alias_id, tenant_id, root_id, mention_ids),
+                )
+
+            edges = (lineage or {}).get("edges") or []
+            if edges:
+                old_edge_ids = [e["id"] for e in edges]
+                all_prov_ids = [pid for e in edges for pid in e.get("prov_ids", [])]
+                survivor_ids: set[str] = set()
+                if all_prov_ids:
+                    rows = cur.execute(
+                        "SELECT id, edge_id FROM kg_edge_provenance WHERE id = ANY(%s)",
+                        (all_prov_ids,),
+                    ).fetchall()
+                    survivor_ids = {r["edge_id"] for r in rows} - set(old_edge_ids)
+                for oe in edges:
+                    cur.execute(
+                        "INSERT INTO kg_edges (id, tenant_id, src_entity_id, predicate, "
+                        "dst_entity_id, evidence_count, metadata) "
+                        "VALUES (%s, %s, %s, %s, %s, 0, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+                        (oe["id"], tenant_id, oe["src"], oe["predicate"], oe["dst"]),
+                    )
+                    provs = oe.get("prov_ids") or []
+                    if provs:
+                        cur.execute(
+                            "UPDATE kg_edge_provenance SET edge_id=%s WHERE id = ANY(%s)",
+                            (oe["id"], provs),
+                        )
+                affected = list(set(old_edge_ids) | survivor_ids)
+                cur.execute(
+                    "UPDATE kg_edges SET evidence_count = ("
+                    "  SELECT count(*) FROM kg_edge_provenance WHERE edge_id=kg_edges.id"
+                    ") WHERE id = ANY(%s)",
+                    (affected,),
+                )
+                extra_survivors = list(survivor_ids)
+                if extra_survivors:
+                    cur.execute(
+                        "DELETE FROM kg_edges WHERE id = ANY(%s) AND evidence_count = 0",
+                        (extra_survivors,),
+                    )
+
+            child_node_ids = (lineage or {}).get("child_node_ids") or []
+            if child_node_ids:
+                cur.execute(
+                    "UPDATE kg_entities SET canonical_id=%s, updated_at=now() "
+                    "WHERE tenant_id=%s AND id = ANY(%s) AND canonical_id=%s",
+                    (alias_id, tenant_id, child_node_ids, root_id),
+                )
+            # Restore chain alias rows.
+            prior_alias_keys = (lineage or {}).get("prior_alias_keys") or []
+            if prior_alias_keys:
+                cur.execute(
+                    "UPDATE kg_entity_aliases SET canonical_entity_id=%s "
+                    "WHERE tenant_id=%s AND canonical_entity_id=%s "
+                    "AND alias_normalized = ANY(%s)",
+                    (alias_id, tenant_id, root_id, prior_alias_keys),
+                )
+
+            own_keys = (lineage or {}).get("own_alias_keys")
+            if own_keys is None:
+                res_key = entity_resolution_key(node["entity_type"], node["normalized_value"])
+                own_keys = list({res_key, node["normalized_value"]})
+            if own_keys:
+                cur.execute(
+                    "DELETE FROM kg_entity_aliases "
+                    "WHERE tenant_id=%s AND entity_type=%s AND alias_normalized = ANY(%s) "
+                    "AND canonical_entity_id=%s",
+                    (tenant_id, node["entity_type"], list(own_keys), root_id),
+                )
+            if lin_row is not None:
+                cur.execute(
+                    "DELETE FROM kg_merge_lineage WHERE merge_log_id=%s",
+                    (lin_row["merge_log_id"],),
+                )
+            cur.execute(
                 "UPDATE kg_entities SET canonical_id=NULL, updated_at=now() "
                 "WHERE tenant_id=%s AND id=%s",
                 (tenant_id, alias_id),
             )
-            conn.execute(
+            cur.execute(
                 "INSERT INTO kg_entity_merge_log "
                 "(id, tenant_id, action, canonical_id, alias_id, method, score, actor) "
                 "VALUES (%s, %s, 'split', %s, %s, 'manual', NULL, %s)",
-                (uuid.uuid4().hex, tenant_id, node["canonical_id"], alias_id, actor),
+                (uuid.uuid4().hex, tenant_id, root_id, alias_id, actor),
             )
         return True
+
+    def node_support_counts(self, tenant_id: str) -> dict[str, tuple[int, int]]:
+        """``node_id -> (distinct document support, incident edge count)`` for survivorship."""
+        with self._db.connection() as conn:
+            docs = conn.execute(
+                "SELECT canonical_entity_id, count(DISTINCT document_id) "
+                "FROM kg_entity_mentions WHERE tenant_id=%s GROUP BY canonical_entity_id",
+                (tenant_id,),
+            ).fetchall()
+            edges = conn.execute(
+                "SELECT node_id, count(*) FROM ("
+                "  SELECT src_entity_id AS node_id FROM kg_edges WHERE tenant_id=%s "
+                "  UNION ALL "
+                "  SELECT dst_entity_id AS node_id FROM kg_edges WHERE tenant_id=%s"
+                ") u GROUP BY node_id",
+                (tenant_id, tenant_id),
+            ).fetchall()
+        out: dict[str, tuple[int, int]] = {}
+        for nid, cnt in docs:
+            out[nid] = (int(cnt), 0)
+        for nid, cnt in edges:
+            prev = out.get(nid, (0, 0))
+            out[nid] = (prev[0], int(cnt))
+        return out
 
     def list_merge_suggestions(
         self,

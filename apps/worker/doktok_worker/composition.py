@@ -884,9 +884,43 @@ def build_services(
     # KAG alias folding: a tenant-level, cross-document maintenance pass run by the worker after the
     # per-document features drain. It folds entity surface variants into one canonical node and is
     # idempotent, so re-running is a no-op once the graph is stable.
+    last_kg_auto_merge = 0.0
+
     def post_reconcile() -> None:
+        nonlocal last_kg_auto_merge
         for tenant_id in watched_tenants:
             resolve_tenant_aliases(knowledge_graph_repo, tenant_id)
+        # Optional ongoing Tier-A PERSON auto-merge (#970): OFF by default so silent background
+        # merges never run before the user approves the initial dry-run wave via the API/UI.
+        import time as _time
+
+        now = _time.monotonic()
+        if (
+            settings.kg_auto_merge
+            and now - last_kg_auto_merge >= settings.kg_auto_merge_interval_seconds
+        ):
+            last_kg_auto_merge = now
+            from doktok_core.knowledge_graph.resolver import run_person_resolution
+
+            for tenant_id in watched_tenants:
+                try:
+                    res = run_person_resolution(
+                        knowledge_graph_repo,
+                        tenant_id,
+                        apply=True,
+                        include_llm=False,
+                        actor="kg-auto-merge-worker",
+                    )
+                    if res.merged_count:
+                        logger.info(
+                            "kg auto-merge tenant %s: folded %d person node(s)",
+                            tenant_id,
+                            res.merged_count,
+                        )
+                except RuntimeError:
+                    logger.info(
+                        "kg auto-merge skipped for tenant %s (another run active)", tenant_id
+                    )
 
     # Insights embedding map (ADR-0016, M7.1): a tenant-aggregate projection job, drained from the
     # recompute queue. The reducer reuses the chunk repo's embeddings; projections are cached.

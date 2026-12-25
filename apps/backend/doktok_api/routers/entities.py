@@ -33,6 +33,7 @@ from doktok_core.knowledge_graph.entity_resolution import (
 )
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import canonical_entity_id
+from doktok_core.knowledge_graph.resolver import ResolutionCluster, run_person_resolution
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
@@ -305,6 +306,132 @@ def dismiss_family(
         record_kind="entity",
         description="dismissed shared-surname pair (not family)",
         details={"pair_key": key},
+    )
+
+
+class ResolutionPreviewBody(BaseModel):
+    use_llm: Annotated[bool, Field(description="Also LLM-adjudicate Tier-B fuzzy candidates")] = (
+        False
+    )
+    max_llm_calls: Annotated[int, Field(ge=1, le=500)] = 200
+
+
+class ResolutionClusterOut(BaseModel):
+    canonical_id: str
+    canonical_label: str
+    canonical_value: str
+    alias_ids: list[str]
+    alias_labels: list[str]
+    methods: list[str]
+    tier: str
+
+
+class ResolutionReportOut(BaseModel):
+    applied: bool
+    person_node_count: int
+    merge_count: int
+    clusters: list[ResolutionClusterOut]
+    review: list[KgMergeSuggestion]
+    adjudicated_count: int
+
+
+def _cluster_out(cl: ResolutionCluster) -> ResolutionClusterOut:
+    return ResolutionClusterOut(
+        canonical_id=cl.canonical_id,
+        canonical_label=cl.canonical_label,
+        canonical_value=cl.canonical_value,
+        alias_ids=list(cl.alias_ids),
+        alias_labels=list(cl.alias_labels),
+        methods=list(cl.methods),
+        tier=cl.tier,
+    )
+
+
+@router.post("/resolution/preview", response_model=ResolutionReportOut)
+def preview_person_resolution(
+    body: ResolutionPreviewBody,
+    tenant: Tenant,
+    kg: KgRepo,
+    adjudicator: OptAdjudicator,
+) -> ResolutionReportOut:
+    """Dry-run the tiered PERSON merge planner (no writes; optional Tier-B LLM adjudication)."""
+    try:
+        res = run_person_resolution(
+            kg,
+            tenant.tenant_id,
+            apply=False,
+            adjudicator=adjudicator if body.use_llm else None,
+            include_llm=body.use_llm,
+            max_llm_calls=body.max_llm_calls,
+        )
+    except RuntimeError as exc:
+        if "kg_resolution_busy" in str(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="an entity resolution run is already in progress",
+            ) from exc
+        raise
+    return ResolutionReportOut(
+        applied=False,
+        person_node_count=res.person_node_count,
+        merge_count=res.merged_count,
+        clusters=[_cluster_out(c) for c in res.clusters],
+        review=list(res.review),
+        adjudicated_count=res.adjudicated_count,
+    )
+
+
+@router.post("/resolution/run", response_model=ResolutionReportOut)
+def run_person_resolution_endpoint(
+    body: ResolutionPreviewBody,
+    tenant: Tenant,
+    kg: KgRepo,
+    audit: Audit,
+    adjudicator: OptAdjudicator,
+) -> ResolutionReportOut:
+    """Apply the planned PERSON merges (logged + lineage-backed, undoable via split)."""
+    try:
+        res = run_person_resolution(
+            kg,
+            tenant.tenant_id,
+            apply=True,
+            adjudicator=adjudicator if body.use_llm else None,
+            include_llm=body.use_llm,
+            max_llm_calls=body.max_llm_calls,
+        )
+    except RuntimeError as exc:
+        if "kg_resolution_busy" in str(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="an entity resolution run is already in progress",
+            ) from exc
+        raise
+    if res.merged_count:
+        record_activity(
+            audit,
+            tenant.tenant_id,
+            AuditEventType.ENTITY_MERGED,
+            actor=actor_identity(tenant),
+            actor_kind="user",
+            record_kind="entity",
+            description=(
+                f"person resolution folded {res.merged_count} node(s) into "
+                f"{len(res.clusters)} canonical cluster(s)"
+            ),
+            details={
+                "merge_count": res.merged_count,
+                "cluster_count": len(res.clusters),
+                "use_llm": body.use_llm,
+                "actor_source": "kg-auto-resolver",
+            },
+        )
+    return ResolutionReportOut(
+        applied=True,
+        person_node_count=res.person_node_count,
+        merge_count=res.merged_count,
+        clusters=[_cluster_out(c) for c in res.clusters],
+        review=list(res.review),
+        adjudicated_count=res.adjudicated_count,
     )
 
 

@@ -60,6 +60,8 @@ class InMemoryKnowledgeGraphRepository:
         # dismissed shared-surname pair keys (mirrors kg_family_dismissal, #609): tenant -> {key}
         self._family_dismissals: dict[str, set[str]] = {}
         self._kg_epoch = 0
+        # merge_log_id -> lineage snapshot (mirrors kg_merge_lineage table)
+        self._merge_lineage: dict[str, dict[str, Any]] = {}
 
     def _touch_kg(self) -> None:
         self._kg_epoch += 1
@@ -517,19 +519,55 @@ class InMemoryKnowledgeGraphRepository:
             or alias is None
             or canonical.tenant_id != tenant_id
             or alias.tenant_id != tenant_id
-            or canonical.entity_type != alias.entity_type  # merges never cross entity_type
+            or canonical.entity_type != alias.entity_type
         ):
             return False
         canonical = self._canonical_root(tenant_id, canonical)
         if canonical.id == alias.id:
-            return False  # self-merge (directly or via the chain) is a no-op
+            return False
         already_merged = alias.canonical_id == canonical.id
-        # Alias map entry: store both canonical resolution key and raw value (#968).
+
+        mention_ids: list[str] = []
+        prior_alias_keys: list[str] = []
+        child_node_ids: list[str] = []
+        edge_snaps: list[dict[str, Any]] = []
+        if not already_merged:
+            mention_ids = [
+                mid
+                for mid, m in self._mentions.items()
+                if m.tenant_id == tenant_id and m.canonical_entity_id == alias.id
+            ]
+            prior_alias_keys = [
+                key[2]
+                for key, val in self._aliases.items()
+                if key[0] == tenant_id and val == alias.id
+            ]
+            child_node_ids = [
+                eid
+                for eid, e in self._entities.items()
+                if e.tenant_id == tenant_id and e.canonical_id == alias.id
+            ]
+            for eid, edge in self._edges.items():
+                if edge.tenant_id == tenant_id and (
+                    edge.src_entity_id == alias.id or edge.dst_entity_id == alias.id
+                ):
+                    edge_snaps.append(
+                        {
+                            "id": eid,
+                            "src": edge.src_entity_id,
+                            "dst": edge.dst_entity_id,
+                            "predicate": edge.predicate,
+                            "prov_ids": [
+                                pid for pid, prov in self._provenance.items() if prov.edge_id == eid
+                            ],
+                        }
+                    )
+
         etype_s = alias.entity_type.value
         res_key = entity_resolution_key(etype_s, alias.normalized_value)
-        for alias_key in {res_key, alias.normalized_value}:
+        own_keys = list(dict.fromkeys((res_key, alias.normalized_value)))
+        for alias_key in own_keys:
             self._aliases[(tenant_id, etype_s, alias_key)] = canonical.id
-        # Flatten chains: anything pointing at the alias now points at the canonical.
         for key, canon in list(self._aliases.items()):
             if key[0] == tenant_id and canon == alias.id:
                 self._aliases[key] = canonical.id
@@ -538,13 +576,13 @@ class InMemoryKnowledgeGraphRepository:
                 self._entities[eid] = e.model_copy(update={"canonical_id": canonical.id})
         self._repoint_mentions(tenant_id, alias.id, canonical.id)
         self._repoint_edges(tenant_id, alias.id, canonical.id)
-        # Keep the alias node (reversibility) - it just points at its canonical now.
         self._entities[alias.id] = alias.model_copy(update={"canonical_id": canonical.id})
         if already_merged:
-            return False  # idempotent re-merge: state re-asserted, nothing new to log
+            return False
+        merge_log_id = uuid.uuid4().hex
         self._merge_log.append(
             {
-                "id": uuid.uuid4().hex,
+                "id": merge_log_id,
                 "tenant_id": tenant_id,
                 "action": "merge",
                 "canonical_id": canonical.id,
@@ -554,6 +592,13 @@ class InMemoryKnowledgeGraphRepository:
                 "actor": actor,
             }
         )
+        self._merge_lineage[merge_log_id] = {
+            "mention_ids": mention_ids,
+            "prior_alias_keys": prior_alias_keys,
+            "own_alias_keys": own_keys,
+            "child_node_ids": child_node_ids,
+            "edges": edge_snaps,
+        }
         return True
 
     def split_entity(self, tenant_id: str, alias_id: str, *, actor: str = "system") -> bool:
@@ -562,12 +607,83 @@ class InMemoryKnowledgeGraphRepository:
         if node is None or node.tenant_id != tenant_id or is_canonical(node):
             return False
         former_canonical = node.canonical_id or ""
-        # Drop the alias mapping so future ingests resolve the surface back to its own node.
-        etype_s = node.entity_type.value
-        res_key = entity_resolution_key(etype_s, node.normalized_value)
-        for key in {res_key, node.normalized_value}:
-            if self._aliases.get((tenant_id, etype_s, key)) == former_canonical:
-                self._aliases.pop((tenant_id, etype_s, key), None)
+        lin_log_id: str | None = None
+        for entry in reversed(self._merge_log):
+            if (
+                entry["tenant_id"] == tenant_id
+                and entry["action"] == "merge"
+                and entry["alias_id"] == alias_id
+                and entry["canonical_id"] == former_canonical
+            ):
+                lin_log_id = str(entry["id"])
+                break
+        lineage = self._merge_lineage.pop(lin_log_id, None) if lin_log_id is not None else None
+
+        # 1. Restore mentions from this alias back off the root canonical.
+        if lineage is not None:
+            mset = set(lineage["mention_ids"])
+            for mid in mset:
+                m = self._mentions.get(mid)
+                if (
+                    m is not None
+                    and m.tenant_id == tenant_id
+                    and m.canonical_entity_id == former_canonical
+                ):
+                    self._mentions[mid] = m.model_copy(update={"canonical_entity_id": alias_id})
+            # 2. Restore edges & exact provenance ids.
+            old_ids = {e["id"] for e in lineage["edges"]}
+            touched_survivors: set[str] = set()
+            for oe in lineage["edges"]:
+                for pid in oe["prov_ids"]:
+                    p = self._provenance.get(pid)
+                    if p is not None and p.edge_id not in old_ids:
+                        touched_survivors.add(p.edge_id)
+            for oe in lineage["edges"]:
+                if oe["id"] not in self._edges:
+                    self._edges[oe["id"]] = KgEdge(
+                        id=oe["id"],
+                        tenant_id=tenant_id,
+                        src_entity_id=oe["src"],
+                        predicate=oe["predicate"],
+                        dst_entity_id=oe["dst"],
+                        evidence_count=0,
+                    )
+                for pid in oe["prov_ids"]:
+                    if pid in self._provenance:
+                        self._provenance[pid] = self._provenance[pid].model_copy(
+                            update={"edge_id": oe["id"]}
+                        )
+            affected = set(old_ids) | touched_survivors
+            for eid in list(affected):
+                cnt = sum(1 for p in self._provenance.values() if p.edge_id == eid)
+                if eid in self._edges:
+                    if cnt == 0 and eid not in old_ids:
+                        del self._edges[eid]
+                    else:
+                        self._edges[eid] = self._edges[eid].model_copy(
+                            update={"evidence_count": cnt}
+                        )
+            for cid in lineage.get("child_node_ids", []):
+                ce = self._entities.get(cid)
+                if ce is not None and ce.canonical_id == former_canonical:
+                    self._entities[cid] = ce.model_copy(update={"canonical_id": alias_id})
+            # 3. Restore chain alias rows and remove this merge's own alias rows.
+            for akey in lineage["prior_alias_keys"]:
+                k = (tenant_id, node.entity_type.value, akey)
+                if self._aliases.get(k) == former_canonical:
+                    self._aliases[k] = alias_id
+            for akey in lineage["own_alias_keys"]:
+                k = (tenant_id, node.entity_type.value, akey)
+                if self._aliases.get(k) == former_canonical:
+                    self._aliases.pop(k, None)
+        else:
+            etype_s = node.entity_type.value
+            res_key = entity_resolution_key(etype_s, node.normalized_value)
+            for akey in {res_key, node.normalized_value}:
+                k = (tenant_id, etype_s, akey)
+                if self._aliases.get(k) == former_canonical:
+                    self._aliases.pop(k, None)
+
         self._entities[alias_id] = node.model_copy(update={"canonical_id": None})
         self._merge_log.append(
             {
@@ -582,6 +698,21 @@ class InMemoryKnowledgeGraphRepository:
             }
         )
         return True
+
+    def node_support_counts(self, tenant_id: str) -> dict[str, tuple[int, int]]:
+        docs: dict[str, set[str]] = {}
+        for m in self._mentions.values():
+            if m.tenant_id == tenant_id:
+                docs.setdefault(m.canonical_entity_id, set()).add(m.document_id)
+        edge_counts: dict[str, int] = {}
+        for e in self._edges.values():
+            if e.tenant_id == tenant_id:
+                edge_counts[e.src_entity_id] = edge_counts.get(e.src_entity_id, 0) + 1
+                edge_counts[e.dst_entity_id] = edge_counts.get(e.dst_entity_id, 0) + 1
+        out: dict[str, tuple[int, int]] = {}
+        for eid in set(docs) | set(edge_counts):
+            out[eid] = (len(docs.get(eid, set())), edge_counts.get(eid, 0))
+        return out
 
     def list_merge_suggestions(
         self,

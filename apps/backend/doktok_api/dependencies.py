@@ -715,6 +715,7 @@ def get_memory_repository(request: Request) -> MemoryRepository:
 def get_tool_registry(request: Request, *, enable_memory: bool = False) -> ToolRegistry:
     """The agentic-chat tool set (ADR-0022 Phase 2b), wired to this tenant's repositories. Rebuilt
     per request (cheap) so it always reflects the current providers/settings."""
+    from doktok_core.aggregation.enumeration import run_tool_type_enumeration
     from doktok_core.chat.memory import recall_user_memories
     from doktok_core.tools.library import build_default_registry
 
@@ -740,6 +741,13 @@ def get_tool_registry(request: Request, *, enable_memory: bool = False) -> ToolR
         categories=get_category_repository(request),
         reranker=get_configured_reranker(request),
         memory_recall=_memory_recall if enable_memory else None,
+        document_enumerator=lambda tid, dt, ent: run_tool_type_enumeration(
+            tid,
+            dt,
+            ent,
+            documents=get_document_repository(request),
+            entities=get_entity_repository(request),
+        ),
     )
 
 

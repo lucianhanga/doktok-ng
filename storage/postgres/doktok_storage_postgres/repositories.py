@@ -30,6 +30,7 @@ from doktok_contracts.schemas import (
     Document,
     DocumentChunk,
     DocumentEntity,
+    DocumentEnumeration,
     DocumentFeature,
     DocumentNote,
     DocumentRecordSummary,
@@ -42,6 +43,7 @@ from doktok_contracts.schemas import (
     EntitySummary,
     EntityType,
     EntityTypeCount,
+    EnumerationItem,
     ExtractedRecord,
     FeatureMetrics,
     FeatureStatus,
@@ -733,6 +735,96 @@ class PostgresDocumentRepository:
             ).fetchone()
             total = int(total_row["n"]) if total_row else 0
         return [r["id"] for r in rows], total, total > cap
+
+    def enumerate_documents(
+        self,
+        tenant_id: str,
+        *,
+        title_regexes: Sequence[str],
+        exclude_regexes: Sequence[str] = (),
+        related_tsquery: str | None = None,
+        owner_regexes: Sequence[str] = (),
+        owner_doc_ids: Sequence[str] = (),
+        max_items: int = 100,
+    ) -> DocumentEnumeration:
+        def _suffix(alias: str) -> tuple[str, list[object]]:
+            params: list[object] = []
+            sql = f" AND {alias}.status = 'active'"
+            if title_regexes:
+                sql += (
+                    " AND ("
+                    + " OR ".join(f"COALESCE({alias}.title, '') ~* %s" for _ in title_regexes)
+                    + ")"
+                )
+                params.extend(title_regexes)
+            if exclude_regexes:
+                sql += (
+                    " AND NOT ("
+                    + " OR ".join(f"COALESCE({alias}.title, '') ~* %s" for _ in exclude_regexes)
+                    + ")"
+                )
+                params.extend(exclude_regexes)
+            owner_parts: list[str] = []
+            for rx in owner_regexes:
+                owner_parts.append(f"COALESCE({alias}.title, '') ~* %s")
+                params.append(rx)
+            if owner_doc_ids:
+                owner_parts.append(f"{alias}.id = ANY(%s::text[])")
+                params.append(list(owner_doc_ids))
+            if owner_parts:
+                sql += " AND (" + " OR ".join(owner_parts) + ")"
+            return sql, params
+
+        suffix, base_params = _suffix("d")
+        base_where = "d.tenant_id = %s" + suffix
+        inner_suffix, inner_params = _suffix("d2")
+        inner_where = "d2.tenant_id = %s" + inner_suffix
+
+        with self._db.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            total_row = cur.execute(
+                f"SELECT COUNT(*) AS n FROM documents d WHERE {base_where}",
+                (tenant_id, *base_params),
+            ).fetchone()
+            strict_total = int(total_row["n"]) if total_row else 0
+
+            rows = cur.execute(
+                "SELECT d.id, d.title, d.original_filename, d.document_date, "
+                "COALESCE((SELECT array_agg(DISTINCT e.normalized_value) FROM document_entities e "
+                "WHERE e.document_id = d.id AND e.tenant_id = d.tenant_id "
+                "AND e.entity_type = 'PERSON' AND e.normalized_value IS NOT NULL), '{}') AS owners "
+                f"FROM documents d WHERE {base_where} "
+                "ORDER BY d.document_date NULLS LAST, "
+                "lower(COALESCE(d.title, d.original_filename)) "
+                "LIMIT %s",
+                (tenant_id, *base_params, max_items),
+            ).fetchall()
+            items = [
+                EnumerationItem(
+                    document_id=str(r["id"]),
+                    title=r["title"],
+                    original_filename=str(r["original_filename"]),
+                    document_date=r["document_date"],
+                    owner_names=[str(o) for o in (r["owners"] or []) if o],
+                )
+                for r in rows
+            ]
+
+            related_only = 0
+            if related_tsquery:
+                rel_row = cur.execute(
+                    "SELECT COUNT(DISTINCT c.document_id) AS n FROM document_chunks c "
+                    "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
+                    "WHERE c.tenant_id = %s AND d.status = 'active' "
+                    "AND c.tsv @@ to_tsquery('simple', %s) "
+                    f"AND d.id NOT IN (SELECT d2.id FROM documents d2 WHERE {inner_where})",
+                    (tenant_id, related_tsquery, tenant_id, *inner_params),
+                ).fetchone()
+                related_only = int(rel_row["n"]) if rel_row else 0
+
+        return DocumentEnumeration(
+            strict_total=strict_total, related_only_total=related_only, items=items
+        )
 
     def delete(self, tenant_id: str, document_id: str) -> None:
         with self._db.connection() as conn:

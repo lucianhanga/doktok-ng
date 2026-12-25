@@ -2144,3 +2144,21 @@ class EmbeddingProjection(BaseModel):
     truncated: bool = False
     computed_at: datetime
     points: list[ProjectionPoint] = Field(default_factory=list)
+
+
+class EnumerationItem(BaseModel):
+    """One document matching a deterministic enumeration query."""
+
+    document_id: str
+    title: str | None = None
+    original_filename: str
+    document_date: date | None = None
+    owner_names: list[str] = Field(default_factory=list)
+
+
+class DocumentEnumeration(BaseModel):
+    """Exact SQL enumeration result (strict count + related body-FTS count + sample items)."""
+
+    strict_total: int = 0
+    related_only_total: int = 0
+    items: list[EnumerationItem] = Field(default_factory=list)

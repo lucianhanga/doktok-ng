@@ -419,3 +419,46 @@ def test_stream_reply_forced_close_uses_stream_reply() -> None:
     from doktok_core.agent.loop import _CLOSE_PROMPT
 
     assert last_msg.content == _CLOSE_PROMPT
+
+
+def test_loop_emits_running_then_done_steps_with_usage_and_tool_summaries() -> None:
+    turns = [
+        ToolCallTurn(
+            tool_calls=[LlmToolCall(id="1", name="count_documents", arguments={"entity": "x"})],
+            usage=LlmUsage(prompt_tokens=50, answer_tokens=5, reasoning_tokens=0),
+        ),
+        ToolCallTurn(
+            text="answer [1]", usage=LlmUsage(prompt_tokens=60, answer_tokens=8, reasoning_tokens=0)
+        ),
+    ]
+    model = cast(ToolCallingChatModel, ScriptedModel(turns))
+    events = list(run_agent_stream("t", "q", model=model, gateway=_gateway(), tool_specs=[]))
+    types = [e.type for e in events]
+    assert types[-1] == "done"
+
+    starts = [(i, e) for i, e in enumerate(events) if e.type == "step_start" and e.trace_step]
+    dones = [(i, e) for i, e in enumerate(events) if e.type == "step" and e.trace_step]
+    kinds = [e.trace_step.kind for _, e in dones]
+    assert kinds[0] == "understand"
+    assert "count" in kinds
+    assert kinds[-1] == "compose"
+
+    count_start = next(s for _, s in starts if s.trace_step.kind == "count").trace_step
+    c_idx, c_step = next((i, e.trace_step) for i, e in dones if e.trace_step.kind == "count")
+    assert c_step.id == count_start.id
+    start_pos = next(i for i, s in starts if s.trace_step.id == c_step.id)
+    assert start_pos < c_idx
+    assert "x" in c_step.input_summary
+    assert "57" in c_step.output_summary
+    assert c_step.hit_count == 1
+    assert c_step.duration_ms is not None
+
+    decide_dones = [e.trace_step for _, e in dones if e.trace_step.kind == "decide"]
+    assert decide_dones and decide_dones[0].input_tokens == 50
+
+    compose_done = [e.trace_step for _, e in dones if e.trace_step.kind == "compose"][0]
+    assert compose_done.duration_ms is not None
+    start_ids = {s.trace_step.id: i for i, s in starts}
+    for i, d in dones:
+        if d.trace_step.id in start_ids:
+            assert start_ids[d.trace_step.id] < i

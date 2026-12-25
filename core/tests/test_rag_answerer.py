@@ -337,22 +337,22 @@ def test_stream_surfaces_rewrite_and_rerank_reasoning() -> None:
     retriever = FakeRetriever([_hit(1), _hit(2)])
     answerer = DefaultRagAnswerer(retriever, chat, reranker=LlmReranker(chat))
     events = list(answerer.answer_thread_stream("t1", [], "q", 2))
-    types = [e.type for e in events]
 
-    # Reasoning is streamed during the understand phase (before "Searching") and during the
-    # rerank phase (before "Composing") - not only during the final answer.
-    searching = types.index("step", types.index("step") + 1)  # 2nd step = "Searching..."
-    composing = max(i for i, t in enumerate(types) if t == "step")  # "Composing the answer"
-    reasoning_before_search = (
-        any(
-            t == "reasoning"
-            for t in types[: types.index("step")]  # never, step is first
-        )
-        or any(e.type == "reasoning" for e in events[1:searching])
+    # #922: reasoning streams inside each live phase window (start -> completion).
+    done_indices = [
+        i for i, e in enumerate(events) if e.type == "step" and e.trace_step is not None
+    ]
+    start_indices = [i for i, e in enumerate(events) if e.type == "step_start"]
+    assert len(done_indices) >= 3 and len(start_indices) >= 3
+    assert any(e.type == "reasoning" for e in events[start_indices[0] : done_indices[0]]), (
+        "understand reasoning"
     )
-    reasoning_before_compose = any(e.type == "reasoning" for e in events[searching:composing])
-    assert reasoning_before_search  # understand-phase thinking streamed
-    assert reasoning_before_compose  # rerank-phase thinking streamed
+    assert any(e.type == "reasoning" for e in events[start_indices[1] : done_indices[1]]), (
+        "rerank reasoning"
+    )
+    assert any(e.type == "reasoning" for e in events[start_indices[2] : done_indices[2]]), (
+        "compose reasoning"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -481,3 +481,33 @@ def test_rerank_threshold_applied_in_streaming_path() -> None:
     assert "c1" in chunk_ids
     assert "c2" not in chunk_ids
     assert "c3" not in chunk_ids
+
+
+def test_classic_stream_emits_lifecycle_steps_with_duration_tokens_and_hits() -> None:
+    chat = FakeStreamingChatWithUsage("Grounded answer [1].")
+    retriever = FakeRetriever([_hit(1), _hit(2), _hit(3)])
+    answerer = DefaultRagAnswerer(retriever, chat)
+    events = list(answerer.answer_thread_stream("t1", [], "q", 3))
+
+    starts = [(i, e) for i, e in enumerate(events) if e.type == "step_start" and e.trace_step]
+    dones = [(i, e) for i, e in enumerate(events) if e.type == "step" and e.trace_step]
+    assert [e.trace_step.label for _, e in dones] == [
+        "Understanding your question",
+        "Searching and ranking your documents",
+        "Composing the answer",
+    ]
+    for done_idx, done_ev in dones:
+        ds = done_ev.trace_step
+        assert ds.status == "done"
+        assert ds.id and isinstance(ds.duration_ms, int) and ds.duration_ms >= 0
+        match = [(si, se) for si, se in starts if se.trace_step.id == ds.id]
+        assert len(match) == 1 and match[0][0] < done_idx
+        assert match[0][1].trace_step.status == "running"
+
+    assert dones[0][1].trace_step.input_tokens == 100
+    assert dones[0][1].trace_step.output_tokens == 25
+    assert dones[1][1].trace_step.hit_count is not None
+    assert dones[1][1].trace_step.input_tokens is None  # non-LLM retrieval/reranker step
+    assert dones[2][1].trace_step.input_tokens == 100
+    assert dones[2][1].trace_step.output_tokens == 25
+    assert events[-1].type == "done"

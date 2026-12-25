@@ -154,6 +154,7 @@ def openai_chat(
     json_schema: dict[str, Any] | None = None,
     schema_name: str = "result",
     reasoning_effort: str | None = None,
+    max_retries: int = _MAX_RETRIES,
 ) -> str:
     payload: dict[str, Any] = {
         "model": model,
@@ -176,6 +177,7 @@ def openai_chat(
         payload=payload,
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         timeout=timeout,
+        max_retries=max_retries,
     )
     choices = response.json().get("choices", [])
     if not choices:
@@ -484,8 +486,9 @@ def repair_json(
     model: str,
     broken: str,
     shape_hint: str,
-    timeout: float = 120.0,
+    timeout: float = 45.0,
     reasoning_effort: str | None = None,
+    max_retries: int = 1,
 ) -> str:
     """Re-ask the model to fix malformed/truncated JSON; return the corrected raw content.
 
@@ -505,6 +508,9 @@ def repair_json(
         model=model,
         system="Output only valid JSON.",
         user=prompt,
-        timeout=timeout,
+        # Repair is a secondary fallback: never hold a worker on a stalled socket for 4x120s+backoff
+        # (#949). Cap per-attempt timeout at 45s and default to one retry (<=2 attempts total).
+        timeout=min(timeout, 45.0),
+        max_retries=min(max_retries, 1),
         reasoning_effort=reasoning_effort,
     )

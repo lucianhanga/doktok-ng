@@ -1262,6 +1262,19 @@ class TraceStep(BaseModel):
     role: str | None = None  # planner | researcher | critic | verifier
     verdict: str | None = None  # pass | fail | revise  (verification steps)
     attempt: int | None = None  # 1, 2, ...             (draft steps)
+    # Live lifecycle + per-step telemetry (#922): optional so legacy persisted steps stay valid
+    # (legacy rows default to status="done" with no duration/token badges).
+    id: str = ""  # correlates step_start running rows with their type="step" completion
+    status: str = "done"  # running | done | failed
+    duration_ms: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = (
+        None  # visible output + reasoning output tokens for the step's LLM call(s)
+    )
+    tokens_estimated: bool = False  # True when provider estimated token counts (UI marks "~")
+    hit_count: int | None = None  # retrieved citation/hit count for non-LLM retrieval steps
+    input_summary: str = ""  # bounded (~600 chars) query / tool args / evidence context
+    output_summary: str = ""  # bounded (~600 chars) result / verdict summary
 
 
 class ChatEvent(BaseModel):
@@ -1280,6 +1293,7 @@ class ChatEvent(BaseModel):
     message: str = ""  # error
     ranking: list[RankedChunk] = Field(default_factory=list)  # ranking (M8 #4/#7)
     metrics: TurnMetrics | None = None  # metrics (M8 #2/#3/#11)
+    step_id: str = ""  # step_progress: target TraceStep.id (#922)
 
 
 class DocumentContent(BaseModel):

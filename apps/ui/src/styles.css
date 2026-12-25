@@ -11095,3 +11095,10 @@ tr.row-selected {
 @media (max-width: 640px) {
   .kgd-raw { display: none; }
 }
+
+
+/* Sub-tabs inside Insights -> Knowledge Graph for switching between graph canvas and Duplicates inbox */
+.kg-inner-tabs { display: flex; gap: 0.4rem; margin-bottom: 0.85rem; border-bottom: 1px solid var(--border); padding-bottom: 0.45rem; flex-wrap: wrap; }
+.kg-inner-tab { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 0.4rem 0.85rem; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+.kg-inner-tab:hover { background: var(--hover-fill); }
+.kg-inner-tab.active { background: var(--selected-fill); border-color: var(--accent); color: var(--accent); }

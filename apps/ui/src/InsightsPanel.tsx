@@ -70,6 +70,7 @@ export function InsightsPanel({
   onOpenDocument?: (documentId: string) => void;
 }) {
   const [sub, setSub] = useState<InsightsSub>(initialSub);
+  const [kgInner, setKgInner] = useState<"graph" | "duplicates">("graph");
   const [collapsed, setCollapsed] = useState<boolean>(() =>
     loadJSON<boolean>(COLLAPSE_KEY, false),
   );
@@ -142,7 +143,35 @@ export function InsightsPanel({
         </nav>
         <div className="settings-pane">
           {sub === "memory" && <MemoryPanel />}
-          {sub === "graph" && <KnowledgeGraphPanel onOpenDocument={onOpenDocument} />}
+          {sub === "graph" && (
+            <>
+              <div className="kg-inner-tabs" role="tablist" aria-label="Knowledge graph sections">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={kgInner === "graph"}
+                  className={`kg-inner-tab${kgInner === "graph" ? " active" : ""}`}
+                  onClick={() => setKgInner("graph")}
+                >
+                  Graph view
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={kgInner === "duplicates"}
+                  className={`kg-inner-tab${kgInner === "duplicates" ? " active" : ""}`}
+                  onClick={() => setKgInner("duplicates")}
+                >
+                  Duplicates inbox
+                </button>
+              </div>
+              {kgInner === "graph" ? (
+                <KnowledgeGraphPanel onOpenDocument={onOpenDocument} />
+              ) : (
+                <KgDuplicatesPanel />
+              )}
+            </>
+          )}
           {sub === "duplicates" && <KgDuplicatesPanel />}
           {sub === "map" && <EmbeddingMapPanel />}
           {sub === "cloud" && <WordCloudPanel />}

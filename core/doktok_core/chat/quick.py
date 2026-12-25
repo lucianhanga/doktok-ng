@@ -5,8 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
 
 from doktok_contracts.ports import ChatModelProvider, GraphRetriever, Retriever
 from doktok_contracts.schemas import (
@@ -28,34 +27,18 @@ from doktok_core.chat.pipeline_common import (
     format_history_labeled,
     get_usage,
     merge_candidate_hits,
-    parse_first_json,
     relevance_map,
     stream_model,
     turn_metrics,
 )
+from doktok_core.chat.query_expansion import (
+    SEARCH_PLAN_PROMPT,
+    multi_query_search,
+    parse_search_plan,
+)
 from doktok_core.rag.capabilities import match_capability, now_local
 
-_UNDERSTAND_PROMPT = """Prepare a document-search plan. Reply with ONLY a JSON object (no prose):
-{{"query": string, "terms_en": [string], "terms_de": [string], "terms_ro": [string],
-  "entities": [string], "category": string|null,
-  "date_from": "YYYY-MM-DD"|null, "date_to": "YYYY-MM-DD"|null}}
-Rules:
-- query: standalone search query in the user's original language (resolve follow-up references from
-  conversation context; keep names, numbers and dates exact). Do not translate `query` itself.
-- terms_en / terms_de / terms_ro: up to 4 short phrases or key synonyms in English, German and
-  Romanian respectively for lexical search (keep proper nouns unchanged where appropriate).
-- entities: names of people, orgs, places or entities for knowledge-graph lookup (original
-  surface forms plus obvious translated names if known), max 8 strings.
-- category / date_from / date_to: ONLY when user explicitly restricts to a category or date
-  range; otherwise null (never invent filters).
-- No markdown fences, no explanation.
-
-Conversation:
-{history}
-
-Latest user message: {question}
-
-JSON:"""
+_UNDERSTAND_PROMPT = SEARCH_PLAN_PROMPT
 
 
 @dataclass(frozen=True)
@@ -64,57 +47,28 @@ class QuickQueryPlan:
     search_phrases: list[str]
     entities: list[str]
     filters: QueryFilters | None
+    search_queries: list[str] = field(default_factory=list)
 
-
-def _clean_str_list(value: object, max_items: int, max_words: int = 12) -> list[str]:
-    out: list[str] = []
-    if not isinstance(value, list):
-        return out
-    for item in value:
-        if not isinstance(item, str):
-            continue
-        s = " ".join(item.strip().split())
-        if s and len(s.split()) <= max_words and s not in out:
-            out.append(s)
-        if len(out) >= max_items:
-            break
-    return out
-
-
-def _parse_date(value: object) -> date | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return date.fromisoformat(value.strip()[:10])
-    except ValueError:
-        return None
+    def retrieval_queries(self, max_queries: int = 4) -> list[str]:
+        out: list[str] = []
+        for q in [self.standalone, *self.search_queries]:
+            v = q.strip()
+            if v and v not in out:
+                out.append(v)
+            if len(out) >= max_queries:
+                break
+        return out or [self.standalone]
 
 
 def parse_quick_understanding(raw: str, question: str) -> QuickQueryPlan:
-    data = parse_first_json(raw)
-    if not isinstance(data, dict):
-        return QuickQueryPlan(question, [question], [], None)
-    raw_q = data.get("query")
-    standalone = (raw_q.strip() if isinstance(raw_q, str) else "") or question
-
-    phrases: list[str] = [standalone]
-    for key in ("terms_en", "terms_de", "terms_ro"):
-        for t in _clean_str_list(data.get(key), max_items=4, max_words=8):
-            if t not in phrases:
-                phrases.append(t)
-    phrases = phrases[:16]
-
-    entities = _clean_str_list(data.get("entities"), max_items=8, max_words=8)
-    raw_cat = data.get("category")
-    category = raw_cat.strip() if isinstance(raw_cat, str) and raw_cat.strip() else None
-    date_from = _parse_date(data.get("date_from"))
-    date_to = _parse_date(data.get("date_to"))
-    filters = (
-        QueryFilters(category=category, date_from=date_from, date_to=date_to)
-        if (category or date_from or date_to)
-        else None
+    p = parse_search_plan(raw, question)
+    return QuickQueryPlan(
+        standalone=p.standalone,
+        search_phrases=p.search_phrases or [question],
+        entities=p.entities,
+        filters=p.filters,
+        search_queries=p.search_queries,
     )
-    return QuickQueryPlan(standalone, phrases, entities, filters)
 
 
 def _safe_hits(fn: Callable[[], list[SearchHit]]) -> list[SearchHit]:
@@ -201,10 +155,13 @@ def run_quick_stream(
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_primary = pool.submit(
-            _safe_hits,
-            lambda: retriever.search(
-                tenant_id, plan.standalone, max(limit * 3, 24), filters=plan.filters
-            ),
+            multi_query_search,
+            retriever,
+            tenant_id,
+            plan.retrieval_queries(),
+            per_query_limit=max(limit * 2, 20),
+            cap=max(36, limit * 4),
+            filters=plan.filters,
         )
         f_fts = pool.submit(
             _safe_hits,
@@ -223,10 +180,10 @@ def run_quick_stream(
         memories = f_mem.result()
 
     groups: list[Sequence[SearchHit]] = [primary, g_res.hits]
-    weights: list[float] = [1.0, 0.9]
+    weights: list[float] = [1.0, 0.8]
     if fts_hits:
         groups.append(fts_hits)
-        weights.append(0.6)
+        weights.append(1.0)
     merged = merge_candidate_hits(groups, weights=weights, cap=max(36, limit * 4))
     hits = merged[:limit]
     triples = list(g_res.triples)

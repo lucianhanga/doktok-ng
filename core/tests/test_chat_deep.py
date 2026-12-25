@@ -126,7 +126,7 @@ def test_needs_query_rewrite_rules() -> None:
     )
 
 
-def test_deep_self_contained_skips_rewrite_llm() -> None:
+def test_deep_self_contained_keeps_standalone_and_expands_multilingual() -> None:
     u = _U()
     ans = _Ans()
     r = _Ret([_hit()])
@@ -138,9 +138,12 @@ def test_deep_self_contained_skips_rewrite_llm() -> None:
             "t1", q, history=[ChatTurn(role="user", content="hi")], **_kw(u, ans, r, g, rr)
         )
     )
-    assert u.complete_calls == []
+    # Self-contained turn keeps original question as standalone (no rewrite), but runs one
+    # multilingual expansion call so cross-language terms reach retrieval (#953).
+    assert len(u.complete_calls) == 1
+    assert [e for e in ev if e.type == "meta"][0].rewritten_query is None
     m = [e for e in ev if e.type == "metrics"][0].metrics
-    assert m is not None and m.overhead_tokens == 0
+    assert m is not None and m.overhead_tokens == 40
 
 
 def test_deep_followup_rewrites_and_has_overhead_tokens() -> None:

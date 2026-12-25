@@ -30,14 +30,10 @@ from doktok_contracts.schemas import (
 )
 
 from doktok_core.knowledge_graph.entity_resolution import (
-    MatchCascade,
-    TokenSetStage,
-    TokenSubsetStage,
-    TokenTypoStage,
-    TrigramStage,
     is_canonical,
     trigram_similarity,
 )
+from doktok_core.knowledge_graph.person_match import propose_all_merges
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import entity_resolution_key
 
@@ -585,17 +581,8 @@ class InMemoryKnowledgeGraphRepository:
         threshold: float = 0.6,
         limit: int = 50,
     ) -> list[KgMergeSuggestion]:
-        # The full deterministic cascade; `threshold` gates only the fuzzy trigram tier - the
-        # token-structure stages (subset/typo) carry fixed scores and their own guardrails.
-        cascade = MatchCascade(
-            stages=(
-                TokenSetStage(),
-                TokenSubsetStage(),
-                TokenTypoStage(),
-                TrigramStage(threshold=threshold),
-            )
-        )
-        return cascade.propose(self.list_entities(tenant_id), limit=limit)
+        # Mirrors Postgres list_merge_suggestions exactly via the shared propose_all_merges (#969).
+        return propose_all_merges(self.list_entities(tenant_id), threshold=threshold, limit=limit)
 
     # ------------------------------------------------------------------ adjudication cache (#535)
 

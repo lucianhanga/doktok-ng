@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { KnowledgeGraphPanel, pickLabeledNodeIds, tierFor } from "./KnowledgeGraphPanel";
@@ -153,7 +153,7 @@ function stubFetch(opts: {
     onFetch,
   } = opts;
 
-  const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+  const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input.toString();
     onFetch?.(url);
 
@@ -178,6 +178,23 @@ function stubFetch(opts: {
         headers: { "content-type": "application/json" },
       });
     }
+    if (url.endsWith("/entities/unite")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        canonical_id: string;
+        display_name?: string | null;
+      };
+      const canon = nodes.find(n => n.id === body.canonical_id) ?? ALICE;
+      return new Response(
+        JSON.stringify({
+          canonical: { ...canon, display_name: body.display_name ?? canon.display_name },
+          merged_count: 1,
+          skipped: 0,
+          warnings: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
     if (/\/entities\/[^/]+\/merge/.test(url)) {
       if (mergeErr) return new Response(null, { status: 500 });
       return new Response(JSON.stringify(mergeResult), {
@@ -750,5 +767,43 @@ describe("KnowledgeGraphPanel - possible family (shared surname)", () => {
     await waitFor(() => screen.getByText("Possible family"));
     expect(screen.getByText(/no shared surnames/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Confirm .* are family/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("KnowledgeGraphPanel - select & unite from left entity rail", () => {
+  it("multi-selects rail nodes, opens shared unite modal, sends custom name to /unite and refreshes", async () => {
+    const nodes: KgEntity[] = [
+      { id: "p-a", tenant_id: "t1", entity_type: "PERSON", normalized_value: "viviana cotirlea", display_name: "Viviana Cotirlea", metadata: {} },
+      { id: "p-b", tenant_id: "t1", entity_type: "PERSON", normalized_value: "frau vivianacotirlea", display_name: "frau vivianacotirlea", metadata: {} },
+    ];
+    const mockFetch = stubFetch({ nodes });
+    render(<KnowledgeGraphPanel />);
+
+    await waitFor(() => screen.getByRole("checkbox", { name: "Select Viviana Cotirlea to merge" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Viviana Cotirlea to merge" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select frau vivianacotirlea to merge" }));
+
+    const openBtn = screen.getByRole("button", { name: "Unite 2 into one" });
+    fireEvent.click(openBtn);
+
+    const dialog = await screen.findByRole("dialog", { name: "Unite selected entities" });
+    const input = within(dialog).getByLabelText("New node name") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Viviana (Cornelia) Cotirlea" } });
+    fireEvent.click(
+      within(dialog).getByRole("checkbox", {
+        name: "I checked that these records belong to the same real-world entity",
+      }),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Unite into one" }));
+
+    await waitFor(() => {
+      const uniteCalls = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>)
+        .filter(([url]) => String(url).endsWith("/entities/unite"));
+      expect(uniteCalls.length).toBe(1);
+      const body = JSON.parse(String(uniteCalls[0][1]?.body)) as Record<string, unknown>;
+      expect(body.display_name).toBe("Viviana (Cornelia) Cotirlea");
+      expect(body.alias_ids).toEqual(["p-b"]);
+    });
+    expect(await screen.findByRole("status", { name: "Graph merge result" })).toBeInTheDocument();
   });
 });

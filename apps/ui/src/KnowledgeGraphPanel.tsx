@@ -23,6 +23,11 @@ import {
   type KgSurnameGroup,
 } from "./api";
 import { ENTITY_TYPE_META } from "./entityTypes";
+import {
+  UniteEntitiesModal,
+  type UniteCandidate,
+  type UniteCompletedInfo,
+} from "./UniteEntitiesModal";
 
 // ---- Domain constants ----
 
@@ -277,6 +282,19 @@ export function KnowledgeGraphPanel({
 
   // Left entity rail state
   const [entityRail, setEntityRail] = useState<KgEntity[]>([]);
+
+  // Multi-select in left entity rail to unite duplicates right from the graph browser.
+  const [mergeCheckedIds, setMergeCheckedIds] = useState<Set<string>>(new Set());
+  const [mergeModalItems, setMergeModalItems] = useState<UniteCandidate[] | null>(null);
+  const [railNonce, setRailNonce] = useState(0);
+  const [railUndo, setRailUndo] = useState<{
+    message: string;
+    aliasIds: string[];
+    canonicalId: string;
+    prevDisplayName: string | null;
+    rename: boolean;
+  } | null>(null);
+  const [railUndoBusy, setRailUndoBusy] = useState(false);
   const [railLoading, setRailLoading] = useState(false);
   const [railError, setRailError] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState("");
@@ -626,7 +644,7 @@ export function KnowledgeGraphPanel({
         setRailLoading(false);
       });
     return () => c.abort();
-  }, [typeFilter, debouncedSearch]);
+  }, [typeFilter, debouncedSearch, railNonce]);
 
   // ---- Neighborhood merge ----
 
@@ -862,6 +880,94 @@ export function KnowledgeGraphPanel({
     // Never store this in React state — it fires on every zoom/pan frame. The draw loop reads it.
     transformRef.current = transform;
     tierRef.current = tierFor(transform.k, tierRef.current);
+  }
+
+  const checkedRailEntities = entityRail.filter(e => mergeCheckedIds.has(e.id));
+
+  function toggleMergeChecked(id: string): void {
+    setMergeCheckedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function handleRailUniteCompleted(info: UniteCompletedInfo): Promise<void> {
+    const { result: res, items, survivorId, finalName } = info;
+    const others = items.map(i => i.id).filter(id => id !== survivorId);
+    const newLabel =
+      res.canonical.display_name || finalName || res.canonical.normalized_value;
+
+    // Update survivor label and drop merged-away alias nodes from the canvas.
+    for (const aid of others) {
+      nodeDataRef.current.delete(aid);
+      for (const [eid, ed] of [...edgeDataRef.current.entries()]) {
+        if (ed.srcId === aid || ed.dstId === aid) edgeDataRef.current.delete(eid);
+      }
+    }
+    const existingSurv = nodeDataRef.current.get(survivorId);
+    if (existingSurv) {
+      nodeDataRef.current.set(survivorId, { ...existingSurv, label: newLabel });
+    }
+    setFocusRoots(prev => {
+      const filtered = prev.filter(r => !others.includes(r.id));
+      if (filtered.some(r => r.id === survivorId)) {
+        return filtered.map(r => (r.id === survivorId ? { ...r, label: newLabel } : r));
+      }
+      return [...filtered, { id: survivorId, label: newLabel }];
+    });
+    rebuildFromRefs(survivorId);
+    loadNeighborhood(survivorId);
+
+    setMergeCheckedIds(new Set());
+    setMergeModalItems(null);
+    setRailNonce(n => n + 1);
+    void fetchKgStats()
+      .then(s => setStats(s))
+      .catch(() => {});
+
+    setRailUndo({
+      message: `United ${items.length} records into “${newLabel}”.`,
+      aliasIds: others,
+      canonicalId: survivorId,
+      prevDisplayName:
+        items.find(i => i.id === survivorId)?.prevDisplayName ?? null,
+      rename: Boolean(finalName.trim()),
+    });
+  }
+
+  async function handleRailUndo(): Promise<void> {
+    if (!railUndo || railUndoBusy) return;
+    setRailUndoBusy(true);
+    try {
+      for (const aid of railUndo.aliasIds) {
+        try {
+          await splitEntity(aid);
+        } catch {
+          // Already split - continue restoring the rest.
+        }
+      }
+      if (railUndo.rename) {
+        try {
+          await renameEntity(railUndo.canonicalId, railUndo.prevDisplayName ?? "");
+        } catch {
+          // Best-effort name restore; structure already unmerged.
+        }
+      }
+      setRailUndo(null);
+      setRailNonce(n => n + 1);
+      void fetchKgStats()
+        .then(s => setStats(s))
+        .catch(() => {});
+      nodeDataRef.current.clear();
+      edgeDataRef.current.clear();
+      setGraphNodes([]);
+      setGraphEdges([]);
+      loadNeighborhood(railUndo.canonicalId);
+    } finally {
+      setRailUndoBusy(false);
+    }
   }
 
   function handleReset(): void {
@@ -1261,6 +1367,7 @@ export function KnowledgeGraphPanel({
       : null;
 
   return (
+    <>
     <div className="kg-panel">
       {/* Stats header */}
       <div className="kg-stats-header" aria-label="Knowledge graph statistics">
@@ -1355,7 +1462,15 @@ export function KnowledgeGraphPanel({
             ) : (
               <ul className="kg-entity-list" aria-label="Entities">
                 {entityRail.map(entity => (
-                  <li key={entity.id}>
+                  <li key={entity.id} className="kg-entity-li-row">
+                    <input
+                      type="checkbox"
+                      className="kg-rail-merge-check"
+                      checked={mergeCheckedIds.has(entity.id)}
+                      aria-label={`Select ${entityDisplayName(entity)} to merge`}
+                      title={`Select ${entityDisplayName(entity)} to merge into one`}
+                      onChange={() => toggleMergeChecked(entity.id)}
+                    />
                     <button
                       type="button"
                       className={`kg-entity-item${focusId === entity.id ? " active" : ""}`}
@@ -1377,6 +1492,40 @@ export function KnowledgeGraphPanel({
               </ul>
             )}
           </div>
+          {checkedRailEntities.length > 0 && (
+            <div className="kg-rail-merge-bar" role="region" aria-label="Selected entities to merge">
+              <span className="kg-rail-merge-count">
+                <strong>{checkedRailEntities.length}</strong> selected
+              </span>
+              <div className="kg-rail-merge-actions">
+                <button
+                  type="button"
+                  className="kg-ctrl-btn"
+                  onClick={() => setMergeCheckedIds(new Set())}
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  className="kg-rail-unite-btn"
+                  disabled={checkedRailEntities.length < 2}
+                  onClick={() =>
+                    setMergeModalItems(
+                      checkedRailEntities.map(e => ({
+                        id: e.id,
+                        label: entityDisplayName(e),
+                        value: e.normalized_value,
+                        type: e.entity_type,
+                        prevDisplayName: e.display_name ?? null,
+                      })),
+                    )
+                  }
+                >
+                  Unite {checkedRailEntities.length} into one
+                </button>
+              </div>
+            </div>
+          )}
         </aside>
 
         {/* Center: force-graph canvas */}
@@ -1926,5 +2075,35 @@ export function KnowledgeGraphPanel({
         </ul>
       )}
     </div>
+      {mergeModalItems && (
+        <UniteEntitiesModal
+          items={mergeModalItems}
+          initialSurvivorId={mergeModalItems[0]?.id}
+          onClose={() => setMergeModalItems(null)}
+          onCompleted={handleRailUniteCompleted}
+        />
+      )}
+      {railUndo && (
+        <div className="kgd-toast" role="status" aria-label="Graph merge result">
+          <span>{railUndo.message}</span>
+          <button
+            type="button"
+            className="kgd-undo-btn"
+            disabled={railUndoBusy}
+            onClick={() => void handleRailUndo()}
+          >
+            {railUndoBusy ? "Undoing…" : "Undo"}
+          </button>
+          <button
+            type="button"
+            className="kgd-icon-btn"
+            aria-label="Dismiss merge result"
+            onClick={() => setRailUndo(null)}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+    </>
   );
 }

@@ -11104,3 +11104,20 @@ tr.row-selected {
 .kg-inner-tab.active { background: var(--selected-fill); border-color: var(--accent); color: var(--accent); }
 
 .kgd-row-actions { display: flex; align-items: center; gap: 0.35rem; margin-left: auto; flex-wrap: wrap; }
+
+
+/* Multi-select rows and selection bar in KG left entity rail */
+.kg-entity-li-row { display: flex; align-items: center; gap: 0.3rem; }
+.kg-entity-li-row .kg-entity-item { flex: 1; min-width: 0; }
+.kg-rail-merge-check { accent-color: var(--accent); width: 14px; height: 14px; margin: 0 0 0 0.35rem; flex: none; cursor: pointer; }
+.kg-rail-merge-bar {
+  border-top: 1px solid var(--accent); background: var(--surface-2);
+  padding: 0.55rem 0.65rem; display: flex; flex-direction: column; gap: 0.45rem;
+}
+.kg-rail-merge-count { font-size: 0.82rem; }
+.kg-rail-merge-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.4rem; }
+.kg-rail-unite-btn {
+  background: var(--accent-strong); color: #fff; border: 1px solid transparent;
+  border-radius: 7px; padding: 0.38rem 0.7rem; font-size: 0.8rem; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.kg-rail-unite-btn:disabled { opacity: 0.55; cursor: not-allowed; }

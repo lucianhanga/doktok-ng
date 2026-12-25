@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from doktok_contracts.media import OcrPageResult, RenderedPage
 from doktok_contracts.schemas import JobStatus
 from doktok_core.documents.inmemory import InMemoryDocumentRepository
+from doktok_core.extraction.service import extract_document
 from doktok_core.ingestion.inmemory import InMemoryIngestionJobRepository
 from doktok_core.ingestion.layout import FilesystemLayout
 from doktok_core.ingestion.pipeline import IngestionServices, process_file
@@ -37,9 +39,15 @@ class FakeRenderer:
         with fitz.open(path) as doc:
             return [b"fake-png" for _ in range(doc.page_count)]
 
+    def render_pages_subset(
+        self, path: str, page_indices: Sequence[int], dpi: int = 200
+    ) -> dict[int, bytes]:
+        all_pages = self.render_pages(path, dpi)
+        return {i: all_pages[i] for i in page_indices if 0 <= i < len(all_pages)}
+
 
 class FakeBuilder:
-    def build(self, pages: list[RenderedPage]) -> bytes:  # noqa: ARG002
+    def build(self, pages: Iterable[RenderedPage]) -> bytes:  # noqa: ARG002
         return b"%PDF-FAKE-SEARCHABLE"
 
 
@@ -224,6 +232,11 @@ def test_pages_ocr_in_parallel_when_concurrency_gt_1(tmp_path: Path) -> None:
         def render_pages(self, path: str, dpi: int = 200) -> list[bytes]:  # noqa: ARG002
             return [f"img{i}".encode() for i in range(4)]
 
+        def render_pages_subset(
+            self, path: str, page_indices: Sequence[int], dpi: int = 200
+        ) -> dict[int, bytes]:  # noqa: ARG002
+            return {i: f"img{i}".encode() for i in page_indices}
+
     pdf = tmp_path / "scan.pdf"
     doc = fitz.open()
     for _ in range(4):
@@ -268,6 +281,11 @@ def test_pages_ocr_sequentially_when_concurrency_is_1(tmp_path: Path) -> None:
         def render_pages(self, path: str, dpi: int = 200) -> list[bytes]:  # noqa: ARG002
             return [b"a", b"b"]
 
+        def render_pages_subset(
+            self, path: str, page_indices: Sequence[int], dpi: int = 200
+        ) -> dict[int, bytes]:  # noqa: ARG002
+            return {i: b"ab"[i : i + 1] for i in page_indices}
+
     pdf = tmp_path / "scan2.pdf"
     doc = fitz.open()
     for _ in range(2):
@@ -288,3 +306,71 @@ def test_pages_ocr_sequentially_when_concurrency_is_1(tmp_path: Path) -> None:
         ocr_concurrency=1,
     )
     assert ocr.threads == {threading.get_ident()}  # all on the calling thread
+
+
+def test_pdf_ocr_renders_only_requested_pages_in_bounded_windows(tmp_path: Path) -> None:
+    import fitz
+
+    pdf = tmp_path / "twenty.pdf"
+    doc = fitz.open()
+    for _ in range(20):
+        doc.new_page()
+    doc.save(str(pdf))
+    doc.close()
+
+    class WindowRenderer:
+        def __init__(self) -> None:
+            self.full_calls = 0
+            self.windows: list[list[int]] = []
+
+        def render_pages(self, path: str, dpi: int = 200) -> list[bytes]:  # noqa: ARG002
+            self.full_calls += 1
+            raise AssertionError("whole-document render_pages must not be used for OCR")
+
+        def render_pages_subset(
+            self, path: str, page_indices: Sequence[int], dpi: int = 200
+        ) -> dict[int, bytes]:  # noqa: ARG002
+            self.windows.append(list(page_indices))
+            return {i: f"png-{i}".encode() for i in page_indices}
+
+    class WindowOcr:
+        def __init__(self) -> None:
+            self.seen: list[str] = []
+
+        def ocr_image(self, image_png: bytes) -> OcrPageResult:
+            self.seen.append(image_png.decode())
+            return OcrPageResult(text=f"text for {image_png.decode()}", confidence=0.95)
+
+    class StreamBuilder:
+        def __init__(self) -> None:
+            self.count = 0
+            self.max_png_at_once_check = True
+
+        def build(self, pages: Iterable[RenderedPage]) -> bytes:
+            for p in pages:
+                assert p.image_png.startswith(b"png-")
+                self.count += 1
+            return b"%PDF-windowed"
+
+    renderer = WindowRenderer()
+    ocr = WindowOcr()
+    builder = StreamBuilder()
+    result, normalized = extract_document(
+        "application/pdf",
+        str(pdf),
+        text_extractor=DirectTextExtractor(),
+        pdf_extractor=PyMuPdfTextExtractor(),
+        ocr=ocr,
+        renderer=renderer,
+        builder=builder,
+        classifier=FakeClassifier([1.0] * 20),
+        ocr_image_coverage=0.8,
+        ocr_concurrency=2,
+    )
+
+    assert renderer.full_calls == 0
+    assert all(1 <= len(w) <= 8 for w in renderer.windows)
+    assert sorted(ocr.seen) == sorted(f"png-{i}" for i in range(20))
+    assert result.extraction_method == "ocr"
+    assert normalized == b"%PDF-windowed"
+    assert builder.count == 20

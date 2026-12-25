@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from typing import Protocol
 
 from doktok_contracts.errors import RenderLimitExceededError
@@ -51,7 +52,8 @@ def rotate_source(data: bytes, mime: str | None, degrees: int) -> bytes:
 # Rasterization safety bounds (audit v2 D-01): a hostile PDF can declare a huge MediaBox, and even
 # a legit long scan can exhaust the worker's memory cgroup when every page PNG is held in memory.
 MAX_PAGE_PIXELS = 50_000_000  # ~150 MB RGB per page; larger pages are downscaled to fit
-MAX_TOTAL_PNG_BYTES = 1_000_000_000  # cumulative PNG bytes held for one document
+MAX_TOTAL_PNG_BYTES = 1_000_000_000  # legacy whole-document PNG list cap
+MAX_WINDOW_PNG_BYTES = 256_000_000  # per-window PNG buffer cap for bounded-memory OCR (#932)
 MIN_EFFECTIVE_DPI = 25  # below this OCR is useless; fail the document instead
 
 
@@ -84,6 +86,30 @@ def _bounded_zoom(rect: _RectLike, dpi: int) -> float:
 
 class PyMuPdfRenderer:
     """``PdfRenderer`` that rasterizes PDF pages to PNG bytes."""
+
+    def render_pages_subset(
+        self, path: str, page_indices: Sequence[int], dpi: int = 200
+    ) -> dict[int, bytes]:
+        """Render only the requested 0-based page indices keyed by page index (bounded window)."""
+        import fitz
+
+        out: dict[int, bytes] = {}
+        total_bytes = 0
+        with fitz.open(path) as doc:
+            for i in page_indices:
+                if i < 0 or i >= doc.page_count:
+                    continue
+                page = doc[i]
+                zoom = _bounded_zoom(page.rect, dpi)
+                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+                data = pix.tobytes("png")
+                total_bytes += len(data)
+                if total_bytes > MAX_WINDOW_PNG_BYTES:
+                    raise RenderLimitExceededError(
+                        f"render window exceeds {MAX_WINDOW_PNG_BYTES} PNG bytes"
+                    )
+                out[i] = data
+        return out
 
     def render_pages(self, path: str, dpi: int = 200) -> list[bytes]:
         import fitz
@@ -146,7 +172,7 @@ class PyMuPdfThumbnailer:
 class SearchablePdfBuilder:
     """``SearchablePdfBuilder`` assembling a PDF of page images + an invisible OCR text layer."""
 
-    def build(self, pages: list[RenderedPage]) -> bytes:
+    def build(self, pages: Iterable[RenderedPage]) -> bytes:
         import fitz
 
         out = fitz.open()

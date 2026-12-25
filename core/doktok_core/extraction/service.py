@@ -17,6 +17,7 @@ layer), produced for fully OCR'd input. If OCR is needed but unavailable, raises
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -207,7 +208,6 @@ def _extract_pdf(
             raise NeedsOcrError("PDF has no embedded text; OCR required")
         return ExtractionResult(_pdf_markdown(pages), pages, "pdf_text", len(pages)), None
 
-    images: list[bytes] | None = None
     ocr_results: dict[int, OcrPageResult] = {}
     used_ocr = [False] * len(pages)
 
@@ -223,21 +223,36 @@ def _extract_pdf(
 
     to_ocr = [i for i, embedded in enumerate(pages) if _needs_ocr(i, embedded)]
 
+    # Bounded windows: only pages that actually need OCR are rendered, and only one small window
+    # of PNG buffers is held in RAM at a time (prevents multi-GB RSS on long scans; #932).
+    window_size = max(4, ocr_concurrency * 4)
+
+    def _ocr_from_map(image_map: dict[int, bytes], i: int) -> OcrPageResult:
+        return ocr.ocr_image(image_map[i])
+
+    def _run_window(idxs: list[int]) -> dict[int, OcrPageResult]:
+        rendered = renderer.render_pages_subset(path, idxs, dpi=ocr_dpi)
+        return {
+            i: ocr.ocr_image(rendered[i]) if i in rendered else OcrPageResult(text="") for i in idxs
+        }
+
     if to_ocr:
-        images = renderer.render_pages(path, dpi=ocr_dpi)
-
-        # Pass 2: OCR the pages that need it - in parallel across the predictor pool (PaddleOCR is
-        # CPU-bound and thread-safe per predictor), so a multi-page scan uses many cores at once.
-        def _ocr_page(i: int) -> OcrPageResult:
-            if images and i < len(images):
-                return ocr.ocr_image(images[i])
-            return OcrPageResult(text="")
-
+        # Pass 2: OCR windows in parallel within each window across the predictor pool.
         if ocr_concurrency > 1 and len(to_ocr) > 1:
             with ThreadPoolExecutor(max_workers=min(ocr_concurrency, len(to_ocr))) as pool:
-                ocr_results = dict(zip(to_ocr, pool.map(_ocr_page, to_ocr), strict=True))
+                for start in range(0, len(to_ocr), window_size):
+                    idxs = to_ocr[start : start + window_size]
+                    rendered = renderer.render_pages_subset(path, idxs, dpi=ocr_dpi)
+                    out_idx = [i for i in idxs if i in rendered]
+                    results = list(pool.map(_ocr_from_map, [rendered] * len(out_idx), out_idx))
+                    ocr_results.update(zip(out_idx, results, strict=True))
+                    for missing in idxs:
+                        if missing not in rendered:
+                            ocr_results[missing] = OcrPageResult(text="")
         else:
-            ocr_results = {i: _ocr_page(i) for i in to_ocr}
+            for start in range(0, len(to_ocr), window_size):
+                idxs = to_ocr[start : start + window_size]
+                ocr_results.update(_run_window(idxs))
 
         # Pass 3: assign the result (sequential; the embedded-vs-OCR decision may call the LLM).
         for i in to_ocr:
@@ -275,17 +290,24 @@ def _extract_pdf(
         _pdf_markdown(pages), pages, method, len(pages), None, page_layouts=page_layouts
     )
     normalized = None
-    if all(used_ocr) and images is not None and builder is not None:
-        # Every page chose OCR here, so attach each page's line boxes for a positioned text layer.
-        normalized = builder.build(
-            [
-                RenderedPage(
-                    images[i],
-                    pages[i],
-                    ocr_results[i].lines if i in ocr_results else [],
-                    rotation=ocr_results[i].rotation if i in ocr_results else 0,
-                )
-                for i in range(min(len(images), len(pages)))
-            ]
-        )
+    if all(used_ocr) and builder is not None:
+        # Stream small render windows into the searchable PDF builder so PNG bytes are not all
+        # retained in a second full-document list (#932).
+        def _iter_rendered() -> Iterator[RenderedPage]:
+            all_indices = list(range(len(pages)))
+            for start in range(0, len(all_indices), window_size):
+                idxs = all_indices[start : start + window_size]
+                rendered = renderer.render_pages_subset(path, idxs, dpi=ocr_dpi)
+                for i in idxs:
+                    if i not in rendered:
+                        continue
+                    r = ocr_results.get(i)
+                    yield RenderedPage(
+                        rendered[i],
+                        pages[i],
+                        r.lines if r is not None else [],
+                        rotation=r.rotation if r is not None else 0,
+                    )
+
+        normalized = builder.build(_iter_rendered())
     return result, normalized

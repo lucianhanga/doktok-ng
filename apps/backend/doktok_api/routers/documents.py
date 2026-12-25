@@ -708,11 +708,17 @@ def _read_original(document: Document, files_root: Path) -> bytes:
     """Read a document's original bytes (raises 404 if its files are gone)."""
     base = _document_dir(document, files_root)
     if base is None:
-        raise HTTPException(status_code=404, detail="document files not found")
+        raise HTTPException(
+            status_code=404,
+            detail="original file is no longer stored (staged source lost); re-upload required",
+        )
     rel = document.metadata.get("original") or document.original_filename
     source = (base / str(rel)).resolve()
     if (source != base and base not in source.parents) or not source.is_file():
-        raise HTTPException(status_code=404, detail="original file not found")
+        raise HTTPException(
+            status_code=404,
+            detail="original file not found on server; please re-upload the file",
+        )
     return source.read_bytes()  # read before purging, so nothing is lost
 
 

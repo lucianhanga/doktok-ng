@@ -2843,3 +2843,42 @@ test("failed thumbnail cards show size and failure reason on M and S sizes and s
   // Healthy rows/cards do not render failed-info blocks
   expect(document.querySelectorAll(".failed-doc-info")).toHaveLength(0);
 });
+
+test("source_missing failed document offers Re-upload, uploads replacement and removes dead row", async () => {
+  const { deleted, fetchMock } = mockSelectAll({
+    pageDocs: [
+      doc({
+        id: "fail-lost",
+        original_filename: "0002500.pdf",
+        status: "failed",
+        metadata: { error_code: "source_missing", error_message: "staged source file is gone" },
+      }),
+    ],
+    total: 1,
+    ids: ["fail-lost"],
+  });
+  const { FakeXMLHttpRequest, stubFakeXhr } = await import("./test/fakeXhr");
+  stubFakeXhr();
+  FakeXMLHttpRequest.onSend = (xhr) => {
+    queueMicrotask(() => xhr.respond(200, { accepted: ["0002500.pdf"], rejected: [] }));
+  };
+
+  render(<DocumentsPanel />);
+  await waitFor(() =>
+    expect(document.querySelector(".docs-filter-controls")).toHaveAttribute("aria-busy", "false"),
+  );
+  const btn = await screen.findByRole("button", { name: "Re-upload" });
+  fireEvent.click(btn);
+
+  const input = screen.getByLabelText("Choose original file to re-upload");
+  fireEvent.change(input, {
+    target: { files: [new File(["%PDF"], "0002500.pdf", { type: "application/pdf" })] },
+  });
+
+  await waitFor(() => expect(deleted).toContain("fail-lost"));
+  expect(FakeXMLHttpRequest.instances.length).toBeGreaterThan(0);
+  expect(
+    fetchMock.mock.calls.some(([input]) => String(input).includes("/reingest")),
+  ).toBe(false);
+  expect(await screen.findByText(/re-uploaded for processing/)).toBeInTheDocument();
+});

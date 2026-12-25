@@ -5,6 +5,7 @@ import { type ColumnDef, type SortingState } from "@tanstack/react-table";
 import {
   bulkUpdateDocumentTags,
   deleteDocument,
+  uploadDocuments,
   documentThumbnailUrl,
   fetchCategories,
   fetchDocumentIds,
@@ -923,7 +924,7 @@ function DocumentCard({
   selectionEnabled: boolean;
   onToggle: (id: string, shiftKey: boolean) => void;
   onOpen?: (id: string) => void;
-  onReprocessFailed?: (documentId: string, filename: string) => void;
+  onReprocessFailed?: (documentId: string, filename: string, sourceMissing?: boolean) => void;
   reprocessDisabled?: boolean;
   onReprocessFeature?: (documentId: string, feature: string, filename: string) => void;
   onReprocessFeatureGroup?: (documentId: string, members: string[], groupLabel: string, filename: string) => void;
@@ -962,17 +963,19 @@ function DocumentCard({
       unidentifiable
     </span>
   ) : null;
+  const lostSource = doc.metadata?.error_code === "source_missing";
   const failedReprocess = isAdvanced && doc.status === "failed" && onReprocessFailed ? (
     <button
       type="button"
       className="doc-card-reprocess"
       disabled={reprocessDisabled}
+      title={lostSource ? "Original file is no longer on the server — choose the original file to upload again" : undefined}
       onClick={(e) => {
         e.stopPropagation();
-        onReprocessFailed(doc.id, title);
+        onReprocessFailed(doc.id, title, lostSource);
       }}
     >
-      Reprocess
+      {lostSource ? "Re-upload" : "Reprocess"}
     </button>
   ) : null;
 
@@ -1556,6 +1559,8 @@ export function DocumentsPanel({
   const [reprocessFeature, setReprocessFeature] = useState("");
   const [reprocessAllFeatureValue, setReprocessAllFeatureValue] = useState("");
   const [notice, setNotice] = useState("");
+  const reuploadInputRef = useRef<HTMLInputElement>(null);
+  const lostSourceTargetRef = useRef<{ id: string; filename: string } | null>(null);
   const [resultAnnouncement, setResultAnnouncement] = useState("");
   const loadAbort = useRef<AbortController | null>(null);
   const pollAbort = useRef<AbortController | null>(null);
@@ -2150,8 +2155,17 @@ export function DocumentsPanel({
   // Re-ingest a FAILED document straight from the list (audit F6): the whole document goes back
   // through the pipeline from its preserved original. Failed documents keep their source in
   // docs.failed/, so this always works without a re-upload.
-  function reprocessFailedDocument(documentId: string, filename: string) {
+  function reprocessFailedDocument(documentId: string, filename: string, sourceMissing = false) {
     if (!canReprocess || busyRef.current) return;
+    if (sourceMissing) {
+      lostSourceTargetRef.current = { id: documentId, filename };
+      const input = reuploadInputRef.current;
+      if (input) {
+        input.value = "";
+        input.click();
+      }
+      return;
+    }
     if (
       !window.confirm(
         `Re-ingest 1 document (${filename})? This clears its current data and reprocesses the original.`,
@@ -2169,6 +2183,32 @@ export function DocumentsPanel({
         endBusy();
         load(false);
       });
+  }
+
+  async function handleLostSourceFileChosen(file: File | undefined) {
+    const target = lostSourceTargetRef.current;
+    lostSourceTargetRef.current = null;
+    if (!file || !target || !canReprocess || busyRef.current) return;
+    if (!beginBusy()) return;
+    setNotice("");
+    try {
+      const result = await uploadDocuments([file]);
+      if (result.accepted.length > 0) {
+        try {
+          await deleteDocument(target.id);
+        } catch {
+          // Replacement uploaded; leave the old failed row rather than losing the success notice.
+        }
+        setNotice(`${file.name}: re-uploaded for processing (removed the old lost-source failed entry).`);
+      } else {
+        setNotice(`Re-upload rejected: ${result.rejected.join("; ") || "server did not accept the file"}`);
+      }
+    } catch (err) {
+      setNotice(`Re-upload failed: ${err instanceof Error ? err.message : "error"}`);
+    } finally {
+      endBusy();
+      load(false);
+    }
   }
 
   // Click a group chip to re-queue the group's full reprocess set for that document.
@@ -2395,12 +2435,13 @@ export function DocumentsPanel({
                   type="button"
                   className="link-button doc-reprocess"
                   disabled={busy || !canReprocess}
+                  title={d.metadata?.error_code === "source_missing" ? "Original file is no longer on the server — choose the original file to upload again" : undefined}
                   onClick={(e) => {
                     e.stopPropagation();
-                    reprocessFailedDocument(d.id, d.title ?? d.original_filename);
+                    reprocessFailedDocument(d.id, d.title ?? d.original_filename, d.metadata?.error_code === "source_missing");
                   }}
                 >
-                  Reprocess
+                  {d.metadata?.error_code === "source_missing" ? "Re-upload" : "Reprocess"}
                 </button>
               )}
             </span>
@@ -2868,6 +2909,14 @@ export function DocumentsPanel({
         </div>
       )}
 
+      <input
+        ref={reuploadInputRef}
+        type="file"
+        accept="application/pdf,image/*"
+        hidden
+        aria-label="Choose original file to re-upload"
+        onChange={(e) => void handleLostSourceFileChosen(e.target.files?.[0])}
+      />
       {notice && (
         <p role="status" className="bulk-notice">
           {notice}

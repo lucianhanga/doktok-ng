@@ -2128,91 +2128,164 @@ class PostgresKnowledgeGraphRepository:
         self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
         with self._db.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"kg_alias:{tenant_id}",))
+            return self._merge_entities_in_tx(
+                conn,
+                tenant_id,
+                canonical_id,
+                alias_id,
+                method=method,
+                score=score,
+                actor=actor,
+            )
+
+    def unite_entities(
+        self,
+        tenant_id: str,
+        canonical_id: str,
+        alias_ids: Sequence[str],
+        *,
+        display_name: str | None = None,
+        actor: str = "user",
+        method: str = "manual_unite",
+    ) -> int:
+        """Unite multiple alias roots into one surviving canonical in ONE transaction (#973)."""
+        self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
+        clean_display = (display_name or "").strip() or None
+        merged = 0
+        with self._db.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"kg_alias:{tenant_id}",))
             cur = conn.cursor(row_factory=dict_row)
-            canonical = self._node_row(cur, tenant_id, canonical_id)
-            alias = self._node_row(cur, tenant_id, alias_id)
-            if (
-                canonical is None
-                or alias is None
-                or canonical["entity_type"] != alias["entity_type"]  # never cross entity_type
-            ):
-                return False
-            canonical = self._canonical_root_row(cur, tenant_id, canonical)
-            if canonical["id"] == alias["id"]:
-                return False  # self-merge (directly or via the chain) is a no-op
-            already_merged = alias["canonical_id"] == canonical["id"]
-            lineage: dict[str, Any] | None = None
-            if not already_merged:
-                lineage = self._capture_merge_lineage(cur, tenant_id, alias["id"])
-            # 1. Alias map: BOTH canonical resolution key (#968) and raw normalized_value key.
-            res_key = entity_resolution_key(alias["entity_type"], alias["normalized_value"])
-            own_keys = list(dict.fromkeys((res_key, alias["normalized_value"])))
-            if lineage is not None:
-                lineage["own_alias_keys"] = own_keys
-            for alias_key in own_keys:
-                conn.execute(
-                    "INSERT INTO kg_entity_aliases (tenant_id, entity_type, alias_normalized, "
-                    "canonical_entity_id, surface_form, source, confidence) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (tenant_id, entity_type, alias_normalized) DO UPDATE SET "
-                    "canonical_entity_id=EXCLUDED.canonical_entity_id, "
-                    "surface_form=EXCLUDED.surface_form, source=EXCLUDED.source, "
-                    "confidence=EXCLUDED.confidence",
-                    (
-                        tenant_id,
-                        alias["entity_type"],
-                        alias_key,
-                        canonical["id"],
-                        alias["normalized_value"],
-                        method,
-                        score,
-                    ),
+            can_row = self._node_row(cur, tenant_id, canonical_id)
+            if can_row is None:
+                return 0
+            can_root = self._canonical_root_row(cur, tenant_id, can_row)
+            etype = can_root["entity_type"]
+            seen: set[str] = {can_root["id"]}
+            targets: list[str] = []
+            for aid in alias_ids:
+                row = self._node_row(cur, tenant_id, aid)
+                if row is None or row["entity_type"] != etype:
+                    continue
+                root = self._canonical_root_row(cur, tenant_id, row)
+                if root["id"] not in seen:
+                    seen.add(root["id"])
+                    targets.append(root["id"])
+            for aid in targets:
+                if self._merge_entities_in_tx(
+                    conn,
+                    tenant_id,
+                    can_root["id"],
+                    aid,
+                    method=method,
+                    score=None,
+                    actor=actor,
+                ):
+                    merged += 1
+            if clean_display is not None:
+                cur.execute(
+                    "UPDATE kg_entities SET display_name=%s, "
+                    "metadata = metadata || '{\"display_name_auto\": false}'::jsonb, "
+                    "updated_at=now() WHERE tenant_id=%s AND id=%s",
+                    (clean_display, tenant_id, can_root["id"]),
                 )
-            # 2. Flatten chains: anything pointing at the alias now points at the canonical.
+        return merged
+
+    def _merge_entities_in_tx(
+        self,
+        conn: Any,
+        tenant_id: str,
+        canonical_id: str,
+        alias_id: str,
+        *,
+        method: str,
+        score: float | None,
+        actor: str,
+    ) -> bool:
+        # Caller holds the per-tenant transaction and advisory lock.
+        cur = conn.cursor(row_factory=dict_row)
+        canonical = self._node_row(cur, tenant_id, canonical_id)
+        alias = self._node_row(cur, tenant_id, alias_id)
+        if (
+            canonical is None
+            or alias is None
+            or canonical["entity_type"] != alias["entity_type"]  # never cross entity_type
+        ):
+            return False
+        canonical = self._canonical_root_row(cur, tenant_id, canonical)
+        if canonical["id"] == alias["id"]:
+            return False  # self-merge (directly or via the chain) is a no-op
+        already_merged = alias["canonical_id"] == canonical["id"]
+        lineage: dict[str, Any] | None = None
+        if not already_merged:
+            lineage = self._capture_merge_lineage(cur, tenant_id, alias["id"])
+        # 1. Alias map: BOTH canonical resolution key (#968) and raw normalized_value key.
+        res_key = entity_resolution_key(alias["entity_type"], alias["normalized_value"])
+        own_keys = list(dict.fromkeys((res_key, alias["normalized_value"])))
+        if lineage is not None:
+            lineage["own_alias_keys"] = own_keys
+        for alias_key in own_keys:
             conn.execute(
-                "UPDATE kg_entity_aliases SET canonical_entity_id=%s "
-                "WHERE tenant_id=%s AND canonical_entity_id=%s",
-                (canonical["id"], tenant_id, alias["id"]),
+                "INSERT INTO kg_entity_aliases (tenant_id, entity_type, alias_normalized, "
+                "canonical_entity_id, surface_form, source, confidence) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (tenant_id, entity_type, alias_normalized) DO UPDATE SET "
+                "canonical_entity_id=EXCLUDED.canonical_entity_id, "
+                "surface_form=EXCLUDED.surface_form, source=EXCLUDED.source, "
+                "confidence=EXCLUDED.confidence",
+                (
+                    tenant_id,
+                    alias["entity_type"],
+                    alias_key,
+                    canonical["id"],
+                    alias["normalized_value"],
+                    method,
+                    score,
+                ),
             )
+        # 2. Flatten chains: anything pointing at the alias now points at the canonical.
+        conn.execute(
+            "UPDATE kg_entity_aliases SET canonical_entity_id=%s "
+            "WHERE tenant_id=%s AND canonical_entity_id=%s",
+            (canonical["id"], tenant_id, alias["id"]),
+        )
+        conn.execute(
+            "UPDATE kg_entities SET canonical_id=%s WHERE tenant_id=%s AND canonical_id=%s",
+            (canonical["id"], tenant_id, alias["id"]),
+        )
+        # 3. Re-point mentions and edges onto canonical (duplicates merge provenance).
+        conn.execute(
+            "UPDATE kg_entity_mentions SET canonical_entity_id=%s "
+            "WHERE tenant_id=%s AND canonical_entity_id=%s",
+            (canonical["id"], tenant_id, alias["id"]),
+        )
+        self._repoint_edges(conn, tenant_id, alias["id"], canonical["id"])
+        # 4. Keep the alias node (reversibility) - points at its canonical now.
+        conn.execute(
+            "UPDATE kg_entities SET canonical_id=%s, updated_at=now() WHERE tenant_id=%s AND id=%s",
+            (canonical["id"], tenant_id, alias["id"]),
+        )
+        if already_merged:
+            return False
+        merge_log_id = uuid.uuid4().hex
+        conn.execute(
+            "INSERT INTO kg_entity_merge_log "
+            "(id, tenant_id, action, canonical_id, alias_id, method, score, actor) "
+            "VALUES (%s, %s, 'merge', %s, %s, %s, %s, %s)",
+            (merge_log_id, tenant_id, canonical["id"], alias["id"], method, score, actor),
+        )
+        if lineage is not None:
             conn.execute(
-                "UPDATE kg_entities SET canonical_id=%s WHERE tenant_id=%s AND canonical_id=%s",
-                (canonical["id"], tenant_id, alias["id"]),
+                "INSERT INTO kg_merge_lineage "
+                "(merge_log_id, tenant_id, canonical_id, alias_id, lineage) "
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (merge_log_id) DO NOTHING",
+                (
+                    merge_log_id,
+                    tenant_id,
+                    canonical["id"],
+                    alias["id"],
+                    Json(lineage),
+                ),
             )
-            # 3. Re-point mentions and edges onto canonical (duplicates merge provenance).
-            conn.execute(
-                "UPDATE kg_entity_mentions SET canonical_entity_id=%s "
-                "WHERE tenant_id=%s AND canonical_entity_id=%s",
-                (canonical["id"], tenant_id, alias["id"]),
-            )
-            self._repoint_edges(conn, tenant_id, alias["id"], canonical["id"])
-            # 4. Keep the alias node (reversibility) - points at its canonical now.
-            conn.execute(
-                "UPDATE kg_entities SET canonical_id=%s, updated_at=now() "
-                "WHERE tenant_id=%s AND id=%s",
-                (canonical["id"], tenant_id, alias["id"]),
-            )
-            if already_merged:
-                return False
-            merge_log_id = uuid.uuid4().hex
-            conn.execute(
-                "INSERT INTO kg_entity_merge_log "
-                "(id, tenant_id, action, canonical_id, alias_id, method, score, actor) "
-                "VALUES (%s, %s, 'merge', %s, %s, %s, %s, %s)",
-                (merge_log_id, tenant_id, canonical["id"], alias["id"], method, score, actor),
-            )
-            if lineage is not None:
-                conn.execute(
-                    "INSERT INTO kg_merge_lineage "
-                    "(merge_log_id, tenant_id, canonical_id, alias_id, lineage) "
-                    "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (merge_log_id) DO NOTHING",
-                    (
-                        merge_log_id,
-                        tenant_id,
-                        canonical["id"],
-                        alias["id"],
-                        Json(lineage),
-                    ),
-                )
         return True
 
     def _capture_merge_lineage(self, cur: Any, tenant_id: str, alias_id: str) -> dict[str, Any]:

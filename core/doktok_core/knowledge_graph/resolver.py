@@ -401,3 +401,31 @@ def run_person_resolution(
         )
     finally:
         _RUN_LOCK.release()
+
+
+def unite_warnings(nodes: Sequence[KgEntity]) -> list[str]:
+    """Soft warnings for a manual multi-select unite (never blocks a human steward).
+
+    Flags PERSON pairs that the auto-matching cascade would not merge on its own (conflicting
+    given names, surname differences, or partial/surname-only nodes), capped to a readable list.
+    """
+    from itertools import combinations
+
+    persons = [n for n in nodes if n.entity_type == EntityType.PERSON]
+    cas = PersonOcrCascade()
+    warnings: list[str] = []
+    mismatches: list[str] = []
+    for a, b in combinations(persons, 2):
+        if cas.score_pair(a, b) is not None:
+            continue
+        la = _display_label(a)
+        lb = _display_label(b)
+        mismatches.append(f"'{la}' vs '{lb}'")
+        if len(mismatches) >= 4:
+            break
+    if mismatches:
+        warnings.append(
+            "Selected PERSON names differ to the auto-matcher (merge manually only if sure): "
+            + "; ".join(mismatches)
+        )
+    return warnings

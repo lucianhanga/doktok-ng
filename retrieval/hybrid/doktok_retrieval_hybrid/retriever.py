@@ -6,12 +6,12 @@ joined with their document for display. Never vector-only.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from typing import Any
 
 from doktok_contracts.ports import EmbeddingProvider
 from doktok_contracts.schemas import QueryFilters, SearchHit
+from doktok_core.chat.query_expansion import build_fts_tsquery
 from doktok_storage_postgres import Database
 from doktok_storage_postgres.repositories import to_vector_literal
 from psycopg.rows import dict_row
@@ -77,31 +77,23 @@ class HybridPostgresRetriever:
         *,
         filters: QueryFilters | None = None,
     ) -> list[SearchHit]:
-        """OR-matched full-text search over cleaned phrases (multilingual expansion queries).
+        """OR-of-ANDs full-text search over content tokens with umlaut-folded and prefix variants.
 
-        Unlike ``plainto_tsquery`` (which ANDs every token in a long string and misses translated
-        terms), each cleaned phrase is quoted and combined with OR via ``websearch_to_tsquery``
-        on the language-agnostic ``simple`` config used by chunk ``tsv``.
+        Uses ``to_tsquery('simple', ...)`` built by ``build_fts_tsquery`` so phrases match without
+        exact adjacency (``<->``), match OCR text stripped of umlauts (``Einburgerung`` vs
+        ``Einbürgerung``), and match German compounds (``Einbürgerung`` -> ``einbürgerung:*``).
         """
-        cleaned: list[str] = []
-        for phrase in phrases:
-            words = re.findall(r"\w+", phrase, flags=re.UNICODE)[:8]
-            if words:
-                p = " ".join(words)
-                if p not in cleaned:
-                    cleaned.append(p)
-        cleaned = cleaned[:12]
-        if not cleaned:
+        tsquery_str = build_fts_tsquery(phrases)
+        if not tsquery_str:
             return []
-        tsquery_str = " OR ".join(f'"{p}"' for p in cleaned)
         flt, fparams = _filter_sql(filters)
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             rows = cur.execute(
-                f"{_SELECT}, ts_rank(c.tsv, websearch_to_tsquery('simple', %s)) AS rank "
+                f"{_SELECT}, ts_rank(c.tsv, to_tsquery('simple', %s)) AS rank "
                 "FROM document_chunks c "
                 "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
-                "WHERE c.tenant_id = %s AND c.tsv @@ websearch_to_tsquery('simple', %s)"
+                "WHERE c.tenant_id = %s AND c.tsv @@ to_tsquery('simple', %s)"
                 f"{flt} ORDER BY rank DESC LIMIT %s",
                 (tsquery_str, tenant_id, tsquery_str, *fparams, limit),
             ).fetchall()

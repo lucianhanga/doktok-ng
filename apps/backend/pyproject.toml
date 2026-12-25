@@ -8,7 +8,7 @@ version = "0.3.0"
 description = "DokTok NG FastAPI backend"
 requires-python = ">=3.12"
 dependencies = [
-    "doktok-core",
+    "doktok-core", "pydantic-ai-slim[openai]>=2.84,<3", "httpx>=0.27",
     "doktok-contracts",
     "doktok-storage-postgres",
     "doktok-retrieval-hybrid",

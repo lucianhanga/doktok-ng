@@ -10117,6 +10117,9 @@ tr.row-selected {
 .chat-l2-ok {
   color: var(--success);
 }
+.chat-l2-ok.is-stopped {
+  color: var(--warning);
+}
 .chat-l2-summary:disabled .chat-l2-ok {
   color: var(--accent);
 }

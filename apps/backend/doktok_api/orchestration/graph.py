@@ -223,7 +223,7 @@ def build_chat_graph(
         ddone = tr.end(ds, output_summary=f"{len(draft_text)} characters drafted")
         emit_done(writer, ddone, trace)
         citations = inner_citations or state.get("evidence", [])
-        grounded = inner_grounded or bool(draft_text)
+        grounded = inner_grounded
         return {
             "answer": draft_text,
             "citations": citations,
@@ -250,24 +250,22 @@ def build_chat_graph(
         send_sse(writer, step_start_event(cs))
 
         c_usage: LlmUsage | None = None
-        verdict_text = ""
+        vparts: list[str] = []
         stream_fn = getattr(model, "stream_reply", None)
         if stream_fn is not None:
             try:
-                vparts: list[str] = []
                 for chunk in stream_fn([AgentMessage(role="user", content=prompt)], think=None):
                     if chunk.kind == "reasoning":
                         send_sse(writer, ChatEvent(type="reasoning", delta=chunk.text))
                     else:
                         vparts.append(chunk.text)
-                verdict_text = "".join(vparts).strip()
                 get_usage = getattr(model, "get_last_usage", None)
                 if get_usage is not None:
                     c_usage = get_usage()
-            except Exception:  # noqa: BLE001 - fall back to blocking tool-call turn below
-                if not verdict_text:
-                    verdict_text = ""
+            except Exception:  # noqa: BLE001 - keep partial text or fall back to blocking below
+                pass
 
+        verdict_text = "".join(vparts).strip()
         if not verdict_text:
             turn = model.chat_with_tools([AgentMessage(role="user", content=prompt)], [])
             verdict_text = turn.text.strip()

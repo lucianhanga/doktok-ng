@@ -338,3 +338,20 @@ def test_run_graph_accumulates_multiple_token_chunks(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(graph_mod, "run_graph_stream", fake_stream)
     ans = run_graph("t", "q", model=_model([]), gateway=_gateway(), tool_specs=[])
     assert ans.answer == "hello world"
+
+
+def test_graph_stream_grounded_false_when_draft_cites_nothing() -> None:
+    model = _model([ToolCallTurn(text="I do not know the answer."), ToolCallTurn(text="OK")])
+    events = list(
+        run_graph_stream("t", "unknown topic", model=model, gateway=_gateway(), tool_specs=[])
+    )
+    assert events[-1].type == "done"
+    assert events[-1].grounded is False
+    ans = run_graph(
+        "t",
+        "unknown topic",
+        model=_model([ToolCallTurn(text="I do not know the answer."), ToolCallTurn(text="OK")]),
+        gateway=_gateway(),
+        tool_specs=[],
+    )
+    assert ans.grounded is False

@@ -547,6 +547,7 @@ function AnswerBlock({
             streaming={turn.streaming}
             reasoningFallback={turn.reasoning}
             showReasoning={mode === "advanced" && showReasoning}
+            stopped={turn.stopped}
             mode={mode}
             liveTextById={turn.stepLiveText}
             rewrittenQuery={turn.rewrittenQuery}
@@ -832,16 +833,20 @@ export function ChatPanel({
   const [mobileRailSheetOpen, setMobileRailSheetOpen] = useState(false);
   const isPhoneLayout = useMediaQuery("(max-width: 820px)");
   useEffect(() => {
-    if (!optionsOpen && !mobileThreadsOpen) return;
+    if (!optionsOpen && !mobileThreadsOpen && !mobileRailSheetOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOptionsOpen(false);
         setMobileThreadsOpen(false);
+        if (mobileRailSheetOpen) {
+          setMobileRailSheetOpen(false);
+          setRail({ mode: "none" });
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [optionsOpen, mobileThreadsOpen]);
+  }, [optionsOpen, mobileThreadsOpen, mobileRailSheetOpen]);
   const pageRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -979,13 +984,19 @@ export function ChatPanel({
   }
 
   function appendExchange(s: Streaming, grounded: boolean) {
-    if (!s.answer.trim()) return;
+    const draftText = Object.values(s.stepLiveText ?? {}).join("\n\n").trim();
+    const answerText = s.answer.trim() ? s.answer : s.stopped ? draftText : s.answer;
+    if (!answerText.trim() && (!s.stopped || (s.steps.length === 0 && !s.reasoning.trim()))) {
+      return;
+    }
     setExchanges((prev) => [
       ...prev,
       {
         question: s.question,
         reasoning: s.reasoning || undefined,
-        steps: s.steps,
+        steps: s.steps.map((st) =>
+          st.status === "running" ? { ...st, status: s.stopped ? "failed" : "done" } : st,
+        ),
         segments: s.segments,
         stepLiveText: s.stepLiveText,
         ranking: s.ranking,
@@ -993,7 +1004,7 @@ export function ChatPanel({
         stopped: s.stopped,
         startedAt: s.startedAt,
         answer: {
-          answer: s.answer,
+          answer: answerText,
           citations: s.citations,
           grounded,
           rewritten_query: s.rewrittenQuery,
@@ -1185,7 +1196,7 @@ export function ChatPanel({
         for (let i = 0; i < messages.length; i++) {
           if (messages[i].role !== "user") continue;
           const reply = messages[i + 1]?.role === "assistant" ? messages[i + 1] : null;
-          if (!reply && liveForId && i === messages.length - 1) continue;
+          if (!reply && i === messages.length - 1) continue;
           restored.push({
             question: messages[i].content,
             reasoning: reply?.reasoning || undefined,
@@ -1300,7 +1311,7 @@ export function ChatPanel({
   // (falling back to the last turn). Activity vs Sources is the pane's local tab menu.
   const showSourcesTab = () => {
     expandRightPane();
-    setMobileRailSheetOpen(true);
+    if (isPhoneLayout) setMobileRailSheetOpen(true);
     let idx = -1;
     for (let i = turns.length - 1; i >= 0; i--) {
       if (turns[i].citations.length > 0) {
@@ -1314,7 +1325,7 @@ export function ChatPanel({
   };
   const openInRail = (docId: string) => {
     expandRightPane();
-    setMobileRailSheetOpen(true);
+    if (isPhoneLayout) setMobileRailSheetOpen(true);
     setRail((r) => ({
       mode: "preview",
       docId,
@@ -1396,7 +1407,7 @@ export function ChatPanel({
               </li>
             )}
             {turns.map((turn, i) => (
-              <li key={i} className="chat-exchange">
+              <li key={`${threadId ?? "local"}-${i}-${turn.startedAt ?? 0}`} className="chat-exchange">
                 <AnswerBlock
                   turn={turn}
                   onOpenDocument={openInRail}
@@ -1565,7 +1576,7 @@ export function ChatPanel({
         {mobileThreadsOpen && (
           <div className="chat-mobile-drawer-wrap">
             <div className="chat-drawer-backdrop" onClick={() => setMobileThreadsOpen(false)} />
-            <div className="chat-mobile-drawer" role="dialog" aria-label="Conversations drawer">
+            <div className="chat-mobile-drawer" role="dialog" aria-modal="true" aria-label="Conversations drawer">
               <button
                 type="button"
                 className="chat-drawer-close"
@@ -1589,7 +1600,7 @@ export function ChatPanel({
             </div>
           </div>
         )}
-        {mobileRailSheetOpen && (
+        {isPhoneLayout && mobileRailSheetOpen && (
           <div
             className="chat-rail-backdrop"
             onClick={() => { setMobileRailSheetOpen(false); if (mode === "simple" || isPhoneLayout) closeRail(); else toggleRightPane(); }}
@@ -1616,7 +1627,7 @@ export function ChatPanel({
         ) : (
           <aside
             id="chat-right-pane"
-            data-mobile-sheet={mobileRailSheetOpen ? "true" : undefined}
+            data-mobile-sheet={isPhoneLayout && mobileRailSheetOpen ? "true" : undefined}
             className="chat-right-pane"
             aria-label={
               rail.mode === "preview"

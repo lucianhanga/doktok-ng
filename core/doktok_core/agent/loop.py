@@ -175,8 +175,11 @@ def run_agent_stream(
             yield step_event(
                 tr.end(
                     t_s,
+                    status="done" if result.ok else "failed",
                     output_summary=result.summary,
-                    hit_count=len(result.citations),
+                    hit_count=len(result.citations)
+                    if t_base.kind in ("retrieve", "graph")
+                    else None,
                 )
             )
             messages.append(

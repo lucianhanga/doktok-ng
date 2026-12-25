@@ -1830,3 +1830,89 @@ test("Filter conversations narrows the sidebar thread list by title", async () =
   await userEvent.clear(screen.getByLabelText("Filter conversations"));
   expect(screen.getByText("Holiday plan")).toBeInTheDocument();
 });
+
+
+test("stopping during draft keeps partial draft and ends running steps without ticking timers", async () => {
+  const enc = new TextEncoder();
+  let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+  vi.stubGlobal(
+    "fetch",
+    stubChat((init) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          ctrl = c;
+          init?.signal?.addEventListener("abort", () =>
+            c.error(new DOMException("aborted", "AbortError")),
+          );
+        },
+      });
+      return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }),
+  );
+
+  render(<ChatPanel />);
+  await userEvent.type(screen.getByLabelText("Question"), "draft then stop");
+  await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument());
+
+  ctrl.enqueue(enc.encode(frame("step_start", { trace_step: { id: "d1", kind: "draft", label: "Drafting answer", status: "running" } })));
+  ctrl.enqueue(enc.encode(frame("step_progress", { step_id: "d1", delta: "Partial draft before stop" })));
+  await waitFor(() => expect(screen.getByText("Partial draft before stop")).toBeInTheDocument());
+  await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+  await waitFor(() => expect(screen.getByText("Generation stopped.")).toBeInTheDocument());
+  const summary = screen.getByTestId("l2-summary");
+  expect(summary).toHaveTextContent("stopped");
+  expect(summary).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByTestId("running-elapsed")).not.toBeInTheDocument();
+
+  await userEvent.click(summary);
+  expect(screen.queryByTestId("running-elapsed")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Drafting answer/ }));
+  expect(screen.getAllByText("Partial draft before stop").length).toBeGreaterThan(0);
+});
+
+test("resuming another conversation resets expanded L2 and skips orphan trailing user message", async () => {
+  const mk = (id: string, answer: string, reason: string) => ({
+    id, role: "assistant", content: answer, created_at: "2026-06-14T00:00:01Z", reasoning: reason,
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.includes("/threads/tA/messages")) {
+        return new Response(JSON.stringify([
+          { id: "a1", role: "user", content: "qA", created_at: "2026-06-14T00:00:00Z" },
+          mk("a2", "answer A", "reasoning A"),
+        ]), { status: 200 });
+      }
+      if (url.includes("/threads/tB/messages")) {
+        return new Response(JSON.stringify([
+          { id: "b1", role: "user", content: "qB", created_at: "2026-06-14T00:00:00Z" },
+          mk("b2", "answer B", "reasoning B"),
+          { id: "b3", role: "user", content: "orphan question without reply", created_at: "2026-06-14T00:00:02Z" },
+        ]), { status: 200 });
+      }
+      if (url.includes("/api/v1/chat/threads")) {
+        return new Response(JSON.stringify([
+          { id: "tA", title: "Thread Alpha", created_at: "2026-06-14T00:00:00Z", updated_at: "2026-06-14T00:00:01Z", message_count: 2 },
+          { id: "tB", title: "Thread Beta", created_at: "2026-06-14T00:00:00Z", updated_at: "2026-06-14T00:00:02Z", message_count: 3 },
+        ]), { status: 200 });
+      }
+      return new Response("[]", { status: 200 });
+    }),
+  );
+
+  render(<ChatPanel />);
+  await waitFor(() => expect(screen.getByText("Thread Alpha")).toBeInTheDocument());
+  await userEvent.click(screen.getByText("Thread Alpha"));
+  await waitFor(() => expect(screen.getByText("answer A")).toBeInTheDocument());
+  await userEvent.click(screen.getByTestId("l2-summary"));
+  expect(screen.getByText(/reasoning A/)).toBeInTheDocument();
+
+  await userEvent.click(screen.getByText("Thread Beta"));
+  await waitFor(() => expect(screen.getByText("answer B")).toBeInTheDocument());
+  expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText(/reasoning B/)).not.toBeInTheDocument();
+  expect(screen.queryByText("orphan question without reply")).not.toBeInTheDocument();
+});

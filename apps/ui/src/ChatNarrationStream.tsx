@@ -72,22 +72,24 @@ function StepCard({
   mode,
   liveText,
   superseded = false,
+  streaming = false,
 }: {
   step: TraceStep;
   stepKey: string;
   mode: UiMode;
   liveText?: string;
   superseded?: boolean;
+  streaming?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const status = step.status ?? "done";
-  const hasIo = Boolean(
-    step.input_summary || step.output_summary || step.detail,
+  const hasDetails = Boolean(
+    step.input_summary || step.output_summary || step.detail || liveText,
   );
   const role = step.role ? ROLE_LABELS[step.role] ?? step.role : null;
   const roleColor = step.role ? ROLE_COLORS[step.role] ?? "#9aa2ae" : undefined;
 
-  if (status === "running") {
+  if (status === "running" && streaming) {
     return (
       <div
         className="chat-narr-step is-running"
@@ -133,54 +135,61 @@ function StepCard({
         ? "draft-step-superseded"
         : "draft-step-current"
       : undefined;
+  const rowContent = (
+    <>
+      <span className={`chat-step-mark ${ok ? "is-ok" : "is-err"}`} aria-hidden="true">
+        {ok ? "✓" : "!"}
+      </span>
+      <span className="chat-narr-step-label">{step.label}</span>
+      {step.kind === "draft" && step.attempt != null && (
+        <span className="chat-step-attempt muted tiny">attempt {step.attempt}</span>
+      )}
+      {role && (
+        <span data-testid="step-role-tag" className="chat-step-role" style={{ color: roleColor }}>
+          {role}
+        </span>
+      )}
+      {superseded && <span className="muted tiny">(superseded)</span>}
+      {step.verdict && (
+        <span
+          data-testid="verdict-badge"
+          className={`chat-step-verdict is-${step.verdict}`}
+          style={{ color: VERDICT_COLORS[step.verdict] }}
+        >
+          {step.verdict}
+        </span>
+      )}
+      <span className="chat-step-meta">
+        {step.hit_count != null && step.input_tokens == null && (
+          <span className="chat-step-hits">{step.hit_count} hits</span>
+        )}
+        {mode === "advanced" && step.input_tokens != null && <TokenChip step={step} />}
+        <span className="chat-step-time">
+          {step.duration_ms != null ? formatStepMs(step.duration_ms) : "—"}
+        </span>
+        {hasDetails && <span className="chat-step-caret">{open ? "▾" : "▸"}</span>}
+      </span>
+    </>
+  );
   return (
     <div
       className={`chat-narr-step ${ok ? "is-done" : "is-failed"}${superseded ? " is-superseded" : ""}`}
       data-step-key={stepKey}
       data-testid={draftTestId}
     >
-      <button
-        type="button"
-        className="chat-narr-step-btn"
-        aria-expanded={hasIo ? open : undefined}
-        onClick={() => {
-          if (hasIo) setOpen((v) => !v);
-        }}
-      >
-        <span className={`chat-step-mark ${ok ? "is-ok" : "is-err"}`} aria-hidden="true">
-          {ok ? "✓" : "!"}
-        </span>
-        <span className="chat-narr-step-label">{step.label}</span>
-        {step.kind === "draft" && step.attempt != null && (
-          <span className="chat-step-attempt muted tiny">attempt {step.attempt}</span>
-        )}
-        {role && (
-          <span data-testid="step-role-tag" className="chat-step-role" style={{ color: roleColor }}>
-            {role}
-          </span>
-        )}
-        {superseded && <span className="muted tiny">(superseded)</span>}
-        {step.verdict && (
-          <span
-            data-testid="verdict-badge"
-            className={`chat-step-verdict is-${step.verdict}`}
-            style={{ color: VERDICT_COLORS[step.verdict] }}
-          >
-            {step.verdict}
-          </span>
-        )}
-        <span className="chat-step-meta">
-          {step.hit_count != null && step.input_tokens == null && (
-            <span className="chat-step-hits">{step.hit_count} hits</span>
-          )}
-          {mode === "advanced" && step.input_tokens != null && <TokenChip step={step} />}
-          <span className="chat-step-time">
-            {step.duration_ms != null ? formatStepMs(step.duration_ms) : "—"}
-          </span>
-          {hasIo && <span className="chat-step-caret">{open ? "▾" : "▸"}</span>}
-        </span>
-      </button>
-      {open && hasIo && (
+      {hasDetails ? (
+        <button
+          type="button"
+          className="chat-narr-step-btn"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {rowContent}
+        </button>
+      ) : (
+        <div className="chat-narr-step-btn">{rowContent}</div>
+      )}
+      {open && hasDetails && (
         <div className="chat-narr-step-detail">
           {(step.input_summary || step.detail) && (
             <div className="chat-step-io-line">
@@ -194,6 +203,7 @@ function StepCard({
                 (step.input_summary ? step.detail : step.output_summary)}
             </div>
           )}
+          {liveText && <div className="chat-narr-live-draft">{liveText}</div>}
         </div>
       )}
     </div>
@@ -206,6 +216,7 @@ export function ChatNarrationStream({
   streaming,
   reasoningFallback = "",
   showReasoning = true,
+  stopped = false,
   mode,
   liveTextById = {},
   rewrittenQuery = null,
@@ -217,6 +228,7 @@ export function ChatNarrationStream({
   streaming: boolean;
   reasoningFallback?: string;
   showReasoning?: boolean;
+  stopped?: boolean;
   mode: UiMode;
   liveTextById?: Record<string, string>;
   rewrittenQuery?: string | null;
@@ -252,15 +264,15 @@ export function ChatNarrationStream({
       <span className={showFull ? "chat-l2-caret is-open" : "chat-l2-caret"}>
         {showFull ? "▾" : "▸"}
       </span>
-      <span className="chat-l2-ok" aria-hidden="true">
-        {streaming ? "◐" : "✓"}
+      <span className={stopped && !streaming ? "chat-l2-ok is-stopped" : "chat-l2-ok"} aria-hidden="true">
+        {streaming ? "◐" : stopped ? "!" : "✓"}
       </span>
       <strong>
         {steps.length > 0
           ? `${steps.length} step${steps.length === 1 ? "" : "s"}`
           : "Reasoning"}
       </strong>
-      <span className="chat-l2-state">{streaming ? "in progress" : "completed"}</span>
+      <span className="chat-l2-state">{streaming ? "in progress" : stopped ? "stopped" : "completed"}</span>
       {totalMs > 0 && <span className="chat-step-time">{formatStepMs(totalMs)}</span>}
       {showSumTok && (
         <span className="chat-step-tokens">
@@ -323,6 +335,7 @@ export function ChatNarrationStream({
               step={st}
               stepKey={seg.stepId}
               mode={mode}
+              streaming={streaming}
               liveText={liveTextById[key] ?? (st.id ? liveTextById[st.id] : undefined)}
               superseded={
                 st.kind === "draft" &&

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest";
 
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
-import { OverviewPanel } from "./OverviewPanel";
+import { OverviewPanel, sampleQueueTicks } from "./OverviewPanel";
 import { FakeXMLHttpRequest, stubFakeXhr } from "./test/fakeXhr";
 
 afterEach(() => {
@@ -139,7 +139,7 @@ test("in-flight rows are only jobs without a document; pre-intake failures stay 
   expect(screen.queryByText("c.pdf")).not.toBeInTheDocument();
 });
 
-test("advanced mode: KPI tiles, pipeline totals, recent activity, categories, dropzone", async () => {
+test("advanced mode: KPI tiles, two-group Pipeline from real counts, activity, categories, dropzone", async () => {
   stubApi({
     stats: {
       documents: 3,
@@ -147,7 +147,13 @@ test("advanced mode: KPI tiles, pipeline totals, recent activity, categories, dr
       entities: 7,
       pending_ingest: 9,
       documents_pending_features: 5,
-      documents_processing_features: 0,
+      documents_processing_features: 12,
+      documents_failed: 2,
+      documents_duplicate: 4,
+      stage_queues: [
+        { feature: "extract", queued: 7, running: 2, failed: 0, blocked: 4 },
+        { feature: "entities", queued: 1, running: 0, failed: 1, blocked: 0 },
+      ],
     },
     activity: [
       {
@@ -167,26 +173,32 @@ test("advanced mode: KPI tiles, pipeline totals, recent activity, categories, dr
   const onOpenActivity = vi.fn();
   render(<OverviewPanel mode="advanced" onOpenActivity={onOpenActivity} />);
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
-  // KPI strip
-  expect(screen.getAllByText("Failed").length).toBeGreaterThanOrEqual(2); // tile + pipeline row
-  expect(screen.getAllByText("Needs attention").length).toBeGreaterThanOrEqual(1);
-  expect(screen.getAllByText("5").length).toBeGreaterThanOrEqual(2); // tile + pipeline row
-  // Pipeline totals (pre-intake work)
+  // KPI Failed tile agrees with Failed (docs) rather than stale ingestion_jobs counts.
+  const kpiFailed = screen.getByText("Failed").closest(".stat-tile")!;
+  expect(kpiFailed.querySelector(".stat-value")).toHaveTextContent("2");
   expect(screen.getByText("Pipeline")).toBeInTheDocument();
-  expect(screen.getByText("Processing")).toBeInTheDocument();
-  expect(screen.getByText("Waiting")).toBeInTheDocument();
-  expect(screen.getByText("9")).toBeInTheDocument(); // waiting in ingest
-  expect(screen.getByText("Duplicates")).toBeInTheDocument();
-  expect(screen.getByText("4")).toBeInTheDocument(); // duplicates
-  const waitingRow = screen.getByText("Waiting").closest(".pipeline-total-row");
-  expect(waitingRow?.querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(9);
-  expect(waitingRow?.querySelector(".queue-bar")).toHaveAttribute("tabindex", "0");
-  expect(waitingRow?.querySelector(".queue-bar")).toHaveAttribute("role", "region");
-  expect(waitingRow?.querySelector(".queue-bar")).toHaveAccessibleName("Waiting: 9");
-  const duplicateRow = screen.getByText("Duplicates").closest(".pipeline-total-row");
-  expect(duplicateRow?.querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(4);
-  const failedRow = screen.getByText("Failed", { selector: ".pipeline-total-name" }).closest(".pipeline-total-row");
-  expect(failedRow?.querySelectorAll(".queue-seg.seg-failed")).toHaveLength(1);
+  expect(screen.getByText("Documents & files")).toBeInTheDocument();
+  expect(screen.getByText("Feature tasks")).toBeInTheDocument();
+
+  const row = (label: string) =>
+    screen.getByText(label, { selector: ".pipeline-total-name" }).closest(".pipeline-total-row")!;
+  expect(row("Processing")).toHaveTextContent("12");
+  expect(row("Processing").querySelectorAll(".queue-seg.seg-processing")).toHaveLength(12);
+  expect(row("Processing").querySelector(".queue-bar")).toHaveAttribute("tabindex", "0");
+  expect(row("Processing").querySelector(".queue-bar")).toHaveAttribute("role", "region");
+  expect(row("Processing").querySelector(".queue-bar")).toHaveAccessibleName("Processing: 12");
+  expect(row("Files waiting intake").querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(9);
+  expect(row("Files waiting intake").querySelector(".queue-bar")).toHaveAccessibleName(
+    "Files waiting intake: 9",
+  );
+  expect(row("Needs attention").querySelectorAll(".queue-seg.seg-attention")).toHaveLength(5);
+  expect(row("Failed (docs)").querySelectorAll(".queue-seg.seg-failed")).toHaveLength(2);
+  expect(row("Duplicates (docs)").querySelectorAll(".queue-seg")).toHaveLength(4);
+
+  expect(row("Running tasks").querySelectorAll(".queue-seg.seg-processing")).toHaveLength(2);
+  expect(row("Queued now").querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(8);
+  expect(row("Blocked upstream").querySelectorAll(".queue-seg.seg-blocked")).toHaveLength(4);
+  expect(row("Failed tasks").querySelectorAll(".queue-seg.seg-failed")).toHaveLength(1);
   // Categories + recent activity (clickable into the Activity tab)
   expect(screen.getByText("Finance")).toBeInTheDocument();
   await screen.getByText("report.pdf").click();
@@ -209,9 +221,9 @@ test("recent-activity error/warning rows are tinted (same colors as the Activity
   expect(warnRow?.className).toContain("timeline-entry--warning");
 });
 
-test("Processing counts only pre-intake jobs; documents already in the list stay out of it", async () => {
-  // User rule (#848): once a document is in Documents it no longer shows in the overview - so
-  // reprocessing features (documents_processing_features) no longer inflate the Processing count.
+test("Pipeline Processing counts documents_processing_features (#920 supersedes pre-intake-only)", async () => {
+  // ingestion_jobs are all 'active' after intake handoff, which made Processing read 0 on prod
+  // while 73 documents were moving through feature stages (#920 approved preview).
   stubApi({
     stats: {
       documents: 2,
@@ -223,8 +235,8 @@ test("Processing counts only pre-intake jobs; documents already in the list stay
     },
   });
   render(<OverviewPanel mode="advanced" />);
-  const processing = await screen.findByText("Processing");
-  expect(processing.parentElement).toHaveTextContent("3"); // the 3 queued jobs, not 3+6
+  const processing = await screen.findByText("Processing", { selector: ".pipeline-total-name" });
+  expect(processing.parentElement).toHaveTextContent("6");
 });
 
 test("the (?) legend button explains the status colors", async () => {
@@ -482,7 +494,7 @@ test("simple mode does not show the stage queues", async () => {
   expect(screen.queryByText("Stage queues")).not.toBeInTheDocument();
 });
 
-test("processing documents show per-stage colored segments and the current stage", async () => {
+test("processing documents show 10 stage-hue segments matching Stage queues and the current stage", async () => {
   stubApi({
     inflight: [
       {
@@ -491,19 +503,28 @@ test("processing documents show per-stage colored segments and the current stage
         title: null,
         created_at: "2026-06-10T00:00:00Z",
         features: [
+          { feature: "entities", status: "pending" },
           { feature: "extract", status: "done" },
           { feature: "chunk_embed", status: "running" },
-          { feature: "entities", status: "pending" },
         ],
       },
     ],
   });
   const { container } = render(<OverviewPanel />);
   await waitFor(() => expect(screen.getByText("contract-2024.pdf")).toBeInTheDocument());
-  // The current stage is named; done segments shade blue->green across the bar, running pulses.
   expect(screen.getByText(/chunk/i)).toBeInTheDocument();
-  expect(container.querySelectorAll(".stage-seg.stage-grad").length).toBe(1); // the done segment
-  expect(container.querySelectorAll(".stage-seg.seg-running").length).toBe(1);
+  expect(container.querySelectorAll(".stage-seg").length).toBe(10); // fixed 10 stage slots
+  const doneSeg = container.querySelector('[title="Extract / OCR: done"]')!;
+  expect(doneSeg).toHaveClass("seg-f-extract");
+  const runningSeg = container.querySelector('[title="Chunk & embed: running"]')!;
+  expect(runningSeg).toHaveClass("seg-f-chunk_embed");
+  expect(runningSeg).toHaveClass("stage-running-pulse");
+  expect(runningSeg.classList.contains("seg-running")).toBe(false);
+  expect(runningSeg.getAttribute("style")).toBeNull();
+  const pendingSeg = container.querySelector('[title="Entities (patterns): pending"]')!;
+  expect(pendingSeg.className).toBe("stage-seg");
+  expect(container.querySelectorAll(".stage-grad").length).toBe(0);
+  expect(screen.getByText(/colored by stage hue/)).toBeInTheDocument();
 });
 
 test("advanced heading is 'In flight' (processing documents ARE in Documents now)", async () => {
@@ -554,7 +575,7 @@ test("stage queues count only claimable rows; upstream-blocked show as gray segm
   expect(relations).toHaveTextContent("9");
 });
 
-test("a failed stage segment turns red while done segments keep the gradient", async () => {
+test("a failed stage segment turns red while done segments keep their stage hue", async () => {
   stubApi({
     inflight: [
       {
@@ -573,11 +594,66 @@ test("a failed stage segment turns red while done segments keep the gradient", a
   });
   const { container } = render(<OverviewPanel />);
   await waitFor(() => expect(screen.getByText("deep.pdf")).toBeInTheDocument());
-  expect(container.querySelectorAll(".stage-seg.stage-grad").length).toBe(2); // the 2 done
-  expect(container.querySelectorAll(".stage-seg.filled.seg-failed").length).toBe(1); // ner, red
+  expect(container.querySelectorAll(".stage-seg.seg-f-extract").length).toBe(1);
+  expect(container.querySelectorAll(".stage-seg.seg-f-chunk_embed").length).toBe(1);
+  expect(container.querySelectorAll(".stage-seg.seg-failed").length).toBe(1);
+  expect(container.querySelectorAll(".stage-seg").length).toBe(10);
+  expect(container.querySelectorAll(".stage-grad").length).toBe(0);
 });
 
-test("a completed document lingers 30s with a full green bar, then leaves", async () => {
+test("in-flight timers use individual processing_started_at and tick each second, not queue created_at", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-06-10T10:10:00Z"));
+    stubApi({
+      inflight: [
+        {
+          document_id: "d1",
+          filename: "ten-sec.pdf",
+          title: null,
+          created_at: "2026-06-10T08:00:00Z",
+          processing_started_at: "2026-06-10T10:09:50Z",
+          features: [{ feature: "extract", status: "running" }],
+        },
+        {
+          document_id: "d2",
+          filename: "one-min.pdf",
+          title: null,
+          created_at: "2026-06-10T08:00:00Z",
+          processing_started_at: "2026-06-10T10:09:00Z",
+          features: [{ feature: "extract", status: "running" }],
+        },
+        {
+          document_id: "d3",
+          filename: "still-queued.pdf",
+          title: null,
+          created_at: "2026-06-10T08:00:00Z",
+          processing_started_at: null,
+          features: [{ feature: "extract", status: "pending" }],
+        },
+      ],
+    });
+    render(<OverviewPanel />);
+    await vi.waitFor(() => expect(screen.getByText("ten-sec.pdf")).toBeInTheDocument());
+    const timerOf = (name: string) =>
+      screen.getByText(name).closest("li")!.querySelector(".inflight-elapsed")!.textContent;
+
+    expect(timerOf("ten-sec.pdf")).toBe("0:10");
+    expect(timerOf("one-min.pdf")).toBe("1:00");
+    expect(timerOf("still-queued.pdf")).toBe("—");
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(timerOf("ten-sec.pdf")).toBe("0:12");
+    expect(timerOf("one-min.pdf")).toBe("1:02");
+    expect(timerOf("still-queued.pdf")).toBe("—");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a completed document lingers 30s with a full stage-hue bar, then leaves", async () => {
   vi.useFakeTimers();
   try {
     let inflight: object[] = [
@@ -612,6 +688,9 @@ test("a completed document lingers 30s with a full green bar, then leaves", asyn
     await vi.advanceTimersByTimeAsync(5_500); // one poll later
     await vi.waitFor(() => expect(screen.getByText("done")).toBeInTheDocument());
     expect(screen.getByText("almost-done.pdf")).toBeInTheDocument(); // still visible
+    const departedRow = screen.getByText("almost-done.pdf").closest("li")!;
+    expect(departedRow.querySelectorAll(".stage-seg.seg-f-extract").length).toBe(1);
+    expect(departedRow.querySelectorAll(".stage-seg.seg-done").length).toBe(0);
 
     await vi.advanceTimersByTimeAsync(31_000); // past the 30s linger
     await vi.waitFor(() =>
@@ -622,20 +701,21 @@ test("a completed document lingers 30s with a full green bar, then leaves", asyn
   }
 });
 
-test("refresh updates Pipeline values and their per-item segments", async () => {
+test("refresh updates Pipeline values and their tick segments", async () => {
   const stats = { ...EMPTY_STATS, pending_ingest: 9 };
   stubApi({ stats });
   render(<OverviewPanel mode="advanced" />);
-  await waitFor(() => expect(screen.getByText("Waiting")).toBeInTheDocument());
-  const waitingRow = screen.getByText("Waiting").closest(".pipeline-total-row");
-  expect(waitingRow?.querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(9);
+  await waitFor(() => expect(screen.getByText("Files waiting intake")).toBeInTheDocument());
+  const waitingRow = () =>
+    screen.getByText("Files waiting intake").closest(".pipeline-total-row")!;
+  expect(waitingRow().querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(9);
 
   stats.pending_ingest = 2;
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() =>
-    expect(screen.getByText("Waiting").closest(".pipeline-total-row")?.querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(2),
+    expect(waitingRow().querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(2),
   );
-  expect(screen.getByText("Waiting").closest(".pipeline-total-row")).toHaveTextContent("2");
+  expect(waitingRow()).toHaveTextContent("2");
 });
 
 test.each(["simple", "advanced"] as const)("accepted uploads immediately show scheduling progress in %s mode", async (mode) => {
@@ -821,6 +901,70 @@ test("an upload lasting over 30 seconds still shows its accepted filenames", asy
   }
 });
 
+test("sampleQueueTicks caps at max evenly-spaced items and handles small/empty inputs", () => {
+  expect(sampleQueueTicks([], 32)).toEqual([]);
+  expect(sampleQueueTicks([1, 2, 3], 0)).toEqual([]);
+  expect(sampleQueueTicks([1, 2, 3], 32)).toEqual([1, 2, 3]);
+  const big = Array.from({ length: 715 }, (_, i) => i);
+  const sampled = sampleQueueTicks(big, 32);
+  expect(sampled).toHaveLength(32);
+  expect(sampled[0]).toBe(0);
+  expect(sampled.every((n) => n >= 0 && n < 715)).toBe(true);
+});
+
+test("Stage queues and Pipeline cap ticks at 32 while keeping exact totals and labels", async () => {
+  stubApi({
+    stats: {
+      ...EMPTY_STATS,
+      documents_processing_features: 1200,
+      stage_queues: [
+        { feature: "extract", queued: 500, running: 10, failed: 5, blocked: 200 },
+      ],
+    },
+  });
+  render(<OverviewPanel mode="advanced" />);
+  await waitFor(() => expect(screen.getByText("Stage queues")).toBeInTheDocument());
+
+  const extract = screen.getByText("Extract / OCR").closest(".pipeline-total-row")!;
+  expect(extract.querySelectorAll(".queue-seg")).toHaveLength(32);
+  expect(extract.querySelector("strong")).toHaveTextContent("715");
+  expect(extract.querySelector(".queue-bar")).toHaveAccessibleName(/10 running.*500 queued/);
+  expect(extract.querySelectorAll(".queue-seg.seg-f-extract").length).toBeGreaterThan(0);
+  expect(extract.querySelectorAll(".queue-seg.seg-failed").length).toBeGreaterThan(0);
+
+  const proc = screen
+    .getByText("Processing", { selector: ".pipeline-total-name" })
+    .closest(".pipeline-total-row")!;
+  expect(proc.querySelectorAll(".queue-seg")).toHaveLength(32);
+  expect(proc.querySelector("strong")).toHaveTextContent("1200");
+  expect(proc.querySelector(".queue-bar")).toHaveAccessibleName("Processing: 1200");
+});
+
+test("missing documents_failed/documents_duplicate in stats default to 0 ticks", async () => {
+  stubApi({ stats: { ...EMPTY_STATS } });
+  render(<OverviewPanel mode="advanced" />);
+  const failed = await screen.findByText("Failed (docs)", { selector: ".pipeline-total-name" });
+  const row = failed.closest(".pipeline-total-row")!;
+  expect(row).toHaveTextContent("0");
+  expect(row.querySelectorAll(".queue-seg")).toHaveLength(0);
+  const dup = screen.getByText("Duplicates (docs)", { selector: ".pipeline-total-name" });
+  expect(dup.closest(".pipeline-total-row")).toHaveTextContent("0");
+});
+
+test("sampleGroupedTicks keeps at least one tick for tiny non-empty groups like failed", async () => {
+  const { sampleGroupedTicks } = await import("./OverviewPanel");
+  const groups = [
+    Array.from({ length: 500 }, (_, i) => `q${i}`),
+    Array.from({ length: 400 }, (_, i) => `b${i}`),
+    ["failed-only"],
+    Array.from({ length: 300 }, (_, i) => `bl${i}`),
+  ];
+  const ticks = sampleGroupedTicks(groups, 32);
+  expect(ticks.length).toBeLessThanOrEqual(32);
+  expect(ticks).toContain("failed-only");
+  expect(ticks.some((t) => String(t).startsWith("q"))).toBe(true);
+});
+
 test("shows live byte progress bar and per-chunk file counts while uploading in chunks", async () => {
   stubApi();
   FakeXMLHttpRequest.onSend = null;
@@ -885,5 +1029,4 @@ test("Cancel button aborts upload without opening the file picker and keeps acce
   expect(screen.getByText("Drag documents here to ingest")).toBeInTheDocument();
   await waitFor(() =>
     expect(screen.getByText("8 files waiting to be scheduled")).toBeInTheDocument(),
-  );
-});
+  );});

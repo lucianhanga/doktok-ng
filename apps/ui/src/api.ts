@@ -356,6 +356,9 @@ export interface Stats {
   pending_ingest: number;
   documents_pending_features: number;
   documents_processing_features: number;
+  /** Documents with documents.status = 'failed' / 'duplicate' (#920); absent on older backends. */
+  documents_failed?: number;
+  documents_duplicate?: number;
   /** Per-stage queue depths (extract, entities, relations, ...) for the advanced overview. */
   stage_queues?: StageQueue[];
 }
@@ -1955,6 +1958,8 @@ export interface InflightDocument {
   filename: string;
   title: string | null;
   created_at: string;
+  /** When this run actually started feature processing; null while only queued (#920). */
+  processing_started_at?: string | null;
   features: { feature: string; status: string }[];
 }
 

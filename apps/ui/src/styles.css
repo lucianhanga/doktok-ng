@@ -9877,6 +9877,118 @@ tr.row-selected {
   }
 }
 
+/* --- #920 Stage-hue 10-slot feature bars and stage legend chips --- */
+.status-legend-stages {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 10px;
+  padding: 2px 0 4px;
+}
+.status-legend-stage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  color: var(--text);
+  white-space: nowrap;
+}
+.stage-bar {
+  overflow: hidden;
+}
+.stage-bar .stage-seg {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.stage-bar .stage-seg.seg-failed {
+  background: var(--danger);
+}
+.stage-bar .stage-seg.stage-running-pulse {
+  animation: stage-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage-bar .stage-seg.stage-running-pulse {
+    animation: none;
+  }
+}
+
+/* --- #920 Bounded adaptive ticks for Stage queues and Pipeline bars --- */
+.flow-bar.queue-bar {
+  box-sizing: border-box;
+  height: 14px;
+  padding: 0;
+  gap: 2px;
+  align-items: center;
+  background: transparent;
+  overflow: hidden;
+}
+.queue-bar > .queue-seg {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 10px;
+  height: 10px;
+}
+.pipeline-subhead {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0.45rem 0 0.2rem;
+}
+
+@media (max-width: 640px) {
+  .inflight {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pipeline-total-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .pipeline-total-name {
+    width: auto;
+    flex: 1 1 auto;
+    min-width: 0;
+    order: 1;
+  }
+  .pipeline-total-row > strong {
+    order: 2;
+  }
+  .pipeline-total-row > .queue-bar {
+    order: 3;
+    flex: 1 0 100%;
+  }
+}
+
+.inflight-name {
+  flex: 1 1 auto;
+  min-width: 2.5rem;
+}
+@media (max-width: 640px) {
+  .inflight-stage {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 65%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (max-width: 640px) {
+  .status-legend {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: auto;
+    bottom: 84px;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    max-height: 65dvh;
+    overflow-y: auto;
+    box-sizing: border-box;
+    z-index: 30;
+  }
+}
+
 /* --- #916 Chunked upload progress and cancel --- */
 .upload-dropzone.is-uploading {
   cursor: default;

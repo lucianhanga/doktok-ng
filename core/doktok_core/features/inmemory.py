@@ -74,6 +74,10 @@ class InMemoryFeatureRepository:
                     row.status = FeatureStatus.PENDING
                     row.feature_version = version
                     row.attempts = 0
+                    row.last_attempt_at = None
+                    row.completed_at = None
+                    row.run_started_at = now
+                    row.updated_at = now
                     affected += 1
             # 'extract' is the inline activation marker (the 'text' badge), not a reconciler
             # processor, so the loop never seeds it. An active document IS extracted, so ensure a
@@ -90,6 +94,7 @@ class InMemoryFeatureRepository:
                         completed_at=now,
                         created_at=now,
                         updated_at=now,
+                        run_started_at=now,
                     )
                 )
                 affected += 1
@@ -111,6 +116,7 @@ class InMemoryFeatureRepository:
                         feature_version=version,
                         created_at=now,
                         updated_at=now,
+                        run_started_at=now,
                     )
                 )
                 affected += 1
@@ -289,10 +295,15 @@ class InMemoryFeatureRepository:
         row = self._find(tenant_id, document_id, feature)
         if row is None or row.status is FeatureStatus.RUNNING:
             return False  # never reset a running row: the attempt would double-run on stale data
+        now = datetime.now()
         row.status = FeatureStatus.PENDING
         row.attempts = 0
         row.last_error = None
         row.next_attempt_at = None
+        row.last_attempt_at = None
+        row.completed_at = None
+        row.run_started_at = now
+        row.updated_at = now
         return True
 
     def requeue_running(self, tenant_id: str) -> int:

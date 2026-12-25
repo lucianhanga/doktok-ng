@@ -19,10 +19,13 @@ test("the legend is collapsed until the (?) button is clicked", () => {
   expect(screen.queryByText("Queued / waiting")).not.toBeInTheDocument();
 });
 
-test("the legend explains the stage gradient and the failed-stage color", () => {
-  render(<StatusLegend />);
+test("the legend explains stage hues and stage bar states (no blue->green gradient)", () => {
+  const { container } = render(<StatusLegend />);
   fireEvent.click(screen.getByRole("button", { name: /explain status colors/i }));
-  expect(screen.getByText("Stage progress")).toBeInTheDocument();
-  expect(screen.getByText(/blue → green/)).toBeInTheDocument();
+  expect(container.querySelectorAll(".status-legend-stage-chip").length).toBe(10);
+  expect(screen.getByText("Done / running")).toBeInTheDocument();
+  expect(screen.getByText("Not reached yet")).toBeInTheDocument();
   expect(screen.getByText("Failed stage")).toBeInTheDocument();
+  expect(screen.queryByText(/blue → green/)).toBeNull();
+  expect(screen.queryByText("Stage progress")).toBeNull();
 });

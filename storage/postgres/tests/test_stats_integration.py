@@ -135,3 +135,27 @@ def test_stage_queues_split_claimable_from_blocked(db: Database) -> None:
     summary = PostgresStatsRepository(db).summary(TENANT, dependencies=deps)
     queues = {q.feature: q for q in summary.stage_queues}
     assert queues["entities"].queued == 1 and queues["entities"].blocked == 0
+
+
+def test_summary_counts_failed_and_duplicate_documents(db: Database) -> None:
+    docs = PostgresDocumentRepository(db)
+    now = datetime.now(UTC)
+    for doc_id, ch, status in [
+        ("d-fail", "f", DocumentStatus.FAILED),
+        ("d-dup", "d", DocumentStatus.DUPLICATE),
+        ("d-ok", "a", DocumentStatus.ACTIVE),
+    ]:
+        docs.add(
+            Document(
+                id=doc_id,
+                tenant_id=TENANT,
+                sha256=ch * 64,
+                original_filename=f"{doc_id}.txt",
+                status=status,
+                created_at=now,
+            )
+        )
+
+    summary = PostgresStatsRepository(db).summary(TENANT)
+    assert summary.documents_failed == 1
+    assert summary.documents_duplicate == 1

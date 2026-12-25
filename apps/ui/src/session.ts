@@ -57,6 +57,10 @@ export function hasSession(): boolean {
   return token !== null;
 }
 
+export function currentToken(): string | null {
+  return token;
+}
+
 export function currentUser(): SessionUser | null {
   return user;
 }

@@ -6,9 +6,26 @@ import {
   type UploadProgress,
 } from "./api";
 import { stubFakeXhr } from "./test/fakeXhr";
+import { clearSession, setSession } from "./session";
 
 afterEach(() => {
+  clearSession();
   vi.unstubAllGlobals();
+});
+
+test("upload XHR sends session bearer token and omits Authorization when logged out", async () => {
+  setSession("upload-jwt", { id: "u1", email: "a@b.c", role: "admin", tenant_id: "t1" });
+  const XHR = stubFakeXhr();
+  const pendingAuth = uploadDocuments([sizedFile("a.pdf", 100)], { chunkMaxFiles: 1 });
+  expect(XHR.instances[0].headers.Authorization).toBe("Bearer upload-jwt");
+  XHR.instances[0].respond(200, { accepted: ["a.pdf"], rejected: [] });
+  await pendingAuth;
+
+  clearSession();
+  const pendingAnon = uploadDocuments([sizedFile("b.pdf", 100)], { chunkMaxFiles: 1 });
+  expect("Authorization" in XHR.instances[1].headers).toBe(false);
+  XHR.instances[1].respond(200, { accepted: ["b.pdf"], rejected: [] });
+  await pendingAnon;
 });
 
 function sizedFile(name: string, bytes: number): File {

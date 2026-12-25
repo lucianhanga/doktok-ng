@@ -1,3 +1,4 @@
+import { currentToken } from "./session";
 export interface HealthStatus {
   status: string;
   service: string;
@@ -965,6 +966,8 @@ function postUploadChunk(
       opts.signal?.removeEventListener("abort", onAbort);
     };
     xhr.open("POST", "/api/v1/ingestion/upload");
+    const token = currentToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.timeout = opts.timeoutMs;
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) opts.onBytes(e.loaded);

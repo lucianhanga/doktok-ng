@@ -1156,3 +1156,23 @@ test("left preview pane shows current page image with Text regions off by defaul
   fireEvent.click(screen.getByLabelText("Close preview"));
   expect(screen.getByRole("heading", { name: /note/ })).toBeInTheDocument();
 });
+
+test("Open and Download use authenticated blob fetch instead of navigating raw API URL", async () => {
+  mockDetail();
+  const openWindow = { location: { href: "" }, close: vi.fn() };
+  const openSpy = vi.spyOn(window, "open").mockReturnValue(openWindow as unknown as Window);
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:auth-file");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+  render(<DocumentDetail id="d1" onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+
+  openWindow.location.href = "";
+  await userEvent.click(screen.getByRole("link", { name: /Open ↗/ }));
+  await waitFor(() => expect(openWindow.location.href).toBe("blob:auth-file"));
+  expect(openSpy).toHaveBeenCalledWith("", "_blank", "noopener");
+
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  await userEvent.click(screen.getByRole("link", { name: "Download" }));
+  await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+});

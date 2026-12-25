@@ -17,6 +17,20 @@ storage/files
 # Local backup repos (restic/pgBackRest, written by root via the systemd timers) - huge and
 # unreadable to the build client; excluding them keeps `docker compose build` working (#fix).
 backups
+backups.*
 .env
 .env.*
 *.log
+# Local Android/Gradle/CMake build outputs (multi-GB on dev machines; never needed in images). (#926)
+**/build
+**/.cxx
+**/.gradle
+# Terraform provider binaries and local state (keep .tf / .sh scripts and deploy/docker). (#926)
+**/.terraform
+**/*.tfstate*
+# Local agent/IDE caches and test artifacts. (#926)
+.claude
+.kimi
+.superpowers
+.import_linter_cache
+.coverage

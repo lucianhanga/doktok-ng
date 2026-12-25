@@ -10,13 +10,39 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_HTTP_RETRIES=5 \
     UV_CONCURRENT_DOWNLOADS=2
 WORKDIR /app
-COPY . .
-# Install only the backend's dependency closure (--package doktok-api), NOT the whole workspace
-# root: the API never runs torch/GLiNER/OCR, so those stay out of the image. The cache mount keeps
-# package downloads across builds, so a code-only change rebuilds in seconds instead of
-# re-downloading the world.
+# Manifests + lockfile before source: third-party dependencies install without any workspace
+# members (--no-install-workspace) and stay cached across source-only code changes. Keep this list
+# in sync with [tool.uv.workspace].members in the root pyproject.toml (#926).
+COPY pyproject.toml uv.lock README.md ./
+COPY contracts/pyproject.toml contracts/pyproject.toml
+COPY core/pyproject.toml core/pyproject.toml
+COPY apps/backend/pyproject.toml apps/backend/pyproject.toml
+COPY apps/worker/pyproject.toml apps/worker/pyproject.toml
+COPY apps/mcp/pyproject.toml apps/mcp/pyproject.toml
+COPY providers/ollama/pyproject.toml providers/ollama/pyproject.toml
+COPY providers/openai/pyproject.toml providers/openai/pyproject.toml
+COPY providers/paddleocr/pyproject.toml providers/paddleocr/pyproject.toml
+COPY providers/rapidocr/pyproject.toml providers/rapidocr/pyproject.toml
+COPY providers/projection/pyproject.toml providers/projection/pyproject.toml
+COPY providers/gliner/pyproject.toml providers/gliner/pyproject.toml
+COPY providers/reranker/pyproject.toml providers/reranker/pyproject.toml
+COPY storage/postgres/pyproject.toml storage/postgres/pyproject.toml
+COPY storage/filesystem/pyproject.toml storage/filesystem/pyproject.toml
+COPY modalities/files/pyproject.toml modalities/files/pyproject.toml
+COPY retrieval/hybrid/pyproject.toml retrieval/hybrid/pyproject.toml
+COPY tools/builtin/pyproject.toml tools/builtin/pyproject.toml
+COPY tools/mcp/pyproject.toml tools/mcp/pyproject.toml
+# Install only the backend's dependency closure (--package doktok-api): the API never runs
+# torch/GLiNER/OCR, so those stay out of the image.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --package doktok-api
+    uv sync --frozen --no-dev --package doktok-api --no-install-workspace
+COPY . .
+# Link only the workspace source packages in doktok-api's non-dev closure (--no-deps leaves the
+# already-installed third-party environment untouched and runs in a couple of seconds).
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --python /app/.venv/bin/python --no-deps \
+    -e ./apps/backend -e ./contracts -e ./core -e ./modalities/files \
+    -e ./providers/ollama -e ./providers/openai -e ./retrieval/hybrid -e ./storage/postgres
 
 FROM python:3.12-slim-bookworm AS runtime
 # libmagic1: content-based MIME detection (python-magic), used by the upload path.
@@ -38,7 +64,10 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 10001 doktok
 WORKDIR /app
-COPY --from=builder --chown=doktok:doktok /app /app
+# Separate layers: .venv only changes when dependencies change, so source-only rebuilds do not
+# re-create or re-export the multi-hundred-MB venv layer (#926).
+COPY --from=builder --chown=doktok:doktok /app/.venv /app/.venv
+COPY --exclude=./.venv --from=builder --chown=doktok:doktok /app /app
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 USER doktok

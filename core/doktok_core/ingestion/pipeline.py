@@ -836,7 +836,8 @@ def fail_interrupted_processing(services: IngestionServices, *, older_than: date
     - the staged source file is gone (e.g. moved away by an older stale-job recovery) -> the
       extract stage can never succeed -> fail the document, regardless of attempt count (a
       manual feature retry resets attempts, which would otherwise mask this forever);
-    - a pending/running extract row means the work is legitimately in flight -> never reap.
+    - a running extract row is NEVER reaped (#978, checked before staged-source check); a pending
+      extract row with an intact staged source is still queued work -> never reap.
     """
     if services.feature_repo is None:
         return 0
@@ -844,6 +845,12 @@ def fail_interrupted_processing(services: IngestionServices, *, older_than: date
     for doc in services.document_repo.list_processing(services.tenant_id, older_than=older_than):
         rows = services.feature_repo.list_for_document(services.tenant_id, doc.id)
         extract = next((r for r in rows if r.feature == "extract"), None)
+        # Never reap a document whose extract is currently RUNNING (#978): extract legitimately
+        # moves/writes canonical artifacts mid-attempt (so staged_source may briefly be absent)
+        # and doc.created_at reflects queue wait time, not when this extract attempt started.
+        # Lease-expired attempts belong to the reconciler's reclaim path, not this sweep.
+        if extract is not None and extract.status == FeatureStatus.RUNNING:
+            continue
         staged = doc.metadata.get("staged_source")
         if staged and not Path(str(staged)).exists():
             code = "source_missing"

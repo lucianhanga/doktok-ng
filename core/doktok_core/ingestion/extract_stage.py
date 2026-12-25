@@ -11,6 +11,7 @@ already exists).
 
 from __future__ import annotations
 
+import logging
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -28,6 +29,7 @@ from doktok_core.ingestion.layout import FilesystemLayout
 ContentExtractor = Callable[[str, str, str], tuple[ExtractionResult, bytes | None]]
 
 _DETECTOR = "libmagic"  # records which MIME detector produced detected_mime (mirrors the pipeline)
+logger = logging.getLogger("doktok.extract")
 
 
 class ExtractStage:
@@ -52,11 +54,11 @@ class ExtractStage:
     def _resolve_source(self, layout: FilesystemLayout, document_id: str, source: str) -> str:
         """Return the staged source path, raising ``FileNotFoundError`` if it is truly gone.
 
-        Crash window (2026-10-25 incident): a previous attempt completed artifact writing
-        (``write_document_artifacts`` MOVES the source into the document's canonical directory)
-        but died before activation. On retry the staged path is gone, so extraction would fail
-        deterministically while the bytes sit in ``docs.active/<doc_id>/original.*``. Move the
-        original back and resume; a successful rerun writes it straight back to the same place.
+        Legacy crash window (pre-#978): an older attempt MOVED the source into ``docs.active``
+        and died before activation, so staged path is gone while ``original.*`` survives there.
+        Copy (never move) it back to staging and resume. Since #978 ``write_document_artifacts``
+        copies the source and keeps staging until activation commits, so new runs hit the first
+        branch and never need recovery.
         """
         if Path(source).is_file():
             return source
@@ -65,7 +67,7 @@ class ExtractStage:
         if not originals:
             raise FileNotFoundError(f"no such file: '{source}'")
         Path(source).parent.mkdir(parents=True, exist_ok=True)
-        self._files.move(str(originals[0]), source)
+        self._files.write_bytes(source, self._files.read_bytes(str(originals[0])))
         return source
 
     def process(self, tenant_id: str, document_id: str) -> None:
@@ -137,10 +139,37 @@ class ExtractStage:
                 tenant_id, document_id, storage_path=artifacts.storage_path, metadata=metadata
             )
         except DuplicateActiveDocumentError:
-            # Another worker activated this content first: drop our artifacts + the duplicate row
-            # (its ledger rows cascade away). The dependency gate never lets its features run.
+            # Another worker activated this content first: drop our uncommitted artifacts (the
+            # staged source copy is still in in.process and the winner already holds its own bytes).
             shutil.rmtree(artifacts.storage_path, ignore_errors=True)
             self._documents.delete(tenant_id, document_id)
+            _cleanup_staged_workdir(layout, Path(str(source)), keep_source=False)
             return
-        if not activated:  # lost the race / no longer processing - don't leave orphan artifacts
+        if not activated:
+            # Lost the activation race (e.g. status changed while extract ran). Remove uncommitted
+            # docs.active artifacts ONLY because write_document_artifacts COPIED the source and the
+            # staged original is still intact. Never delete staged source on this path (#978).
+            logger.warning(
+                "extract activation skipped for document %s (status no longer processing); "
+                "preserving staged source %s",
+                document_id,
+                source,
+            )
             shutil.rmtree(artifacts.storage_path, ignore_errors=True)
+            return
+        # Activated in DB: canonical original.pdf now lives in docs.active, so staged workdir can
+        # be cleaned. On ANY failure path above we never reach here and staged source stays on disk.
+        _cleanup_staged_workdir(layout, Path(str(source)), keep_source=False)
+
+
+def _cleanup_staged_workdir(layout: FilesystemLayout, source: Path, *, keep_source: bool) -> None:
+    """Remove an in.process job workdir safely (guarded to live inside this layout's in.process)."""
+    if keep_source:
+        return
+    try:
+        workdir = source.resolve().parent
+        in_proc_root = layout.in_process.resolve()
+        if workdir != in_proc_root and in_proc_root in workdir.parents and workdir.name != "":
+            shutil.rmtree(workdir, ignore_errors=True)
+    except OSError:
+        pass

@@ -728,6 +728,18 @@ def _read_original(document: Document, files_root: Path) -> bytes:
     staged = _staged_source_path(document, files_root)
     if staged is not None and staged.is_file():
         return staged.read_bytes()  # fallback for failed-before-activation docs
+    # Last-ditch fallback (#978): an attempt that died after writing docs.active artifacts may
+    # still have original.* there even though storage_path/activation never committed.
+    from doktok_core.ingestion.layout import FilesystemLayout
+
+    active_dir = (
+        FilesystemLayout(str(files_root), document.tenant_id).active_dir(document.id).resolve()
+    )
+    tenant_base = (Path(files_root).resolve() / document.tenant_id).resolve()
+    if (active_dir == tenant_base or tenant_base in active_dir.parents) and active_dir.is_dir():
+        for candidate in sorted(active_dir.glob("original.*")):
+            if candidate.is_file():
+                return candidate.read_bytes()
     raise HTTPException(
         status_code=404,
         detail=(
@@ -752,24 +764,34 @@ def _purge_and_requeue(
     worker's Enhanced re-OCR services watch the latter)."""
     base = _document_dir(document, files_root)
     staged = _staged_source_path(document, files_root) if base is None else None
+    # Fail-safe ordering (#978): write the replacement ingest file atomically FIRST (dot-prefixed
+    # temp name so the worker ignores it mid-write), and only then purge old DB rows/staged files.
+    # If writing fails, the original document row and staged/canonical file remain untouched.
+    ingest_dir = Path(files_root) / tenant_id / ingest_subdir
+    ingest_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(document.original_filename).name or "document"
+    target = ingest_dir / safe_name
+    if target.exists():
+        target = ingest_dir / f"{document.id[:8]}_{safe_name}"
+    tmp = ingest_dir / f".{target.name}.{uuid.uuid4().hex}.tmp"
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
     jobs.delete_for_document(tenant_id, document.id)
     repo.delete(tenant_id, document.id)  # FK-cascades chunks/entities/features/links/records
     if base is not None:
         shutil.rmtree(base, ignore_errors=True)
     elif staged is not None and staged.is_file():
-        # Source bytes were already read into memory by the caller; drop the old staged copy so
-        # nothing strands a stale workdir behind.
+        # Source bytes are safely in target now; drop the old staged copy so nothing strands.
         try:
             staged.unlink(missing_ok=True)
             staged.parent.rmdir()
         except OSError:
             pass
-    ingest_dir = files_root / tenant_id / ingest_subdir
-    ingest_dir.mkdir(parents=True, exist_ok=True)
-    # Defense-in-depth: re-basename the stored filename so a crafted value can't escape ingest/.
-    safe_name = Path(document.original_filename).name or "document"
-    (ingest_dir / safe_name).write_bytes(data)
-    return safe_name
+    return target.name
 
 
 @router.post("/{document_id}/reingest")

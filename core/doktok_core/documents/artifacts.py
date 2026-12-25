@@ -114,8 +114,12 @@ def write_document_artifacts(
     original_rel = f"original{ext}"
     pages_rel = [f"pages/page-{i:04d}.json" for i in range(1, result.page_count + 1)]
 
-    # Move the validated source into the document's canonical directory (keep its extension).
-    file_storage.move(original_source_path, str(active_dir / original_rel))
+    # Copy (never move) the source into the canonical directory so the staged original stays
+    # intact throughout artifact writing and activation (#978). Callers clean staged workdir
+    # only after DB activation commits (or keep it on failure for reingest).
+    file_storage.write_bytes(
+        str(active_dir / original_rel), file_storage.read_bytes(original_source_path)
+    )
 
     # content.md is the plain-text canonical content used for chunking and embeddings (M4).
     file_storage.write_text(str(active_dir / "content.md"), result.content_md)

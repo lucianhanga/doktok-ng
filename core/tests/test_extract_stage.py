@@ -49,7 +49,8 @@ def _stage(tmp_path: Path, repo: InMemoryDocumentRepository) -> ExtractStage:
 
 
 def test_extracts_writes_artifacts_and_activates(tmp_path: Path) -> None:
-    src = tmp_path / "in.pdf"
+    src = tmp_path / "files" / "t1" / "in.process" / "job-1" / "source.pdf"
+    src.parent.mkdir(parents=True, exist_ok=True)
     src.write_bytes(b"%PDF-1.4 fake")
     repo = InMemoryDocumentRepository()
     repo.add(_processing("d1", src))
@@ -62,7 +63,8 @@ def test_extracts_writes_artifacts_and_activates(tmp_path: Path) -> None:
     assert doc.metadata["extraction_method"] == "pdf_text"
     assert doc.storage_path
     assert (Path(doc.storage_path) / "content.md").read_text(encoding="utf-8") == "Hello world"
-    assert not src.exists()  # the original was moved into the document directory
+    assert not src.exists()  # staged workdir cleaned only after activation committed
+    assert (Path(doc.storage_path) / "original.pdf").read_bytes() == b"%PDF-1.4 fake"
 
 
 def test_noop_for_a_non_processing_document(tmp_path: Path) -> None:

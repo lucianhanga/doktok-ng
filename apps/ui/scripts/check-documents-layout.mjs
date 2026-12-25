@@ -2033,6 +2033,7 @@ try {
   await clickButton("Advanced");
   await evaluate("location.hash = '#/chat'");
   await waitFor("document.querySelector('.chat-page[data-mode=\"advanced\"] .chat-ask-input')", "Advanced chat composer");
+  await waitFor("!document.querySelector('#chat-right-pane')", "Option B L2 default chat has no persistent right rail");
   await setControlValue(".chat-ask-input", "What is the invoice total?");
   await clickButton("Ask");
   await waitFor("document.querySelector('[data-testid=\"l2-summary\"]')?.getAttribute('aria-expanded') === 'false' && document.querySelector('.chat-s1-toggle')", "L2 auto-collapsed summary and S1 toggle after done");
@@ -2052,6 +2053,11 @@ try {
   assert.equal(l2Meta.avatar, "D", "Option B AI avatar D renders");
   assert.equal(l2Meta.menuBefore, false, "composer menu closed initially");
   await capture("chat-l2-expanded-1280");
+  // On-demand Activity panel toggle opens and closes the right Activity rail on desktop.
+  await clickButton("Activity panel");
+  await waitFor("document.querySelector('aside[aria-label=\"Activity\"]')", "Activity toggle opens right rail");
+  await clickButton("Close activity panel");
+  await waitFor("!document.querySelector('#chat-right-pane')", "Close activity button closes right rail");
 
   await evaluate("document.querySelector('.chat-s1-toggle').click()");
   await waitFor("document.querySelector('[aria-label=\"Used sources\"]')", "S1 Used sources region opens");
@@ -2085,11 +2091,12 @@ try {
       transcriptW: document.querySelector('.chat-transcript').getBoundingClientRect().width,
       bubbleW: document.querySelector('.chat-user-bubble').getBoundingClientRect().width,
       questionW: document.querySelector('.chat-question').getBoundingClientRect().width,
+      questionH: document.querySelector('.chat-question').getBoundingClientRect().height,
     };
   })()`);
   assert.ok(phoneLayout.transcriptW >= 340, `phone chat transcript uses full width (${phoneLayout.transcriptW})`);
-  assert.ok(phoneLayout.bubbleW >= 300, `phone chat bubble uses full width (${phoneLayout.bubbleW})`);
-  assert.ok(phoneLayout.questionW >= 260, `phone chat question text keeps readable width (${phoneLayout.questionW})`);
+  assert.ok(phoneLayout.bubbleW <= 330, `phone chat bubble stays snug right-aligned (${phoneLayout.bubbleW})`);
+  assert.ok(phoneLayout.questionW >= 130 && phoneLayout.questionH <= 50, `phone chat question not crushed to one char per line ${JSON.stringify({ w: phoneLayout.questionW, h: phoneLayout.questionH })}`);
   assert.equal(phoneLayout.innerW, 360, "phone chat viewport 360");
   assert.ok(phoneLayout.scrollW <= 360, `phone chat no horizontal overflow ${phoneLayout.scrollW}`);
   assert.ok(phoneLayout.fontSize >= 16, `phone chat input >=16px (${phoneLayout.fontSize})`);

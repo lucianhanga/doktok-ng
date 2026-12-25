@@ -261,9 +261,6 @@ export function ChatNarrationStream({
 
   const summaryLabel = (
     <>
-      <span className={showFull ? "chat-l2-caret is-open" : "chat-l2-caret"}>
-        {showFull ? "▾" : "▸"}
-      </span>
       <span className={stopped && !streaming ? "chat-l2-ok is-stopped" : "chat-l2-ok"} aria-hidden="true">
         {streaming ? "◐" : stopped ? "!" : "✓"}
       </span>
@@ -273,12 +270,15 @@ export function ChatNarrationStream({
           : "Reasoning"}
       </strong>
       <span className="chat-l2-state">{streaming ? "in progress" : stopped ? "stopped" : "completed"}</span>
-      {totalMs > 0 && <span className="chat-step-time">{formatStepMs(totalMs)}</span>}
-      {showSumTok && (
-        <span className="chat-step-tokens">
-          {`${anyEst ? "~" : ""}↑ ${fmtK(sumIn)} ↓ ${fmtK(sumOut)}`}
-        </span>
-      )}
+      {totalMs > 0 && <span className="chat-step-time">· {formatStepMs(totalMs)}</span>}
+      <span className="chat-l2-right">
+        {showSumTok && (
+          <span className="chat-step-tokens">
+            {`${anyEst ? "~" : ""}↑ ${fmtK(sumIn)} ↓ ${fmtK(sumOut)}`}
+          </span>
+        )}
+        <span className="chat-l2-trace">{showFull ? "Hide trace ▾" : "Show trace ▸"}</span>
+      </span>
     </>
   );
 

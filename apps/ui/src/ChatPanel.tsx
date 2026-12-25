@@ -37,7 +37,6 @@ import { loadJSON, saveJSON } from "./persist";
 import type { UiMode } from "./mode";
 
 const SIDEBAR_KEY = "doktok.chat.sidebarCollapsed";
-const RIGHT_PANE_KEY = "doktok.chat.rightPaneCollapsed";
 // Remember the active thread so returning to Chat re-opens it instead of an empty panel.
 const LAST_THREAD_KEY = "doktok.chat.lastThread";
 // Chat mode (classic RAG vs agent tool loop); both stream. Persisted across sessions.
@@ -344,7 +343,7 @@ function InlineSourcesS1({
                     {r.pageStart != null && <span className="chat-s1-page muted">p.{r.pageStart}</span>}
                   </div>
                   <div className="chat-s1-meta muted">
-                    {strength && pct != null ? `${strength} · ${pct}%` : "Document source"}
+                    {strength && pct != null ? `${strength} · ${pct}% match` : "Document source"}
                     {r.passageCount > 1 ? ` · ${r.passageCount} passages` : ""}
                   </div>
                   {pct != null && (
@@ -414,7 +413,13 @@ function AnswerBlock({
   return (
     <div className="chat-answer-block chat-b-turn">
       <div className="chat-user-bubble">
-        <div className="chat-question-row">
+        <p
+          className={`chat-question${isLongQuestion && !questionExpanded ? " is-clamped" : ""}`}
+          title={turn.question}
+        >
+          {turn.question}
+        </p>
+        <div className="chat-q-actions-row">
           <button
             type="button"
             className="chat-collapse-toggle"
@@ -425,56 +430,48 @@ function AnswerBlock({
           >
             {collapsed ? "▸" : "▾"}
           </button>
-          <p
-            className={`chat-question${isLongQuestion && !questionExpanded ? " is-clamped" : ""}`}
-            title={turn.question}
-          >
-            {turn.question}
-          </p>
-          <div className="chat-question-actions">
-            {!turn.streaming && turn.startedAt && (
-              <time
-                className="chat-turn-time muted"
-                dateTime={new Date(turn.startedAt).toISOString()}
-                title={new Date(turn.startedAt).toLocaleString()}
-              >
-                {fmtRelTime(turn.startedAt)}
-              </time>
-            )}
-            {canModify && !turn.streaming && onCopyQuestion && (
-              <button
-                type="button"
-                className="chat-q-action link-button"
-                aria-label="Copy to composer"
-                title="Copy question to composer for re-ask"
-                onClick={onCopyQuestion}
-              >
-                &#8617;
-              </button>
-            )}
-            {canModify && !turn.streaming && onEdit && (
-              <button
-                type="button"
-                className="chat-q-action link-button"
-                aria-label="Edit this question and resubmit"
-                title="Edit & resubmit"
-                onClick={() => setConfirmingEdit(true)}
-              >
-                &#9998;
-              </button>
-            )}
-            {canModify && !turn.streaming && onDelete && (
-              <button
-                type="button"
-                className="chat-q-action link-button"
-                aria-label="Delete this question and everything after it"
-                title="Delete from here"
-                onClick={() => setConfirmingDelete(true)}
-              >
-                &times;
-              </button>
-            )}
-          </div>
+          {!turn.streaming && turn.startedAt && (
+            <time
+              className="chat-turn-time muted"
+              dateTime={new Date(turn.startedAt).toISOString()}
+              title={new Date(turn.startedAt).toLocaleString()}
+            >
+              {fmtRelTime(turn.startedAt)}
+            </time>
+          )}
+          {canModify && !turn.streaming && onCopyQuestion && (
+            <button
+              type="button"
+              className="chat-q-action link-button"
+              aria-label="Copy to composer"
+              title="Copy question to composer for re-ask"
+              onClick={onCopyQuestion}
+            >
+              &#8617;
+            </button>
+          )}
+          {canModify && !turn.streaming && onEdit && (
+            <button
+              type="button"
+              className="chat-q-action link-button"
+              aria-label="Edit this question and resubmit"
+              title="Edit & resubmit"
+              onClick={() => setConfirmingEdit(true)}
+            >
+              &#9998;
+            </button>
+          )}
+          {canModify && !turn.streaming && onDelete && (
+            <button
+              type="button"
+              className="chat-q-action link-button"
+              aria-label="Delete this question and everything after it"
+              title="Delete from here"
+              onClick={() => setConfirmingDelete(true)}
+            >
+              &times;
+            </button>
+          )}
         </div>
         {isLongQuestion && (
           <button
@@ -749,7 +746,7 @@ function ThreadList({
     <aside className="chat-threads" aria-label="Conversations">
       {/* Header: title (left) + a thin "‹" collapse toggle (right), like personalAI's ChatsPanel. */}
       <div className="chat-threads-head">
-        <strong className="chat-threads-title">Conversations</strong>
+        <strong className="chat-threads-title">Chats</strong>
         <button
           type="button"
           className="chat-threads-toggle-text"
@@ -887,9 +884,7 @@ export function ChatPanel({
   // The shared right rail: a turn's Sources list, or a document Preview (M8). One at a time.
   const [rail, setRail] = useState<RailState>({ mode: "none" });
   // Persistent right pane collapse state (independent of rail content mode).
-  const [rightPaneCollapsed, setRightPaneCollapsed] = useState<boolean>(() =>
-    loadJSON(RIGHT_PANE_KEY, false),
-  );
+  const [activityOpen, setActivityOpen] = useState(false);
   // Live accumulator + abort controller PER thread key, so a background stream survives a switch.
   const liveRef = useRef<Map<string, Streaming>>(new Map());
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -1249,21 +1244,14 @@ export function ChatPanel({
     });
   }
 
-  function toggleRightPane() {
-    setRightPaneCollapsed((c) => {
-      saveJSON(RIGHT_PANE_KEY, !c);
-      return !c;
-    });
-  }
-
-  /** Advanced expansion persists its preference; Simple ignores that Advanced-only collapse state. */
-  function expandRightPane() {
-    if (mode === "simple") return;
-    setRightPaneCollapsed((c) => {
-      if (c) saveJSON(RIGHT_PANE_KEY, false);
-      return false;
-    });
-  }
+  const railOpen = rail.mode !== "none" || activityOpen;
+  const toggleActivityPanel = () => {
+    if (railOpen) closeRail();
+    else {
+      setActivityOpen(true);
+      if (isPhoneLayout) setMobileRailSheetOpen(true);
+    }
+  };
 
   const turns: TurnView[] = exchanges.map((ex) => ({
     question: ex.question,
@@ -1310,7 +1298,6 @@ export function ChatPanel({
   // The "Sources" tab of the right pane: show the most recent turn that has sources
   // (falling back to the last turn). Activity vs Sources is the pane's local tab menu.
   const showSourcesTab = () => {
-    expandRightPane();
     if (isPhoneLayout) setMobileRailSheetOpen(true);
     let idx = -1;
     for (let i = turns.length - 1; i >= 0; i--) {
@@ -1324,7 +1311,6 @@ export function ChatPanel({
     setRail({ mode: "sources", turnIndex: idx });
   };
   const openInRail = (docId: string) => {
-    expandRightPane();
     if (isPhoneLayout) setMobileRailSheetOpen(true);
     setRail((r) => ({
       mode: "preview",
@@ -1335,6 +1321,7 @@ export function ChatPanel({
   };
   const closeRail = () => {
     setRail({ mode: "none" });
+    setActivityOpen(false);
     setMobileRailSheetOpen(false);
   };
   const backFromPreview = () => {
@@ -1381,18 +1368,29 @@ export function ChatPanel({
             </button>
             {hasTitle && <span className="chat-mobile-title ellip">{columnTitle}</span>}
           </div>
-          {hasTitle && (
-            <div className="result-head">
-              <h3 className="chat-column-title" title={columnTitle}>
-                {columnTitle}
-                {mode === "advanced" && threadTokens > 0 && (
-                  <span className="chat-thread-totals">
-                    {fmtTokens(threadTokens)} tokens · {fmtMs(threadMs)}
-                  </span>
-                )}
-              </h3>
-            </div>
-          )}
+          <div className="chat-col-topbar">
+            <span className="chat-topbar-title ellip" title={hasTitle ? columnTitle : undefined}>
+              {hasTitle ? columnTitle : "New conversation"}
+            </span>
+            <span className="chat-col-topbar-right">
+              {mode === "advanced" && threadTokens > 0 && (
+                <span className="chat-thread-totals">
+                  {fmtTokens(threadTokens)} tokens · {fmtMs(threadMs)}
+                </span>
+              )}
+              {mode === "advanced" && (
+                <button
+                  type="button"
+                  className="chat-activity-toggle"
+                  aria-label="Activity panel"
+                  aria-pressed={railOpen}
+                  onClick={toggleActivityPanel}
+                >
+                  Activity
+                </button>
+              )}
+            </span>
+          </div>
 
           <ol
             ref={transcriptRef}
@@ -1541,8 +1539,8 @@ export function ChatPanel({
               }}
               placeholder={
                 turns.length
-                  ? "Ask a follow-up...  (Enter to send, Shift+Enter for newline)"
-                  : "Ask a question about your documents...  (Enter to send)"
+                  ? "Ask a follow-up…"
+                  : "Ask a question about your documents…"
               }
               aria-label="Question"
               disabled={streaming !== null}
@@ -1600,31 +1598,10 @@ export function ChatPanel({
             </div>
           </div>
         )}
-        {isPhoneLayout && mobileRailSheetOpen && (
-          <div
-            className="chat-rail-backdrop"
-            onClick={() => { setMobileRailSheetOpen(false); if (mode === "simple" || isPhoneLayout) closeRail(); else toggleRightPane(); }}
-          />
+        {isPhoneLayout && mobileRailSheetOpen && railOpen && (
+          <div className="chat-rail-backdrop" onClick={closeRail} />
         )}
-        {/* Advanced keeps the persistent Activity rail; Simple opens sources/previews on demand. */}
-        {(mode === "advanced" || rail.mode !== "none") && (mode === "advanced" && rightPaneCollapsed ? (
-          <aside
-            id="chat-right-pane"
-            className="chat-right-pane chat-right-pane--collapsed"
-            aria-label="Activity"
-          >
-            <button
-              type="button"
-              className="chat-threads-toggle-text"
-              onClick={toggleRightPane}
-              aria-expanded={false}
-              aria-label="Expand activity panel"
-              title="Show activity"
-            >
-              &#8249;
-            </button>
-          </aside>
-        ) : (
+        {railOpen && (
           <aside
             id="chat-right-pane"
             data-mobile-sheet={isPhoneLayout && mobileRailSheetOpen ? "true" : undefined}
@@ -1663,7 +1640,7 @@ export function ChatPanel({
                         role="tab"
                         aria-selected={!sourcesActive}
                         className={!sourcesActive ? "active" : ""}
-                        onClick={closeRail}
+                        onClick={() => { setRail({ mode: "none" }); setActivityOpen(true); }}
                       >
                         Activity
                       </button>
@@ -1673,29 +1650,18 @@ export function ChatPanel({
               })()}
               <button
                 type="button"
-                className="chat-threads-toggle-text"
-                onClick={() => {
-                  setMobileRailSheetOpen(false);
-                  if (mode === "simple" || isPhoneLayout) closeRail();
-                  else toggleRightPane();
-                }}
-                aria-expanded={mode === "advanced" && !isPhoneLayout ? true : undefined}
+                className="chat-threads-toggle-text chat-rail-close-btn"
+                onClick={closeRail}
                 aria-label={
-                  mode === "advanced" && !isPhoneLayout
-                    ? "Collapse activity panel"
-                    : rail.mode === "preview"
-                      ? "Close document preview"
-                      : "Close sources panel"
+                  rail.mode === "preview"
+                    ? "Close document preview"
+                    : rail.mode === "sources" || rail.mode === "explore"
+                      ? "Close sources panel"
+                      : "Close activity panel"
                 }
-                title={
-                  mode === "advanced" && !isPhoneLayout
-                    ? "Collapse activity panel"
-                    : rail.mode === "preview"
-                      ? "Close document preview"
-                      : "Close sources panel"
-                }
+                title="Close panel"
               >
-                {mode === "simple" || isPhoneLayout ? "×" : <>Collapse &#8250;</>}
+                ×
               </button>
             </div>
             <div className="chat-right-pane-body">
@@ -1737,7 +1703,7 @@ export function ChatPanel({
               )}
             </div>
           </aside>
-        ))}
+        )}
       </div>
     </section>
   );

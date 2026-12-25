@@ -68,14 +68,18 @@ from doktok_core.entities.ner import (
     normalize_ner_name,
     split_postal_place,
 )
-from doktok_core.knowledge_graph.name_parts import parse_person_name
+from doktok_core.knowledge_graph.person_name import clean_person_name, person_name_metadata
 from doktok_core.knowledge_graph.predicates import (
     ALLOWED_PREDICATES,
     DETERMINISTIC_PREDICATES,
     PREDICATE_TYPE_PAIRS,
     canonical_edge_id,
 )
-from doktok_core.knowledge_graph.resolve import KG_NODE_TYPES, canonical_entity_id
+from doktok_core.knowledge_graph.resolve import (
+    KG_NODE_TYPES,
+    canonical_entity_id,
+    resolve_canonical_node_id,
+)
 
 
 def _read_text(file_storage: FileStorage, storage_path: str, name: str) -> str:
@@ -473,7 +477,9 @@ class EntityGraphFeature:
     """
 
     name = "entity_graph"
-    version = 1
+    # v2 (#968): PERSON surfaces are title-cleaned before node-id minting and get clean
+    # display_name + name parts; joint 'X und Y' blobs are skipped. Pure DB projection (no LLM).
+    version = 2
     # Runs after both mention producers so the graph reflects every node-worthy entity in the doc.
     dependencies = ("entities", "ner")
 
@@ -498,27 +504,31 @@ class EntityGraphFeature:
         links: list[KgEntityMention] = []
         for mention in mentions_src:
             value = mention.normalized_value
-            if mention.entity_type.value not in self._node_types or not value:
+            etype = mention.entity_type
+            if etype.value not in self._node_types or not value:
                 continue
-            direct_id = canonical_entity_id(tenant_id, mention.entity_type.value, value)
-            resolved_id = aliases.get((mention.entity_type.value, value), direct_id)
+            node_value = value
+            display_name: str | None = None
+            metadata: dict[str, Any] = {}
+            if etype == EntityType.PERSON:
+                clean = clean_person_name(value, mention.entity_text)
+                if clean.is_joint or not clean.words or not clean.sort_key:
+                    continue  # skip joint 'X und Y' blobs / empty title-only surfaces (#968)
+                node_value = clean.node_value
+                display_name = clean.display_name
+                metadata = person_name_metadata(clean)
+            direct_id = canonical_entity_id(tenant_id, etype.value, node_value)
+            resolved_id = resolve_canonical_node_id(aliases, tenant_id, etype.value, node_value)
             # Only create a node for non-aliased mentions; an aliased mention's canonical node
-            # already exists (the alias-table FK guarantees it). First-seen surface wins, so a later
-            # mention's messier form never overwrites a clean name parse.
+            # already exists (the alias-table FK guarantees it). First-seen surface wins for
+            # normalized_value; display_name refreshes only while still auto-managed.
             if resolved_id == direct_id and direct_id not in nodes:
-                # PERSON name parts as node metadata (#531): given/middle/family, so the shared-
-                # surname family hint (#532) can group on family_name. Never a token node, never
-                # into the MERGE cascade. Parses the surface form; low confidence -> nothing.
-                metadata: dict[str, Any] = {}
-                if mention.entity_type == EntityType.PERSON:
-                    parsed = parse_person_name(mention.entity_text)
-                    if parsed:
-                        metadata = parsed
                 nodes[direct_id] = KgEntity(
                     id=direct_id,
                     tenant_id=tenant_id,
-                    entity_type=mention.entity_type,
-                    normalized_value=value,
+                    entity_type=etype,
+                    normalized_value=node_value,
+                    display_name=display_name,
                     metadata=metadata,
                 )
             links.append(
@@ -544,6 +554,16 @@ class EntityGraphFeature:
 
 # NER types that ground relation extraction — PERSON/ORG/GPE/LOCATION.
 _RELATION_ANCHOR_TYPES: frozenset[str] = frozenset({"PERSON", "ORG", "GPE", "LOCATION"})
+
+
+def _sorted_person_lookup(
+    surface_to_canon: dict[str, str], entity_type: str, text: str
+) -> str | None:
+    """Token-order-tolerant grounding fallback for PERSON subjects/objects (#968)."""
+    if entity_type != EntityType.PERSON.value:
+        return None
+    skey = clean_person_name(text).sort_key
+    return surface_to_canon.get(f"{entity_type}\x1f{skey}") if skey else None
 
 
 class RelationExtractFeature:
@@ -600,25 +620,37 @@ class RelationExtractFeature:
         if not content.strip():
             return
 
-        # 2. Load anchor entities (NER node types only)
+        # 2-3. Load anchor entities and build clean deduplicated (value, type) pairs (#968).
+        # PERSON anchors use their title-cleaned canonical surface so the LLM never sees 'frau X'
+        # variants or joint 'X und Y' blobs; surface_to_canon also maps the raw surface back to
+        # the clean value so model triples quoting either form still ground.
         all_entities = self._entities.list_for_document(tenant_id, document_id)
-        anchor_entities = [
-            e
-            for e in all_entities
-            if e.entity_type.value in _RELATION_ANCHOR_TYPES and e.normalized_value
-        ]
-        if not anchor_entities:
+        entity_set: dict[str, str] = {}  # clean canonical value -> entity_type value
+        surface_to_canon: dict[
+            str, str
+        ] = {}  # raw / clean / sorted lookup -> clean canonical value
+        for e in all_entities:
+            if e.entity_type.value not in _RELATION_ANCHOR_TYPES or not e.normalized_value:
+                continue
+            if e.entity_type == EntityType.PERSON:
+                clean = clean_person_name(e.normalized_value, e.entity_text)
+                if clean.is_joint or not clean.words or not clean.node_value:
+                    continue
+                canon_val = normalize_ner_name(clean.node_value)
+                surface_to_canon[normalize_ner_name(e.normalized_value)] = canon_val
+                surface_to_canon[canon_val] = canon_val
+                if clean.sort_key:
+                    surface_to_canon[f"{e.entity_type.value}\x1f{clean.sort_key}"] = canon_val
+            else:
+                canon_val = normalize_ner_name(e.normalized_value)
+                if canon_val:
+                    surface_to_canon[canon_val] = canon_val
+            if canon_val and canon_val not in entity_set:
+                entity_set[canon_val] = e.entity_type.value
+
+        if not entity_set:
             self._kg.replace_edges_for_document(tenant_id, document_id, [], [])
             return
-
-        # 3. Build entity_list: (normalized_value, entity_type) pairs; deduplicated
-        entity_set: dict[str, str] = {}  # normalized_value -> entity_type
-        for e in anchor_entities:
-            if not e.normalized_value:
-                continue
-            nv = normalize_ner_name(e.normalized_value)
-            if nv and nv not in entity_set:
-                entity_set[nv] = e.entity_type.value
         entity_list = list(entity_set.items())
 
         # 4. Extract raw triples
@@ -628,13 +660,19 @@ class RelationExtractFeature:
         valid_triples = []
         dropped = 0
         for triple in raw_triples:
-            subj_norm = normalize_ner_name(triple.subject)
-            obj_norm = normalize_ner_name(triple.object)
+            raw_subj = normalize_ner_name(triple.subject)
+            raw_obj = normalize_ner_name(triple.object)
+            subj_norm = surface_to_canon.get(raw_subj) or _sorted_person_lookup(
+                surface_to_canon, triple.subject_type, triple.subject
+            )
+            obj_norm = surface_to_canon.get(raw_obj) or _sorted_person_lookup(
+                surface_to_canon, triple.object_type, triple.object
+            )
             # Both endpoints must be grounded to document entities
-            if subj_norm not in entity_set:
+            if not subj_norm or subj_norm not in entity_set:
                 dropped += 1
                 continue
-            if obj_norm not in entity_set:
+            if not obj_norm or obj_norm not in entity_set:
                 dropped += 1
                 continue
             # Predicate must be in the allowed vocabulary - and NOT deterministic-only: those
@@ -674,12 +712,8 @@ class RelationExtractFeature:
         for triple, subj_norm, obj_norm in valid_triples:
             subj_type = entity_set[subj_norm]
             obj_type = entity_set[obj_norm]
-            src_id = aliases.get(
-                (subj_type, subj_norm), canonical_entity_id(tenant_id, subj_type, subj_norm)
-            )
-            dst_id = aliases.get(
-                (obj_type, obj_norm), canonical_entity_id(tenant_id, obj_type, obj_norm)
-            )
+            src_id = resolve_canonical_node_id(aliases, tenant_id, subj_type, subj_norm)
+            dst_id = resolve_canonical_node_id(aliases, tenant_id, obj_type, obj_norm)
             edge_id = canonical_edge_id(tenant_id, src_id, triple.predicate, dst_id)
             if edge_id not in edges_map:
                 edges_map[edge_id] = KgEdge(

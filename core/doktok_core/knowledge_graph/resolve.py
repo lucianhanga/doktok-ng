@@ -14,10 +14,12 @@ clustering. It is intentionally NOT implemented here - Phase 1 is deterministic 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 
 from doktok_contracts.schemas import EntityType
 
 from doktok_core.entities.ner import normalize_entity_name
+from doktok_core.knowledge_graph.person_name import clean_person_name
 
 # Stable namespace for KAG canonical-entity ids. NEVER change this: it is baked into every stored
 # node id, so altering it would orphan the entire graph. Derived once from a fixed DNS-style label.
@@ -52,18 +54,51 @@ KG_NODE_TYPES: tuple[str, ...] = tuple(t.value for t in EntityType if t not in _
 FUZZY_RESOLUTION_ENABLED = False
 
 
+def entity_resolution_key(entity_type: str, normalized_value: str) -> str:
+    """The canonical resolution/alias key for ``(entity_type, surface)`` (#968).
+
+    PERSON surfaces are first cleaned of honorifics (``frau``/``mrs``/glued ``mrs``) and inverted
+    punctuation so ``'frau viviana cotirlea'`` and ``'cotirlea, viviana mrs'`` share one key
+    (``'cotirlea viviana'``). Non-PERSON types keep the ``#508`` token-sort key unchanged.
+    """
+    if entity_type == EntityType.PERSON.value:
+        key = clean_person_name(normalized_value).sort_key
+        return key or normalize_entity_name(normalized_value)
+    return normalize_entity_name(normalized_value)
+
+
 def canonical_entity_id(tenant_id: str, entity_type: str, normalized_value: str) -> str:
     """The deterministic canonical node id for a normalized entity (uuid5 hex).
 
     Pure function of the triple: identical inputs always yield the same id, across documents and
     across re-runs. ``tenant_id`` is part of the key, so tenants never share node ids.
 
-    The value part of the key is the TOKEN-SORT key (#508, ``normalize_entity_name``): casefolded,
-    punctuation-stripped, token-sorted. Word-order and punctuation variants of the same name
-    ('lucian hanga' / 'hanga,lucian' / 'hanga lucian') therefore collapse to ONE node at write
-    time; the node's stored ``normalized_value`` keeps the first-seen surface form as the display
-    name (upsert is DO NOTHING on the id). Ids minted before #508 used the raw normalized value -
-    they are not rewritten; collapsing pre-existing variant nodes requires a KG feature reprocess.
+    PERSON ids derive from ``entity_resolution_key`` (title-stripped token-sort key, #968), so
+    honorific/word-order/punctuation variants of a person collapse to ONE node at write time.
+    Non-PERSON ids use the ``#508`` token-sort key unchanged. Legacy variant nodes left over from
+    pre-#968 ids are collapsed by KAG-2/KAG-3 merge passes or pruned once orphaned and edge-free.
     """
-    key = f"{tenant_id}{_SEP}{entity_type}{_SEP}{normalize_entity_name(normalized_value)}"
+    vkey = entity_resolution_key(entity_type, normalized_value)
+    key = f"{tenant_id}{_SEP}{entity_type}{_SEP}{vkey}"
     return uuid.uuid5(_KG_ENTITY_NAMESPACE, key).hex
+
+
+def resolve_canonical_node_id(
+    aliases: Mapping[tuple[str, str], str],
+    tenant_id: str,
+    entity_type: str,
+    value: str,
+) -> str:
+    """Resolve a surface mention to its canonical KG node id, consulting alias mappings (#968).
+
+    Checks the canonical resolution key first, then the legacy raw-value key (alias rows written
+    before #968 were keyed by raw ``normalized_value``), then falls back to the deterministic node
+    id. Shared by ``EntityGraphFeature`` and ``RelationExtractFeature`` so mention links and edge
+    endpoints never disagree on the node a surface resolves to.
+    """
+    rkey = entity_resolution_key(entity_type, value)
+    return (
+        aliases.get((entity_type, rkey))
+        or aliases.get((entity_type, value))
+        or canonical_entity_id(tenant_id, entity_type, value)
+    )

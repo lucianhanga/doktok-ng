@@ -561,6 +561,14 @@ export function DocumentsFilterControls({
               <span className="docs-filter-option-text">{status[0].toUpperCase() + status.slice(1)}</span>
             </label>
           ))}
+          <label title="Documents with a failed feature, not ones still processing">
+            <input
+              type="checkbox"
+              checked={current.needsAttention}
+              onChange={(event) => update((value) => ({ ...value, needsAttention: event.target.checked }))}
+            />
+            <span className="docs-filter-option-text">Needs attention</span>
+          </label>
         </div>
       </fieldset>
 
@@ -629,14 +637,6 @@ export function DocumentsFilterControls({
       <fieldset className="docs-filter-group docs-filter-group-wide">
         <legend>Document health</legend>
         <div className="docs-filter-option-list">
-          <label title="Documents with a failed feature, not ones still processing">
-            <input
-              type="checkbox"
-              checked={current.needsAttention}
-              onChange={(event) => update((value) => ({ ...value, needsAttention: event.target.checked }))}
-            />
-            <span className="docs-filter-option-text">Needs attention</span>
-          </label>
           <label title="Extraction succeeded but the content is not meaningful">
             <input
               type="checkbox"

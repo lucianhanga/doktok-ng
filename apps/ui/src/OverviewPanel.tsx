@@ -385,12 +385,12 @@ function FeatureStageBar({ features }: { features: InflightDocument["features"] 
 function PipelineMetricRows({
   rows,
 }: {
-  rows: { label: string; count: number; cls: string; hint: string }[];
+  rows: { label: string; count: number; cls: string; hint: string; onClick?: () => void }[];
 }) {
   return (
     <>
       {rows.map((row) => (
-        <div key={row.label} className="pipeline-total-row">
+        <div key={row.label} className={`pipeline-total-row${row.onClick ? " pipeline-total-row--clickable" : ""}`.trim()}>
           <span className="pipeline-total-name muted">{row.label}</span>
           <div
             className="flow-bar queue-bar"
@@ -407,6 +407,15 @@ function PipelineMetricRows({
             )}
           </div>
           <strong>{row.count}</strong>
+          {row.onClick && (
+            <button
+              type="button"
+              className="pipeline-row-hit"
+              aria-label={`Filter documents: ${row.label}`}
+              title={row.hint}
+              onClick={row.onClick}
+            />
+          )}
         </div>
       ))}
     </>
@@ -593,10 +602,12 @@ function InFlightList({
 export function OverviewPanel({
   mode = "simple",
   onShowPendingFeatures,
+  onShowDocumentsFilter,
   onOpenActivity,
 }: {
   mode?: UiMode;
   onShowPendingFeatures?: () => void;
+  onShowDocumentsFilter?: (preset: { needsAttention?: boolean; statuses?: string[] }) => void;
   onOpenActivity?: (eventId: string) => void;
 }) {
   const [stats, setStats] = useState<Stats | null>(null);
@@ -750,15 +761,20 @@ export function OverviewPanel({
   // In flight = jobs that have not become documents yet.
   const inFlight = jobs.filter((j) => j.document_id === null);
 
-  const tiles = [
+  const tiles: {
+    value: number | string;
+    label: string;
+    cls: string;
+    filter?: { needsAttention?: boolean; statuses?: string[] };
+  }[] = [
     { value: stats?.documents ?? "-", label: "Documents", cls: "" },
     { value: stats?.entities ?? "-", label: "Entities", cls: "" },
     { value: stats ? categories.length : "-", label: "Categories", cls: "" },
   ];
   if (mode === "advanced") {
     tiles.push(
-      { value: docsFailed, label: "Failed", cls: docsFailed > 0 ? "alert" : "" },
-      { value: pendingFeatures, label: "Needs attention", cls: pendingFeatures > 0 ? "warn" : "" },
+      { value: docsFailed, label: "Failed", cls: docsFailed > 0 ? "alert" : "", filter: { statuses: ["failed"] } },
+      { value: pendingFeatures, label: "Needs attention", cls: pendingFeatures > 0 ? "warn" : "", filter: { needsAttention: true } },
     );
   }
 
@@ -775,8 +791,8 @@ export function OverviewPanel({
   const docPipelineRows = [
     { label: "Processing", count: docsProcessing, cls: "seg-processing", hint: "Documents with queued or running features" },
     { label: "Files waiting intake", count: waiting, cls: "seg-waiting", hint: "Files in the ingest folder waiting to be scheduled" },
-    { label: "Needs attention", count: pendingFeatures, cls: "seg-attention", hint: "Documents with at least one failed feature" },
-    { label: "Failed (docs)", count: docsFailed, cls: "seg-failed", hint: "Documents with status failed" },
+    { label: "Needs attention", count: pendingFeatures, cls: "seg-attention", hint: "Documents with at least one failed feature", onClick: onShowDocumentsFilter ? () => onShowDocumentsFilter({ needsAttention: true }) : undefined },
+    { label: "Failed (docs)", count: docsFailed, cls: "seg-failed", hint: "Documents with status failed", onClick: onShowDocumentsFilter ? () => onShowDocumentsFilter({ statuses: ["failed"] }) : undefined },
     { label: "Duplicates (docs)", count: docsDuplicate, cls: "seg-waiting", hint: "Documents marked as duplicate" },
   ];
   const taskPipelineRows = [
@@ -791,6 +807,31 @@ export function OverviewPanel({
       (FEATURE_STAGE_ORDER.indexOf(a.feature) === -1 ? 99 : FEATURE_STAGE_ORDER.indexOf(a.feature)) -
       (FEATURE_STAGE_ORDER.indexOf(b.feature) === -1 ? 99 : FEATURE_STAGE_ORDER.indexOf(b.feature)),
   );
+
+  const renderTile = (t: { value: number | string; label: string; cls: string; filter?: { needsAttention?: boolean; statuses?: string[] } }) => {
+    const classes = `stat-tile ${t.cls}${t.filter ? " stat-tile-link" : ""}`.trim();
+    if (t.filter && onShowDocumentsFilter) {
+      return (
+        <button
+          key={t.label}
+          type="button"
+          className={classes}
+          aria-label={`${t.label}: ${t.value} — open filtered documents`}
+          title={`Show ${t.label === "Failed" ? "failed documents" : "documents needing attention"} in Documents`}
+          onClick={() => onShowDocumentsFilter(t.filter!)}
+        >
+          <span className="stat-value">{t.value}</span>
+          <span className="stat-label">{t.label}</span>
+        </button>
+      );
+    }
+    return (
+      <div key={t.label} className={classes}>
+        <div className="stat-value">{t.value}</div>
+        <div className="stat-label">{t.label}</div>
+      </div>
+    );
+  };
 
   return (
     <section aria-label="Overview" className="panel">
@@ -810,12 +851,7 @@ export function OverviewPanel({
 
       {mode === "advanced" && (
         <div className="stat-tiles t5">
-          {tiles.map((t) => (
-            <div key={t.label} className={`stat-tile ${t.cls}`.trim()}>
-              <div className="stat-value">{t.value}</div>
-              <div className="stat-label">{t.label}</div>
-            </div>
-          ))}
+          {tiles.map(renderTile)}
         </div>
       )}
 
@@ -1010,12 +1046,7 @@ export function OverviewPanel({
         <div className="doc-section">
           <h3>Library</h3>
           <div className="stat-tiles t3">
-            {tiles.map((t) => (
-              <div key={t.label} className={`stat-tile ${t.cls}`.trim()}>
-                <div className="stat-value">{t.value}</div>
-                <div className="stat-label">{t.label}</div>
-              </div>
-            ))}
+            {tiles.map(renderTile)}
           </div>
         </div>
       )}

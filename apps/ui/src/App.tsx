@@ -85,9 +85,10 @@ export default function App() {
   // Simple/advanced UI detail level (#848): persisted, simple is the default.
   const [uiMode, setUiMode] = useState<UiMode>(loadUiMode);
   const [openDoc, setOpenDoc] = useState<string | null>(null);
-  const [docsNeedsAttention, setDocsNeedsAttention] = useState(false);
-  // Category pre-filter set when navigating from the Categories tab to Documents.
-  const [docsCategoryFilter, setDocsCategoryFilter] = useState("");
+  const [docsFilterLink, setDocsFilterLink] = useState<{
+    preset: import("./documentsState").DocumentsFilterPreset;
+    nonce: number;
+  } | null>(null);
   // Unread badge on the Chat tab: set when a backgrounded answer finishes off-tab, cleared on visit.
   const [chatUnread, setChatUnread] = useState(false);
   // The activity event to highlight when opening the Activity tab from the Overview timeline.
@@ -101,8 +102,7 @@ export default function App() {
     function sync() {
       const next = viewFromHash();
       setOpenDoc(null);
-      if (next !== "documents") setDocsNeedsAttention(false);
-      if (next !== "documents") setDocsCategoryFilter("");
+      if (next !== "documents") setDocsFilterLink(null);
       if (next !== "activity") setActivityFocusId(null);
       if (next === "chat") setChatUnread(false);
       setView(next);
@@ -131,20 +131,18 @@ export default function App() {
     else window.location.hash = hrefFor("activity"); // sync() keeps the focus id (it only clears off-Activity)
   }
 
+  function openDocumentsWithPreset(preset: import("./documentsState").DocumentsFilterPreset) {
+    setDocsFilterLink((prev) => ({ preset, nonce: (prev?.nonce ?? 0) + 1 }));
+    if (viewFromHash() !== "documents") window.location.hash = hrefFor("documents");
+  }
+
   function showPendingFeatures() {
-    setDocsNeedsAttention(true);
-    if (viewFromHash() === "documents") setView("documents");
-    else window.location.hash = hrefFor("documents"); // sync() keeps the flag (only clears off-Documents)
+    openDocumentsWithPreset({ needsAttention: true });
   }
 
   /** Navigate to Documents with an initial category filter pre-applied. */
   function showCategoryFilter(category: string) {
-    setDocsCategoryFilter(category);
-    if (viewFromHash() !== "documents") {
-      window.location.hash = hrefFor("documents"); // sync() keeps the filter (only clears off-Documents)
-    }
-    // When already on Documents the state change alone triggers a re-render and remounts
-    // DocumentsPanel via the key change (which includes docsCategoryFilter).
+    openDocumentsWithPreset({ category });
   }
 
   function changeUiMode(next: UiMode) {
@@ -204,16 +202,18 @@ export default function App() {
               <OverviewPanel
                 mode={uiMode}
                 onShowPendingFeatures={showPendingFeatures}
+                onShowDocumentsFilter={openDocumentsWithPreset}
                 onOpenActivity={openActivity}
               />
             )}
             {view === "documents" && (
               <DocumentsPanel
-                key={`docs-${docsNeedsAttention}-${docsCategoryFilter}`}
+                key={`docs-preset-${docsFilterLink?.nonce ?? 0}`}
                 onOpenDocument={setOpenDoc}
                 mode={uiMode}
-                initialNeedsAttention={docsNeedsAttention}
-                initialCategory={docsCategoryFilter}
+                initialNeedsAttention={docsFilterLink?.preset.needsAttention ?? false}
+                initialCategory={docsFilterLink?.preset.category ?? ""}
+                initialFilterPreset={docsFilterLink?.preset}
               />
             )}
             {view === "insights" && (

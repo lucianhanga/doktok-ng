@@ -1030,3 +1030,22 @@ test("Cancel button aborts upload without opening the file picker and keeps acce
   await waitFor(() =>
     expect(screen.getByText("8 files waiting to be scheduled")).toBeInTheDocument(),
   );});
+
+test("Failed and Needs attention tiles and pipeline rows invoke onShowDocumentsFilter", async () => {
+  stubApi({ stats: { ...EMPTY_STATS, documents_failed: 3, documents_pending_features: 4 } });
+  const onShowDocumentsFilter = vi.fn();
+  render(<OverviewPanel mode="advanced" onShowDocumentsFilter={onShowDocumentsFilter} />);
+
+  const failedTile = await screen.findByRole("button", { name: /Failed: 3/ });
+  fireEvent.click(failedTile);
+  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ statuses: ["failed"] });
+
+  fireEvent.click(screen.getByRole("button", { name: /Needs attention: 4/ }));
+  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ needsAttention: true });
+
+  fireEvent.click(screen.getByRole("button", { name: "Filter documents: Failed (docs)" }));
+  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ statuses: ["failed"] });
+
+  fireEvent.click(screen.getByRole("button", { name: "Filter documents: Needs attention" }));
+  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ needsAttention: true });
+});

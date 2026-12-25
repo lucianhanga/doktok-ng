@@ -796,3 +796,13 @@ test("focus moving outside the open desktop filter popover closes it without ste
   expect(document.querySelector(".docs-filter-popover")).toHaveAttribute("data-open", "false");
   expect(outside).toHaveFocus();
 });
+
+test("Needs attention sits in the Status section so it is visible without scrolling", () => {
+  const { onChange } = renderControls();
+  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+  const statusFieldset = screen.getByText("Status", { selector: "legend" }).closest("fieldset")!;
+  const checkbox = within(statusFieldset).getByRole("checkbox", { name: "Needs attention" });
+  expect(checkbox).not.toBeChecked();
+  fireEvent.click(checkbox);
+  expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ needsAttention: true }));
+});

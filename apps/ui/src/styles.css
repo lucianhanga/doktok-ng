@@ -8635,6 +8635,39 @@ tr.row-selected {
   color: var(--warning);
 }
 
+.stat-tile-link {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  width: 100%;
+}
+.stat-tile-link .stat-value,
+.stat-tile-link .stat-label {
+  display: block;
+}
+.stat-tile-link:hover {
+  border-color: var(--accent);
+}
+.pipeline-total-row--clickable {
+  position: relative;
+}
+.pipeline-total-row--clickable:hover {
+  background: var(--hover-fill);
+  border-radius: 6px;
+}
+.pipeline-row-hit {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.pipeline-total-row--clickable:has(.pipeline-row-hit:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .upload-dropzone.hero {
   padding: 56px 18px;
   font-size: 17px;

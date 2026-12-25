@@ -38,6 +38,33 @@ const DOCUMENT_ORDERS: Record<DocumentOrder, { sort: DocumentSort; dir: SortDir 
   "category-desc": { sort: "category", dir: "desc" },
 };
 
+export interface DocumentsFilterPreset {
+  needsAttention?: boolean;
+  category?: string;
+  statuses?: string[];
+}
+
+/** Apply an external deep-link filter (e.g. Overview Failed / Needs attention tiles): resets
+ * unrelated stale search/tag/category filters so only the requested filter is active. */
+export function applyDocumentsPreset(
+  prefs: DocumentsUiPrefs,
+  preset?: DocumentsFilterPreset,
+): DocumentsUiPrefs {
+  if (!preset) return prefs;
+  return {
+    ...prefs,
+    query: "",
+    statuses: preset.statuses ? [...preset.statuses] : [],
+    categories: preset.category ? [preset.category] : [],
+    needsAttention: Boolean(preset.needsAttention),
+    unidentifiable: false,
+    tags: [],
+    tagMatch: "all",
+    tokens: [],
+    tokenMatch: "all",
+  };
+}
+
 const STATE_PARAMS = [
   "q",
   "status",

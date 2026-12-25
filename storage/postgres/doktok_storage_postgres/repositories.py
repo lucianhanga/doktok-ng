@@ -4196,16 +4196,38 @@ class PostgresMemoryRepository:
                 ),
             )
 
-    def recall(self, tenant_id: str, embedding: list[float], *, limit: int = 5) -> list[Memory]:
+    def recall(
+        self,
+        tenant_id: str,
+        embedding: list[float],
+        *,
+        limit: int = 5,
+        min_similarity: float = 0.0,
+    ) -> list[Memory]:
+        vec = to_vector_literal(embedding)
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             rows = cur.execute(
                 "SELECT id, kind, text, confidence, superseded, source, created_at "
-                "FROM chat_memories WHERE tenant_id=%s AND superseded=false "
-                "AND embedding IS NOT NULL ORDER BY embedding <=> %s::vector LIMIT %s",
-                (tenant_id, to_vector_literal(embedding), limit),
+                "FROM chat_memories WHERE tenant_id=%(tenant_id)s AND superseded=false "
+                "AND embedding IS NOT NULL "
+                "AND (1 - (embedding <=> %(vec)s::vector)) >= %(min_sim)s "
+                "ORDER BY embedding <=> %(vec)s::vector LIMIT %(lim)s",
+                {"vec": vec, "tenant_id": tenant_id, "min_sim": min_similarity, "lim": limit},
             ).fetchall()
         return [self._to_memory(r) for r in rows]
+
+    def supersede(self, tenant_id: str, memory_ids: Sequence[str]) -> int:
+        ids = list(memory_ids)
+        if not ids:
+            return 0
+        with self._db.connection() as conn:
+            cur = conn.execute(
+                "UPDATE chat_memories SET superseded=true "
+                "WHERE tenant_id=%(t)s AND id = ANY(%(ids)s::text[]) AND superseded=false",
+                {"t": tenant_id, "ids": ids},
+            )
+            return max(0, cur.rowcount)
 
     @staticmethod
     def _to_memory(r: dict[str, Any]) -> Memory:

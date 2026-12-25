@@ -39,7 +39,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --package doktok-api --no-install-workspace \
     && printf '%s\n' \
       /app/apps/backend /app/contracts /app/core /app/modalities/files \
-      /app/providers/ollama /app/providers/openai /app/retrieval/hybrid /app/storage/postgres \
+      /app/providers/ollama /app/providers/openai /app/providers/reranker \
+      /app/retrieval/hybrid /app/storage/postgres \
       > /app/.venv/lib/python3.12/site-packages/doktok-workspace.pth
 COPY . .
 

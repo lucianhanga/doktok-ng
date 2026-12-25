@@ -1493,8 +1493,21 @@ class MemoryRepository(Protocol):
         """Persist a memory with its embedding (idempotent on ``memory.id``)."""
         ...
 
-    def recall(self, tenant_id: str, embedding: list[float], *, limit: int = 5) -> list[Memory]:
-        """The ``limit`` non-superseded memories nearest ``embedding`` (cosine), nearest first."""
+    def recall(
+        self,
+        tenant_id: str,
+        embedding: list[float],
+        *,
+        limit: int = 5,
+        min_similarity: float = 0.0,
+    ) -> list[Memory]:
+        """The ``limit`` non-superseded memories nearest ``embedding`` (cosine), nearest first,
+        with cosine similarity >= ``min_similarity``."""
+        ...
+
+    def supersede(self, tenant_id: str, memory_ids: Sequence[str]) -> int:
+        """Mark the given non-superseded memories for ``tenant_id`` as superseded (kept on disk).
+        Returns the number of rows newly superseded."""
         ...
 
     def list_memories(self, tenant_id: str, *, limit: int = 200) -> list[Memory]:

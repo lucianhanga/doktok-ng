@@ -39,8 +39,16 @@ import type { UiMode } from "./mode";
 const SIDEBAR_KEY = "doktok.chat.sidebarCollapsed";
 // Remember the active thread so returning to Chat re-opens it instead of an empty panel.
 const LAST_THREAD_KEY = "doktok.chat.lastThread";
-// Chat mode (classic RAG vs agent tool loop); both stream. Persisted across sessions.
+// Chat level (Quick / Deep / Agentic); all stream. Persisted across sessions.
 const CHAT_MODE_KEY = "doktok.chat.mode";
+export type ChatMode = "quick" | "deep" | "agentic";
+
+export function migrateChatMode(v: unknown): ChatMode {
+  if (v === "quick") return "quick";
+  if (v === "deep" || v === "classic") return "deep";
+  if (v === "agentic" || v === "agent" || v === "multi") return "agentic";
+  return "deep";
+}
 // Composer draft: persist the unsent text in sessionStorage (tab-scoped, like personalAI's
 // DRAFT_KEY) so it survives remount/reload. Cleared on successful send.
 const DRAFT_KEY = "doktok.chat.composerDraft";
@@ -807,10 +815,9 @@ export function ChatPanel({
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [streaming, setStreaming] = useState<Streaming | null>(null);
   const [showReasoning, setShowReasoning] = useState(true);
-  // Chat mode (ADR-0022): "classic" answers from documents (RAG); "agent" also calls tools;
-  // "multi" uses the planner/researcher/critic/verifier graph. All stream the answer + reasoning.
-  const [chatMode, setChatMode] = useState<"classic" | "agent" | "multi">(() =>
-    loadJSON<"classic" | "agent" | "multi">(CHAT_MODE_KEY, "classic"),
+  // Chat level (#942): Quick (fast multilingual), Deep (RAG+KAG+rerank), Agentic (tools+judge).
+  const [chatMode, setChatMode] = useState<ChatMode>(() =>
+    migrateChatMode(loadJSON<unknown>(CHAT_MODE_KEY, "deep")),
   );
   useEffect(() => {
     saveJSON(CHAT_MODE_KEY, chatMode);
@@ -1112,7 +1119,7 @@ export function ChatPanel({
           },
           controller.signal,
           tid,
-          mode === "advanced" ? chatMode : "classic",
+          mode === "advanced" ? chatMode : "quick",
           remember && !incognito,
         );
         completeStream(key, grounded);
@@ -1441,20 +1448,21 @@ export function ChatPanel({
                     <select
                       className="chat-mode-select"
                       value={chatMode}
-                      onChange={(e) => setChatMode(e.target.value as "classic" | "agent" | "multi")}
+                      onChange={(e) => setChatMode(migrateChatMode(e.target.value))}
                       disabled={streaming !== null}
                       aria-label="Chat mode"
                     >
-                      <option value="classic">Classic (RAG)</option>
-                      <option value="agent">Agent (tools)</option>
-                      <option value="multi">Multi (agents)</option>
+                      <option value="quick">Quick</option>
+                      <option value="deep">Deep</option>
+                      <option value="agentic">Agentic</option>
                     </select>
                   </label>
                   <InfoHint label="Chat mode">
-                    <strong>Classic</strong> answers from your documents (RAG).{" "}
-                    <strong>Agent</strong> can also call tools.{" "}
-                    <strong>Multi</strong> uses a planner/researcher/critic/verifier graph.{" "}
-                    All modes stream the answer + reasoning.
+                    <strong>Quick</strong> expands the question across languages and answers fast
+                    from index, knowledge graph, and memory. <strong>Deep</strong> rewrites follow-ups,
+                    searches RAG+KAG, reranks passages, and retries weak matches.{" "}
+                    <strong>Agentic</strong> calls tools in parallel, checks sources with a judge,
+                    and runs within a step budget. All levels stream the answer.
                   </InfoHint>
                 </span>
 

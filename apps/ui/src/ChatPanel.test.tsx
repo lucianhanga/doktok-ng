@@ -98,9 +98,7 @@ test("streams a grounded answer with sources", async () => {
   expect(within(s1Region).getByText(/invoice\.txt/)).toBeInTheDocument();
 });
 
-test("chat sends agent_mode=classic on the stream request", async () => {
-  // Classic mode streams the RAG answer + reasoning; the blocking agent tool loop stays off until it
-  // streams (see chatMode). The pipeline steps still stream live as SSE `step` events.
+test("chat sends agent_mode=deep by default on the stream request", async () => {
   let streamBody: Record<string, unknown> | null = null;
   vi.stubGlobal(
     "fetch",
@@ -122,13 +120,13 @@ test("chat sends agent_mode=classic on the stream request", async () => {
 
   await waitFor(() => expect(screen.getByText(/There are 57 documents/)).toBeInTheDocument());
   expect(streamBody).not.toBeNull();
-  expect(streamBody!.agent_mode).toBe("classic");
+  expect(streamBody!.agent_mode).toBe("deep");
   // the pipeline steps stream live and render (composition bar + timeline)
   openL2Summaries();
   expect(within(screen.getByTestId("chat-narration")).getAllByText("Searching and ranking your documents").length).toBeGreaterThan(0);
 });
 
-test("selecting Agent mode sends agent_mode=agent on the stream request", async () => {
+test("selecting Agentic mode sends agent_mode=agentic on the stream request", async () => {
   let streamBody: Record<string, unknown> | null = null;
   vi.stubGlobal(
     "fetch",
@@ -145,12 +143,12 @@ test("selecting Agent mode sends agent_mode=agent on the stream request", async 
 
   render(<ChatPanel />);
   openOptionsMenu();
-  await userEvent.selectOptions(screen.getByLabelText("Chat mode"), "agent");
+  await userEvent.selectOptions(screen.getByLabelText("Chat mode"), "agentic");
   await userEvent.type(screen.getByLabelText("Question"), "what is tomorrow?");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
   await waitFor(() => expect(screen.getByText(/Tomorrow is Tuesday/)).toBeInTheDocument());
-  expect(streamBody!.agent_mode).toBe("agent");
+  expect(streamBody!.agent_mode).toBe("agentic");
 });
 
 test("shows inferred retrieval filters from the meta event", async () => {
@@ -1340,7 +1338,7 @@ test("composer draft is cleared after a successful send", async () => {
 
 // --- Multi-agent trace enrichments (issue #495) ---
 
-test("selecting Multi mode sends agent_mode=multi on the stream request", async () => {
+test("selecting Quick mode sends agent_mode=quick on the stream request", async () => {
   let streamBody: Record<string, unknown> | null = null;
   vi.stubGlobal(
     "fetch",
@@ -1357,12 +1355,12 @@ test("selecting Multi mode sends agent_mode=multi on the stream request", async 
 
   render(<ChatPanel />);
   openOptionsMenu();
-  await userEvent.selectOptions(screen.getByLabelText("Chat mode"), "multi");
+  await userEvent.selectOptions(screen.getByLabelText("Chat mode"), "quick");
   await userEvent.type(screen.getByLabelText("Question"), "multi test?");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
   await waitFor(() => expect(screen.getByText("Multi answer.")).toBeInTheDocument());
-  expect(streamBody!.agent_mode).toBe("multi");
+  expect(streamBody!.agent_mode).toBe("quick");
 });
 
 test("step with role renders agent tag in inline details", async () => {
@@ -1533,7 +1531,7 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   expect(screen.getByRole("log", { name: "Conversation" })).not.toHaveTextContent("350 tok");
 });
 
-test("simple mode always sends classic even when advanced mode selection was agent", async () => {
+test("simple mode always sends quick even when advanced mode selection was agent", async () => {
   localStorage.setItem("doktok.chat.mode", '"agent"');
   let streamBody: Record<string, unknown> | null = null;
   vi.stubGlobal(
@@ -1555,7 +1553,7 @@ test("simple mode always sends classic even when advanced mode selection was age
 
   await waitFor(() => expect(screen.getByText("Classic answer.")).toBeInTheDocument());
   expect(streamBody).not.toBeNull();
-  expect(streamBody!.agent_mode).toBe("classic");
+  expect(streamBody!.agent_mode).toBe("quick");
   expect(streamBody!).not.toHaveProperty("reasoning");
 });
 
@@ -1919,4 +1917,19 @@ test("resuming another conversation resets expanded L2 and skips orphan trailing
   expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByText(/reasoning B/)).not.toBeInTheDocument();
   expect(screen.queryByText("orphan question without reply")).not.toBeInTheDocument();
+});
+
+test("legacy localStorage chat modes migrate and persist on load", async () => {
+  localStorage.setItem("doktok.chat.mode", '"classic"');
+  const first = render(<ChatPanel mode="advanced" />);
+  openOptionsMenu();
+  expect(screen.getByLabelText("Chat mode")).toHaveValue("deep");
+  expect(localStorage.getItem("doktok.chat.mode")).toBe('"deep"');
+  first.unmount();
+
+  localStorage.setItem("doktok.chat.mode", '"agent"');
+  render(<ChatPanel mode="advanced" />);
+  openOptionsMenu();
+  expect(screen.getByLabelText("Chat mode")).toHaveValue("agentic");
+  expect(localStorage.getItem("doktok.chat.mode")).toBe('"agentic"');
 });

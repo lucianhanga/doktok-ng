@@ -100,3 +100,14 @@ class LlmReranker:
         if not order:
             return hits[:top_k]
         return [hits[i] for i in order][:top_k]
+
+
+class RrfPassthroughReranker:
+    """No-op reranker: keeps the retriever's RRF-fused order and leaves ``rerank_score`` None.
+
+    Used when neither a hosted cross-encoder key nor an explicit LLM reranker is configured —
+    never silently substitutes an expensive 40-passage LLM listwise call.
+    """
+
+    def rerank(self, query: str, hits: list[SearchHit], *, top_k: int) -> list[SearchHit]:  # noqa: ARG002
+        return hits[:top_k]

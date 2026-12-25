@@ -9,6 +9,27 @@ from doktok_core.config import Settings
 from doktok_core.registry import build_registry
 from fastapi.testclient import TestClient
 
+_ANSWERER_HOLDER: dict[str, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bridge_levels_to_fake_answerer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from doktok_api.routers import chat as chat_mod
+
+    def bridge(tenant_id, question, *, history=(), limit=10, reasoning=None, **kwargs):  # type: ignore[no-untyped-def]
+        answerer = _ANSWERER_HOLDER["ans"]
+        yield from answerer.answer_thread_stream(  # type: ignore[attr-defined]
+            tenant_id, list(history), question, limit, reasoning=reasoning
+        )
+
+    monkeypatch.setattr(chat_mod, "run_quick_stream", bridge)
+    monkeypatch.setattr(chat_mod, "run_deep_stream", bridge)
+    monkeypatch.setattr(chat_mod, "run_agentic_stream", bridge)
+    monkeypatch.setattr(chat_mod, "get_retriever", lambda r: object())
+    monkeypatch.setattr(chat_mod, "get_configured_graph_retriever", lambda r: object())
+    monkeypatch.setattr(chat_mod, "get_configured_reranker", lambda r: object())
+
+
 TOKENS = {"tok-a": "tenant-a", "tok-b": "tenant-b"}
 
 
@@ -56,6 +77,7 @@ class _SemanticChat:
 
 
 def _client(answerer: FakeRagAnswerer) -> TestClient:
+    _ANSWERER_HOLDER["ans"] = answerer
     from doktok_contracts.ports import AuditLogRepository, ChatModelProvider, ChatThreadRepository
     from doktok_core.audit.inmemory import InMemoryAuditLogRepository
     from doktok_core.chat.inmemory import InMemoryChatThreadRepository
@@ -124,8 +146,8 @@ def test_retrieve_endpoint_is_read_only_and_echoes_query() -> None:
 
 
 def test_agent_mode_falls_back_to_classic_when_model_lacks_tool_calling() -> None:
-    # The configured model (_SemanticChat) can't tool-call, so agent_mode="agent" must degrade to
-    # the classic RAG path rather than erroring (ADR-0022: the agent path never breaks chat).
+    # The configured model (_SemanticChat) can't tool-call, so agent_mode="agent" (agentic level)
+    # must degrade to the Deep pipeline rather than erroring.
     answerer = FakeRagAnswerer()
     resp = _client(answerer).post(
         "/api/v1/chat",
@@ -260,7 +282,7 @@ def test_returns_grounded_answer_for_caller_tenant() -> None:
     assert body["grounded"] is True
     assert body["answer"] == "The total is 42 [1]."
     assert body["citations"][0]["document_id"] == "d1"
-    assert answerer.seen == ("tenant-a", "what is the total?", 5)
+    assert answerer.seen == ("tenant-a", "what is the total?", 10)  # chat_deep_top_k default
 
 
 def test_passes_conversation_history_for_followups() -> None:
@@ -448,8 +470,8 @@ def test_agent_stream_persists_reasoning_and_metrics_without_step_duplicates(
         yield ChatEvent(type="done", grounded=True)
 
     monkeypatch.setattr(chat_mod, "_agent_model", lambda http_request: object())
-    monkeypatch.setattr(chat_mod, "get_tool_registry", lambda http_request: ToolRegistry())
-    monkeypatch.setattr(chat_mod, "run_agent_stream", fake_agent_stream)
+    monkeypatch.setattr(chat_mod, "get_tool_registry", lambda http_request, **kw: ToolRegistry())
+    monkeypatch.setattr(chat_mod, "run_agentic_stream", fake_agent_stream)
     client = _client(FakeRagAnswerer())
     h = {"Authorization": "Bearer tok-a"}
     tid = client.post("/api/v1/chat/threads", headers=h).json()["id"]

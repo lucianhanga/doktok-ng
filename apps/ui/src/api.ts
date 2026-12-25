@@ -2199,7 +2199,7 @@ export async function chatStream(
   handlers: ChatStreamHandlers,
   signal?: AbortSignal,
   threadId?: string | null,
-  // Chat mode (ADR-0022): "classic" (default) | "agent" (tool loop) | "multi" (multi-agent graph).
+  // Chat level (#942): "quick" | "deep" | "agentic" (backend also accepts legacy aliases).
   mode?: string,
   // Long-term memory (ADR-0022): recall past facts + store one after this turn. Default off/private.
   remember?: boolean,

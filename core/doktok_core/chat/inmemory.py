@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from doktok_contracts.schemas import (
@@ -27,7 +28,14 @@ class InMemoryMemoryRepository:
             return
         self._rows.append((tenant_id, memory, embedding))
 
-    def recall(self, tenant_id: str, embedding: list[float], *, limit: int = 5) -> list[Memory]:
+    def recall(
+        self,
+        tenant_id: str,
+        embedding: list[float],
+        *,
+        limit: int = 5,
+        min_similarity: float = 0.0,
+    ) -> list[Memory]:
         def cosine(a: list[float], b: list[float]) -> float:
             dot = sum(x * y for x, y in zip(a, b, strict=False))
             na = sum(x * x for x in a) ** 0.5
@@ -37,10 +45,19 @@ class InMemoryMemoryRepository:
         scored = [
             (cosine(embedding, vec), m)
             for tid, m, vec in self._rows
-            if tid == tenant_id and not m.superseded
+            if tid == tenant_id and not m.superseded and cosine(embedding, vec) >= min_similarity
         ]
         scored.sort(key=lambda s: s[0], reverse=True)
         return [m for _, m in scored[:limit]]
+
+    def supersede(self, tenant_id: str, memory_ids: Sequence[str]) -> int:
+        wanted = set(memory_ids)
+        count = 0
+        for i, (tid, m, vec) in enumerate(self._rows):
+            if tid == tenant_id and m.id in wanted and not m.superseded:
+                self._rows[i] = (tid, m.model_copy(update={"superseded": True}), vec)
+                count += 1
+        return count
 
     def list_memories(self, tenant_id: str, *, limit: int = 200) -> list[Memory]:
         rows = [m for tid, m, _ in self._rows if tid == tenant_id and not m.superseded]

@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Callable, Generator, Iterator, Sequence
 from contextlib import suppress
 from typing import Annotated
 
-from doktok_contracts.ports import ChatThreadRepository, RagAnswerer, ToolCallingChatModel
+from doktok_contracts.ports import ChatThreadRepository, ToolCallingChatModel
 from doktok_contracts.schemas import (
     AuditEventType,
     ChatEvent,
@@ -24,14 +24,14 @@ from doktok_contracts.schemas import (
     ChatTurn,
     Citation,
     Memory,
+    QueryFilters,
     RagAnswer,
     RankedChunk,
     RetrieveResponse,
+    SearchHit,
     TraceStep,
     TurnMetrics,
 )
-from doktok_core.agent import run_agent, run_agent_stream
-from doktok_core.agent.trace import step, step_event
 from doktok_core.aggregation import (
     aggregation_answer,
     count_answer,
@@ -41,7 +41,12 @@ from doktok_core.aggregation import (
     route_to_intent,
 )
 from doktok_core.audit.logger import actor_identity, record_activity
-from doktok_core.chat.memory import recall_context, remember_turn
+from doktok_core.chat.agentic import AgenticBudget, run_agentic_stream
+from doktok_core.chat.deep import run_deep_stream
+from doktok_core.chat.memory import recall_user_memories, schedule_memory_consolidation
+from doktok_core.chat.pipeline_common import drain_answer
+from doktok_core.chat.quick import run_quick_stream
+from doktok_core.chat.summary import compact_history as compact_history
 from doktok_core.chat.summary import prepare_context
 from doktok_core.chat.title import generate_thread_title
 from doktok_core.tools import ToolGateway
@@ -54,21 +59,23 @@ from doktok_api.dependencies import (
     get_audit_repository,
     get_chat_model,
     get_chat_thread_repository,
+    get_configured_graph_retriever,
+    get_configured_reranker,
     get_document_repository,
     get_embedding_provider,
     get_entity_repository,
     get_memory_repository,
-    get_rag_answerer,
+    get_quick_model,
     get_record_repository,
+    get_retriever,
     get_tool_registry,
 )
-from doktok_api.orchestration import gather_evidence, run_graph, run_graph_stream
+from doktok_api.orchestration import gather_evidence
 
 logger = logging.getLogger("doktok.api.chat")
 
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 
-Answerer = Annotated[RagAnswerer, Depends(get_rag_answerer)]
 Threads = Annotated[ChatThreadRepository, Depends(get_chat_thread_repository)]
 
 
@@ -125,32 +132,158 @@ def _agent_model(http_request: Request) -> ToolCallingChatModel | None:
     return model if isinstance(model, ToolCallingChatModel) else None
 
 
-def _recall_memories(
-    http_request: Request, tenant_id: str, question: str, history: list[ChatTurn]
-) -> list[ChatTurn]:
-    """Prepend relevant long-term memories to the turn's history (ADR-0022). No-op when nothing is
-    recalled; never raises (memory is best-effort)."""
-    memories = recall_context(
-        get_memory_repository(http_request),
-        get_embedding_provider(http_request),
-        tenant_id,
-        question,
-    )
-    return [*memories, *history]
+def normalize_chat_mode(agent_mode: str) -> str:
+    """Canonical level for a chat mode request; legacy values map to their nearest level."""
+    if agent_mode == "quick":
+        return "quick"
+    if agent_mode in ("agentic", "agent", "multi"):
+        return "agentic"
+    return "deep"
 
 
-def _remember_turn(
+def _fts_search_fn(
+    http_request: Request, tenant_id: str
+) -> Callable[[Sequence[str], int, QueryFilters | None], list[SearchHit]] | None:
+    retr = get_retriever(http_request)
+    fts = getattr(retr, "fts_or_search", None)
+    if callable(fts):
+
+        def _run(
+            phrases: Sequence[str], limit: int, filters: QueryFilters | None
+        ) -> list[SearchHit]:
+            return list(fts(tenant_id, phrases, limit, filters=filters))
+
+        return _run
+    return None
+
+
+def _recall_fn_for(
+    http_request: Request, tenant_id: str, enabled: bool
+) -> Callable[[str], list[str]] | None:
+    if not enabled:
+        return None
+    settings = http_request.app.state.settings
+
+    def _recall(query: str) -> list[str]:
+        return recall_user_memories(
+            get_memory_repository(http_request),
+            get_embedding_provider(http_request),
+            tenant_id,
+            query,
+            limit=settings.chat_memory_recall_limit,
+            min_similarity=settings.chat_memory_min_similarity,
+        )
+
+    return _recall
+
+
+def _schedule_memory(
     http_request: Request, tenant_id: str, question: str, answer: str, thread_id: str | None
 ) -> None:
-    """Store a memory for a completed turn (ADR-0022). Best-effort."""
-    remember_turn(
+    schedule_memory_consolidation(
         get_memory_repository(http_request),
         get_embedding_provider(http_request),
+        get_quick_model(http_request),
         tenant_id,
         question,
         answer,
         thread_id=thread_id,
     )
+
+
+def _history_for_level(
+    level: str,
+    http_request: Request,
+    threads: Threads,
+    tenant_id: str,
+    thread_id: str,
+    history: list[ChatTurn],
+) -> list[ChatTurn]:
+    if level == "quick":
+        summary = threads.get_summary(tenant_id, thread_id)[0] if thread_id else ""
+        return compact_history(history, summary=summary, keep_recent=8)
+    return prepare_context(threads, get_chat_model(http_request), tenant_id, thread_id, history)
+
+
+def _deep_events(
+    request: ChatRequest,
+    http_request: Request,
+    tenant_id: str,
+    question: str,
+    history: list[ChatTurn],
+    recall_fn: Callable[[str], Sequence[str]] | None,
+) -> Iterator[ChatEvent]:
+    settings = http_request.app.state.settings
+    yield from run_deep_stream(
+        tenant_id,
+        question,
+        understand_model=get_quick_model(http_request),
+        answer_model=get_chat_model(http_request),
+        retriever=get_retriever(http_request),
+        reranker=get_configured_reranker(http_request),
+        fts_search=_fts_search_fn(http_request, tenant_id),
+        graph_retriever=get_configured_graph_retriever(http_request),
+        recall_memories=recall_fn,
+        history=history,
+        limit=settings.chat_deep_top_k,
+        reasoning=request.reasoning,
+        retrieve_k=settings.chat_deep_retrieve_k,
+        cr_min_score=settings.chat_deep_cr_min_score,
+    )
+
+
+def _level_events(
+    level: str,
+    request: ChatRequest,
+    http_request: Request,
+    tenant_id: str,
+    question: str,
+    history: list[ChatTurn],
+    recall_fn: Callable[[str], Sequence[str]] | None,
+) -> Iterator[ChatEvent]:
+    settings = http_request.app.state.settings
+    if level == "quick":
+        quick_model = get_quick_model(http_request)
+        yield from run_quick_stream(
+            tenant_id,
+            question,
+            understand_model=quick_model,
+            answer_model=quick_model,
+            retriever=get_retriever(http_request),
+            fts_search=_fts_search_fn(http_request, tenant_id),
+            graph_retriever=get_configured_graph_retriever(http_request),
+            recall_memories=recall_fn,
+            history=history,
+            limit=settings.chat_quick_top_k,
+            reasoning=request.reasoning,
+        )
+        return
+    if level == "agentic":
+        agent = _agent_model(http_request)
+        if agent is not None:
+            registry = get_tool_registry(http_request, enable_memory=request.remember)
+            gateway, specs = ToolGateway(registry), registry.specs()
+            memories = list(recall_fn(question)) if recall_fn is not None else []
+            yield from run_agentic_stream(
+                tenant_id,
+                question,
+                model=agent,
+                gateway=gateway,
+                tool_specs=specs,
+                judge_model=get_quick_model(http_request),
+                memories=memories,
+                history=history,
+                reasoning=request.reasoning,
+                context_limit=settings.chat_num_ctx,
+                budget=AgenticBudget(
+                    max_tool_rounds=settings.chat_agentic_max_tool_rounds,
+                    max_llm_calls=settings.chat_agentic_max_llm_calls,
+                    max_wall_seconds=settings.chat_agentic_max_wall_seconds,
+                ),
+            )
+            return
+        # Model cannot call tools -> Deep pipeline keeps chat working.
+    yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn)
 
 
 def _load_thread(threads: Threads, tenant_id: str, thread_id: str, question: str) -> list[ChatTurn]:
@@ -250,59 +383,32 @@ def chat(
     request: ChatRequest,
     http_request: Request,
     tenant: Tenant,
-    answerer: Answerer,
     threads: Threads,
 ) -> RagAnswer:
     _acquire_chat_slot(http_request)  # F-14: 429 instead of queueing behind zombie generations
     try:
         question = request.question
-        limit = max(1, min(request.limit, 20))
         tenant_id = tenant.tenant_id
+        level = normalize_chat_mode(request.agent_mode)
         history = request.history
         if request.thread_id:
             history = _load_thread(threads, tenant_id, request.thread_id, question)
             if not history:  # first turn: give the thread a short LLM title
                 _maybe_title_thread(http_request, threads, tenant_id, request.thread_id, question)
-            # Rolling-summary STM (ADR-0022 Phase 3): fold older turns into a persisted
-            # summary so long threads stay within the context window. No-op for short threads.
-            history = prepare_context(
-                threads, get_chat_model(http_request), tenant_id, request.thread_id, history
+            history = _history_for_level(
+                level, http_request, threads, tenant_id, request.thread_id, history
             )
-        if request.remember:
-            history = _recall_memories(http_request, tenant_id, question, history)
 
-        agent = _agent_model(http_request) if request.agent_mode in ("agent", "multi") else None
-        if agent is not None:
-            registry = get_tool_registry(http_request)
-            gateway, specs = ToolGateway(registry), registry.specs()
-            if request.agent_mode == "multi":
-                answer = run_graph(
-                    tenant_id,
-                    question,
-                    model=agent,
-                    gateway=gateway,
-                    tool_specs=specs,
-                    history=history,
-                )
-            else:
-                answer = run_agent(
-                    tenant_id,
-                    question,
-                    model=agent,
-                    gateway=gateway,
-                    tool_specs=specs,
-                    history=history,
-                    context_limit=http_request.app.state.settings.chat_num_ctx,
-                )
+        structured = _try_structured(question, http_request, tenant_id)
+        if structured is not None:
+            answer = structured
         else:
-            structured = _try_structured(question, http_request, tenant_id)
-            answer = (
-                structured
-                if structured is not None
-                else answerer.answer_thread(tenant_id, history, question, limit)
+            recall_fn = _recall_fn_for(http_request, tenant_id, request.remember)
+            answer = drain_answer(
+                _level_events(level, request, http_request, tenant_id, question, history, recall_fn)
             )
         if request.remember and answer.answer:
-            _remember_turn(http_request, tenant_id, question, answer.answer, request.thread_id)
+            _schedule_memory(http_request, tenant_id, question, answer.answer, request.thread_id)
         if request.thread_id:
             threads.append_message(
                 tenant_id,
@@ -360,31 +466,26 @@ def chat_stream(
     request: ChatRequest,
     http_request: Request,
     tenant: Tenant,
-    answerer: Answerer,
     threads: Threads,
 ) -> StreamingResponse:
-    """Streaming chat (M6.4, ADR-0018 Phase 3): SSE of meta/reasoning/token/sources/done. Mirrors
-    the JSON endpoint, including the aggregation shortcut and optional thread persistence. The
-    generation slot is held for the whole stream and released in the generator's finally (#626,
-    F-14); the disconnect guard aborts abandoned generations."""
+    """Streaming chat: SSE of level pipeline events (Quick / Deep / Agentic) plus deterministic
+    structured shortcut. Holds the generation slot for the stream lifetime and
+    persists assistant turns once with completed steps only."""
     _acquire_chat_slot(http_request)
     try:
         question = request.question
-        limit = max(1, min(request.limit, 20))
         tenant_id = tenant.tenant_id
-        # Validate + persist the user turn synchronously so a bad thread_id 404s before streaming.
+        level = normalize_chat_mode(request.agent_mode)
         history = request.history
         if request.thread_id:
             history = _load_thread(threads, tenant_id, request.thread_id, question)
             if not history:  # first turn: give the thread a short LLM title
                 _maybe_title_thread(http_request, threads, tenant_id, request.thread_id, question)
-            # Rolling-summary STM (ADR-0022 Phase 3): fold older turns into a persisted
-            # summary so long threads stay within the context window. No-op for short threads.
-            history = prepare_context(
-                threads, get_chat_model(http_request), tenant_id, request.thread_id, history
+            history = _history_for_level(
+                level, http_request, threads, tenant_id, request.thread_id, history
             )
-        if request.remember:
-            history = _recall_memories(http_request, tenant_id, question, history)
+        recall_fn = _recall_fn_for(http_request, tenant_id, request.remember)
+        structured = _try_structured(question, http_request, tenant_id)
 
         def events() -> Generator[str, None, None]:
             try:
@@ -394,60 +495,7 @@ def chat_stream(
                 ranking: list[RankedChunk] = []
                 steps: list[TraceStep] = []
                 metrics: TurnMetrics | None = None
-                agent = (
-                    _agent_model(http_request) if request.agent_mode in ("agent", "multi") else None
-                )
-                structured = (
-                    None
-                    if agent is not None
-                    else _try_structured(question, http_request, tenant_id)
-                )
-                if agent is not None:
-                    registry = get_tool_registry(http_request)
-                    gateway, specs = ToolGateway(registry), registry.specs()
-                    yield _sse(ChatEvent(type="meta"))
-                    if request.remember:
-                        recall = step("recall", "Recalling memories from past chats")
-                        steps.append(recall)
-                        yield _sse(step_event(recall))
-                    if request.agent_mode == "multi":
-                        agent_events = run_graph_stream(
-                            tenant_id,
-                            question,
-                            model=agent,
-                            gateway=gateway,
-                            tool_specs=specs,
-                            history=history,
-                        )
-                    else:
-                        agent_events = run_agent_stream(
-                            tenant_id,
-                            question,
-                            model=agent,
-                            gateway=gateway,
-                            tool_specs=specs,
-                            history=history,
-                            context_limit=http_request.app.state.settings.chat_num_ctx,
-                        )
-                    for event in agent_events:
-                        if event.type == "token":
-                            parts.append(event.delta)
-                        elif event.type == "reasoning":
-                            reason_parts.append(event.delta)
-                        elif event.type == "sources":
-                            citations = event.citations
-                        elif event.type == "ranking":
-                            ranking = event.ranking
-                        elif event.type == "metrics":
-                            metrics = event.metrics
-                        elif event.type == "step":
-                            steps.append(
-                                event.trace_step or TraceStep(kind="step", label=event.delta)
-                            )
-                        # step_start and step_progress are forwarded live but never persisted
-                        # into `steps` (each logical step is stored once on its completion).
-                        yield _sse(event)
-                elif structured is not None:
+                if structured is not None:
                     yield _sse(ChatEvent(type="meta"))
                     yield _sse(ChatEvent(type="token", delta=structured.answer))
                     yield _sse(ChatEvent(type="sources", citations=structured.citations))
@@ -455,27 +503,39 @@ def chat_stream(
                     parts.append(structured.answer)
                     citations = structured.citations
                 else:
-                    for event in answerer.answer_thread_stream(
-                        tenant_id, history, question, limit, reasoning=request.reasoning
-                    ):
-                        if event.type == "token":
-                            parts.append(event.delta)
-                        elif event.type == "reasoning":
-                            reason_parts.append(event.delta)
-                        elif event.type == "sources":
-                            citations = event.citations
-                        elif event.type == "ranking":
-                            ranking = event.ranking
-                        elif event.type == "metrics":
-                            metrics = event.metrics
-                        elif event.type == "step":
-                            steps.append(
-                                event.trace_step or TraceStep(kind="step", label=event.delta)
+                    try:
+                        for event in _level_events(
+                            level, request, http_request, tenant_id, question, history, recall_fn
+                        ):
+                            if event.type == "token":
+                                parts.append(event.delta)
+                            elif event.type == "reasoning":
+                                reason_parts.append(event.delta)
+                            elif event.type == "sources":
+                                citations = event.citations
+                            elif event.type == "ranking":
+                                ranking = event.ranking
+                            elif event.type == "metrics":
+                                metrics = event.metrics
+                            elif event.type == "step":
+                                steps.append(
+                                    event.trace_step or TraceStep(kind="step", label=event.delta)
+                                )
+                            # step_start/step_progress stream live only; each step is
+                            # persisted once on its `step` completion.
+                            yield _sse(event)
+                    except Exception:  # noqa: BLE001 - mid-stream failure must close SSE cleanly
+                        logger.warning("chat stream pipeline failed mid-turn", exc_info=True)
+                        yield _sse(
+                            ChatEvent(
+                                type="error",
+                                message="The answer could not be completed (provider error).",
                             )
-                        yield _sse(event)
+                        )
+                        yield _sse(ChatEvent(type="done", grounded=False))
                 answer_text = "".join(parts).strip()
                 if request.remember and answer_text:
-                    _remember_turn(
+                    _schedule_memory(
                         http_request, tenant_id, question, answer_text, request.thread_id
                     )
                 if request.thread_id and answer_text:

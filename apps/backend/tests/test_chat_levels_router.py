@@ -1,0 +1,305 @@
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from doktok_api.main import create_app
+from doktok_api.routers import chat as chat_mod
+from doktok_contracts.ports import (
+    AuditLogRepository,
+    ChatModelProvider,
+    ChatThreadRepository,
+    MemoryRepository,
+)
+from doktok_contracts.schemas import (
+    ChatEvent,
+    Citation,
+    RagAnswer,
+    TraceStep,
+    TurnMetrics,
+)
+from doktok_core.audit.inmemory import InMemoryAuditLogRepository
+from doktok_core.chat.inmemory import (
+    InMemoryChatThreadRepository,
+    InMemoryMemoryRepository,
+)
+from doktok_core.config import Settings
+from doktok_core.registry import build_registry
+from fastapi.testclient import TestClient
+
+AUTH = {"Authorization": "Bearer tok-a"}
+
+
+class _FakeRetriever:
+    def search(self, tenant_id: str, query: str, limit: int = 10) -> list[Any]:
+        return []
+
+
+class _FakeChat:
+    def complete(self, prompt: str) -> str:
+        if "titles for chat conversations" in prompt:
+            return "Thread title"
+        return "ok"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in list(os.environ):
+        if key.startswith("DOKTOK_"):
+            monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture()
+def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setattr(chat_mod, "get_retriever", lambda r: _FakeRetriever())
+    monkeypatch.setattr(chat_mod, "get_configured_graph_retriever", lambda r: object())
+    monkeypatch.setattr(chat_mod, "get_configured_reranker", lambda r: object())
+    reg = build_registry()
+    reg.register(ChatModelProvider, _FakeChat())  # type: ignore[type-abstract]
+    threads = InMemoryChatThreadRepository()
+    reg.register(ChatThreadRepository, threads)  # type: ignore[type-abstract]
+    reg.register(MemoryRepository, InMemoryMemoryRepository())  # type: ignore[type-abstract]
+    reg.register(AuditLogRepository, InMemoryAuditLogRepository())  # type: ignore[type-abstract]
+    settings = Settings(env="test", tenant_tokens={"tok-a": "tenant-a"}, _env_file=None)  # type: ignore[call-arg]
+    return TestClient(create_app(settings=settings, registry=reg))
+
+
+def _fake_stream(*args: Any, **kwargs: Any) -> Iterator[ChatEvent]:
+    s = TraceStep(kind="retrieve", label="Searching", id="s1", status="running")
+    yield ChatEvent(type="step_start", trace_step=s, delta=s.label)
+    yield ChatEvent(type="step_progress", step_id="s1", delta="partial draft")
+    d = TraceStep(kind="retrieve", label="Searching", id="s1", status="done", duration_ms=12)
+    yield ChatEvent(type="step", trace_step=d, delta=d.label)
+    yield ChatEvent(type="reasoning", delta="thought")
+    yield ChatEvent(type="token", delta="Hello ")
+    yield ChatEvent(type="token", delta="world [1]")
+    yield ChatEvent(
+        type="sources",
+        citations=[Citation(index=1, document_id="d1", chunk_id="c1", snippet="hi")],
+    )
+    yield ChatEvent(type="metrics", metrics=TurnMetrics(prompt_tokens=10, answer_tokens=5))
+    yield ChatEvent(type="done", grounded=False)
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("quick", "quick"),
+        ("deep", "deep"),
+        ("classic", "deep"),
+        ("agentic", "agentic"),
+        ("agent", "agentic"),
+        ("multi", "agentic"),
+        ("unknown", "deep"),
+        ("", "deep"),
+    ],
+)
+def test_normalize_chat_mode(raw: str, expected: str) -> None:
+    assert chat_mod.normalize_chat_mode(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "agent_mode,expected_level",
+    [
+        ("quick", "quick"),
+        ("deep", "deep"),
+        ("classic", "deep"),
+        ("agentic", "agentic"),
+        ("agent", "agentic"),
+        ("multi", "agentic"),
+    ],
+)
+def test_stream_dispatches_to_level_pipeline(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    agent_mode: str,
+    expected_level: str,
+) -> None:
+    called: list[str] = []
+
+    def fake_quick(*a: Any, **k: Any) -> Iterator[ChatEvent]:
+        called.append("quick")
+        yield from _fake_stream()
+
+    def fake_deep(*a: Any, **k: Any) -> Iterator[ChatEvent]:
+        called.append("deep")
+        yield from _fake_stream()
+
+    def fake_agentic(*a: Any, **k: Any) -> Iterator[ChatEvent]:
+        called.append("agentic")
+        yield from _fake_stream()
+
+    monkeypatch.setattr(chat_mod, "run_quick_stream", fake_quick)
+    monkeypatch.setattr(chat_mod, "run_deep_stream", fake_deep)
+    monkeypatch.setattr(chat_mod, "run_agentic_stream", fake_agentic)
+    monkeypatch.setattr(chat_mod, "_agent_model", lambda r: object())
+    monkeypatch.setattr(
+        chat_mod, "get_tool_registry", lambda r, **kw: type("TR", (), {"specs": lambda s: []})()
+    )
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+
+    resp = client.post(
+        "/api/v1/chat/stream",
+        json={"question": "tell me something interesting", "agent_mode": agent_mode},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200
+    assert called == [expected_level]
+    assert "event: step_start" in resp.text and "event: step_progress" in resp.text
+    # done.grounded=False from pipeline must pass straight through to SSE.
+    done_events = [line for line in resp.text.splitlines() if line.startswith("data:")]
+    parsed = [json.loads(line[5:].strip()) for line in done_events]
+    done_payloads = [p for p in parsed if p.get("type") == "done"]
+    assert done_payloads and done_payloads[-1]["grounded"] is False
+
+
+def test_agentic_falls_back_to_deep_without_tool_model(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called: list[str] = []
+    monkeypatch.setattr(chat_mod, "_agent_model", lambda r: None)
+
+    def fake_deep(*a: Any, **k: Any) -> Iterator[ChatEvent]:
+        called.append("deep")
+        yield from _fake_stream()
+
+    monkeypatch.setattr(chat_mod, "run_deep_stream", fake_deep)
+    monkeypatch.setattr(chat_mod, "run_agentic_stream", lambda *a, **k: pytest.fail("agentic ran"))
+    resp = client.post(
+        "/api/v1/chat",
+        json={"question": "a content question without tools", "agent_mode": "agentic"},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200 and called == ["deep"]
+    assert resp.json()["answer"] == "Hello world [1]"
+    assert resp.json()["grounded"] is False
+
+
+def test_quick_uses_compact_history_not_fold(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"compact": 0, "prepare": 0}
+    orig_compact = chat_mod.compact_history
+
+    def spy_compact(*a: Any, **k: Any) -> Any:
+        calls["compact"] += 1
+        return orig_compact(*a, **k)
+
+    def spy_prepare(*a: Any, **k: Any) -> Any:
+        calls["prepare"] += 1
+        raise AssertionError("prepare_context fold must not run for quick")
+
+    monkeypatch.setattr(chat_mod, "compact_history", spy_compact)
+    monkeypatch.setattr(chat_mod, "prepare_context", spy_prepare)
+    monkeypatch.setattr(chat_mod, "run_quick_stream", lambda *a, **k: _fake_stream())
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    h = AUTH
+    tid = client.post("/api/v1/chat/threads", headers=h).json()["id"]
+    # Populate thread history through turns.
+    for i in range(10):
+        client.post(
+            "/api/v1/chat",
+            json={"question": f"question {i}?", "thread_id": tid, "agent_mode": "quick"},
+            headers=h,
+        )
+    calls["compact"] = 0
+    resp = client.post(
+        "/api/v1/chat",
+        json={"question": "follow-up question?", "thread_id": tid, "agent_mode": "quick"},
+        headers=h,
+    )
+    assert resp.status_code == 200 and calls["compact"] >= 1 and calls["prepare"] == 0
+
+
+def test_memory_recall_and_background_consolidation(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recalls: list[dict[str, Any]] = []
+    scheduled: list[tuple[str, str, str | None]] = []
+
+    def fake_recall(repo: Any, emb: Any, tid: str, q: str, **kw: Any) -> list[str]:
+        recalls.append(kw)
+        return ["User likes tea"]
+
+    def fake_sched(repo: Any, emb: Any, llm: Any, tid: str, q: str, ans: str, **kw: Any) -> None:
+        scheduled.append((tid, q, kw.get("thread_id")))
+
+    monkeypatch.setattr(chat_mod, "recall_user_memories", fake_recall)
+    monkeypatch.setattr(chat_mod, "schedule_memory_consolidation", fake_sched)
+
+    def fake_quick(*a: Any, **k: Any) -> Iterator[ChatEvent]:
+        recall = k.get("recall_memories")
+        if recall is not None:
+            assert recall("tea preference?") == ["User likes tea"]
+        yield from _fake_stream()
+
+    monkeypatch.setattr(chat_mod, "run_quick_stream", fake_quick)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+
+    # Incognito (remember omitted/false): neither recall nor consolidation runs.
+    r0 = client.post(
+        "/api/v1/chat",
+        json={"question": "question without memory here?", "agent_mode": "quick"},
+        headers=AUTH,
+    )
+    assert r0.status_code == 200
+    assert recalls == [] and scheduled == []
+
+    r1 = client.post(
+        "/api/v1/chat",
+        json={"question": "remember my tea preference?", "agent_mode": "quick", "remember": True},
+        headers=AUTH,
+    )
+    assert r1.status_code == 200
+    assert recalls and "min_similarity" in recalls[0] and "limit" in recalls[0]
+    assert scheduled == [("tenant-a", "remember my tea preference?", None)]
+
+
+def test_persists_completed_steps_once_and_memory_after_stream(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scheduled: list[str] = []
+    monkeypatch.setattr(chat_mod, "run_deep_stream", lambda *a, **k: _fake_stream())
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(
+        chat_mod,
+        "schedule_memory_consolidation",
+        lambda repo, emb, llm, tid, q, ans, **kw: scheduled.append(ans),
+    )
+    tid = client.post("/api/v1/chat/threads", headers=AUTH).json()["id"]
+    resp = client.post(
+        "/api/v1/chat/stream",
+        json={
+            "question": "a deep question?",
+            "agent_mode": "deep",
+            "thread_id": tid,
+            "remember": True,
+        },
+        headers=AUTH,
+    )
+    assert resp.status_code == 200
+    msgs = client.get(f"/api/v1/chat/threads/{tid}/messages", headers=AUTH).json()
+    assistant = [m for m in msgs if m["role"] == "assistant"][-1]
+    assert assistant["content"] == "Hello world [1]"
+    assert len(assistant["steps"]) == 1 and assistant["steps"][0]["id"] == "s1"
+    assert assistant["reasoning"] == "thought" and assistant["metrics"]["prompt_tokens"] == 10
+    assert scheduled == ["Hello world [1]"]
+
+
+def test_structured_shortcut_skips_level_pipeline(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    structured = RagAnswer(answer="Exact count 7", citations=[], grounded=True)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: structured)
+    monkeypatch.setattr(
+        chat_mod, "run_quick_stream", lambda *a, **k: pytest.fail("quick pipeline ran")
+    )
+    resp = client.post(
+        "/api/v1/chat",
+        json={"question": "how many documents do I have?", "agent_mode": "quick"},
+        headers=AUTH,
+    )
+    assert resp.status_code == 200 and resp.json()["answer"] == "Exact count 7"

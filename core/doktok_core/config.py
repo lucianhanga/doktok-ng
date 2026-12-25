@@ -102,6 +102,21 @@ class Settings(BaseSettings):
     # 0 = disabled (no threshold). Default 0.3 trims clearly off-topic docs while preserving all
     # hits whose relevance is uncertain.
     rerank_min_relevance: float = 0.3
+
+    # 3-level chat pipelines (#942): budget and memory recall knobs (env DOKTOK_*).
+    chat_quick_top_k: int = 10
+    chat_deep_top_k: int = 10
+    chat_deep_retrieve_k: int = 30
+    chat_deep_cr_min_score: float = 0.25
+    chat_agentic_max_tool_rounds: int = 4
+    chat_agentic_max_llm_calls: int = 12
+    chat_agentic_max_wall_seconds: float = 90.0
+    chat_memory_min_similarity: float = 0.35
+    chat_memory_recall_limit: int = 5
+    # Hosted multilingual cross-encoder reranker (Cohere v2 API). Optional; falls back to RRF order.
+    cohere_api_key: str | None = None
+    cohere_rerank_model: str = "rerank-v3.5"
+    cohere_base_url: str = "https://api.cohere.com/v2"
     # Reranker: model for the listwise rerank call (defaults to the chat model; swap to a smaller
     # model to free the chat slot) and a tight output cap (it only emits a short JSON array).
     rerank_model: str = ""  # empty => use default_model

@@ -6,6 +6,8 @@ joined with their document for display. Never vector-only.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from typing import Any
 
 from doktok_contracts.ports import EmbeddingProvider
@@ -66,6 +68,58 @@ class HybridPostgresRetriever:
     def __init__(self, db: Database, embedding_provider: EmbeddingProvider) -> None:
         self._db = db
         self._embeddings = embedding_provider
+
+    def fts_or_search(
+        self,
+        tenant_id: str,
+        phrases: Sequence[str],
+        limit: int = 20,
+        *,
+        filters: QueryFilters | None = None,
+    ) -> list[SearchHit]:
+        """OR-matched full-text search over cleaned phrases (multilingual expansion queries).
+
+        Unlike ``plainto_tsquery`` (which ANDs every token in a long string and misses translated
+        terms), each cleaned phrase is quoted and combined with OR via ``websearch_to_tsquery``
+        on the language-agnostic ``simple`` config used by chunk ``tsv``.
+        """
+        cleaned: list[str] = []
+        for phrase in phrases:
+            words = re.findall(r"\w+", phrase, flags=re.UNICODE)[:8]
+            if words:
+                p = " ".join(words)
+                if p not in cleaned:
+                    cleaned.append(p)
+        cleaned = cleaned[:12]
+        if not cleaned:
+            return []
+        tsquery_str = " OR ".join(f'"{p}"' for p in cleaned)
+        flt, fparams = _filter_sql(filters)
+        with self._db.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            rows = cur.execute(
+                f"{_SELECT}, ts_rank(c.tsv, websearch_to_tsquery('simple', %s)) AS rank "
+                "FROM document_chunks c "
+                "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
+                "WHERE c.tenant_id = %s AND c.tsv @@ websearch_to_tsquery('simple', %s)"
+                f"{flt} ORDER BY rank DESC LIMIT %s",
+                (tsquery_str, tenant_id, tsquery_str, *fparams, limit),
+            ).fetchall()
+        return [
+            SearchHit(
+                document_id=row["document_id"],
+                chunk_id=row["chunk_id"],
+                original_filename=row["original_filename"],
+                title=row["title"],
+                page_start=row["page_start"],
+                page_end=row["page_end"],
+                snippet=_snippet(row["text"]),
+                text=row["text"],
+                score=round(float(row["rank"]), 6),
+                text_score=float(row["rank"]),
+            )
+            for row in rows
+        ]
 
     def search(
         self,

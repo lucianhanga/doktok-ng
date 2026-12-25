@@ -9,8 +9,9 @@ model loads only when the reranker is instantiated.
 
 from __future__ import annotations
 
+from .cohere import CohereReranker
 from .qwen import QwenReranker
 
 __version__ = "0.1.0"
 
-__all__ = ["QwenReranker"]
+__all__ = ["CohereReranker", "QwenReranker"]

@@ -565,6 +565,7 @@ dependencies = [
     { name = "doktok-modalities-files" },
     { name = "doktok-provider-ollama" },
     { name = "doktok-provider-openai" },
+    { name = "doktok-provider-reranker" },
     { name = "doktok-retrieval-hybrid" },
     { name = "doktok-storage-postgres" },
     { name = "fastapi" },
@@ -580,6 +581,7 @@ requires-dist = [
     { name = "doktok-modalities-files", editable = "modalities/files" },
     { name = "doktok-provider-ollama", editable = "providers/ollama" },
     { name = "doktok-provider-openai", editable = "providers/openai" },
+    { name = "doktok-provider-reranker", editable = "providers/reranker" },
     { name = "doktok-retrieval-hybrid", editable = "retrieval/hybrid" },
     { name = "doktok-storage-postgres", editable = "storage/postgres" },
     { name = "fastapi", specifier = ">=0.115" },
@@ -865,6 +867,7 @@ version = "0.1.0"
 source = { editable = "providers/reranker" }
 dependencies = [
     { name = "doktok-contracts" },
+    { name = "httpx" },
 ]
 
 [package.optional-dependencies]
@@ -877,6 +880,7 @@ engine = [
 [package.metadata]
 requires-dist = [
     { name = "doktok-contracts", editable = "contracts" },
+    { name = "httpx" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'engine'", specifier = ">=2.2", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch", marker = "sys_platform != 'linux' and extra == 'engine'", specifier = ">=2.2" },
     { name = "transformers", marker = "extra == 'engine'", specifier = ">=4.51" },

@@ -58,12 +58,19 @@ test("useAuthBlobUrl with a null url fetches nothing", () => {
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-test("openInNewTab opens a window synchronously and points it at the blob URL", async () => {
-  const fakeWindow = { location: { href: "" }, close: vi.fn() };
+test("openInNewTab keeps a handle (no noopener feature nulls window.open) and points it at the blob URL", async () => {
+  const fakeWindow = { location: { href: "" }, close: vi.fn(), opener: { closed: false } as object | null };
   vi.stubGlobal("open", vi.fn(() => fakeWindow));
   openInNewTab("/api/v1/documents/d1/file");
-  expect(window.open).toHaveBeenCalledWith("", "_blank", "noopener");
+  expect(window.open).toHaveBeenCalledWith("", "_blank");
+  expect(fakeWindow.opener).toBeNull();
   await waitFor(() => expect(fakeWindow.location.href).toBe("blob:mock"));
+});
+
+test("openInNewTab cleans up blob URL when popup is blocked (window.open returns null)", async () => {
+  vi.stubGlobal("open", vi.fn(() => null));
+  openInNewTab("/api/v1/documents/d1/file");
+  await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock"));
 });
 
 test("downloadFile fetches the attachment URL and clicks a temporary anchor", async () => {

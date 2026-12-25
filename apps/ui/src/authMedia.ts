@@ -56,10 +56,20 @@ async function fetchBlobUrl(url: string): Promise<string> {
 /** Open an authenticated API URL in a new tab. The window is opened synchronously (popup
  * blockers kill async window.open), then pointed at the blob URL once the bytes arrive. */
 export function openInNewTab(url: string): void {
-  const w = window.open("", "_blank", "noopener");
+  // Passing "noopener" in the feature string makes window.open return null by spec, losing the
+  // handle we need to navigate once bytes arrive. Open normally, then disown opener via the handle.
+  const w = window.open("", "_blank");
+  if (w) {
+    try {
+      w.opener = null;
+    } catch {
+      // Cross-origin or restricted window: location assignment still works below.
+    }
+  }
   fetchBlobUrl(url)
     .then((blobUrl) => {
       if (w) w.location.href = blobUrl;
+      else URL.revokeObjectURL(blobUrl);
     })
     .catch(() => w?.close());
 }

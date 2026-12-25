@@ -9,6 +9,7 @@ so the health endpoint and tests that inject in-memory repositories never touch 
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, cast
@@ -27,6 +28,7 @@ from doktok_contracts.ports import (
     EntityMergeAdjudicator,
     EntityRepository,
     FeatureRepository,
+    GraphRetriever,
     IngestionJobRepository,
     KnowledgeGraphRepository,
     MemoryRepository,
@@ -40,7 +42,7 @@ from doktok_contracts.ports import (
     TenantRegistry,
     UserPreferenceRepository,
 )
-from doktok_contracts.schemas import TenantContext
+from doktok_contracts.schemas import AiPurposeSettings, TenantContext
 from doktok_core.security.auth import resolve_credential
 from doktok_core.security.egress import (
     EgressBlocked,
@@ -363,35 +365,31 @@ def get_retriever(request: Request) -> Retriever:
     return retriever
 
 
-def _build_rag_chat_model(request: Request) -> ChatModelProvider:
-    """The chat model for the RAG/interrogation purpose, built for the CALLER'S tenant (epic #708,
-    T2): tenant override -> console global -> env defaults. Shared by the RAG answerer and the chat
-    aggregation router so both use the tenant's configured model."""
+def _build_chat_model_for_purpose(
+    request: Request, cfg: AiPurposeSettings, label: str
+) -> ChatModelProvider:
+    """Build a chat model for one AI purpose (rag / keg / ...) for the CALLER'S tenant: tenant
+    override -> console global -> env defaults, honoring tenant egress posture."""
     from doktok_core.settings.catalog import ollama_think_for, openai_reasoning_effort
 
     settings = request.app.state.settings
     app_settings = get_app_settings_repository(request)
     tenant = require_tenant(request, request.headers.get("authorization"))
-    rag = effective_ai_settings(app_settings, tenant.tenant_id, settings).rag
-    # The tenant's effective key chain (#719): tenant key -> console global -> env (APP-7).
     openai_key = effective_openai_api_key(app_settings, tenant.tenant_id, settings)
     no_egress = effective_tenant_no_egress(app_settings, tenant.tenant_id, settings)
     use_openai = openai_egress_allowed(key=openai_key, no_egress=no_egress)
     model_provider: ChatModelProvider
-    # Defense-in-depth: if the RAG destination is off-host while no-egress is on (OpenAI, or a
-    # remote Ollama URL - which the OpenAI-only check missed), refuse to build it. The chat call
-    # then errors loudly instead of silently answering on a substituted model or egressing.
     if no_egress and purpose_requires_egress(
-        rag.provider, rag.ollama_base_url, default_url=settings.ollama_base_url
+        cfg.provider, cfg.ollama_base_url, default_url=settings.ollama_base_url
     ):
-        logger.error("RAG destination is off-host but DOKTOK_NO_EGRESS is on; chat blocked")
-        return EgressBlocked("Document interrogation")
-    if rag.provider == "openai" and use_openai:
+        logger.error("%s destination is off-host but DOKTOK_NO_EGRESS is on; blocked", label)
+        return EgressBlocked(label)
+    if cfg.provider == "openai" and use_openai:
         from doktok_provider_openai import OpenAiChatModelProvider
 
-        effort = openai_reasoning_effort(rag.reasoning, rag.model)
+        effort = openai_reasoning_effort(cfg.reasoning, cfg.model)
         model_provider = OpenAiChatModelProvider(
-            rag.model,
+            cfg.model,
             openai_key,
             base_url=settings.openai_base_url,
             timeout=settings.rag_timeout_seconds,
@@ -400,29 +398,116 @@ def _build_rag_chat_model(request: Request) -> ChatModelProvider:
     else:
         from doktok_provider_ollama import OllamaChatModelProvider
 
-        if rag.provider == "openai":
+        if cfg.provider == "openai":
             reason = (
                 "no-egress is on; refusing to egress"
                 if openai_key and no_egress
                 else "no API key is configured"
             )
             logger.warning(
-                "Document interrogation is set to OpenAI %s but %s; "
-                "falling back to the local default model %s",
-                rag.model,
+                "%s is set to OpenAI %s but %s; falling back to the local default model %s",
+                label,
+                cfg.model,
                 reason,
                 settings.default_model,
             )
-        model = rag.model if rag.provider == "ollama" else settings.default_model
+        model = cfg.model if cfg.provider == "ollama" else settings.default_model
         model_provider = OllamaChatModelProvider(
             model,
-            rag.ollama_base_url or settings.ollama_base_url,  # per-purpose override (M13 #369)
+            cfg.ollama_base_url or settings.ollama_base_url,
             timeout=settings.rag_timeout_seconds,
-            num_ctx=rag.num_ctx,
+            num_ctx=cfg.num_ctx,
             keep_alive=settings.chat_keep_alive,
-            think=ollama_think_for(rag.reasoning, model, structured=False),
+            think=ollama_think_for(cfg.reasoning, model, structured=False),
         )
     return model_provider
+
+
+def _build_rag_chat_model(request: Request) -> ChatModelProvider:
+    """Chat model for RAG/interrogation built for the caller's tenant (epic #708)."""
+    app_settings = get_app_settings_repository(request)
+    tenant = require_tenant(request, request.headers.get("authorization"))
+    rag = effective_ai_settings(app_settings, tenant.tenant_id, request.app.state.settings).rag
+    return _build_chat_model_for_purpose(request, rag, "Document interrogation")
+
+
+def get_quick_model(request: Request) -> ChatModelProvider:
+    """Fast model for query understanding and Agentic judge (``ai_settings.keg`` purpose).
+
+    Respects a registry-registered ``ChatModelProvider`` so unit tests injecting a fake model
+    never touch external providers.
+    """
+    registry = request.app.state.registry
+    if registry.is_registered(ChatModelProvider):
+        return cast(ChatModelProvider, registry.resolve(ChatModelProvider))
+    settings = request.app.state.settings
+    app_settings = get_app_settings_repository(request)
+    tenant = require_tenant(request, request.headers.get("authorization"))
+    keg = effective_ai_settings(app_settings, tenant.tenant_id, settings).keg
+    return _build_chat_model_for_purpose(request, keg, "Quick chat understanding")
+
+
+def get_configured_reranker(request: Request) -> Reranker:
+    """Resolve the reranker without ever silently loading the 4B local model or doing LLM listwise
+    reranking for ``qwen-reranker``:
+
+    - ``llm`` / ``ollama``: explicit LLM listwise reranker (opt-in).
+    - otherwise (``qwen-reranker``, ``cohere``): Cohere Reranker API when an API key is set and
+      egress is permitted, else ``RrfPassthroughReranker`` (keeps retrieval RRF order, zero LLM).
+    """
+    registry = request.app.state.registry
+    if registry.is_registered(Reranker):
+        return cast(Reranker, registry.resolve(Reranker))
+
+    from doktok_core.rag.reranker import LlmReranker, RrfPassthroughReranker
+    from doktok_provider_reranker import CohereReranker
+
+    settings = request.app.state.settings
+    app_settings = get_app_settings_repository(request)
+    tenant = require_tenant(request, request.headers.get("authorization"))
+    ai_settings = effective_ai_settings(app_settings, tenant.tenant_id, settings)
+    provider = (ai_settings.rerank.provider or "").lower()
+    no_egress = effective_tenant_no_egress(app_settings, tenant.tenant_id, settings)
+    if provider in ("llm", "ollama"):
+        rag = ai_settings.rag
+        openai_key = effective_openai_api_key(app_settings, tenant.tenant_id, settings)
+        use_openai = openai_egress_allowed(key=openai_key, no_egress=no_egress)
+        if rag.provider == "openai" and use_openai:
+            rerank_model: ChatModelProvider = _build_rag_chat_model(request)
+        else:
+            from doktok_provider_ollama import OllamaChatModelProvider
+
+            model = rag.model if rag.provider == "ollama" else settings.default_model
+            rerank_model = OllamaChatModelProvider(
+                settings.rerank_model or model,
+                rag.ollama_base_url or settings.ollama_base_url,
+                timeout=settings.rag_timeout_seconds,
+                num_ctx=rag.num_ctx,
+                num_predict=settings.rerank_num_predict,
+                keep_alive=settings.chat_keep_alive,
+            )
+        return LlmReranker(rerank_model)
+
+    cohere_key = settings.cohere_api_key or os.environ.get("COHERE_API_KEY")
+    if cohere_key and not no_egress:
+        return cast(
+            Reranker,
+            CohereReranker(
+                settings.cohere_rerank_model,
+                cohere_key,
+                base_url=settings.cohere_base_url,
+            ),
+        )
+    return RrfPassthroughReranker()
+
+
+def get_configured_graph_retriever(request: Request) -> GraphRetriever:
+    from doktok_core.knowledge_graph.retrieval import DefaultGraphRetriever
+
+    return DefaultGraphRetriever(
+        get_knowledge_graph_repository(request),
+        documents=get_document_repository(request),
+    )
 
 
 def get_chat_model(request: Request) -> ChatModelProvider:
@@ -440,36 +525,11 @@ def get_rag_answerer(request: Request) -> RagAnswerer:
         return cast(RagAnswerer, registry.resolve(RagAnswerer))
 
     from doktok_core.rag.answerer import DefaultRagAnswerer
-    from doktok_core.rag.reranker import LlmReranker
 
     settings = request.app.state.settings
     # The caller's tenant-effective model stack (epic #708): tenant override -> console global ->
     # env defaults, and the tenant's own egress posture.
-    app_settings = get_app_settings_repository(request)
-    tenant = require_tenant(request, request.headers.get("authorization"))
-    ai_settings = effective_ai_settings(app_settings, tenant.tenant_id, settings)
-    rag = ai_settings.rag
-    openai_key = effective_openai_api_key(app_settings, tenant.tenant_id, settings)
-    no_egress = effective_tenant_no_egress(app_settings, tenant.tenant_id, settings)
-    use_openai = openai_egress_allowed(key=openai_key, no_egress=no_egress)
     chat_model = _build_rag_chat_model(request)
-    rerank_model: ChatModelProvider
-    if rag.provider == "openai" and use_openai:
-        rerank_model = chat_model  # same remote model; the prompt already caps the rerank output
-    else:
-        from doktok_provider_ollama import OllamaChatModelProvider
-
-        # The listwise reranker emits only a short JSON array - cap its output (and allow a smaller,
-        # swappable model) so it doesn't consume the answer call's full generation budget.
-        model = rag.model if rag.provider == "ollama" else settings.default_model
-        rerank_model = OllamaChatModelProvider(
-            settings.rerank_model or model,
-            rag.ollama_base_url or settings.ollama_base_url,  # per-purpose override (M13 #369)
-            timeout=settings.rag_timeout_seconds,
-            num_ctx=rag.num_ctx,
-            num_predict=settings.rerank_num_predict,
-            keep_alive=settings.chat_keep_alive,
-        )
     # KAG Phase 3 (additive): a deterministic graph retriever fuses an entity-neighborhood / path
     # subgraph into retrieval on relational questions; non-relational turns are unaffected.
     from doktok_core.knowledge_graph.retrieval import DefaultGraphRetriever
@@ -478,24 +538,7 @@ def get_rag_answerer(request: Request) -> RagAnswerer:
         get_knowledge_graph_repository(request),
         documents=get_document_repository(request),
     )
-    # Reranker (#466): a dedicated on-host Qwen3-Reranker when selected + available, else the LLM
-    # listwise reranker. The native path degrades to the LLM one when torch/the model isn't
-    # installed, so reranking never hard-fails.
-    reranker: Reranker
-    if ai_settings.rerank.provider in ("qwen-reranker", "qwen_reranker"):
-        try:
-            from doktok_provider_reranker import QwenReranker
-
-            reranker = QwenReranker(ai_settings.rerank.model)
-        except Exception:  # noqa: BLE001 - missing torch/model must fall back, never crash startup
-            logging.getLogger("doktok.rag.rerank").warning(
-                "local reranker %s unavailable; using the LLM listwise reranker",
-                ai_settings.rerank.model,
-                exc_info=True,
-            )
-            reranker = LlmReranker(rerank_model)
-    else:
-        reranker = LlmReranker(rerank_model)
+    reranker = get_configured_reranker(request)
     answerer = DefaultRagAnswerer(
         get_retriever(request),
         chat_model,
@@ -672,21 +715,31 @@ def get_memory_repository(request: Request) -> MemoryRepository:
 def get_tool_registry(request: Request) -> ToolRegistry:
     """The agentic-chat tool set (ADR-0022 Phase 2b), wired to this tenant's repositories. Rebuilt
     per request (cheap) so it always reflects the current providers/settings."""
-    from doktok_core.knowledge_graph.retrieval import DefaultGraphRetriever
+    from doktok_core.chat.memory import recall_user_memories
     from doktok_core.tools.library import build_default_registry
 
-    graph_retriever = DefaultGraphRetriever(
-        get_knowledge_graph_repository(request),
-        documents=get_document_repository(request),
-    )
+    settings = request.app.state.settings
+
+    def _memory_recall(tid: str, query: str, limit: int) -> list[str]:
+        return recall_user_memories(
+            get_memory_repository(request),
+            get_embedding_provider(request),
+            tid,
+            query,
+            limit=limit,
+            min_similarity=settings.chat_memory_min_similarity,
+        )
+
     return build_default_registry(
         documents=get_document_repository(request),
         entities=get_entity_repository(request),
         retriever=get_retriever(request),
         records=get_record_repository(request),
-        graph_retriever=graph_retriever,
+        graph_retriever=get_configured_graph_retriever(request),
         stats=get_stats_repository(request),
         categories=get_category_repository(request),
+        reranker=get_configured_reranker(request),
+        memory_recall=_memory_recall,
     )
 
 

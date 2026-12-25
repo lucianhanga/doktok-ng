@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from doktok_contracts.ports import (
@@ -33,7 +33,11 @@ from doktok_core.knowledge_graph.entity_resolution import (
 )
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import canonical_entity_id
-from doktok_core.knowledge_graph.resolver import ResolutionCluster, run_person_resolution
+from doktok_core.knowledge_graph.resolver import (
+    ResolutionCluster,
+    run_person_resolution,
+    unite_warnings,
+)
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
@@ -432,6 +436,190 @@ def run_person_resolution_endpoint(
         clusters=[_cluster_out(c) for c in res.clusters],
         review=list(res.review),
         adjudicated_count=res.adjudicated_count,
+    )
+
+
+class UniteEntitiesBody(BaseModel):
+    canonical_id: Annotated[str, Field(min_length=1)]
+    alias_ids: Annotated[list[str], Field(min_length=1, max_length=49)]
+    display_name: Annotated[str | None, Field(max_length=200)] = None
+
+
+class UniteEntitiesResponse(BaseModel):
+    canonical: KgEntity
+    merged_count: int
+    skipped: int
+    warnings: list[str]
+
+
+class BulkMergeDecisionItem(BaseModel):
+    canonical_id: Annotated[str, Field(min_length=1)]
+    alias_id: Annotated[str, Field(min_length=1)]
+    action: Literal["approve", "reject"]
+    method: str = "manual"
+    score: float | None = None
+    canonical_value: str | None = None
+    alias_value: str | None = None
+
+
+class BulkMergeDecisionsBody(BaseModel):
+    decisions: Annotated[list[BulkMergeDecisionItem], Field(min_length=1, max_length=100)]
+
+
+class BulkMergeDecisionsResponse(BaseModel):
+    approved: int
+    rejected: int
+    skipped: int
+
+
+@router.post("/merge-suggestions/bulk", response_model=BulkMergeDecisionsResponse)
+def bulk_merge_decisions(
+    body: BulkMergeDecisionsBody,
+    tenant: Tenant,
+    kg: KgRepo,
+    audit: Audit,
+) -> BulkMergeDecisionsResponse:
+    """Approve or reject up to 100 merge suggestions in one call (#973)."""
+    tid = tenant.tenant_id
+    actor = actor_identity(tenant)
+    approved = rejected = skipped = 0
+    for item in body.decisions:
+        if item.action == "approve":
+            ok = kg.merge_entities(
+                tid,
+                item.canonical_id,
+                item.alias_id,
+                method=item.method,
+                score=item.score,
+                actor=actor,
+            )
+            if ok:
+                approved += 1
+            else:
+                skipped += 1
+        else:
+            c_val = item.canonical_value
+            a_val = item.alias_value
+            if not c_val or not a_val:
+                cn = kg.get_entity(tid, item.canonical_id)
+                an = kg.get_entity(tid, item.alias_id)
+                c_val = c_val or (cn.normalized_value if cn else None)
+                a_val = a_val or (an.normalized_value if an else None)
+            if not c_val or not a_val:
+                skipped += 1
+                continue
+            pair_key = merge_adjudication_pair_key(c_val, a_val)
+            kg.reject_merge(tid, pair_key, actor=actor)
+            rejected += 1
+
+    record_activity(
+        audit,
+        tid,
+        AuditEventType.ENTITY_MERGED,
+        actor=actor,
+        actor_kind="user",
+        record_kind="entity",
+        description=(
+            f"bulk merge review: {approved} approved, {rejected} rejected, {skipped} skipped"
+        ),
+        details={"approved": approved, "rejected": rejected, "skipped": skipped},
+    )
+    return BulkMergeDecisionsResponse(approved=approved, rejected=rejected, skipped=skipped)
+
+
+@router.post("/unite", response_model=UniteEntitiesResponse)
+def unite_entities(
+    body: UniteEntitiesBody,
+    tenant: Tenant,
+    kg: KgRepo,
+    audit: Audit,
+) -> UniteEntitiesResponse:
+    """Manually unite selected nodes into a chosen surviving canonical node (#973).
+
+    Ids are resolved through any prior merge chains to their surviving roots; all must share
+    one ``entity_type`` and belong to the caller's tenant. Runs in one transaction on Postgres.
+    """
+    tid = tenant.tenant_id
+    can_root = kg.get_entity(tid, body.canonical_id)
+    if can_root is None:
+        raise HTTPException(status_code=404, detail="canonical entity not found")
+
+    other_ids: list[str] = []
+    seen: set[str] = {can_root.id}
+    for aid in body.alias_ids:
+        node = kg.get_entity(tid, aid)
+        if node is None:
+            raise HTTPException(status_code=404, detail=f"entity not found: {aid}")
+        if node.id not in seen:
+            seen.add(node.id)
+            other_ids.append(node.id)
+
+    if not other_ids:
+        raise HTTPException(
+            status_code=400,
+            detail="selection resolves to a single canonical node (nothing to unite)",
+        )
+
+    other_nodes = kg.get_entities(tid, other_ids)
+    by_id = {n.id: n for n in other_nodes}
+    resolved_others: list[KgEntity] = []
+    for oid in other_ids:
+        n = by_id.get(oid) or kg.get_entity(tid, oid)
+        if n is not None:
+            resolved_others.append(n)
+    for n in resolved_others:
+        if n.entity_type != can_root.entity_type:
+            raise HTTPException(
+                status_code=400,
+                detail="all entities in a unite operation must have the same entity_type",
+            )
+    if len(resolved_others) + 1 > 50:
+        raise HTTPException(status_code=400, detail="at most 50 nodes can be united at once")
+
+    all_nodes = [can_root, *resolved_others]
+    warnings = unite_warnings(all_nodes)
+    actor = actor_identity(tenant)
+
+    unite_fn = getattr(kg, "unite_entities", None)
+    if callable(unite_fn):
+        merged_count = int(
+            unite_fn(
+                tid,
+                can_root.id,
+                [n.id for n in resolved_others],
+                display_name=body.display_name,
+                actor=actor,
+            )
+        )
+    else:
+        merged_count = sum(
+            1
+            for n in resolved_others
+            if kg.merge_entities(tid, can_root.id, n.id, method="manual_unite", actor=actor)
+        )
+
+    result = kg.get_entity(tid, can_root.id) or can_root
+    record_activity(
+        audit,
+        tid,
+        AuditEventType.ENTITY_MERGED,
+        actor=actor,
+        actor_kind="user",
+        record_kind="entity",
+        record_id=result.id,
+        description=f'united {len(resolved_others)} record(s) into "{result.normalized_value}"',
+        details={
+            "canonical_id": result.id,
+            "alias_ids": [n.id for n in resolved_others],
+            "method": "manual_unite",
+            "merged_count": merged_count,
+        },
+    )
+    return UniteEntitiesResponse(
+        canonical=result,
+        merged_count=merged_count,
+        skipped=max(0, len(resolved_others) - merged_count),
+        warnings=warnings,
     )
 
 

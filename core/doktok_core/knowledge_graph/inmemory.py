@@ -601,6 +601,48 @@ class InMemoryKnowledgeGraphRepository:
         }
         return True
 
+    def unite_entities(
+        self,
+        tenant_id: str,
+        canonical_id: str,
+        alias_ids: Sequence[str],
+        *,
+        display_name: str | None = None,
+        actor: str = "user",
+        method: str = "manual_unite",
+    ) -> int:
+        self._touch_kg()
+        can_row = self._entities.get(canonical_id)
+        if can_row is None or can_row.tenant_id != tenant_id:
+            return 0
+        can_root = self._canonical_root(tenant_id, can_row)
+        etype = can_root.entity_type
+        seen: set[str] = {can_root.id}
+        targets: list[str] = []
+        for aid in alias_ids:
+            row = self._entities.get(aid)
+            if row is None or row.tenant_id != tenant_id or row.entity_type != etype:
+                continue
+            root = self._canonical_root(tenant_id, row)
+            if root.id not in seen:
+                seen.add(root.id)
+                targets.append(root.id)
+        merged = 0
+        for aid in targets:
+            if self.merge_entities(
+                tenant_id, can_root.id, aid, method=method, score=None, actor=actor
+            ):
+                merged += 1
+        clean_display = (display_name or "").strip() or None
+        if clean_display is not None:
+            cur = self._entities.get(can_root.id)
+            if cur is not None:
+                meta = {**cur.metadata, "display_name_auto": False}
+                self._entities[cur.id] = cur.model_copy(
+                    update={"display_name": clean_display, "metadata": meta}
+                )
+        return merged
+
     def split_entity(self, tenant_id: str, alias_id: str, *, actor: str = "system") -> bool:
         self._touch_kg()
         node = self._entities.get(alias_id)

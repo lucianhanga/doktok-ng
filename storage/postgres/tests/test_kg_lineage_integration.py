@@ -176,3 +176,84 @@ def test_pg_resolver_runner_apply_and_second_run_zero(db: Database) -> None:
         n for n in kg.list_entities(TENANT) if n.normalized_value == "viviana-cornelia cotirlea"
     )
     assert canon_node.display_name == "Viviana (Cornelia) Cotirlea"
+
+
+def test_pg_unite_entities_single_tx_merge_and_rollback(db: Database) -> None:
+    for did in ("d1", "d2", "d3"):
+        _doc(db, did)
+    entities = PostgresEntityRepository(db)
+    kg = PostgresKnowledgeGraphRepository(db)
+    c = KgEntity(
+        id="uc" + "0" * 30,
+        tenant_id=TENANT,
+        entity_type=EntityType.PERSON,
+        normalized_value="viviana cornelia cotirlea",
+    )
+    a1 = KgEntity(
+        id="ua1" + "0" * 29,
+        tenant_id=TENANT,
+        entity_type=EntityType.PERSON,
+        normalized_value="frau viviana cotirlea",
+    )
+    a2 = KgEntity(
+        id="ua2" + "0" * 29,
+        tenant_id=TENANT,
+        entity_type=EntityType.PERSON,
+        normalized_value="vivianacotirlea",
+    )
+    kg.upsert_entities([c, a1, a2])
+    for doc_id, node_id, val in (
+        ("d1", c.id, c.normalized_value),
+        ("d2", a1.id, a1.normalized_value),
+        ("d3", a2.id, a2.normalized_value),
+    ):
+        row_id = f"u-{doc_id}"
+        entities.add_entities(
+            [
+                DocumentEntity(
+                    id=row_id,
+                    tenant_id=TENANT,
+                    document_id=doc_id,
+                    version_id="",
+                    entity_text=val,
+                    entity_type=EntityType.PERSON,
+                    normalized_value=val,
+                )
+            ]
+        )
+        kg.replace_mentions_for_document(
+            TENANT,
+            doc_id,
+            [
+                KgEntityMention(
+                    mention_id=row_id,
+                    tenant_id=TENANT,
+                    canonical_entity_id=node_id,
+                    document_id=doc_id,
+                    entity_type=EntityType.PERSON,
+                    normalized_value=val,
+                )
+            ],
+        )
+
+    n = kg.unite_entities(
+        TENANT,
+        c.id,
+        [a1.id, a2.id],
+        display_name="Viviana (Cornelia) Cotirlea",
+        actor="tester",
+    )
+    assert n == 2
+    got = kg.get_entity(TENANT, c.id)
+    assert got is not None and got.display_name == "Viviana (Cornelia) Cotirlea"
+    assert kg.get_entity(TENANT, a1.id).id == c.id  # type: ignore[union-attr]
+    assert kg.get_entity(TENANT, a2.id).id == c.id  # type: ignore[union-attr]
+    assert {m.mention_id for m in kg.mentions_for_entity(TENANT, c.id)} == {
+        "u-d1",
+        "u-d2",
+        "u-d3",
+    }
+    assert kg.unite_entities(TENANT, c.id, [a1.id, a2.id]) == 0
+    assert kg.split_entity(TENANT, a1.id)
+    assert kg.get_entity(TENANT, a1.id).id == a1.id  # type: ignore[union-attr]
+    assert {m.mention_id for m in kg.mentions_for_entity(TENANT, a1.id)} == {"u-d2"}

@@ -3,9 +3,12 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
 import { OverviewPanel, sampleQueueTicks } from "./OverviewPanel";
+import { FakeXMLHttpRequest, stubFakeXhr } from "./test/fakeXhr";
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  FakeXMLHttpRequest.reset();
 });
 
 const EMPTY_STATS = {
@@ -33,6 +36,15 @@ function stubApi({
   uploadResult?: object;
 } = {}) {
   const calls: string[] = [];
+  stubFakeXhr();
+  FakeXMLHttpRequest.onSend = (xhr) => {
+    if (xhr.url.includes("/api/v1/ingestion/upload")) {
+      calls.push(xhr.url);
+      queueMicrotask(() => {
+        if (!xhr.aborted) xhr.respond(200, uploadResult);
+      });
+    }
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -792,6 +804,14 @@ test("a response started before upload cannot consume the new batch", async () =
   let jobsCalls = 0;
   let resolveStats!: (value: Response) => void;
   let resolveJobs!: (value: Response) => void;
+  stubFakeXhr();
+  FakeXMLHttpRequest.onSend = (xhr) => {
+    if (xhr.url.includes("/api/v1/ingestion/upload")) {
+      queueMicrotask(() => {
+        if (!xhr.aborted) xhr.respond(200, { accepted: ["a.pdf"], rejected: [] });
+      });
+    }
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -853,14 +873,15 @@ test("stale optimistic names expire even when unrelated folder files remain pend
 test("an upload lasting over 30 seconds still shows its accepted filenames", async () => {
   vi.useFakeTimers();
   try {
-    let resolveUpload!: (value: Response) => void;
+    let uploadXhr: FakeXMLHttpRequest | null = null;
+    stubFakeXhr();
+    FakeXMLHttpRequest.onSend = (xhr) => {
+      if (xhr.url.includes("/api/v1/ingestion/upload")) uploadXhr = xhr;
+    };
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : input.toString();
-        if (url.includes("/api/v1/ingestion/upload")) {
-          return new Promise<Response>((resolve) => { resolveUpload = resolve; });
-        }
         if (url.includes("/api/v1/stats")) return new Response(JSON.stringify(EMPTY_STATS), { status: 200 });
         return new Response(JSON.stringify([]), { status: 200 });
       }),
@@ -870,7 +891,9 @@ test("an upload lasting over 30 seconds still shows its accepted filenames", asy
     fireEvent.change(input, { target: { files: [new File(["hello"], "a.pdf", { type: "application/pdf" })] } });
 
     await vi.advanceTimersByTimeAsync(31_000);
-    resolveUpload(new Response(JSON.stringify({ accepted: ["a.pdf"], rejected: [] }), { status: 200 }));
+    act(() => {
+      uploadXhr!.respond(200, { accepted: ["a.pdf"], rejected: [] });
+    });
     await vi.waitFor(() => expect(screen.getByText("1 file waiting to be scheduled")).toBeInTheDocument());
     expect(screen.getByText("a.pdf")).toBeInTheDocument();
   } finally {
@@ -941,3 +964,69 @@ test("sampleGroupedTicks keeps at least one tick for tiny non-empty groups like 
   expect(ticks).toContain("failed-only");
   expect(ticks.some((t) => String(t).startsWith("q"))).toBe(true);
 });
+
+test("shows live byte progress bar and per-chunk file counts while uploading in chunks", async () => {
+  stubApi();
+  FakeXMLHttpRequest.onSend = null;
+  const { container } = render(<OverviewPanel mode="simple" />);
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  const names = Array.from({ length: 10 }, (_, i) => `doc${i}.pdf`);
+  const files = names.map((n) => new File([new Uint8Array(1024)], n));
+  fireEvent.change(input, { target: { files } });
+
+  const bar = await screen.findByRole("progressbar", { name: "Upload progress" });
+  expect(bar).toHaveAttribute("aria-valuenow", "0");
+  expect(screen.getByText(/Uploading 0%/)).toBeInTheDocument();
+
+  // 10 files * 1024 B = 10240 B total; chunk 1 has 8 files = 8192 B. 2048 B = 20% overall.
+  act(() => {
+    FakeXMLHttpRequest.instances[0].progress(2048, 8192);
+  });
+  expect(bar).toHaveAttribute("aria-valuenow", "20");
+  expect(screen.getByText(/Uploading 20%/)).toBeInTheDocument();
+  expect(screen.getByText(/2\.0 KiB/)).toBeInTheDocument();
+  expect(screen.getByText(/0\/10 files/)).toBeInTheDocument();
+
+  const firstEight = names.slice(0, 8);
+  act(() => {
+    FakeXMLHttpRequest.instances[0].respond(200, { accepted: firstEight, rejected: [] });
+  });
+  await screen.findByText(/8\/10 files/);
+  expect(FakeXMLHttpRequest.instances).toHaveLength(2);
+
+  act(() => {
+    FakeXMLHttpRequest.instances[1].respond(200, { accepted: names.slice(8), rejected: [] });
+  });
+  await waitFor(() =>
+    expect(screen.getByText(/10 file\(s\) queued for ingestion/)).toBeInTheDocument(),
+  );
+  expect(screen.queryByRole("progressbar")).toBeNull();
+});
+
+test("Cancel button aborts upload without opening the file picker and keeps accepted chunks", async () => {
+  stubApi();
+  FakeXMLHttpRequest.onSend = null;
+  const inputClick = vi.spyOn(HTMLInputElement.prototype, "click");
+  const { container } = render(<OverviewPanel mode="simple" />);
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  const names = Array.from({ length: 9 }, (_, i) => `f${i}.pdf`);
+  const files = names.map((n) => new File([new Uint8Array(100)], n));
+  fireEvent.change(input, { target: { files } });
+
+  // Chunk 1 (8 files) completes and gets queued; chunk 2 (1 file) is in flight when canceled.
+  await screen.findByRole("progressbar", { name: "Upload progress" });
+  act(() => {
+    FakeXMLHttpRequest.instances[0].respond(200, { accepted: names.slice(0, 8), rejected: [] });
+  });
+  await waitFor(() => expect(FakeXMLHttpRequest.instances).toHaveLength(2));
+
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+  expect(inputClick).not.toHaveBeenCalled();
+  expect(FakeXMLHttpRequest.instances[1].aborted).toBe(true);
+  await screen.findByText(/Upload canceled — 8 file\(s\) queued/);
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.getByText("Drag documents here to ingest")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByText("8 files waiting to be scheduled")).toBeInTheDocument(),
+  );});

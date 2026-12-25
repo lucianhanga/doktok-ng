@@ -874,15 +874,232 @@ export interface IngestUploadResult {
   rejected: string[];
 }
 
-/** Upload documents for ingestion (M14): written into the tenant ingest folder for the worker. */
-export async function uploadDocuments(files: File[]): Promise<IngestUploadResult> {
-  const form = new FormData();
-  for (const f of files) form.append("files", f);
-  const response = await fetch("/api/v1/ingestion/upload", { method: "POST", body: form });
-  if (!response.ok) {
-    throw friendlyHttpError(response.status);
+export interface UploadBatchResult extends IngestUploadResult {
+  aborted?: boolean;
+}
+
+export interface UploadProgress {
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  processedFiles: number;
+  acceptedCount: number;
+  totalFiles: number;
+  currentChunk: number;
+  totalChunks: number;
+  bytesPerSecond: number;
+}
+
+export interface UploadDocumentsOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: UploadProgress) => void;
+  chunkMaxFiles?: number;
+  chunkMaxBytes?: number;
+  maxAttempts?: number;
+  retryDelayMs?: number;
+  chunkTimeoutMs?: number;
+}
+
+export const UPLOAD_CHUNK_MAX_FILES = 8;
+export const UPLOAD_CHUNK_MAX_BYTES = 50 * 1024 * 1024;
+const UPLOAD_CHUNK_TIMEOUT_MS = 5 * 60 * 1000;
+
+export function chunkUploadFiles(
+  files: File[],
+  maxFiles: number = UPLOAD_CHUNK_MAX_FILES,
+  maxBytes: number = UPLOAD_CHUNK_MAX_BYTES,
+): File[][] {
+  const filesPerChunk = Math.max(1, Math.floor(maxFiles));
+  const bytesPerChunk = Math.max(1, maxBytes);
+  const chunks: File[][] = [];
+  let current: File[] = [];
+  let currentBytes = 0;
+  for (const file of files) {
+    if (
+      current.length > 0 &&
+      (current.length >= filesPerChunk || currentBytes + file.size > bytesPerChunk)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(file);
+    currentBytes += file.size;
   }
-  return (await response.json()) as IngestUploadResult;
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function xhrUploadError(xhr: XMLHttpRequest): Error {
+  try {
+    const parsed = JSON.parse(xhr.responseText) as { detail?: unknown } | null;
+    if (parsed && typeof parsed.detail === "string" && parsed.detail.trim()) {
+      return new Error(parsed.detail);
+    }
+  } catch {
+    // Non-JSON error body: use the status fallback below.
+  }
+  if (xhr.status === 413) return new Error("exceeds the server upload size limit (413)");
+  return friendlyHttpError(xhr.status);
+}
+
+function postUploadChunk(
+  files: File[],
+  opts: { signal?: AbortSignal; onBytes: (loaded: number) => void; timeoutMs: number },
+): Promise<IngestUploadResult> {
+  return new Promise((resolve, reject) => {
+    const abortError = () => {
+      const err = new Error("Upload canceled");
+      err.name = "AbortError";
+      return err;
+    };
+    if (opts.signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => {
+      xhr.abort();
+    };
+    const cleanup = () => {
+      opts.signal?.removeEventListener("abort", onAbort);
+    };
+    xhr.open("POST", "/api/v1/ingestion/upload");
+    xhr.timeout = opts.timeoutMs;
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) opts.onBytes(e.loaded);
+    };
+    xhr.onload = () => {
+      cleanup();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText) as IngestUploadResult);
+        } catch {
+          reject(new Error("Invalid upload response from server"));
+        }
+      } else {
+        reject(xhrUploadError(xhr));
+      }
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error("network error"));
+    };
+    xhr.ontimeout = () => {
+      cleanup();
+      reject(new Error("upload timed out"));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    const form = new FormData();
+    for (const f of files) form.append("files", f);
+    xhr.send(form);
+  });
+}
+
+function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** Upload documents in small sequential XHR chunks (#916): real byte progress, one retry per failed
+ * chunk (later chunks continue), per-chunk timeout, and cancellation that keeps completed chunks.
+ * Each chunk lands in the tenant ingest folder and is picked up by the normal worker pipeline. */
+export async function uploadDocuments(
+  files: File[],
+  options: UploadDocumentsOptions = {},
+): Promise<UploadBatchResult> {
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+  const totalFiles = files.length;
+  const chunks = chunkUploadFiles(
+    files,
+    options.chunkMaxFiles ?? UPLOAD_CHUNK_MAX_FILES,
+    options.chunkMaxBytes ?? UPLOAD_CHUNK_MAX_BYTES,
+  );
+  const totalChunks = chunks.length;
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 2);
+  const retryDelayMs = options.retryDelayMs ?? 600;
+  const timeoutMs = options.chunkTimeoutMs ?? UPLOAD_CHUNK_TIMEOUT_MS;
+  const startedAt = Date.now();
+
+  const accepted: string[] = [];
+  const rejected: string[] = [];
+  let completedBytes = 0;
+  let processedFiles = 0;
+
+  const emit = (currentLoaded: number, chunkIndex: number) => {
+    const loadedBytes = Math.min(totalBytes, completedBytes + currentLoaded);
+    const elapsedSec = Math.max(0.001, (Date.now() - startedAt) / 1000);
+    options.onProgress?.({
+      loadedBytes,
+      totalBytes,
+      percent: totalBytes > 0 ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100)) : 0,
+      processedFiles,
+      acceptedCount: accepted.length,
+      totalFiles,
+      currentChunk: totalChunks > 0 ? Math.min(totalChunks, chunkIndex + 1) : 0,
+      totalChunks,
+      bytesPerSecond: loadedBytes / elapsedSec,
+    });
+  };
+
+  emit(0, 0);
+
+  for (let i = 0; i < chunks.length; i++) {
+    if (options.signal?.aborted) return { accepted, rejected, aborted: true };
+    const chunk = chunks[i];
+    const chunkBytes = chunk.reduce((sum, f) => sum + f.size, 0);
+    let chunkLoaded = 0;
+    let done = false;
+    let lastError: Error | null = null;
+
+    for (let attempt = 1; attempt <= maxAttempts && !done; attempt++) {
+      if (options.signal?.aborted) return { accepted, rejected, aborted: true };
+      if (attempt > 1) {
+        await delayWithSignal(retryDelayMs, options.signal);
+        if (options.signal?.aborted) return { accepted, rejected, aborted: true };
+      }
+      try {
+        const res = await postUploadChunk(chunk, {
+          signal: options.signal,
+          timeoutMs,
+          onBytes: (loaded) => {
+            chunkLoaded = Math.max(chunkLoaded, Math.min(chunkBytes, loaded));
+            emit(chunkLoaded, i);
+          },
+        });
+        accepted.push(...(res.accepted ?? []));
+        rejected.push(...(res.rejected ?? []));
+        done = true;
+      } catch (e) {
+        if (options.signal?.aborted || (e instanceof Error && e.name === "AbortError")) {
+          return { accepted, rejected, aborted: true };
+        }
+        lastError = e instanceof Error ? e : new Error("upload failed");
+      }
+    }
+
+    if (!done && lastError) {
+      const reason = lastError.message || "upload failed";
+      for (const f of chunk) rejected.push(`${f.name} (${reason})`);
+    }
+    completedBytes += chunkBytes;
+    processedFiles += chunk.length;
+    emit(0, i);
+  }
+
+  return { accepted, rejected };
 }
 
 // A single purpose the server refused to save because it would egress under no-egress. `reason` is

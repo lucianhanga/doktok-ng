@@ -7,9 +7,11 @@ import {
   fetchInflightDocuments,
   fetchIngestionJobs,
   fetchStats,
+  formatBytes,
   retryIngestionJob,
   uploadDocuments,
   type AuditEvent,
+  type UploadProgress,
   type CategorySummary,
   type InflightDocument,
   type IngestionJob,
@@ -44,8 +46,22 @@ function UploadDropZone({
   onUploaded: (accepted: string[], startedAt: number) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const dropzoneRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
+  const [canceling, setCanceling] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const sendingRef = useRef(false);
+  // On phone Overview the dropzone sits below the fold; align its bottom above the status bar.
+  useEffect(() => {
+    if (!busy) return;
+    dropzoneRef.current?.scrollIntoView?.({ block: "end", behavior: "instant" });
+    const raf = requestAnimationFrame(() => {
+      dropzoneRef.current?.scrollIntoView?.({ block: "end", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [busy]);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   // Upload feedback is a toast, not a permanent label: it clears itself after a few seconds,
   // otherwise it lingers forever and reads as "the stats never updated".
@@ -64,7 +80,7 @@ function UploadDropZone({
   );
 
   async function send(files: File[]) {
-    if (files.length === 0) return;
+    if (files.length === 0 || sendingRef.current) return;
     // Refuse the whole batch above the count cap (you can't pick which to keep); clear message.
     if (files.length > MAX_UPLOAD_FILES) {
       showMessage({
@@ -74,19 +90,43 @@ function UploadDropZone({
       return;
     }
     const startedAt = Date.now();
+    sendingRef.current = true;
     setBusy(true);
+    setProgress(null);
+    setCanceling(false);
     setMessage(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const res = await uploadDocuments(files);
-      const parts: string[] = [];
-      if (res.accepted.length) parts.push(`${res.accepted.length} file(s) queued for ingestion`);
-      if (res.rejected.length) parts.push(`${res.rejected.length} rejected: ${res.rejected.join("; ")}`);
-      showMessage({ ok: res.rejected.length === 0, text: parts.join(" · ") || "Nothing to upload" });
+      const res = await uploadDocuments(files, {
+        signal: controller.signal,
+        onProgress: setProgress,
+      });
+      if (res.aborted) {
+        const text =
+          res.accepted.length > 0
+            ? `Upload canceled — ${res.accepted.length} file(s) queued before cancel`
+            : "Upload canceled — no files queued";
+        showMessage({ ok: false, text });
+      } else {
+        const parts: string[] = [];
+        if (res.accepted.length) parts.push(`${res.accepted.length} file(s) queued for ingestion`);
+        if (res.rejected.length) {
+          const shown = res.rejected.slice(0, 4).join("; ");
+          const more = res.rejected.length > 4 ? ` … (+${res.rejected.length - 4} more)` : "";
+          parts.push(`${res.rejected.length} rejected: ${shown}${more}`);
+        }
+        showMessage({ ok: res.rejected.length === 0, text: parts.join(" · ") || "Nothing to upload" });
+      }
       onUploaded(res.accepted, startedAt);
     } catch (e) {
       showMessage({ ok: false, text: e instanceof Error ? e.message : "upload failed" });
     } finally {
+      sendingRef.current = false;
+      abortRef.current = null;
       setBusy(false);
+      setProgress(null);
+      setCanceling(false);
     }
   }
 
@@ -105,10 +145,11 @@ function UploadDropZone({
 
   return (
     <div
-      className={`upload-dropzone${hero ? " hero" : ""}${dragging ? " is-dragging" : ""}`}
+      ref={dropzoneRef}
+      className={`upload-dropzone${hero ? " hero" : ""}${dragging ? " is-dragging" : ""}${busy ? " is-uploading" : ""}`}
       onDragOver={(e) => {
         e.preventDefault();
-        setDragging(true);
+        if (!busy) setDragging(true);
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => {
@@ -116,11 +157,14 @@ function UploadDropZone({
         setDragging(false);
         void send(Array.from(e.dataTransfer.files));
       }}
-      onClick={() => inputRef.current?.click()}
+      onClick={() => {
+        if (!sendingRef.current) inputRef.current?.click();
+      }}
       role="button"
       tabIndex={0}
+      aria-busy={busy || undefined}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") inputRef.current?.click();
+        if (!busy && (e.key === "Enter" || e.key === " ")) inputRef.current?.click();
       }}
       aria-label="Upload documents for ingestion"
     >
@@ -134,8 +178,50 @@ function UploadDropZone({
           e.target.value = "";
         }}
       />
-      <strong>{busy ? "Uploading…" : "Drag documents here to ingest"}</strong>
-      <span className="muted">or click to browse — they appear in Documents as they process</span>
+      {busy ? (
+        <>
+          <strong>{canceling ? "Canceling upload…" : `Uploading ${progress?.percent ?? 0}%`}</strong>
+          <div
+            className="upload-progress"
+            role="progressbar"
+            aria-label="Upload progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress?.percent ?? 0}
+          >
+            <div
+              className="upload-progress-fill"
+              style={{ width: `${progress?.percent ?? 0}%` }}
+            />
+          </div>
+          <span className="muted upload-progress-detail">
+            {progress
+              ? `${progress.processedFiles}/${progress.totalFiles} files · ${formatBytes(progress.loadedBytes)} / ${formatBytes(progress.totalBytes)}${
+                  progress.bytesPerSecond > 0 ? ` · ${formatBytes(progress.bytesPerSecond)}/s` : ""
+                }`
+              : "Starting upload…"}
+          </span>
+          <button
+            type="button"
+            className="upload-cancel-btn"
+            disabled={canceling}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (canceling) return;
+              setCanceling(true);
+              abortRef.current?.abort();
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            {canceling ? "Canceling…" : "Cancel"}
+          </button>
+        </>
+      ) : (
+        <>
+          <strong>Drag documents here to ingest</strong>
+          <span className="muted">or click to browse — they appear in Documents as they process</span>
+        </>
+      )}
       {message && (
         <span role="status" className={message.ok ? "upload-ok" : "upload-fail"}>
           {message.text}

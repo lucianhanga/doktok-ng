@@ -1928,7 +1928,7 @@ try {
     await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
     await send("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: 1 });
     await evaluate("location.hash = '#/overview'");
-    if (mobile) await clickButton("Advanced");
+    await clickButton("Advanced");
     await waitFor("document.querySelectorAll('section[aria-label=\"Overview\"] .pipeline-total-row').length === 19", `${width}px Overview renders 19 rows`);
     await delay(200);
     await evaluate(`document.querySelector('.status-legend-toggle').click()`);
@@ -1959,6 +1959,52 @@ try {
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await evaluate("location.hash = '#/documents'");
   await waitFor("document.querySelector('.datatable, .docs-grid')", "restore desktop documents after overview checks");
+
+  // #916 upload byte-progress UI and Cancel in real Chrome on a phone viewport.
+  await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 800, deviceScaleFactor: 1, mobile: true });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await evaluate("location.hash = '#/overview'");
+  await clickButton("Simple");
+  await waitFor("document.querySelector('.upload-dropzone.hero')", "360px Simple hero dropzone");
+  await evaluate("document.querySelector('.app-main').scrollTop = 0");
+  await evaluate(`(() => {
+    window.__realXHR = window.XMLHttpRequest;
+    window.__xhrs = [];
+    class MockXHR {
+      constructor() { this.upload = {}; this.aborted = false; window.__xhrs.push(this); }
+      open(m, u) { this.method = m; this.url = u; }
+      send(body) { this.body = body; }
+      abort() { this.aborted = true; if (this.onabort) this.onabort(); }
+      emitProgress(loaded, total) { if (this.upload.onprogress) this.upload.onprogress({ lengthComputable: true, loaded, total }); }
+    }
+    window.XMLHttpRequest = MockXHR;
+    const dt = new DataTransfer();
+    for (let i = 0; i < 4; i++) dt.items.add(new File([new Uint8Array(1024)], 'u' + i + '.pdf'));
+    document.querySelector('.upload-dropzone').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  })()`);
+  await waitFor("window.__xhrs.length === 1 && document.querySelector('.upload-progress')", "upload chunk started with progress bar");
+  await evaluate("window.__xhrs[0].emitProgress(1024, 4096)");
+  await waitFor("document.querySelector('.upload-progress')?.getAttribute('aria-valuenow') === '25'", "progress bar reflects 25% byte upload");
+  const uploadUi = await evaluate(`(() => {
+    const bar = document.querySelector('.upload-progress').getBoundingClientRect();
+    const drop = document.querySelector('.upload-dropzone').getBoundingClientRect();
+    const cancel = document.querySelector('.upload-cancel-btn').getBoundingClientRect();
+    const sbTop = document.querySelector('.app-statusbar').getBoundingClientRect().top;
+    return { barW: bar.width, dropW: drop.width, cancelW: cancel.width, cancelH: cancel.height, cancelBottom: cancel.bottom, sbTop, scrollW: document.documentElement.scrollWidth };
+  })()`);
+  assert.ok(uploadUi.barW > 0 && uploadUi.barW <= uploadUi.dropW + 1, `progress bar fits dropzone ${JSON.stringify(uploadUi)}`);
+  assert.ok(uploadUi.cancelW >= 44 && uploadUi.cancelH >= 44, `Cancel coarse target >=44px ${JSON.stringify(uploadUi)}`);
+  assert.ok(uploadUi.cancelBottom <= uploadUi.sbTop + 1, `progress bar and Cancel scrolled into visible area above StatusBar ${JSON.stringify(uploadUi)}`);
+  assert.ok(uploadUi.scrollW <= 360, `upload progress no 360px page overflow (${uploadUi.scrollW})`);
+  await capture("upload-progress-phone-360");
+  await evaluate(`document.querySelector('.upload-cancel-btn').click()`);
+  await waitFor("window.__xhrs[0].aborted === true && !document.querySelector('.upload-progress')", "Cancel aborts active XHR and clears progress UI");
+  await evaluate("window.XMLHttpRequest = window.__realXHR");
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await evaluate("location.hash = '#/documents'");
+  await waitFor("document.querySelector('.datatable, .docs-grid')", "final restore desktop documents view");
+  e2eChecks.push("Upload byte progress bar and 44px Cancel abort on 360px coarse viewport");
 
   console.log(JSON.stringify({ viewport: 390, checks: results, paddedLabelSelection: true, overlayFocus: true, e2eChecks }, null, 2));
   console.log("Documents layout and real-App checks passed.");

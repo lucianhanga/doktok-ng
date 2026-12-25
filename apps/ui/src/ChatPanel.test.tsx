@@ -1933,3 +1933,36 @@ test("legacy localStorage chat modes migrate and persist on load", async () => {
   expect(screen.getByLabelText("Chat mode")).toHaveValue("agentic");
   expect(localStorage.getItem("doktok.chat.mode")).toBe('"agentic"');
 });
+
+test("S1 shows cited sources first plus also-retrieved consulted sources with original indices", async () => {
+  vi.stubGlobal(
+    "fetch",
+    stubChat(() =>
+      sseResponse([
+        frame("meta", {}),
+        frame("token", { delta: "Paid 751.68 [2]." }),
+        frame("sources", {
+          citations: [
+            { index: 1, document_id: "d1", chunk_id: "c1", original_filename: "a.pdf", title: "A", snippet: "s1", relevance: 0.8, cited: false },
+            { index: 2, document_id: "d2", chunk_id: "c2", original_filename: "b.pdf", title: "B", snippet: "s2", relevance: 0.9, cited: true },
+            { index: 3, document_id: "d3", chunk_id: "c3", original_filename: "c.pdf", title: "C", snippet: "s3", relevance: 0.7, cited: false },
+          ],
+        }),
+        frame("done", { grounded: true }),
+      ]),
+    ),
+  );
+  render(<ChatPanel />);
+  await userEvent.type(screen.getByLabelText("Question"), "how much allianz?");
+  await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+  const toggle = await screen.findByRole("button", { name: /Sources 3 documents/ });
+  await userEvent.click(toggle);
+  const region = screen.getByRole("region", { name: "Used sources" });
+  expect(within(region).getByText("a.pdf")).toBeInTheDocument();
+  expect(within(region).getByText("b.pdf")).toBeInTheDocument();
+  expect(within(region).getByText("c.pdf")).toBeInTheDocument();
+  expect(within(region).getAllByText(/also retrieved/)).toHaveLength(2);
+  // Cited document b.pdf must be listed first in the region text order.
+  const text = region.textContent ?? "";
+  expect(text.indexOf("b.pdf")).toBeLessThan(text.indexOf("a.pdf"));
+});

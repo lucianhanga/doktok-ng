@@ -1983,6 +1983,8 @@ export interface Citation {
   relevance?: number | null;
   // How this source reached the model (ADR-0022): passage | graph | document | transaction.
   source_kind?: string | null;
+  // True when explicitly cited inline with [n]; false when also retrieved into context (#961).
+  cited?: boolean;
 }
 
 export interface QueryFilters {

@@ -243,7 +243,11 @@ function SourcesList({
   citations: Citation[];
   onOpenDocument?: (id: string) => void;
 }) {
-  const ranked = [...citations].sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
+  const ranked = [...citations].sort((a, b) => {
+    const ac = a.cited === false ? 1 : 0;
+    const bc = b.cited === false ? 1 : 0;
+    return ac !== bc ? ac - bc : (b.relevance ?? 0) - (a.relevance ?? 0);
+  });
   return (
     <ol className="chat-source-list">
       {ranked.map((c, i) => (
@@ -307,7 +311,14 @@ function InlineSourcesS1({
   onOpenDocument?: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const rows = aggregateCitations(citations);
+  const hasCitedFlags = citations.some((c) => c.cited !== undefined);
+  const ordered = hasCitedFlags
+    ? [...citations].sort((a, b) => (a.cited === false ? 1 : 0) - (b.cited === false ? 1 : 0))
+    : citations;
+  const rows = aggregateCitations(ordered);
+  const citedDocIds = new Set(
+    citations.filter((c) => c.cited !== false).map((c) => c.document_id),
+  );
   if (rows.length === 0) return null;
   const bestSnippet = (docId: string): string => {
     const cs = citations.filter((c) => c.document_id === docId);
@@ -353,6 +364,11 @@ function InlineSourcesS1({
                   <div className="chat-s1-meta muted">
                     {strength && pct != null ? `${strength} · ${pct}% match` : "Document source"}
                     {r.passageCount > 1 ? ` · ${r.passageCount} passages` : ""}
+                    {hasCitedFlags
+                      ? citedDocIds.has(r.document_id)
+                        ? " · cited"
+                        : " · also retrieved"
+                      : ""}
                   </div>
                   {pct != null && (
                     <span

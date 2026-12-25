@@ -250,7 +250,9 @@ def run_quick_stream(
     )
 
     grounded = bool(answer) and REFUSAL not in answer
-    cits = citations_for_answer(answer, hits, relevance, fallback_to_hits=grounded)
+    cits = citations_for_answer(
+        answer, hits, relevance, fallback_to_hits=grounded, include_consulted=True
+    )
     m = turn_metrics(
         t0,
         usage=get_usage(answer_model),

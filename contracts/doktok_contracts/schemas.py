@@ -865,6 +865,8 @@ class Citation(BaseModel):
     # relationship), "document" (a counted/matched document), "transaction" (a financial record).
     # None for legacy/plain RAG citations. The UI shows it as a small per-source badge.
     source_kind: str | None = None
+    # True when the answer explicitly cited this passage with [n]; False = also retrieved (#961).
+    cited: bool = True
 
 
 class Memory(BaseModel):

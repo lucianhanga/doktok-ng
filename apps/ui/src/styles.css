@@ -12584,7 +12584,6 @@ button.ov-warn-line:hover {
   border: 0;
 }
 
-<<<<<<< HEAD
 /* Documents #1035a: compact 2-col status filter (Needs attention & Processing visible without inner scroll)
    + phone 1/2-per-row segmented control + thumb-friendly sticky bulk bar. */
 .docs-status-options {
@@ -12629,7 +12628,6 @@ button.ov-warn-line:hover {
   .bulk-bar[role="toolbar"] select {
     min-height: 42px;
   }
-=======
 /* Overview Option B (#1043): top progress hairline + dimmed cached values until /stats answers. */
 .app-overview-mount {
   display: flex;
@@ -12675,5 +12673,4 @@ button.ov-warn-line:hover {
 }
 .ov-stale-offline {
   color: var(--danger);
->>>>>>> origin/main
 }

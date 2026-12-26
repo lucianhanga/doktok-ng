@@ -86,7 +86,7 @@ const DOCUMENT_SORTS = new Set<DocumentSort>(["acquired", "created", "title", "c
 export function defaultDocumentsUiPrefs(): DocumentsUiPrefs {
   return {
     version: 2,
-    view: "list",
+    view: "thumbnails",
     query: "",
     statuses: [],
     categories: [],

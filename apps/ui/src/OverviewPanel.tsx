@@ -19,6 +19,7 @@ import {
   type Stats,
 } from "./api";
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
+import { PhoneScanner } from "./PhoneScanner";
 import { currentUser } from "./session";
 import { useInterval, useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";
@@ -708,6 +709,7 @@ export function OverviewPanel({
   const [initialSnapshot] = useState(() => readStatsSnapshot(statsCacheKey));
   const isPhone = useMediaQuery("(max-width: 640px)");
   const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const pendingLoads = useRef(0);
@@ -1027,6 +1029,7 @@ export function OverviewPanel({
   useEffect(() => {
     if (mode !== "simple" || !active) return;
     function onKey(e: KeyboardEvent) {
+      if (scannerOpen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
@@ -1048,7 +1051,7 @@ export function OverviewPanel({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode, active, upload.busy, upload.openFiles, isPhone, load]);
+  }, [mode, active, upload.busy, upload.openFiles, isPhone, load, scannerOpen]);
 
   const pendingIngestBlock = hasPendingIngest ? (
     <div className="pending-ingest" role="status">
@@ -1248,11 +1251,11 @@ export function OverviewPanel({
                   className="ov-src-opt"
                   onClick={() => {
                     setSourceSheetOpen(false);
-                    upload.openCamera();
+                    setScannerOpen(true);
                   }}
                 >
                   <span className="ov-src-title">Take photo / scan</span>
-                  <span className="ov-src-sub muted">Capture a paper page with phone camera</span>
+                  <span className="ov-src-sub muted">Multi-page scanner — auto crop, order pages into one PDF</span>
                 </button>
                 <button
                   type="button"
@@ -1263,6 +1266,15 @@ export function OverviewPanel({
                 </button>
               </div>
             </div>
+          )}
+          {scannerOpen && (
+            <PhoneScanner
+              onCancel={() => setScannerOpen(false)}
+              onUpload={(files) => {
+                setScannerOpen(false);
+                void upload.send(files);
+              }}
+            />
           )}
         </div>
       </section>

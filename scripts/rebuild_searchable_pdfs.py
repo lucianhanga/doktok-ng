@@ -129,10 +129,16 @@ def main(argv: list[str] | None = None) -> int:
             )
             for doc_dir in todo
         ]
-        with ProcessPoolExecutor(max_workers=args.workers, max_tasks_per_child=8) as pool:
+        # Note: do NOT use max_tasks_per_child here — CPython's pool deadlock on worker
+        # retirement can wedge all workers after workers*max_tasks tasks. Resumable state
+        # lets operators recycle the container instead if ever needed.
+        with ProcessPoolExecutor(max_workers=args.workers) as pool:
             futures = [pool.submit(_run_one, t) for t in tasks]
             for fut in as_completed(futures):
-                yield fut.result()
+                try:
+                    yield fut.result()
+                except Exception as exc:
+                    yield DocRebuildResult("unknown", "error_future", detail=str(exc))
 
     counts: Counter[str] = Counter()
     old_total = 0

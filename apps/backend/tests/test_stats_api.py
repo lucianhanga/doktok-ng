@@ -1,6 +1,7 @@
 import os
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 import pytest
 from doktok_api.main import create_app
@@ -8,6 +9,7 @@ from doktok_contracts.ports import StatsRepository
 from doktok_contracts.schemas import StatsSummary
 from doktok_core.config import Settings
 from doktok_core.registry import build_registry
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 TOKENS = {"tok-a": "tenant-a"}
@@ -103,7 +105,7 @@ def _client_with_repo(
     repo: object, tmp_path: Path | None = None, tokens: dict[str, str] | None = None
 ) -> TestClient:
     registry = build_registry()
-    registry.register(StatsRepository, repo)  # type: ignore[type-abstract]
+    registry.register(StatsRepository, repo)
     settings = Settings(  # type: ignore[call-arg]
         env="test",
         tenant_tokens=tokens or {"tok-a": "tenant-a"},
@@ -133,9 +135,9 @@ def test_stats_cache_is_per_tenant_and_expires() -> None:
     repo = CountingStatsRepo()
     client = _client_with_repo(repo, tokens={"tok-a": "tenant-a", "tok-b": "tenant-b"})
     clock = [100.0]
-    client.app.state.stats_summary_cache = BoundedTtlCache(
+    cast(FastAPI, client.app).state.stats_summary_cache = BoundedTtlCache(
         10.0, max_entries=16, clock=lambda: clock[0]
-    )  # type: ignore[attr-defined]
+    )
     ha, hb = {"Authorization": "Bearer tok-a"}, {"Authorization": "Bearer tok-b"}
     client.get("/api/v1/stats", headers=ha)
     client.get("/api/v1/stats", headers=hb)

@@ -387,10 +387,7 @@ def test_match_cascade_bounded_memory_skips_huge_gram_buckets_and_matches_refere
         _MAX_GRAM_POSTING,
         MatchCascade,
         canonical_preference,
-        is_canonical,
-        trigram_set,
     )
-    from doktok_core.knowledge_graph.person_match import trigram_similarity
 
     def mk(i: int, name: str) -> KgEntity:
         return KgEntity(
@@ -454,4 +451,3 @@ def test_match_cascade_bounded_memory_skips_huge_gram_buckets_and_matches_refere
     assert isinstance(out, list)
     assert elapsed < 5.0
     assert _MAX_GRAM_POSTING < 1500
-    _ = trigram_set, trigram_similarity, is_canonical

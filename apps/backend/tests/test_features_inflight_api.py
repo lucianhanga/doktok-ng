@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import pytest
 from doktok_api.main import create_app
 from doktok_contracts.ports import DocumentRepository, FeatureRepository
-from doktok_contracts.schemas import Document, DocumentStatus, FeatureStatus
+from doktok_contracts.schemas import Document, DocumentFeature, DocumentStatus, FeatureStatus
 from doktok_core.config import Settings
 from doktok_core.documents.inmemory import InMemoryDocumentRepository
 from doktok_core.features.inmemory import InMemoryFeatureRepository
@@ -227,11 +227,11 @@ def test_inflight_uses_batched_lookups_not_n_plus_one(monkeypatch: pytest.Monkey
     orig_get = docs.get
     orig_rows = features.list_for_document
 
-    def spy_get(tenant_id: str, document_id: str):
+    def spy_get(tenant_id: str, document_id: str) -> Document | None:
         single_get_calls.append(document_id)
         return orig_get(tenant_id, document_id)
 
-    def spy_rows(tenant_id: str, document_id: str):
+    def spy_rows(tenant_id: str, document_id: str) -> list[DocumentFeature]:
         single_rows_calls.append(document_id)
         return orig_rows(tenant_id, document_id)
 

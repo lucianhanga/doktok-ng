@@ -696,7 +696,9 @@ test("a completed document lingers 30s with a full stage-hue bar, then leaves", 
     expect(departedRow.querySelectorAll(".stage-seg.seg-f-extract").length).toBe(1);
     expect(departedRow.querySelectorAll(".stage-seg.seg-done").length).toBe(0);
 
-    await vi.advanceTimersByTimeAsync(31_000); // past the 30s linger
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
     await vi.waitFor(() =>
       expect(screen.queryByText("almost-done.pdf")).not.toBeInTheDocument(),
     );
@@ -866,8 +868,10 @@ test("stale optimistic names expire even when unrelated folder files remain pend
     fireEvent.change(input, { target: { files: [new File(["hello"], "a.pdf", { type: "application/pdf" })] } });
     await vi.waitFor(() => expect(screen.getByText("1 file waiting to be scheduled")).toBeInTheDocument());
 
-    await vi.advanceTimersByTimeAsync(31_000);
-    await vi.waitFor(() => expect(screen.queryByText("a.pdf")).not.toBeInTheDocument());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    expect(screen.queryByText("a.pdf")).not.toBeInTheDocument();
     expect(screen.getByText("1 file waiting to be scheduled")).toBeInTheDocument();
   } finally {
     vi.useRealTimers();
@@ -894,7 +898,9 @@ test("an upload lasting over 30 seconds still shows its accepted filenames", asy
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [new File(["hello"], "a.pdf", { type: "application/pdf" })] } });
 
-    await vi.advanceTimersByTimeAsync(31_000);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
     act(() => {
       uploadXhr!.respond(200, { accepted: ["a.pdf"], rejected: [] });
     });

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 
 from doktok_core.caching import BoundedTtlCache
 
@@ -10,7 +11,7 @@ def test_ttl_hit_and_expiry_and_max_entries() -> None:
     cache: BoundedTtlCache[int] = BoundedTtlCache(10.0, max_entries=2, clock=lambda: clock[0])
     calls = []
 
-    def make(v: int):
+    def make(v: int) -> Callable[[], int]:
         def _run() -> int:
             calls.append(v)
             return v

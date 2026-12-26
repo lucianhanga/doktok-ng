@@ -98,7 +98,11 @@ def test_keep_last_protects_intra_day_snapshots() -> None:
 def test_pgbackrest_retention_is_time_based() -> None:
     text = (REPO_ROOT / "deploy" / "pgbackrest" / "pgbackrest.conf").read_text(encoding="utf-8")
     assert "repo1-retention-full-type=time" in text
-    assert "repo1-retention-full=30" in text
+    assert "repo1-retention-full=7" in text
+    backup_sh = (REPO_ROOT / "deploy" / "backup.sh").read_text(encoding="utf-8")
+    assert '--repo1-retention-full="${DOKTOK_PG_RETENTION_FULL:-7}"' in backup_sh
+    backup_pg_sh = (REPO_ROOT / "deploy" / "backup-pg.sh").read_text(encoding="utf-8")
+    assert "repo1-retention-full=${DOKTOK_PG_RETENTION_FULL:-7}" in backup_pg_sh
 
 
 def test_backup_scripts_record_doc_count_baseline() -> None:

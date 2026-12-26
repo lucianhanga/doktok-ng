@@ -28,9 +28,9 @@ cat >"$conf" <<CONF
 [global]
 repo1-path=$(cd "$PG_DIR" && pwd)
 # Time-based retention (#747): count-based retention lets N post-disaster runs expire the last good
-# full; 30 days of fulls + WAL survive regardless of how many backups run after an incident.
+# full; 7 days of fulls + WAL survive regardless of how many backups run after an incident.
 repo1-retention-full-type=${DOKTOK_PG_RETENTION_TYPE:-time}
-repo1-retention-full=${DOKTOK_PG_RETENTION_FULL:-30}
+repo1-retention-full=${DOKTOK_PG_RETENTION_FULL:-7}
 repo1-cipher-type=aes-256-cbc
 repo1-cipher-pass=${DOKTOK_PGBACKREST_CIPHER_PASS}
 compress-type=lz4
@@ -63,6 +63,6 @@ pg_dur=0
 [ "${pg_t0:-0}" -gt 0 ] && pg_dur="$(( $(date +%s%3N 2>/dev/null || echo 0) - pg_t0 ))"
 log_event pg success true "pgbackrest ${type}" "${pg_extra:+${pg_extra},}\"duration_ms\":${pg_dur}"
 # pgBackRest applies repo1-retention-full as part of the backup; record it as a prune event.
-log_event prune prune true "pgbackrest retention (${DOKTOK_PG_RETENTION_TYPE:-time}=${DOKTOK_PG_RETENTION_FULL:-30})"
+log_event prune prune true "pgbackrest retention (${DOKTOK_PG_RETENTION_TYPE:-time}=${DOKTOK_PG_RETENTION_FULL:-7})"
 ok "pgBackRest ${type} backup complete -> ${PG_DIR}"
 pgbackrest --config="$conf" --stanza=doktok info

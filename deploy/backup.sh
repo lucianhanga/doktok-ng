@@ -56,7 +56,11 @@ if [ "$mode" = "compose" ]; then
     # Run pgbackrest as the postgres user (the WAL archive_command runs as that uid), so the repo
     # files - notably archive.info - stay owned by postgres and remain readable by archive-push.
     # `exec` defaults to root, which would write root-owned files and break WAL archiving (#377).
-    "${compose[@]}" exec -u postgres -T db pgbackrest --stanza=doktok backup --type="$type"
+    # Pass retention on CLI too: single-file bind mount of pgbackrest.conf keeps old inode until
+    # container recreate, whereas backup.sh runs fresh from host on every timer run.
+    "${compose[@]}" exec -u postgres -T db pgbackrest --stanza=doktok backup --type="$type" \
+        --repo1-retention-full-type="${DOKTOK_PG_RETENTION_TYPE:-time}" \
+        --repo1-retention-full="${DOKTOK_PG_RETENTION_FULL:-7}"
     # Capture pg metrics (repo size, db size, backup label) for the DRP (M12 #380). pgbackrest emits
     # JSON; parse it on the host (the db image has no python). Best-effort: empty extra on any failure.
     pg_extra="$("${compose[@]}" exec -u postgres -T db pgbackrest --stanza=doktok info --output=json 2>/dev/null \

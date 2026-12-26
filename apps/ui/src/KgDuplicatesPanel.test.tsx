@@ -395,3 +395,107 @@ test("Order by dropdown reorders group cards and persists selection", async () =
   const select2 = await screen.findByRole("combobox", { name: "Order duplicate groups by" });
   await waitFor(() => expect((select2 as HTMLSelectElement).value).toBe("variants-desc"));
 });
+
+function twoGroupReport(): KgResolutionReport {
+  const r = makeReport();
+  r.clusters = [
+    {
+      ...cl("v-full", "Viviana (Cornelia) Cotirlea", 2, 1132, 32),
+      alias_ids: ["v-6"],
+      alias_labels: ["vivianacotirlea"],
+      alias_values: ["vivianacotirlea"],
+      alias_docs: [32],
+    },
+    {
+      ...cl("mag-full", "Magdalena Cotirlea", 2, 66, 3),
+      alias_ids: ["mag-1"],
+      alias_labels: ["magdalenacotirlea"],
+      alias_values: ["magdalenacotirlea"],
+      alias_docs: [3],
+    },
+  ];
+  r.merge_count = 2;
+  return r;
+}
+
+function installTwoGroupMock() {
+  const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method, body });
+      if (url.includes("/resolution/preview")) return new Response(JSON.stringify(twoGroupReport()), { status: 200 });
+      if (url.includes("/entities/nodes")) return new Response("[]", { status: 200 });
+      if (url.endsWith("/api/v1/entities/unite") && method === "POST") {
+        const b = body as { canonical_id: string; display_name: string | null };
+        return new Response(
+          JSON.stringify({
+            canonical: { id: b.canonical_id, tenant_id: "t1", entity_type: "PERSON", normalized_value: b.canonical_id, display_name: b.display_name, metadata: {} },
+            merged_count: 1,
+            skipped: 0,
+            warnings: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (/\/entities\/[^/]+\/split$/.test(url)) return new Response('{"status":"split"}', { status: 200 });
+      return new Response("{}", { status: 200 });
+    }),
+  );
+  return calls;
+}
+
+test("tick multiple groups and Unite selected groups merges each into its own survivor with one batch Undo", async () => {
+  const user = userEvent.setup();
+  const calls = installTwoGroupMock();
+  render(<KgDuplicatesPanel />);
+
+  const selectAll = await screen.findByRole("checkbox", { name: "Select all duplicate groups" });
+  await user.click(selectAll);
+
+  await user.click(screen.getByRole("button", { name: "Unite selected groups (2)" }));
+  const dialog = screen.getByRole("dialog", { name: "Unite selected groups" });
+  expect(dialog.textContent).toContain("Groups do NOT merge with each other");
+  await user.click(screen.getByRole("button", { name: "Unite 2 groups" }));
+
+  await waitFor(() => {
+    const uniteCalls = calls.filter((c) => c.url.endsWith("/api/v1/entities/unite"));
+    expect(uniteCalls.length).toBe(2);
+    expect(uniteCalls[0].body).toMatchObject({ canonical_id: "v-full", alias_ids: ["v-6"] });
+    expect(uniteCalls[1].body).toMatchObject({ canonical_id: "mag-full", alias_ids: ["mag-1"] });
+  });
+
+  const toast = await screen.findByRole("status", { name: "Merge result" });
+  await user.click(within(toast).getByRole("button", { name: "Undo" }));
+  await waitFor(() => {
+    const splitCalls = calls.filter((c) => /\/entities\/[^/]+\/split$/.test(c.url));
+    expect(splitCalls.length).toBe(2); // v-6 and mag-1 both split back out
+  });
+});
+
+test("per-group checkbox and custom survivor radio respected in batch unite", async () => {
+  const user = userEvent.setup();
+  const calls = installTwoGroupMock();
+  render(<KgDuplicatesPanel />);
+
+  await screen.findByRole("checkbox", { name: "Select group Magdalena Cotirlea" });
+  // Tick ONLY Magdalena group and switch its survivor to magdalenacotirlea variant
+  await user.click(screen.getByRole("checkbox", { name: "Select group Magdalena Cotirlea" }));
+  await user.click(screen.getByRole("radio", { name: "Survivor magdalenacotirlea" }));
+
+  await user.click(screen.getByRole("button", { name: "Unite selected groups (1)" }));
+  await user.click(screen.getByRole("button", { name: "Unite 1 groups" }));
+
+  await waitFor(() => {
+    const uniteCalls = calls.filter((c) => c.url.endsWith("/api/v1/entities/unite"));
+    expect(uniteCalls.length).toBe(1);
+    expect(uniteCalls[0].body).toMatchObject({
+      canonical_id: "mag-1",
+      alias_ids: ["mag-full"], // old canonical folds into the newly chosen survivor
+      display_name: "magdalenacotirlea",
+    });
+  });
+});

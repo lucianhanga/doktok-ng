@@ -164,6 +164,9 @@ export function KgDuplicatesPanel() {
   });
   const [reviewChecked, setReviewChecked] = useState<Record<string, boolean>>({});
   const [groupPicks, setGroupPicks] = useState<Record<string, string>>({});
+  const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set());
+  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<string | null>(null);
 
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -234,6 +237,7 @@ export function KgDuplicatesPanel() {
           picks[cl.canonical_id] = cl.canonical_id;
         });
         setGroupPicks(picks);
+        setSelectedGroupIds(new Set());
       } catch (err) {
         if (!signal?.aborted && mountedRef.current) setError(errorMessage(err));
       } finally {
@@ -417,6 +421,76 @@ export function KgDuplicatesPanel() {
     openModal(items, s.canonical_id);
   }
 
+  function toggleGroupSelected(id: string) {
+    setSelectedGroupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleAllGroups(checked: boolean) {
+    if (!checked) {
+      setSelectedGroupIds(new Set());
+      return;
+    }
+    setSelectedGroupIds(new Set(sortedClusters.map((cl) => cl.canonical_id)));
+  }
+
+  async function runSelectedGroupsBatch() {
+    if (!selectedClusters.length || batchProgress !== null) return;
+    const targets = selectedClusters.slice();
+    let groupsDone = 0;
+    const failed: string[] = [];
+    const allUndoPairs: UndoPair[] = [];
+    setBatchConfirmOpen(false);
+    setError(null);
+
+    for (let i = 0; i < targets.length; i += 1) {
+      const cl = targets[i];
+      const survId = groupPicks[cl.canonical_id] ?? cl.canonical_id;
+      const members = clusterMembers(cl);
+      const otherIds = members.map((m) => m.id).filter((id) => id !== survId);
+      const finalLabel = members.find((m) => m.id === survId)?.label || null;
+      setBatchProgress(`Uniting group ${i + 1} of ${targets.length}…`);
+      try {
+        const res = await uniteKgEntities({
+          canonical_id: survId,
+          alias_ids: otherIds,
+          display_name: finalLabel,
+        });
+        groupsDone += 1;
+        for (const aid of otherIds) {
+          allUndoPairs.push({ canonicalId: res.canonical.id, aliasId: aid });
+        }
+      } catch (err) {
+        failed.push(`${cl.canonical_label}: ${errorMessage(err)}`);
+      }
+    }
+
+    if (!mountedRef.current) return;
+    setBatchProgress(null);
+    setSelectedGroupIds(new Set());
+    setBrowseNonce((n) => n + 1);
+    await loadPreview();
+
+    if (allUndoPairs.length > 0) {
+      showUndoToast({
+        message: `United ${groupsDone} group(s) (${allUndoPairs.length} node folds).`,
+        pairs: allUndoPairs,
+        previousDisplayNames: {},
+      });
+    }
+    if (failed.length > 0) {
+      setError(
+        `${groupsDone} group(s) succeeded, ${failed.length} failed — ${failed.slice(0, 2).join("; ")}`,
+      );
+    } else if (allUndoPairs.length === 0 && groupsDone === 0) {
+      setStatusNote("No group merges were applied.");
+    }
+  }
+
   async function handleBulk(action: "approve" | "reject") {
     if (!report || busy) return;
     const selected = report.review.filter((s) => reviewChecked[pairKey(s)]);
@@ -499,6 +573,11 @@ export function KgDuplicatesPanel() {
     () => sortClusters(clusters, groupSort),
     [clusters, groupSort],
   );
+  const selectedClusters = sortedClusters.filter((cl) =>
+    selectedGroupIds.has(cl.canonical_id),
+  );
+  const allGroupsSelected =
+    sortedClusters.length > 0 && selectedClusters.length === sortedClusters.length;
   const review = report?.review ?? [];
   const checkedReviewCount = review.filter((s) => reviewChecked[pairKey(s)]).length;
   const allReviewChecked = review.length > 0 && checkedReviewCount === review.length;
@@ -588,6 +667,33 @@ export function KgDuplicatesPanel() {
               </div>
             </div>
 
+            {clusters.length > 0 && (
+              <div className="kgd-batch-bar" aria-label="Batch group actions">
+                <label className="kgd-inline-check kgd-small">
+                  <input
+                    type="checkbox"
+                    checked={allGroupsSelected}
+                    aria-label="Select all duplicate groups"
+                    onChange={(e) => toggleAllGroups(e.target.checked)}
+                  />
+                  Select all groups
+                </label>
+                <span className="kgd-muted kgd-small">
+                  {selectedClusters.length > 0
+                    ? `${selectedClusters.length} group(s) ticked — each merges into its own survivor`
+                    : "Tick groups below to unite them all in one step (groups stay separate)"}
+                </span>
+                <button
+                  type="button"
+                  className="kgd-primary-btn kgd-btn-sm"
+                  disabled={selectedClusters.length === 0 || batchProgress !== null}
+                  onClick={() => setBatchConfirmOpen(true)}
+                >
+                  {batchProgress ?? `Unite selected groups (${selectedClusters.length})`}
+                </button>
+              </div>
+            )}
+
             {loading && !report ? (
               <p className="kgd-muted" role="status">
                 Computing duplicate clusters…
@@ -601,6 +707,13 @@ export function KgDuplicatesPanel() {
                 return (
                   <article className="kgd-group" key={cl.canonical_id}>
                     <div className="kgd-group-head">
+                      <input
+                        type="checkbox"
+                        className="kgd-group-check"
+                        checked={selectedGroupIds.has(cl.canonical_id)}
+                        aria-label={`Select group ${cl.canonical_label}`}
+                        onChange={() => toggleGroupSelected(cl.canonical_id)}
+                      />
                       <div className="kgd-group-title">
                         <strong>{cl.canonical_label}</strong>
                         <span className="kgd-muted kgd-small">
@@ -958,6 +1071,76 @@ export function KgDuplicatesPanel() {
           </div>
         </aside>
       </div>
+
+      {batchConfirmOpen && (
+        <div
+          className="admin-dialog-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !batchProgress) setBatchConfirmOpen(false);
+          }}
+        >
+          <div className="kgd-modal" role="dialog" aria-modal="true" aria-label="Unite selected groups">
+            <div className="kgd-modal-head">
+              <strong>Unite {selectedClusters.length} selected groups</strong>
+              <button
+                type="button"
+                className="kgd-icon-btn"
+                aria-label="Close batch groups dialog"
+                disabled={batchProgress !== null}
+                onClick={() => setBatchConfirmOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="kgd-modal-body">
+              <p className="kgd-muted kgd-small kgd-modal-lead">
+                Each group merges into its own chosen survivor. Groups do NOT merge with each other.
+              </p>
+              <div className="kgd-modal-cands">
+                {selectedClusters.map((cl) => {
+                  const members = clusterMembers(cl);
+                  const survId = groupPicks[cl.canonical_id] ?? cl.canonical_id;
+                  const surv = members.find((m) => m.id === survId);
+                  return (
+                    <div className="kgd-cand-card" key={cl.canonical_id}>
+                      <div className="kgd-cand-info">
+                        <div className="kgd-cand-title">
+                          <strong>{surv?.label ?? cl.canonical_label}</strong>
+                          <span className="kgd-chip tok_set">{members.length - 1} fold in</span>
+                        </div>
+                        <div className="kgd-muted kgd-small">
+                          {members
+                            .filter((m) => m.id !== survId)
+                            .map((m) => m.label)
+                            .join(" · ")}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="kgd-modal-foot">
+              <button
+                type="button"
+                className="btn-secondary kgd-btn"
+                disabled={batchProgress !== null}
+                onClick={() => setBatchConfirmOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="kgd-primary-btn"
+                disabled={batchProgress !== null || selectedClusters.length === 0}
+                onClick={() => void runSelectedGroupsBatch()}
+              >
+                {batchProgress ?? `Unite ${selectedClusters.length} groups`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {modalConfig && (
         <UniteEntitiesModal

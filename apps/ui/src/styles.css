@@ -12258,3 +12258,328 @@ tr.row-selected {
   display: flex;
   flex-direction: column;
 }
+
+/* Overview Option A (#1033): spartan Simple on laptop & phone (P1 status line + hairline CTA).
+   Advanced keeps the full tiles / In flight / Stage queues / Pipeline / timeline / dropzone UI. */
+.ov-simple-panel {
+  display: flex;
+  flex-direction: column;
+}
+.ov-simple {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+  padding: 4px 0 12px;
+  color: var(--text);
+}
+.ov-simple.ov-phone {
+  max-width: none;
+  padding-top: 0;
+}
+.ov-hero {
+  padding: 6px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+.ov-big-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.ov-big-num {
+  font-size: clamp(44px, 6vw, 60px);
+  font-weight: 300;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.ov-big-num-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text);
+  cursor: pointer;
+}
+.ov-big-chev {
+  color: var(--accent);
+  font-size: 36px;
+  margin-left: 6px;
+  font-weight: 300;
+}
+.ov-big-unit {
+  color: var(--muted);
+  font-size: 15px;
+}
+.ov-hero-sub {
+  font-size: 13px;
+  margin-top: 6px;
+}
+.ov-p1-status,
+.ov-warn-line {
+  width: 100%;
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  padding: 10px 2px;
+  font-size: 14px;
+  text-align: left;
+}
+button.ov-p1-status,
+button.ov-warn-line {
+  cursor: pointer;
+}
+button.ov-p1-status:hover,
+button.ov-warn-line:hover {
+  background: var(--hover-fill);
+}
+.ov-status-left,
+.ov-warn-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+.ov-warn-line {
+  border-top: 0;
+  color: var(--warning);
+}
+.ov-chev {
+  color: var(--muted);
+  font-size: 18px;
+}
+.ov-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.ov-dot-acc { background: var(--accent); }
+.ov-dot-ok { background: var(--success); }
+.ov-dot-warn { background: var(--warning); }
+.ov-dot-danger { background: var(--danger); }
+.ov-live-block {
+  margin-top: 4px;
+}
+.ov-p1-track {
+  height: 2px;
+  background: transparent;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.ov-p1-track.is-active {
+  background: var(--track-fill);
+}
+.ov-p1-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+.ov-upload-live {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.ov-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  font-size: 12.5px;
+  min-height: 44px;
+}
+.ov-live-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.ov-refresh-mini {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 18px;
+  cursor: pointer;
+}
+.ov-refresh-mini:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ov-spin {
+  display: inline-block;
+  animation: ov-rot 0.8s linear infinite;
+}
+@keyframes ov-rot {
+  to { transform: rotate(360deg); }
+}
+.ov-simple > .upload-ok,
+.ov-simple > .upload-fail {
+  display: block;
+  margin-top: 10px;
+}
+.ov-cta-wrap {
+  margin-top: auto;
+  padding-top: 16px;
+}
+.ov-cta-hairline {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+}
+.ov-cta-hairline:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ov-cta-hairline:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ov-mini-head {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 6px;
+}
+.ov-broken-section {
+  margin-top: 10px;
+}
+.ov-broken-box {
+  border-top: 1px solid var(--border);
+}
+.ov-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--overlay-scrim);
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.ov-source-sheet {
+  background: var(--surface);
+  color: var(--text);
+  border-top: 1px solid var(--border);
+  border-radius: 18px 18px 0 0;
+  padding: 10px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+}
+.ov-grabber {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  margin: 0 auto 10px;
+}
+.ov-sheet-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+.ov-sheet-close {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 17px;
+  cursor: pointer;
+}
+.ov-src-opt {
+  width: 100%;
+  min-height: 60px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 12px 4px;
+  color: var(--text);
+  cursor: pointer;
+}
+.ov-src-title {
+  font-weight: 600;
+  font-size: 14.5px;
+}
+.ov-src-sub {
+  font-size: 12px;
+}
+.ov-src-cancel {
+  width: 100%;
+  margin-top: 12px;
+  min-height: 46px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Phone Overview Advanced KPI tiles: 3 + 2 wrap with zero horizontal overflow (#1033). */
+@media (max-width: 640px) {
+  .stat-tiles.t5.ov-kpi-tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .stat-tiles.t5.ov-kpi-tiles .stat-tile {
+    min-width: 0;
+    padding: 10px 8px;
+  }
+  .stat-tiles.t5.ov-kpi-tiles .stat-tile .stat-label {
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Phone Overview Simple: full-width content aligned with header, no stacked 90% + inner paddings (#1033). */
+@media (max-width: 640px) {
+  .app-main > .app-inner:has(> .app-content > .ov-simple-panel) {
+    width: 100%;
+    max-width: none;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .app-main .panel.ov-simple-panel {
+    padding: 4px 14px 10px;
+  }
+}
+
+.ov-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

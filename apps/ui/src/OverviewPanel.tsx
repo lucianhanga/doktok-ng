@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChangeEvent } from "react";
 
 import {
   dismissIngestionJob,
@@ -18,7 +19,7 @@ import {
   type Stats,
 } from "./api";
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
-import { useInterval } from "./hooks";
+import { useInterval, useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";
 import { StatusLegend } from "./StatusLegend";
 
@@ -36,35 +37,23 @@ interface PendingUploadBatch {
   afterLoadId: number;
 }
 
-// Drag-and-drop (or click-to-browse) document upload (M14 #370). Dropped files are sent to the
-// backend, which writes them into the tenant ingest folder; the normal worker pipeline takes over.
-function UploadDropZone({
-  hero,
+// Shared upload controller (#1033): ONE instance per OverviewPanel mount owns the hidden file
+// inputs, byte progress, abort/cancel, result toast, 101-file cap and INGEST_FILES_EVENT listener.
+// Simple (hairline CTA / phone source sheet) and Advanced (dropzone box) are both views over this
+// single controller, so global drops never trigger two listeners and never upload twice.
+function useDocumentUpload({
   onUploaded,
 }: {
-  hero?: boolean;
   onUploaded: (accepted: string[], startedAt: number) => void;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const dropzoneRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
+  const filesInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
   const [canceling, setCanceling] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
-  // On phone Overview the dropzone sits below the fold; align its bottom above the status bar.
-  useEffect(() => {
-    if (!busy) return;
-    dropzoneRef.current?.scrollIntoView?.({ block: "end", behavior: "instant" });
-    const raf = requestAnimationFrame(() => {
-      dropzoneRef.current?.scrollIntoView?.({ block: "end", behavior: "instant" });
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [busy]);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  // Upload feedback is a toast, not a permanent label: it clears itself after a few seconds,
-  // otherwise it lingers forever and reads as "the stats never updated".
   const messageTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   function showMessage(m: { ok: boolean; text: string }) {
@@ -81,7 +70,6 @@ function UploadDropZone({
 
   async function send(files: File[]) {
     if (files.length === 0 || sendingRef.current) return;
-    // Refuse the whole batch above the count cap (you can't pick which to keep); clear message.
     if (files.length > MAX_UPLOAD_FILES) {
       showMessage({
         ok: false,
@@ -130,8 +118,6 @@ function UploadDropZone({
     }
   }
 
-  // Files forwarded by the GlobalDropOverlay (a drop anywhere in the app) land here, so they go
-  // through the exact same path as a drop on this dropzone.
   const sendRef = useRef(send);
   sendRef.current = send;
   useEffect(() => {
@@ -143,10 +129,132 @@ function UploadDropZone({
     return () => window.removeEventListener(INGEST_FILES_EVENT, onIngest);
   }, []);
 
+  const openFiles = useCallback(() => {
+    if (!sendingRef.current) filesInputRef.current?.click();
+  }, []);
+  const openCamera = useCallback(() => {
+    if (!sendingRef.current) cameraInputRef.current?.click();
+  }, []);
+  const cancel = useCallback(() => {
+    setCanceling(true);
+    abortRef.current?.abort();
+  }, []);
+
+  function onInputChange(e: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    void send(files);
+  }
+
+  return {
+    busy,
+    progress,
+    canceling,
+    message,
+    filesInputRef,
+    cameraInputRef,
+    send,
+    openFiles,
+    openCamera,
+    cancel,
+    onInputChange,
+  };
+}
+
+type UploadController = ReturnType<typeof useDocumentUpload>;
+
+function UploadFileInputs({ upload }: { upload: UploadController }) {
+  return (
+    <>
+      <input
+        ref={upload.filesInputRef}
+        type="file"
+        multiple
+        hidden
+        onChange={upload.onInputChange}
+      />
+      <input
+        ref={upload.cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        onChange={upload.onInputChange}
+      />
+    </>
+  );
+}
+
+function UploadProgressBlock({ upload }: { upload: UploadController }) {
+  const { busy, progress, canceling } = upload;
+  if (!busy) return null;
+  return (
+    <>
+      <strong>{canceling ? "Canceling upload…" : `Uploading ${progress?.percent ?? 0}%`}</strong>
+      <div
+        className="upload-progress"
+        role="progressbar"
+        aria-label="Upload progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progress?.percent ?? 0}
+      >
+        <div
+          className="upload-progress-fill"
+          style={{ width: `${progress?.percent ?? 0}%` }}
+        />
+      </div>
+      <span className="muted upload-progress-detail">
+        {progress
+          ? `${progress.processedFiles}/${progress.totalFiles} files · ${formatBytes(progress.loadedBytes)} / ${formatBytes(progress.totalBytes)}${
+              progress.bytesPerSecond > 0 ? ` · ${formatBytes(progress.bytesPerSecond)}/s` : ""
+            }`
+          : "Starting upload…"}
+      </span>
+      <button
+        type="button"
+        className="upload-cancel-btn"
+        disabled={canceling}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (canceling) return;
+          upload.cancel();
+        }}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        {canceling ? "Canceling…" : "Cancel"}
+      </button>
+    </>
+  );
+}
+
+function UploadToast({ upload }: { upload: UploadController }) {
+  if (!upload.message) return null;
+  return (
+    <span role="status" className={upload.message.ok ? "upload-ok" : "upload-fail"}>
+      {upload.message.text}
+    </span>
+  );
+}
+
+// Click-to-browse / drop box used in Advanced mode; Simple uses the hairline CTA instead.
+function UploadDropZone({ upload }: { upload: UploadController }) {
+  const dropzoneRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const { busy } = upload;
+  useEffect(() => {
+    if (!busy) return;
+    dropzoneRef.current?.scrollIntoView?.({ block: "end", behavior: "instant" });
+    const raf = requestAnimationFrame(() => {
+      dropzoneRef.current?.scrollIntoView?.({ block: "end", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [busy]);
+
   return (
     <div
       ref={dropzoneRef}
-      className={`upload-dropzone${hero ? " hero" : ""}${dragging ? " is-dragging" : ""}${busy ? " is-uploading" : ""}`}
+      className={`upload-dropzone${dragging ? " is-dragging" : ""}${busy ? " is-uploading" : ""}`}
       onDragOver={(e) => {
         e.preventDefault();
         if (!busy) setDragging(true);
@@ -155,78 +263,26 @@ function UploadDropZone({
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        void send(Array.from(e.dataTransfer.files));
+        void upload.send(Array.from(e.dataTransfer.files));
       }}
-      onClick={() => {
-        if (!sendingRef.current) inputRef.current?.click();
-      }}
+      onClick={() => upload.openFiles()}
       role="button"
       tabIndex={0}
       aria-busy={busy || undefined}
       onKeyDown={(e) => {
-        if (!busy && (e.key === "Enter" || e.key === " ")) inputRef.current?.click();
+        if (!busy && (e.key === "Enter" || e.key === " ")) upload.openFiles();
       }}
       aria-label="Upload documents for ingestion"
     >
-      <input
-        ref={inputRef}
-        type="file"
-        multiple
-        hidden
-        onChange={(e) => {
-          void send(Array.from(e.target.files ?? []));
-          e.target.value = "";
-        }}
-      />
       {busy ? (
-        <>
-          <strong>{canceling ? "Canceling upload…" : `Uploading ${progress?.percent ?? 0}%`}</strong>
-          <div
-            className="upload-progress"
-            role="progressbar"
-            aria-label="Upload progress"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progress?.percent ?? 0}
-          >
-            <div
-              className="upload-progress-fill"
-              style={{ width: `${progress?.percent ?? 0}%` }}
-            />
-          </div>
-          <span className="muted upload-progress-detail">
-            {progress
-              ? `${progress.processedFiles}/${progress.totalFiles} files · ${formatBytes(progress.loadedBytes)} / ${formatBytes(progress.totalBytes)}${
-                  progress.bytesPerSecond > 0 ? ` · ${formatBytes(progress.bytesPerSecond)}/s` : ""
-                }`
-              : "Starting upload…"}
-          </span>
-          <button
-            type="button"
-            className="upload-cancel-btn"
-            disabled={canceling}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (canceling) return;
-              setCanceling(true);
-              abortRef.current?.abort();
-            }}
-            onKeyDown={(e) => e.stopPropagation()}
-          >
-            {canceling ? "Canceling…" : "Cancel"}
-          </button>
-        </>
+        <UploadProgressBlock upload={upload} />
       ) : (
         <>
           <strong>Drag documents here to ingest</strong>
           <span className="muted">or click to browse — they appear in Documents as they process</span>
         </>
       )}
-      {message && (
-        <span role="status" className={message.ok ? "upload-ok" : "upload-fail"}>
-          {message.text}
-        </span>
-      )}
+      <UploadToast upload={upload} />
     </div>
   );
 }
@@ -239,6 +295,10 @@ function activityDetail(ev: AuditEvent): string {
   if (ev.description) return ev.description;
   const m = ev.metadata ?? {};
   return String(m.summary ?? m.error_code ?? m.filename ?? "");
+}
+
+function fmtCount(n: number | string): string {
+  return typeof n === "number" ? n.toLocaleString("en-US") : n;
 }
 
 function fileName(job: IngestionJob): string {
@@ -468,11 +528,13 @@ function InFlightList({
   docs,
   departed,
   onChanged,
+  compact = false,
 }: {
   jobs: IngestionJob[];
   docs: InflightDocument[];
   departed: InflightDocument[];
   onChanged: () => void;
+  compact?: boolean;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -493,7 +555,7 @@ function InFlightList({
   }
 
   return (
-    <div className="panel-box">
+    <div className={compact ? "ov-broken-box" : "panel-box"}>
       <ul className="inflight">
         {[...moving, ...broken].map((job) => {
           const isBroken = BROKEN_JOB.has(job.status);
@@ -590,11 +652,13 @@ function InFlightList({
           {actionError}
         </p>
       )}
-      <p className="muted inflight-summary">
-        {moving.length + docs.length} in flight
-        {broken.length > 0 ? ` · ${broken.length} need${broken.length === 1 ? "s" : ""} a decision` : ""}{" "}
-        — bars are colored by stage hue (pulsing = running stage).
-      </p>
+      {!compact && (
+        <p className="muted inflight-summary">
+          {moving.length + docs.length} in flight
+          {broken.length > 0 ? ` · ${broken.length} need${broken.length === 1 ? "s" : ""} a decision` : ""}{" "}
+          — bars are colored by stage hue (pulsing = running stage).
+        </p>
+      )}
     </div>
   );
 }
@@ -610,6 +674,12 @@ export function OverviewPanel({
   onShowDocumentsFilter?: (preset: { needsAttention?: boolean; statuses?: string[] }) => void;
   onOpenActivity?: (eventId: string) => void;
 }) {
+  const isPhone = useMediaQuery("(max-width: 640px)");
+  const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const pendingLoads = useRef(0);
   const [stats, setStats] = useState<Stats | null>(null);
   const [recent, setRecent] = useState<AuditEvent[]>([]);
   const [categories, setCategories] = useState<CategorySummary[]>([]);
@@ -651,6 +721,8 @@ export function OverviewPanel({
   const load = useCallback(() => {
     nextLoadId.current += 1;
     const requestId = nextLoadId.current;
+    pendingLoads.current += 1;
+    setLoading(true);
     Promise.all([
       fetchStats(),
       fetchActivity(),
@@ -686,8 +758,17 @@ export function OverviewPanel({
       })
       .catch((err: unknown) =>
         setError(err instanceof Error ? err.message : "unknown error"),
-      );
+      )
+      .finally(() => {
+        pendingLoads.current = Math.max(0, pendingLoads.current - 1);
+        if (pendingLoads.current === 0) {
+          setLoading(false);
+          setLastLoadedAt(Date.now());
+          setNowMs(Date.now());
+        }
+      });
   }, []);
+  const upload = useDocumentUpload({ onUploaded: handleUploaded });
 
   useEffect(load, [load]);
   useInterval(load, 5000);
@@ -833,8 +914,283 @@ export function OverviewPanel({
     );
   };
 
+  const brokenJobs = inFlight.filter((j) => BROKEN_JOB.has(j.status));
+  const activeCount = Math.max(docsProcessing, inflightDocs.length) + inFlight.length;
+  const statusCount = Math.max(activeCount, hasPendingIngest ? pendingCount : 0);
+  const isActive = statusCount > 0;
+  const warnParts = [
+    docsFailed > 0 ? `${docsFailed} failed` : null,
+    pendingFeatures > 0 ? `${pendingFeatures} need attention` : null,
+  ].filter(Boolean);
+  const warnText = warnParts.join(" · ");
+  const ageSec = lastLoadedAt ? Math.max(0, Math.floor((nowMs - lastLoadedAt) / 1000)) : 0;
+
+  const doneFeatureCount = inflightDocs.reduce(
+    (sum, d) => sum + d.features.filter((f) => f.status === "done").length,
+    0,
+  );
+  const totalFeatureCount = inflightDocs.reduce((sum, d) => sum + Math.max(1, d.features.length), 0);
+  const progressPct =
+    totalFeatureCount > 0
+      ? Math.min(98, Math.max(4, Math.round((doneFeatureCount / totalFeatureCount) * 100)))
+      : taskSums.running + taskSums.queued > 0
+        ? Math.min(98, Math.max(4, Math.round((taskSums.running / (taskSums.running + taskSums.queued)) * 100)))
+        : 35;
+
+  const openUploadCta = () => {
+    if (upload.busy) return;
+    if (isPhone) setSourceSheetOpen(true);
+    else upload.openFiles();
+  };
+
+  useEffect(() => {
+    if (mode !== "simple") return;
+    function onKey(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "Escape") setSourceSheetOpen(false);
+      else if ((e.key === "u" || e.key === "U") && !upload.busy) {
+        if (isPhone) setSourceSheetOpen(true);
+        else upload.openFiles();
+      } else if (e.key === "r" || e.key === "R") {
+        load();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mode, upload.busy, upload.openFiles, isPhone, load]);
+
+  const pendingIngestBlock = hasPendingIngest ? (
+    <div className="pending-ingest" role="status">
+      <strong>{pendingCount} file{pendingCount === 1 ? "" : "s"} waiting to be scheduled</strong>
+      {pendingUploads.some((batch) => batch.names.length > 0) && (
+        <span
+          className="pending-ingest-files muted"
+          title={pendingUploads.flatMap((batch) => batch.names).join(", ")}
+        >
+          {pendingUploads.flatMap((batch) => batch.names).join(" · ")}
+        </span>
+      )}
+    </div>
+  ) : null;
+
+  if (mode === "simple") {
+    return (
+      <section aria-label="Overview" className="panel ov-simple-panel">
+        <h2 className="ov-sr-only">Overview</h2>
+        <UploadFileInputs upload={upload} />
+        <div className={`ov-simple${isPhone ? " ov-phone" : ""}`} data-device={isPhone ? "phone" : "laptop"}>
+          {error && (
+            <p role="alert" className="status-error">
+              Could not load overview: {error}
+            </p>
+          )}
+
+          <div className="ov-hero">
+            <div className="ov-big-line">
+              {onShowDocumentsFilter ? (
+                <button
+                  type="button"
+                  className="ov-big-num-btn"
+                  aria-label={`All documents: ${fmtCount(stats?.documents ?? "-")} — open document list`}
+                  title="Show all documents"
+                  onClick={() => onShowDocumentsFilter({})}
+                >
+                  <span className="ov-big-num">{fmtCount(stats?.documents ?? "-")}</span>
+                  <span className="ov-big-chev" aria-hidden="true">›</span>
+                </button>
+              ) : (
+                <span className="ov-big-num">{fmtCount(stats?.documents ?? "-")}</span>
+              )}
+              <span className="ov-big-unit">documents</span>
+            </div>
+            <div className="ov-hero-sub muted">
+              {fmtCount(stats?.entities ?? "-")} entities · {stats ? categories.length : "-"} categories
+            </div>
+          </div>
+
+          {(docsFailed > 0 || pendingFeatures > 0) &&
+            (onShowDocumentsFilter ? (
+              <button
+                type="button"
+                className="ov-warn-line"
+                aria-label={`${warnText} — open filtered documents`}
+                onClick={() => {
+                  if (docsFailed > 0 && pendingFeatures === 0) onShowDocumentsFilter({ statuses: ["failed"] });
+                  else onShowDocumentsFilter({ needsAttention: true });
+                }}
+              >
+                <span className="ov-warn-left">
+                  <span
+                    className={`ov-dot ${docsFailed > 0 ? "ov-dot-danger" : "ov-dot-warn"}`}
+                    aria-hidden="true"
+                  />
+                  {warnText}
+                </span>
+                <span className="ov-chev" aria-hidden="true">›</span>
+              </button>
+            ) : (
+              <div className="ov-warn-line">
+                <span className="ov-warn-left">
+                  <span className="ov-dot ov-dot-warn" aria-hidden="true" />
+                  {warnText}
+                </span>
+              </div>
+            ))}
+
+          <div className="ov-live-block">
+            {upload.busy ? (
+              <div className="ov-upload-live">
+                <UploadProgressBlock upload={upload} />
+              </div>
+            ) : (
+              <>
+                {onShowDocumentsFilter ? (
+                  <button
+                    type="button"
+                    className="ov-p1-status"
+                    aria-label={isActive ? `Processing ${statusCount} files — open processing documents` : "All caught up — open processing documents"}
+                    onClick={() => onShowDocumentsFilter({ statuses: ["processing"] })}
+                  >
+                    <span className="ov-status-left">
+                      <span className={`ov-dot ${isActive ? "ov-dot-acc" : "ov-dot-ok"}`} aria-hidden="true" />
+                      {isActive ? `Processing ${statusCount} ${statusCount === 1 ? "file" : "files"}` : "All caught up"}
+                    </span>
+                    <span className="ov-chev" aria-hidden="true">›</span>
+                  </button>
+                ) : (
+                  <div className="ov-p1-status">
+                    <span className="ov-status-left">
+                      <span className={`ov-dot ${isActive ? "ov-dot-acc" : "ov-dot-ok"}`} aria-hidden="true" />
+                      {isActive ? `Processing ${statusCount} ${statusCount === 1 ? "file" : "files"}` : "All caught up"}
+                    </span>
+                  </div>
+                )}
+                <div className={`ov-p1-track${isActive ? " is-active" : ""}`} aria-hidden="true">
+                  <div className="ov-p1-fill" style={{ width: `${isActive ? progressPct : 100}%` }} />
+                </div>
+              </>
+            )}
+          </div>
+
+          {pendingIngestBlock}
+
+          {brokenJobs.length > 0 && (
+            <div className="ov-broken-section">
+              <div className="ov-mini-head muted">Needs a decision</div>
+              <InFlightList
+                jobs={brokenJobs}
+                docs={[]}
+                departed={[]}
+                onChanged={load}
+                compact
+              />
+            </div>
+          )}
+
+          <div className="ov-meta-row">
+            <span className="ov-live-label muted">
+              <span className={`ov-dot ${error ? "ov-dot-danger" : "ov-dot-ok"}`} aria-hidden="true" />
+              {loading
+                ? "Refreshing…"
+                : lastLoadedAt
+                  ? `Live · updated ${ageSec}s ago`
+                  : "Connecting…"}
+            </span>
+            <button
+              type="button"
+              className="ov-refresh-mini"
+              onClick={load}
+              aria-label="Refresh"
+              title="Refresh now (R)"
+            >
+              <span className={loading ? "ov-spin" : ""} aria-hidden="true">↻</span>
+            </button>
+          </div>
+
+          <UploadToast upload={upload} />
+
+          <div className="ov-cta-wrap">
+            <button
+              type="button"
+              className="ov-cta-hairline"
+              onClick={openUploadCta}
+              disabled={upload.busy}
+              title="Upload documents (U)"
+            >
+              + Upload documents
+            </button>
+          </div>
+
+          {isPhone && sourceSheetOpen && (
+            <div
+              className="ov-sheet-backdrop"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setSourceSheetOpen(false);
+              }}
+            >
+              <div className="ov-source-sheet" role="dialog" aria-modal="true" aria-label="Add documents">
+                <div className="ov-grabber" aria-hidden="true" />
+                <div className="ov-sheet-head">
+                  <strong>Add documents</strong>
+                  <button
+                    type="button"
+                    className="ov-sheet-close"
+                    aria-label="Close upload menu"
+                    onClick={() => setSourceSheetOpen(false)}
+                  >
+                    ✕
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="ov-src-opt"
+                  onClick={() => {
+                    setSourceSheetOpen(false);
+                    upload.openFiles();
+                  }}
+                >
+                  <span className="ov-src-title">Upload from Files</span>
+                  <span className="ov-src-sub muted">PDF, JPG, PNG, DOCX from device storage</span>
+                </button>
+                <button
+                  type="button"
+                  className="ov-src-opt"
+                  onClick={() => {
+                    setSourceSheetOpen(false);
+                    upload.openCamera();
+                  }}
+                >
+                  <span className="ov-src-title">Take photo / scan</span>
+                  <span className="ov-src-sub muted">Capture a paper page with phone camera</span>
+                </button>
+                <button
+                  type="button"
+                  className="ov-src-cancel"
+                  onClick={() => setSourceSheetOpen(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section aria-label="Overview" className="panel">
+      <UploadFileInputs upload={upload} />
       <div className="result-head">
         <h2>Overview</h2>
         <button type="button" onClick={load}>
@@ -847,32 +1203,16 @@ export function OverviewPanel({
         </p>
       )}
 
-      {mode === "simple" && <UploadDropZone hero onUploaded={handleUploaded} />}
-
-      {mode === "advanced" && (
-        <div className="stat-tiles t5">
-          {tiles.map(renderTile)}
-        </div>
-      )}
+      <div className="stat-tiles t5 ov-kpi-tiles">
+        {tiles.map(renderTile)}
+      </div>
 
       <div className="doc-section">
         <div className="section-head">
           <h3>In flight</h3>
           <StatusLegend />
         </div>
-        {hasPendingIngest && (
-          <div className="pending-ingest" role="status">
-            <strong>{pendingCount} file{pendingCount === 1 ? "" : "s"} waiting to be scheduled</strong>
-            {pendingUploads.some((batch) => batch.names.length > 0) && (
-              <span
-                className="pending-ingest-files muted"
-                title={pendingUploads.flatMap((batch) => batch.names).join(", ")}
-              >
-                {pendingUploads.flatMap((batch) => batch.names).join(" · ")}
-              </span>
-            )}
-          </div>
-        )}
+        {pendingIngestBlock}
         {inFlight.length === 0 && inflightDocs.length === 0 && departed.size === 0 && !hasPendingIngest ? (
           <p className="muted">Pipeline idle - every document is fully processed.</p>
         ) : (
@@ -884,8 +1224,7 @@ export function OverviewPanel({
           />
         )}
       </div>
-
-      {mode === "advanced" && stageQueues.length > 0 && (
+      {stageQueues.length > 0 && (
         <div className="doc-section">
           <h3>Stage queues</h3>
           <div className="panel-box pipeline-totals">
@@ -957,7 +1296,7 @@ export function OverviewPanel({
         </div>
       )}
 
-      {mode === "advanced" && (
+      {(
         <div className="doc-section">
           <h3>Pipeline</h3>
           <div className="panel-box pipeline-totals">
@@ -980,7 +1319,7 @@ export function OverviewPanel({
         </div>
       )}
 
-      {mode === "advanced" && (
+      {(
         <div className="doc-section">
           <h3>Recent activity</h3>
           {recent.length === 0 ? (
@@ -1042,16 +1381,7 @@ export function OverviewPanel({
         </div>
       )}
 
-      {mode === "simple" && (
-        <div className="doc-section">
-          <h3>Library</h3>
-          <div className="stat-tiles t3">
-            {tiles.map(renderTile)}
-          </div>
-        </div>
-      )}
-
-      {mode === "advanced" && <UploadDropZone onUploaded={handleUploaded} />}
+      <UploadDropZone upload={upload} />
     </section>
   );
 }

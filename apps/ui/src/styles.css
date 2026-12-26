@@ -12674,3 +12674,227 @@ button.ov-warn-line:hover {
 .ov-stale-offline {
   color: var(--danger);
 }
+
+/* Phone Document detail — user-chosen Option A (#1042): spartan Overview-like flow with preview
+   first, hairline summary/tabs, and the EXISTING action buttons placed as a sticky bottom bar via
+   display:contents header + flex order (no duplicated buttons, desktop DOM unchanged). */
+.doc-failed-banner {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: baseline;
+}
+.doc-failed-size {
+  font-size: 0.78rem;
+}
+
+@media (max-width: 640px) {
+  .app-main:has(> .app-inner > .doc-detail) {
+    padding-bottom: 0;
+  }
+  .app-main > .app-inner:has(> .doc-detail) {
+    width: 100%;
+    max-width: none;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .doc-detail {
+    display: flex;
+    flex-direction: column;
+    padding: 0 12px 10px;
+  }
+  .doc-detail .doc-card-head.doc-detail-head {
+    display: contents;
+  }
+  .doc-detail-head .doc-back {
+    order: 1;
+    align-self: flex-start;
+    min-height: 44px;
+    font-size: 0.85rem;
+    padding: 0 2px;
+    margin-bottom: 2px;
+  }
+  .doc-detail-title-wrap {
+    order: 2;
+    flex: none;
+    width: 100%;
+  }
+  .doc-detail .doc-card-head h2 {
+    font-size: 1.16rem;
+    font-weight: 600;
+    line-height: 1.28;
+    text-wrap: pretty;
+  }
+  .doc-detail-sub {
+    font-size: 0.75rem;
+    margin-top: 4px;
+    padding-bottom: 6px;
+  }
+  .doc-detail > .banner-warning,
+  .doc-detail > .doc-failed-banner,
+  .doc-detail > p[role="status"],
+  .doc-detail > .status-error {
+    order: 3;
+  }
+  .doc-detail-body {
+    order: 4;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .doc-detail-body .doc-detail-preview-pane {
+    order: 1;
+    position: static;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    margin: 4px 0 6px;
+  }
+  .doc-detail-body .doc-detail-main {
+    order: 2;
+    min-width: 0;
+  }
+  .doc-detail-preview-bar {
+    flex-wrap: nowrap;
+    background: var(--surface);
+    padding: 5px 8px;
+    white-space: nowrap;
+    font-size: 0.76rem;
+  }
+  .doc-detail-preview-bar > span {
+    flex-shrink: 0;
+  }
+  .doc-detail-preview-controls {
+    flex-wrap: nowrap;
+    gap: 4px;
+    margin-left: auto;
+  }
+  .doc-detail-preview-bar button {
+    min-height: 40px;
+    min-width: 34px;
+    padding: 0 7px;
+    font-size: 0.74rem;
+  }
+  .doc-detail-preview-bar button.primary-btn {
+    background: transparent;
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .doc-detail-canvas {
+    max-height: 320px;
+    min-height: 200px;
+    padding: 10px;
+  }
+  .doc-detail .doc-detail-hero.doc-overview {
+    background: transparent;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    padding: 10px 0;
+    margin: 4px 0 6px;
+  }
+  .doc-detail-hero .doc-hero-summary {
+    font-size: 0.86rem;
+    line-height: 1.5;
+  }
+  .doc-detail-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 14px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 10px;
+    scrollbar-width: none;
+  }
+  .doc-detail-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .doc-detail-tabs [role="tab"] {
+    min-height: 42px;
+    padding: 0 2px;
+    border-radius: 0;
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+  .doc-detail-tabs [role="tab"][aria-selected="true"] {
+    background: transparent;
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+  .doc-detail-meta.doc-meta,
+  .doc-detail-similar {
+    background: transparent;
+    border-color: var(--border);
+    border-radius: 8px;
+  }
+  .doc-detail .doc-detail-actions {
+    order: 5;
+    position: sticky;
+    bottom: 0;
+    z-index: 25;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 1px solid var(--border-strong);
+    border-radius: 12px 12px 0 0;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    margin: 10px 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    box-shadow: 0 -6px 20px var(--shadow);
+  }
+  .doc-detail-actions > button,
+  .doc-detail-actions > a {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    min-height: 44px;
+    padding: 0 7px;
+    font-size: 0.8rem;
+    justify-content: center;
+    background: transparent;
+    border-color: var(--border-strong);
+  }
+  /* Advanced has no ⋯ wrapper: first row Preview/Open/Download, second row 3 compact OCR tools. */
+  .doc-detail-actions:not(:has(.doc-more-wrap)) > button:nth-of-type(1),
+  .doc-detail-actions:not(:has(.doc-more-wrap)) > a {
+    flex: 1 1 30%;
+  }
+  .doc-detail-actions:not(:has(.doc-more-wrap)) > button:nth-of-type(n+2) {
+    flex: 1 1 30%;
+    font-size: 0.72rem;
+    padding: 0 4px;
+  }
+  .doc-detail-actions .primary-btn {
+    background: transparent;
+    color: var(--accent);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  .doc-detail-actions .doc-more-wrap {
+    position: relative;
+    flex: 0 0 auto;
+    display: flex;
+    align-items: stretch;
+  }
+  .doc-detail-actions .doc-more-wrap > button {
+    min-width: 44px;
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    margin: 0;
+    padding: 0;
+    flex: none;
+    align-self: center;
+  }
+  .doc-detail-actions .doc-more-menu {
+    bottom: calc(100% + 8px);
+    top: auto;
+    right: 0;
+    box-shadow: 0 -8px 26px var(--shadow);
+  }
+  .doc-detail-actions .doc-more-menu button {
+    min-height: 44px;
+    font-size: 0.85rem;
+  }
+}

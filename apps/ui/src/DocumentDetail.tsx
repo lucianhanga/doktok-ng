@@ -17,6 +17,7 @@ import {
   fetchDocumentRelations,
   fetchSimilarDocuments,
   fetchTags,
+  formatBytes,
   formatDuration,
   formatMoneyMinor,
   formatSignedMoneyMinor,
@@ -1394,6 +1395,12 @@ export function DocumentDetail({
     }
   }
 
+  const rawSizeBytes = doc?.metadata?.size_bytes;
+  const sizeLabel =
+    typeof rawSizeBytes === "number" && Number.isFinite(rawSizeBytes) && rawSizeBytes >= 0
+      ? formatBytes(rawSizeBytes)
+      : "";
+
   const subLine = doc
     ? [
         doc.original_filename,
@@ -1403,6 +1410,7 @@ export function DocumentDetail({
         typeof pageCount === "number" && pageCount > 0
           ? `${pageCount.toLocaleString()} page${pageCount === 1 ? "" : "s"}`
           : null,
+        sizeLabel || null,
       ]
         .filter(Boolean)
         .join(" · ")
@@ -1414,7 +1422,7 @@ export function DocumentDetail({
   }
 
   return (
-    <section aria-label="Document detail" className="panel doc-card doc-detail">
+    <section aria-label="Document detail" className="panel doc-card doc-detail" data-status={doc?.status ?? undefined}>
       <header ref={headerRef} className="doc-card-head doc-detail-head">
         <button type="button" className="link-button doc-back" onClick={onClose}>
           &larr; Back to documents
@@ -1607,8 +1615,13 @@ export function DocumentDetail({
         </div>
       )}
       {doc?.status === "failed" && (
-        <div className="banner-warning" role="status">
+        <div className="banner-warning doc-failed-banner" role="status">
           <span>Ingestion failed for this document.</span>
+          {sizeLabel && (
+            <span className="muted doc-failed-size">
+              {sizeLabel} file size · partial OCR / metadata preserved
+            </span>
+          )}
           {canWrite && (
             <button type="button" onClick={reingest}>
               Retry ingestion →

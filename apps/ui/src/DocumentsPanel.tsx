@@ -1527,8 +1527,6 @@ export function DocumentsPanel({
   const [activeCellDocId, setActiveCellDocId] = useState<string | null>(null);
   const [thumbsGridEl, setThumbsGridEl] = useState<HTMLDivElement | null>(null);
   const gridColumnCount = useGridColumnCount(thumbsGridEl, thumbSize);
-  const expandedDocumentIdRef = useRef<string | null>(null);
-  expandedDocumentIdRef.current = expandedDocumentId;
   const [selectionMode, setSelectionMode] = useState<SelectionMode>("manual");
   const [loading, setLoading] = useState(true);
   // When the snapshot was truncated at the cap, the banner must say "first N of total", not "all".
@@ -1840,9 +1838,6 @@ export function DocumentsPanel({
       setExpandedDocumentId(null);
     }
   }, [docs, expandedDocumentId]);
-  const toggleInlineDocument = useCallback((id: string) => {
-    setExpandedDocumentId((current) => current === id ? null : id);
-  }, []);
   const expandedDocuments = useMemo(
     () => expandedDocumentId ? { [expandedDocumentId]: true } : {},
     [expandedDocumentId],
@@ -2401,9 +2396,8 @@ export function DocumentsPanel({
               <button
                 type="button"
                 className="link-button"
-                aria-expanded={expandedDocumentIdRef.current === d.id}
-                aria-controls={`document-inline-${d.id}`}
-                onClick={() => toggleInlineDocument(d.id)}
+                title="Open document"
+                onClick={() => onOpenDocument?.(d.id)}
               >
                 {d.title ?? d.original_filename}
               </button>
@@ -2580,7 +2574,7 @@ export function DocumentsPanel({
         },
       },
     ],
-    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, state, busy, canReprocess, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups, toggleInlineDocument],
+    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, state, busy, canReprocess, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups],
   );
 
   const simpleColumns = useMemo<ColumnDef<DokDocument, unknown>[]>(
@@ -3002,11 +2996,11 @@ export function DocumentsPanel({
           onSortingChange={mode === "simple" ? undefined : handleTableSortingChange}
           manualSorting
           density={mode === "advanced" ? "compact" : "comfortable"}
-          expanded={mode === "advanced" ? expandedDocuments : undefined}
-          onExpandedChange={mode === "advanced" ? changeExpandedDocuments : undefined}
+          expanded={expandedDocuments}
+          onExpandedChange={changeExpandedDocuments}
           singleExpansion
           detailIdPrefix="document-inline"
-          renderDetail={mode === "advanced" ? (doc) => (
+          renderDetail={(doc) => (
             <DocumentInlineDetails
               doc={doc}
               features={state.kind === "ok" ? (state.features.get(doc.id) ?? []) : []}
@@ -3014,7 +3008,7 @@ export function DocumentsPanel({
               tags={state.kind === "ok" ? (state.tags[doc.id] ?? []) : []}
               onOpen={onOpenDocument}
             />
-          ) : undefined}
+          )}
           showColumnControls={mode === "advanced"}
           rowClassName={(doc) =>
             mode === "advanced" && selected.has(doc.id) ? "row-selected" : undefined

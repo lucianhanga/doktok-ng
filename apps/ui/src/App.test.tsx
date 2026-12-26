@@ -267,8 +267,8 @@ test("opening and closing DocumentDetail preserves every loaded Documents page",
   await screen.findByText("Showing 60 of 60 documents");
   const listCalls = fetchMock.mock.calls.filter(([input]) => String(input).startsWith("/api/v1/documents?")).length;
 
+  // Document name click opens the document view directly (#1016).
   fireEvent.click(screen.getByRole("button", { name: "d0.pdf" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Open details" }));
   await screen.findByRole("heading", { name: /d0\.pdf/ });
   fireEvent.click(await screen.findByRole("button", { name: /Back to documents/ }));
 

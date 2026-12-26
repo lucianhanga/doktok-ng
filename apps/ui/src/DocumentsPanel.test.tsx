@@ -781,7 +781,7 @@ function feat(document_id: string, feature: string, status = "done") {
   return { document_id, feature, status, feature_version: 1, attempts: 1, max_attempts: 3 };
 }
 
-test("Advanced Rich inspection expands compact title rows with metadata and Open details", async () => {
+test("Rich inspection: chevron toggles inline details while document name opens document view", async () => {
   const onOpen = vi.fn();
   mockDocs(
     [
@@ -795,14 +795,17 @@ test("Advanced Rich inspection expands compact title rows with metadata and Open
   );
   render(<DocumentsPanel onOpenDocument={onOpen} />);
   const title = await screen.findByRole("button", { name: "Report" });
-  expect(title).toHaveAttribute("aria-expanded", "false");
-  expect(title).toHaveAttribute("aria-controls", "document-inline-a");
+  expect(title).not.toHaveAttribute("aria-expanded");
+  expect(title).not.toHaveAttribute("aria-controls");
+  const expanders = screen.getAllByRole("button", { name: "Expand details" });
+  expect(expanders[0]).toHaveAttribute("aria-expanded", "false");
+  expect(expanders[0]).toHaveAttribute("aria-controls", "document-inline-a");
   expect(screen.queryByText("a.pdf")).not.toBeInTheDocument();
 
-  fireEvent.click(screen.getAllByRole("button", { name: "Expand details" })[0]);
+  fireEvent.click(expanders[0]);
   const detail = document.getElementById("document-inline-a");
   expect(detail).not.toBeNull();
-  expect(screen.getByRole("button", { name: "Report" })).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getAllByRole("button", { name: "Collapse details" })[0]).toHaveAttribute("aria-expanded", "true");
   expect(within(detail!).getByText("A concise summary")).toBeInTheDocument();
   expect(within(detail!).getByText("a.pdf")).toBeInTheDocument();
   expect(within(detail!).getByText("Finance")).toBeInTheDocument();
@@ -814,10 +817,21 @@ test("Advanced Rich inspection expands compact title rows with metadata and Open
   fireEvent.click(within(detail!).getByRole("button", { name: "Open details" }));
   expect(onOpen).toHaveBeenCalledWith("a");
 
+  // Clicking another row's name opens that document instead of toggling inline details.
+  onOpen.mockClear();
   fireEvent.click(screen.getByRole("button", { name: "Second" }));
+  expect(onOpen).toHaveBeenCalledWith("b");
+  expect(document.getElementById("document-inline-b")).toBeNull();
+  expect(document.getElementById("document-inline-a")).not.toBeNull();
+
+  // Clicking row B's chevron (the only remaining "Expand details" button) moves single expansion to B.
+  fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
   expect(document.getElementById("document-inline-b")).not.toBeNull();
   expect(document.getElementById("document-inline-a")).toBeNull();
   expect(screen.getAllByRole("button", { name: "Collapse details" })).toHaveLength(1);
+  // Chevron click collapses again.
+  fireEvent.click(screen.getByRole("button", { name: "Collapse details" }));
+  expect(document.getElementById("document-inline-b")).toBeNull();
 });
 
 test("filtering away and restoring a document does not restore its stale expansion", async () => {
@@ -1497,6 +1511,7 @@ test("Simple lists Document, Category, Document date, and Status with document-l
   await screen.findByRole("button", { name: "Report" });
   const headers = screen.getAllByRole("columnheader");
   expect(headers.map((header) => header.textContent?.replace("⚠", "").trim())).toEqual([
+    "", // expander column (chevron only, inline expand enabled in Simple too)
     "Document",
     "Category",
     "Document date Document date is extracted from the document's content and may be inaccurate — it is not the system ingest time.",
@@ -2881,4 +2896,34 @@ test("source_missing failed document offers Re-upload, uploads replacement and r
     fetchMock.mock.calls.some(([input]) => String(input).includes("/reingest")),
   ).toBe(false);
   expect(await screen.findByText(/re-uploaded for processing/)).toBeInTheDocument();
+});
+
+
+test("Simple list view also supports chevron inline expand and name opens document view", async () => {
+  const onOpen = vi.fn();
+  mockDocs(
+    [doc({ id: "s1", title: "Simple report", original_filename: "simple.pdf", summary: "Summary text" })],
+    [],
+    [],
+    [],
+  );
+  render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
+  const nameBtn = await screen.findByRole("button", { name: "Simple report" });
+  expect(nameBtn).not.toHaveAttribute("aria-expanded");
+
+  const chev = screen.getByRole("button", { name: "Expand details" });
+  expect(chev).toHaveAttribute("aria-controls", "document-inline-s1");
+  fireEvent.click(chev);
+  expect(document.getElementById("document-inline-s1")).not.toBeNull();
+  expect(onOpen).not.toHaveBeenCalled();
+
+  // Clicking chevron again collapses without opening document view.
+  fireEvent.click(screen.getByRole("button", { name: "Collapse details" }));
+  expect(document.getElementById("document-inline-s1")).toBeNull();
+  expect(onOpen).not.toHaveBeenCalled();
+
+  // Name click opens document view without expanding inline details.
+  fireEvent.click(nameBtn);
+  expect(onOpen).toHaveBeenCalledWith("s1");
+  expect(document.getElementById("document-inline-s1")).toBeNull();
 });

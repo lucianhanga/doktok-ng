@@ -93,7 +93,7 @@ test("renders an image preview with new-tab + download and a safe rel", async ()
   expect(screen.getByLabelText("Close preview")).toBeInTheDocument();
 });
 
-test("previews an office document on the paginated page canvas; download keeps the original", async () => {
+test("previews an office document in the native PDF iframe (text layer) and download keeps original", async () => {
   const fetchMock = stubMediaFetch();
   render(
     <DocumentPreviewModal
@@ -107,13 +107,12 @@ test("previews an office document on the paginated page canvas; download keeps t
     />,
   );
 
-  // Option 1: Document mode shows the rendered PDF page image, not the native iframe.
-  const img = await screen.findByAltText("Page 1");
-  expect(img.getAttribute("src")).toBe("blob:mock");
+  const frame = await screen.findByTitle("Preview of report.docx");
+  expect(frame.getAttribute("src")).toBe("blob:mock");
   expect(fetchMock).toHaveBeenCalledWith(
-    "/api/v1/documents/d1/page/1/image?dpi=150",
+    "/api/v1/documents/d1/file?variant=normalized",
   );
-  expect(screen.queryByTitle("Preview of report.docx")).not.toBeInTheDocument();
+  expect(screen.queryByAltText("Page 1")).not.toBeInTheDocument();
 
   // Download still hands back the original .docx, not the converted PDF.
   expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute(
@@ -163,13 +162,13 @@ test("stays in Document mode on open and preserves page and zoom across Text reg
   );
   expect(screen.queryByLabelText("Text regions")).not.toBeInTheDocument();
 
+  await user.click(regionsToggle);
+  expect(regionsToggle).toHaveAttribute("aria-pressed", "true");
+
   await user.click(screen.getByRole("button", { name: "Next page" }));
   expect(screen.getByText("Page 2 / 2")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Zoom in" }));
   expect(screen.getByText("115%")).toBeInTheDocument();
-
-  await user.click(regionsToggle);
-  expect(regionsToggle).toHaveAttribute("aria-pressed", "true");
   const rail = screen.getByRole("complementary", { name: "Text regions" });
   expect(rail).toHaveTextContent("Page 2 text regions (1)");
   expect(await screen.findByAltText("Page 2")).toBeInTheDocument();
@@ -186,10 +185,9 @@ test("stays in Document mode on open and preserves page and zoom across Text reg
   const railButtons = rail.querySelectorAll("button.preview-ocr-item");
   expect(railButtons.length).toBe(1);
 
-  // Toggle back and forth: page and zoom are preserved.
+  // Toggle back and forth: native PDF iframe is restored and page/zoom state is preserved.
   await user.click(screen.getByRole("button", { name: "Document" }));
-  expect(screen.getByText("Page 2 / 2")).toBeInTheDocument();
-  expect(screen.getByText("115%")).toBeInTheDocument();
+  expect(await screen.findByTitle("Preview of invoice.pdf")).toBeInTheDocument();
   expect(screen.queryByRole("complementary", { name: "Text regions" })).not.toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "Text regions" }));
@@ -209,8 +207,10 @@ test("supports keyboard shortcuts for page, zoom and fit when not typing in an i
       onClose={() => {}}
     />,
   );
+  // Page/zoom keyboard shortcuts operate on the OCR page canvas (Text regions mode).
+  await userEvent.click(await screen.findByRole("button", { name: "Text regions" }));
   await screen.findByAltText("Page 1");
-  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/file"))).toBe(false);
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/file"))).toBe(true);
 
   fireEvent.keyDown(document, { key: "+" });
   expect(screen.getByText("115%")).toBeInTheDocument();
@@ -261,4 +261,88 @@ test("shows a not-previewable fallback for unsupported types", () => {
   );
   expect(screen.getByText(/Preview is not available/)).toBeInTheDocument();
   expect(screen.getByRole("link", { name: /Open in new tab/ })).toBeInTheDocument();
+});
+
+
+test("scanned PDF Document view loads variant=normalized PDF in iframe for selectable text", async () => {
+  const fetchMock = stubLayoutAndMedia();
+  render(
+    <DocumentPreviewModal
+      doc={doc({
+        detected_mime: "application/pdf",
+        original_filename: "scan.pdf",
+        metadata: { system_document: "normalized/searchable.pdf", page_count: 2 },
+      })}
+      onClose={() => {}}
+    />,
+  );
+
+  const frame = await screen.findByTitle("Preview of scan.pdf");
+  expect(frame.getAttribute("src")).toBe("blob:mock");
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/api/v1/documents/d1/file?variant=normalized",
+  );
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/page/"))).toBe(false);
+  expect(screen.getByRole("link", { name: /Open in new tab/ })).toHaveAttribute(
+    "href",
+    "/api/v1/documents/d1/file?variant=normalized",
+  );
+});
+
+test("retries original PDF URL when normalized PDF fetch fails, then still renders iframe", async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.includes("variant=normalized")) return new Response("missing", { status: 404 });
+    if (url.includes("/layout")) {
+      return new Response(JSON.stringify({ document_id: "d1", pages: TWO_PAGES }), { status: 200 });
+    }
+    return new Response(new Blob(["pdf"], { type: "application/pdf" }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  render(
+    <DocumentPreviewModal
+      doc={doc({
+        detected_mime: "application/pdf",
+        original_filename: "report.pdf",
+        metadata: { system_document: "normalized/searchable.pdf", page_count: 2 },
+      })}
+      onClose={() => {}}
+    />,
+  );
+
+  const frame = await screen.findByTitle("Preview of report.pdf");
+  expect(frame.getAttribute("src")).toBe("blob:mock");
+  expect(fetchMock).toHaveBeenCalledWith("/api/v1/documents/d1/file");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("falls back to page-image canvas when both PDF variants fail to load", async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.includes("/layout")) {
+      return new Response(JSON.stringify({ document_id: "d1", pages: TWO_PAGES }), { status: 200 });
+    }
+    if (url.includes("/page/")) {
+      return new Response(new Blob(["png"], { type: "image/png" }), { status: 200 });
+    }
+    return new Response("missing", { status: 404 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  render(
+    <DocumentPreviewModal
+      doc={doc({
+        detected_mime: "application/pdf",
+        original_filename: "broken.pdf",
+        metadata: { system_document: "normalized/searchable.pdf", page_count: 2 },
+      })}
+      onClose={() => {}}
+    />,
+  );
+
+  const img = await screen.findByAltText("Page 1");
+  expect(img).toBeInTheDocument();
+  expect(screen.getByText("Page 1 / 2")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

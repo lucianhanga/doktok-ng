@@ -32,9 +32,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 /** Accessible file preview overlay (native <dialog>: focus trap + ESC for free).
- * Option A modal: canvas + clickable OCR regions rail. Document view for PDFs/office uses the
- * paginated page-image canvas (Option 1) with native <iframe> fallback; page and zoom state are
- * shared across Document <-> Text regions so toggling never resets them. */
+ * Modal with native PDF text-layer view + clickable OCR regions rail. Document view for PDFs
+ * and Office-converted PDFs renders the canonical normalized PDF in an authenticated <iframe>
+ * so users can select/copy/search text natively; Text regions keeps the paginated page-image
+ * OCR box canvas, and page images also serve as fallback if the PDF itself cannot load. */
 export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const pointerDownOutside = useRef(false);
@@ -52,15 +53,23 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
   const originalKind = kindFor(doc.detected_mime);
   const usesNormalizedPdf = originalKind === "unsupported" && hasNormalizedPdf(doc);
   const kind = usesNormalizedPdf ? "pdf" : originalKind;
-  const fileUrl = usesNormalizedPdf
-    ? documentFileUrl(doc.id, { variant: "normalized" })
-    : documentFileUrl(doc.id);
-  const newTabUrl = fileUrl;
+  const fileUrl = documentFileUrl(doc.id);
+  // variant=normalized resolves system_document: normalized/searchable.pdf (OCR text layer) for
+  // scanned PDFs, normalized/original.pdf for born-digital PDFs, and the converted PDF for Office.
+  const pdfPreviewUrl = documentFileUrl(doc.id, {
+    variant: hasNormalizedPdf(doc) ? "normalized" : "original",
+  });
+  const newTabUrl = kind === "pdf" ? pdfPreviewUrl : fileUrl;
   const downloadUrl = documentFileUrl(doc.id, { disposition: "attachment" });
-  // Fetch the whole PDF blob ONLY when a page image failed and native <iframe> fallback is needed.
+  // If the normalized PDF is missing/unreadable, retry the original PDF once before falling
+  // back to page images. Authenticated fetch -> blob: URL so <iframe> never sends raw JWT-less URLs.
+  const [pdfTryOriginal, setPdfTryOriginal] = useState(false);
+  const activePdfUrl = pdfTryOriginal ? fileUrl : pdfPreviewUrl;
   const { blobUrl: pdfBlobUrl, error: pdfError } = useAuthBlobUrl(
-    kind === "pdf" && failedPages.size > 0 ? fileUrl : null,
+    kind === "pdf" ? activePdfUrl : null,
   );
+
+  const pdfNativeReady = kind === "pdf" && mode === "document" && pdfBlobUrl !== null && !pdfError;
 
   const closeDialog = useCallback(() => {
     const dialog = ref.current;
@@ -107,8 +116,8 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
   }, [fileUrl, kind]);
 
   useEffect(() => {
-    if (pdfError) setStatus("error");
-  }, [pdfError]);
+    if (pdfError && !pdfTryOriginal) setPdfTryOriginal(true);
+  }, [pdfError, pdfTryOriginal]);
 
   // Load OCR geometry best-effort. Never auto-switch to regions: modal opens on Document view.
   useEffect(() => {
@@ -116,6 +125,7 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
     setPageIdx(0);
     setSelectedLine(0);
     setFailedPages(new Set());
+    setPdfTryOriginal(false);
     setMode("document");
   }, [doc.id]);
 
@@ -152,6 +162,7 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (pdfNativeReady) return;
       if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return;
       if (e.key === "ArrowLeft" && pageCount > 1) {
         e.preventDefault();
@@ -174,7 +185,7 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [pageCount, zoomIn, zoomOut]);
+  }, [pageCount, zoomIn, zoomOut, pdfNativeReady]);
 
   function goPage(next: number) {
     setPageIdx(Math.max(0, Math.min(pageCount - 1, next)));
@@ -197,11 +208,12 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
 
   const showRegions = mode === "regions" && layoutPages.length > 0;
   const pageImgFailed = failedPages.has(pageNumber);
-  // Fetch the whole PDF blob ONLY when falling back to native <iframe> view, not on every modal open.
+  const pdfNativeFailed = kind === "pdf" && pdfTryOriginal && pdfError;
+  const pdfLoading = kind === "pdf" && mode === "document" && !pdfNativeReady && !pdfNativeFailed;
 
   const currentLines =
     layoutPages.find((p) => p.page_number === pageNumber)?.lines ?? [];
-  const showTransport = kind === "pdf" || showRegions;
+  const showTransport = (kind === "pdf" || showRegions) && !pdfNativeReady;
 
   const regionsBody = (
     <div className="preview-main">
@@ -339,34 +351,33 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
         <div className="preview-body" aria-busy={false}>
           {regionsBody}
         </div>
-      ) : kind === "pdf" && !pageImgFailed ? (
+      ) : pdfNativeReady ? (
+        <div className="preview-body preview-body-pdf" aria-busy="false">
+          <iframe
+            title={`Preview of ${doc.original_filename}`}
+            src={pdfBlobUrl}
+            onLoad={() => setStatus("ready")}
+          />
+        </div>
+      ) : kind === "pdf" && pdfNativeFailed && !pageImgFailed ? (
         <div className="preview-body" aria-busy={false}>
           {pdfPageBody}
         </div>
       ) : (
         <div
           className="preview-body"
-          aria-busy={
-            kind === "pdf" ? pageImgFailed && !pdfBlobUrl && !pdfError : status === "loading"
-          }
+          aria-busy={pdfLoading || (mode === "document" && status === "loading" && kind === "image")}
         >
-          {((mode === "document" && status === "loading" && kind !== "unsupported" && kind !== "pdf") ||
-            (kind === "pdf" && pageImgFailed && !pdfBlobUrl && !pdfError)) && (
+          {((mode === "document" && status === "loading" && kind === "image") || pdfLoading) && (
             <p role="status" className="empty">
               Loading preview...
             </p>
           )}
-          {(status === "error" || pdfError) && (
+          {((kind === "pdf" && pdfNativeFailed && pageImgFailed) ||
+            (kind !== "pdf" && status === "error")) && (
             <p role="alert" className="status-error">
               This file could not be loaded. Try opening it in a new tab or downloading it.
             </p>
-          )}
-          {kind === "pdf" && pageImgFailed && pdfBlobUrl && (
-            <iframe
-              title={`Preview of ${doc.original_filename}`}
-              src={pdfBlobUrl}
-              onLoad={() => setStatus("ready")}
-            />
           )}
           {mode === "document" && kind === "image" && (
             <AuthImg

@@ -42,7 +42,6 @@ import {
 import { Markdown } from "./Markdown";
 import { keyboardOffsetPx, useMediaQuery } from "./hooks";
 import { loadJSON, saveJSON } from "./persist";
-import { VoiceModeStage } from "./VoiceModeStage";
 import { speakAnswerAloud, stopSpeaking } from "./tts";
 import {
   VoiceDictationSession,
@@ -50,6 +49,7 @@ import {
   getSpeechRecognitionConstructor,
   installOnDeviceLanguage,
   isVoiceLangCode,
+  labelForLangCode,
   tagForCode,
   type OnDeviceStatus,
   type VoiceLangCode,
@@ -67,6 +67,25 @@ const VOICE_ONDEVICE_KEY = "doktok.voice.ondevice";
 const VOICE_TTS_KEY = "doktok.voice.tts";
 const VOICE_HF_KEY = "doktok.voice.handsfree";
 export type ChatMode = "quick" | "deep" | "agentic";
+const CHAT_LEVEL_OPTIONS: Array<{ value: ChatMode; label: string; hint: string }> = [
+  { value: "quick", label: "Quick", hint: "Quick · index, KG & memory" },
+  { value: "deep", label: "Deep", hint: "Deep · RAG rerank + retries" },
+  { value: "agentic", label: "Agentic", hint: "Agentic · tools, web & judge" },
+];
+
+const VOICE_LANG_OPTIONS: Array<{ code: VoiceLangCode; short: string; label: string }> = [
+  { code: "de", short: "DE", label: "Deutsch" },
+  { code: "en", short: "EN", label: "English" },
+  { code: "ro", short: "RO", label: "Română" },
+];
+
+const MIC_ICON = (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="9" y="2" width="6" height="12" rx="3" />
+    <path d="M5 10v1a7 7 0 0 0 14 0v-1" />
+    <line x1="12" y1="18" x2="12" y2="22" />
+  </svg>
+);
 
 export function migrateChatMode(v: unknown): ChatMode {
   if (v === "quick") return "quick";
@@ -1013,7 +1032,8 @@ export function ChatPanel({
   const [handsFree, setHandsFree] = useState<boolean>(() =>
     loadJSON<boolean>(VOICE_HF_KEY, false),
   );
-  const [typeInstead, setTypeInstead] = useState(false);
+  // Input method (Epic #848 Variant 1): default to Write so text composer is ready immediately.
+  const [typeInstead, setTypeInstead] = useState(true);
   const [voiceLiveText, setVoiceLiveText] = useState("");
   const [voiceInterim, setVoiceInterim] = useState("");
   const [lastVoiceAnswer, setLastVoiceAnswer] = useState("");
@@ -1383,7 +1403,7 @@ export function ChatPanel({
           },
           controller.signal,
           tid,
-          mode === "advanced" ? chatMode : "quick",
+          chatMode,
           (memoryRead || memoryWrite) && !incognito,
           {
             memory_read: memoryRead && !incognito,
@@ -1494,10 +1514,20 @@ export function ChatPanel({
     };
   });
 
-  function handleToggleTypeInstead() {
-    const next = !typeInstead;
-    setTypeInstead(next);
-    if (next) window.setTimeout(() => inputRef.current?.focus(), 0);
+  function selectInputMethod(method: "write" | "speak") {
+    if (method === "write") {
+      if (listening && voiceSessionRef.current) voiceSessionRef.current.stop();
+      setTypeInstead(true);
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    } else {
+      setTypeInstead(false);
+    }
+  }
+
+  function selectVoiceLang(code: VoiceLangCode) {
+    if (listening) return;
+    setVoiceLang(code);
+    saveJSON(VOICE_LANG_KEY, code);
   }
 
   useEffect(() => {
@@ -1773,12 +1803,45 @@ export function ChatPanel({
             <span className="chat-topbar-title ellip" title={hasTitle ? columnTitle : undefined}>
               {hasTitle ? columnTitle : "New conversation"}
             </span>
-            <span className="chat-col-topbar-right">
+            <div className="chat-level-group" role="group" aria-label="Chat level">
+              {CHAT_LEVEL_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`chat-level-btn${chatMode === opt.value ? " active" : ""}`}
+                  aria-pressed={chatMode === opt.value}
+                  disabled={streaming !== null}
+                  onClick={() => setChatMode(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div className="chat-col-topbar-right">
+              <span className="chat-mode-hint muted">
+                {CHAT_LEVEL_OPTIONS.find((o) => o.value === chatMode)?.hint}
+              </span>
+              <InfoHint label="Chat levels">
+                <strong>Quick</strong> expands the question across languages and answers fast from
+                index, knowledge graph, and memory. <strong>Deep</strong> rewrites follow-ups,
+                searches RAG+KAG, reranks passages, and retries weak matches.{" "}
+                <strong>Agentic</strong> calls tools in parallel, checks sources with a judge, and
+                runs within a step budget. All levels stream the answer.
+              </InfoHint>
               {mode === "advanced" && threadTokens > 0 && (
                 <span className="chat-thread-totals">
                   {fmtTokens(threadTokens)} tokens · {fmtMs(threadMs)}
                 </span>
               )}
+              <button
+                type="button"
+                className="chat-sources-top-btn"
+                aria-pressed={rail.mode === "sources"}
+                onClick={showSourcesTab}
+                disabled={turns.length === 0}
+              >
+                Sources
+              </button>
               {mode === "advanced" && (
                 <button
                   type="button"
@@ -1790,7 +1853,7 @@ export function ChatPanel({
                   Activity
                 </button>
               )}
-            </span>
+            </div>
           </div>
 
           <ol
@@ -1831,72 +1894,46 @@ export function ChatPanel({
             </button>
           )}
 
-          <VoiceModeStage
-            lang={voiceLang}
-            listening={listening}
-            phase={
-              listening
-                ? "listening"
-                : streaming
-                  ? streaming.answer.trim()
-                    ? "answering"
-                    : "thinking"
-                  : "idle"
-            }
-            liveText={voiceLiveText}
-            interimText={voiceInterim}
-            lastAnswer={streaming && streaming.voiceTtsLang ? streaming.answer : lastVoiceAnswer}
-            disabled={streaming !== null}
-            typeInstead={typeInstead}
-            ttsEnabled={ttsEnabled}
-            handsFree={handsFree}
-            onToggleVoice={toggleVoiceInput}
-            onSelectLang={(code) => {
-              if (listening) return;
-              setVoiceLang(code);
-              saveJSON(VOICE_LANG_KEY, code);
-            }}
-            onToggleTypeInstead={handleToggleTypeInstead}
-            onTtsChange={(enabled) => {
-              setTtsEnabled(enabled);
-              saveJSON(VOICE_TTS_KEY, enabled);
-              if (!enabled) stopSpeaking();
-            }}
-            onHandsFreeChange={(enabled) => {
-              setHandsFree(enabled);
-              saveJSON(VOICE_HF_KEY, enabled);
-            }}
-          />
-
           <form
             onSubmit={ask}
-            className={`search-form chat-ask-form chat-b-form${typeInstead ? "" : " chat-ask-form-muted"}${listening && !typeInstead ? " is-hidden-during-voice" : ""}`}
+            className="search-form chat-ask-form chat-b-form chat-composer-v1"
           >
             {optionsOpen && (
               <div className="chat-composer-menu" role="region" aria-label="Composer options menu">
-            {mode === "advanced" && (
-              <>
+                {mode === "advanced" && (
+                  <span className="chat-menu-item">
+                    <label className="chat-reasoning-toggle">
+                      <input
+                        type="checkbox"
+                        checked={showReasoning}
+                        onChange={(e) => setShowReasoning(e.target.checked)}
+                        disabled={streaming !== null}
+                      />
+                      <span className="muted">Show reasoning</span>
+                    </label>
+                    <InfoHint label="Show reasoning">
+                      Shows the model&apos;s <strong>step-by-step reasoning</strong> in the inline
+                      answer details.
+                    </InfoHint>
+                  </span>
+                )}
+
                 <span className="chat-menu-item">
                   <label className="chat-reasoning-toggle">
-                    <span className="muted">Mode</span>
-                    <select
-                      className="chat-mode-select"
-                      value={chatMode}
-                      onChange={(e) => setChatMode(migrateChatMode(e.target.value))}
-                      disabled={streaming !== null}
-                      aria-label="Chat mode"
-                    >
-                      <option value="quick">Quick</option>
-                      <option value="deep">Deep</option>
-                      <option value="agentic">Agentic</option>
-                    </select>
+                    <input
+                      type="checkbox"
+                      checked={memoryRead && !incognito}
+                      onChange={(e) => {
+                        saveMemoryRead(e.target.checked);
+                        setMemoryRead(e.target.checked);
+                      }}
+                      disabled={streaming !== null || incognito}
+                    />
+                    <span className="muted">Use memories</span>
                   </label>
-                  <InfoHint label="Chat mode">
-                    <strong>Quick</strong> expands the question across languages and answers fast
-                    from index, knowledge graph, and memory. <strong>Deep</strong> rewrites follow-ups,
-                    searches RAG+KAG, reranks passages, and retries weak matches.{" "}
-                    <strong>Agentic</strong> calls tools in parallel, checks sources with a judge,
-                    and runs within a step budget. All levels stream the answer.
+                  <InfoHint label="Use memories">
+                    Recalls relevant saved memories into this answer as personal context (never cited
+                    as document evidence).
                   </InfoHint>
                 </span>
 
@@ -1904,202 +1941,307 @@ export function ChatPanel({
                   <label className="chat-reasoning-toggle">
                     <input
                       type="checkbox"
-                      checked={showReasoning}
-                      onChange={(e) => setShowReasoning(e.target.checked)}
-                      disabled={streaming !== null}
+                      checked={memoryWrite && !incognito}
+                      onChange={(e) => {
+                        saveMemoryWrite(e.target.checked);
+                        setMemoryWrite(e.target.checked);
+                      }}
+                      disabled={streaming !== null || incognito}
                     />
-                    <span className="muted">Show reasoning</span>
+                    <span className="muted">Learn memories</span>
                   </label>
-                  <InfoHint label="Show reasoning">
-                    Shows the model's <strong>step-by-step reasoning</strong> in the inline answer
-                    details. When <strong>off</strong>, reasoning follows the configured default and
-                    stays hidden.
+                  <InfoHint label="Learn memories">
+                    Automatically saves lasting preferences and personal facts in the background.
                   </InfoHint>
                 </span>
-              </>
-            )}
 
-            <span className="chat-menu-item">
-              <label className="chat-reasoning-toggle">
-                <input
-                  type="checkbox"
-                  checked={memoryRead && !incognito}
-                  onChange={(e) => {
-                    saveMemoryRead(e.target.checked);
-                    setMemoryRead(e.target.checked);
-                  }}
-                  disabled={streaming !== null || incognito}
-                />
-                <span className="muted">Use memories</span>
-              </label>
-              <InfoHint label="Use memories">
-                <strong>Recalls</strong> relevant saved memories into this answer as personal
-                context (never cited as document evidence). Answers that used memories show a{" "}
-                <strong>Memory used</strong> chip so you can see exactly which facts were included.
-              </InfoHint>
-            </span>
+                <span className="chat-menu-item">
+                  <label className="chat-reasoning-toggle">
+                    <input
+                      type="checkbox"
+                      checked={incognito}
+                      onChange={(e) => setIncognito(e.target.checked)}
+                      disabled={streaming !== null || threadId !== null}
+                    />
+                    <span className="muted">Incognito</span>
+                  </label>
+                  <InfoHint label="Incognito">
+                    This conversation is <strong>not saved</strong> at all - no thread is stored, and
+                    nothing is recalled from or written to long-term memory.
+                  </InfoHint>
+                </span>
 
-            <span className="chat-menu-item">
-              <label className="chat-reasoning-toggle">
-                <input
-                  type="checkbox"
-                  checked={memoryWrite && !incognito}
-                  onChange={(e) => {
-                    saveMemoryWrite(e.target.checked);
-                    setMemoryWrite(e.target.checked);
-                  }}
-                  disabled={streaming !== null || incognito}
-                />
-                <span className="muted">Learn memories</span>
-              </label>
-              <InfoHint label="Learn memories">
-                Automatically saves lasting preferences and personal facts in the background
-                (Mem0 extraction, never document facts). You can also type{" "}
-                <em>&quot;Remember this: …&quot;</em> anytime outside Incognito to save a fact
-                immediately. Choose <a href="#/insights/memory">Manage memories</a> to edit,
-                delete, or review version history.
-              </InfoHint>
-            </span>
-
-            <span className="chat-menu-item">
-              <label className="chat-reasoning-toggle">
-                <input
-                  type="checkbox"
-                  checked={incognito}
-                  onChange={(e) => setIncognito(e.target.checked)}
-                  disabled={streaming !== null || threadId !== null}
-                />
-                <span className="muted">Incognito</span>
-              </label>
-              <InfoHint label="Incognito">
-                This conversation is <strong>not saved</strong> at all - no thread is stored, and
-                nothing is <strong>recalled</strong> from or <strong>written</strong> to long-term
-                memory. Available only on a <strong>new conversation</strong>.
-              </InfoHint>
-            </span>
-
-            <span className="chat-menu-item">
-              <label className="chat-reasoning-toggle">
-                <span className="muted">Voice language</span>
-                <select
-                  className="chat-mode-select"
-                  aria-label="Voice recognition language"
-                  value={voiceLang}
-                  onChange={(e) => {
-                    const next = e.target.value as VoiceLangCode;
-                    if (isVoiceLangCode(next)) {
-                      setVoiceLang(next);
-                      saveJSON(VOICE_LANG_KEY, next);
-                    }
-                  }}
-                  disabled={listening}
-                >
-                  <option value="de">Deutsch (de-DE)</option>
-                  <option value="en">English (en-US)</option>
-                  <option value="ro">Română (ro-RO)</option>
-                </select>
-              </label>
-              <InfoHint label="Voice input (Chrome)">
-                Dictates straight into the question box using Chrome's speech recognition (Web
-                Speech API) in German, English or Romanian. Answers are returned{" "}
-                <strong>in the dictated language</strong> even when source documents are in another
-                language. By default Chrome may send audio to its vendor speech service;{" "}
-                <strong>On-device only</strong> keeps it on this device when a Chrome pack is
-                installed. Chrome voice recognition needs <strong>HTTPS or localhost</strong> (or
-                Chrome's insecure-origin flag for a LAN IP).
-              </InfoHint>
-            </span>
-
-            <span className="chat-menu-item">
-              <label className="chat-reasoning-toggle">
-                <input
-                  type="checkbox"
-                  checked={autoSendVoice}
-                  onChange={(e) => {
-                    setAutoSendVoice(e.target.checked);
-                    saveJSON(VOICE_AUTOSEND_KEY, e.target.checked);
-                  }}
-                />
-                <span className="muted">Auto-send after dictation</span>
-              </label>
-              <InfoHint label="Auto-send after dictation">
-                On in voice mode (your saved default): clicking the orb to stop immediately sends the
-                question to Chat. Turn off to keep the transcript in the text box for review first.
-              </InfoHint>
-            </span>
-
-            <span className="chat-menu-item" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
-              <label className="chat-reasoning-toggle">
-                <input
-                  type="checkbox"
-                  checked={preferOnDevice}
-                  onChange={(e) => {
-                    setPreferOnDevice(e.target.checked);
-                    saveJSON(VOICE_ONDEVICE_KEY, e.target.checked);
-                  }}
-                />
-                <span className="muted">On-device voice only (processLocally)</span>
-              </label>
-              {preferOnDevice && onDeviceStatus && (
-                <div className="chat-voice-pack-row" role="status">
-                  <span className="muted" style={{ fontSize: "0.78rem" }}>
-                    {onDeviceStatus === "available" && "On-device pack installed for this language."}
-                    {onDeviceStatus === "downloadable" && "On-device pack can be downloaded by Chrome."}
-                    {onDeviceStatus === "downloading" && "Chrome is downloading the pack…"}
-                    {onDeviceStatus === "unavailable" && "No on-device pack for this language (try turning this off for browser speech service)."}
-                    {onDeviceStatus === "unsupported" && "This Chrome version has no on-device API (update Chrome 139+)."}
-                  </span>
-                  {onDeviceStatus === "downloadable" && (
-                    <button
-                      type="button"
-                      className="kg-ctrl-btn"
-                      disabled={onDeviceBusy}
-                      onClick={() => void downloadOnDevicePack()}
+                <span className="chat-menu-item">
+                  <label className="chat-reasoning-toggle">
+                    <span className="muted">Voice language</span>
+                    <select
+                      className="chat-mode-select"
+                      aria-label="Voice recognition language"
+                      value={voiceLang}
+                      onChange={(e) => {
+                        const next = e.target.value as VoiceLangCode;
+                        if (isVoiceLangCode(next)) selectVoiceLang(next);
+                      }}
+                      disabled={listening}
                     >
-                      {onDeviceBusy ? "Installing…" : "Install pack"}
-                    </button>
-                  )}
-                </div>
-              )}
-            </span>
+                      <option value="de">Deutsch (de-DE)</option>
+                      <option value="en">English (en-US)</option>
+                      <option value="ro">Română (ro-RO)</option>
+                    </select>
+                  </label>
+                  <InfoHint label="Voice input (Chrome)">
+                    Dictates into Chat in German, English or Romanian. Answers are returned in the
+                    dictated language. Chrome speech recognition needs HTTPS or localhost.
+                  </InfoHint>
+                </span>
 
+                <span className="chat-menu-item">
+                  <label className="chat-reasoning-toggle">
+                    <input
+                      type="checkbox"
+                      checked={autoSendVoice}
+                      onChange={(e) => {
+                        setAutoSendVoice(e.target.checked);
+                        saveJSON(VOICE_AUTOSEND_KEY, e.target.checked);
+                      }}
+                    />
+                    <span className="muted">Auto-send after dictation</span>
+                  </label>
+                </span>
+
+                <span className="chat-menu-item">
+                  <label className="chat-reasoning-toggle">
+                    <input
+                      type="checkbox"
+                      checked={ttsEnabled}
+                      onChange={(e) => {
+                        setTtsEnabled(e.target.checked);
+                        saveJSON(VOICE_TTS_KEY, e.target.checked);
+                        if (!e.target.checked) stopSpeaking();
+                      }}
+                    />
+                    <span className="muted">Read answers aloud</span>
+                  </label>
+                </span>
+
+                <span className="chat-menu-item">
+                  <label className="chat-reasoning-toggle">
+                    <input
+                      type="checkbox"
+                      checked={handsFree}
+                      onChange={(e) => {
+                        setHandsFree(e.target.checked);
+                        saveJSON(VOICE_HF_KEY, e.target.checked);
+                      }}
+                    />
+                    <span className="muted">Hands-free continue listening</span>
+                  </label>
+                </span>
+
+                <span className="chat-menu-item chat-menu-item-col">
+                  <label className="chat-reasoning-toggle">
+                    <input
+                      type="checkbox"
+                      checked={preferOnDevice}
+                      onChange={(e) => {
+                        setPreferOnDevice(e.target.checked);
+                        saveJSON(VOICE_ONDEVICE_KEY, e.target.checked);
+                      }}
+                    />
+                    <span className="muted">On-device voice only (processLocally)</span>
+                  </label>
+                  {preferOnDevice && onDeviceStatus && (
+                    <div className="chat-voice-pack-row" role="status">
+                      <span className="muted" style={{ fontSize: "0.78rem" }}>
+                        {onDeviceStatus === "available" && "On-device pack installed for this language."}
+                        {onDeviceStatus === "downloadable" && "On-device pack can be downloaded by Chrome."}
+                        {onDeviceStatus === "downloading" && "Chrome is downloading the pack…"}
+                        {onDeviceStatus === "unavailable" && "No on-device pack for this language (try turning this off for browser speech service)."}
+                        {onDeviceStatus === "unsupported" && "This Chrome version has no on-device API (update Chrome 139+)."}
+                      </span>
+                      {onDeviceStatus === "downloadable" && (
+                        <button
+                          type="button"
+                          className="kg-ctrl-btn"
+                          disabled={onDeviceBusy}
+                          onClick={() => void downloadOnDevicePack()}
+                        >
+                          {onDeviceBusy ? "Installing…" : "Install pack"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </span>
               </div>
             )}
-            <div className={`chat-ask-controls-row${listening && !typeInstead ? " is-voice-listening" : ""}`}>
-              <button
-                type="button"
-                className="chat-options-btn"
-                aria-label="Composer options"
-                aria-expanded={optionsOpen}
-                title="Mode, reasoning &amp; memory options"
-                onClick={() => setOptionsOpen((o) => !o)}
-              >
-                +
-              </button>
-              <textarea
-                ref={inputRef}
-                className="chat-ask-input"
-                rows={1}
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    if (streaming === null && question.trim()) ask(e);
-                  }
-                }}
-                placeholder="Or type here…"
-                aria-label="Question"
-                disabled={streaming !== null}
-              />
-              {streaming !== null ? (
-                <button type="button" onClick={stop} className="chat-ask-submit is-stop">
-                  Stop
+
+            <div className="chat-input-header">
+              <div className="chat-ws-toggle" role="group" aria-label="Input method">
+                <button
+                  type="button"
+                  className={`chat-ws-btn${typeInstead ? " active" : ""}`}
+                  aria-pressed={typeInstead}
+                  onClick={() => selectInputMethod("write")}
+                >
+                  Write
                 </button>
-              ) : (
-                <button type="submit" className="chat-ask-submit">Ask</button>
-              )}
+                <button
+                  type="button"
+                  className={`chat-ws-btn${!typeInstead ? " active" : ""}`}
+                  aria-pressed={!typeInstead}
+                  onClick={() => selectInputMethod("speak")}
+                >
+                  Speak
+                </button>
+              </div>
+              {!typeInstead ? (
+                <div
+                  className="voice-lang-chips chat-speak-langs"
+                  role="group"
+                  aria-label="Voice dictation language"
+                >
+                  {VOICE_LANG_OPTIONS.map((l) => (
+                    <button
+                      key={l.code}
+                      type="button"
+                      className={`voice-lang-chip${voiceLang === l.code ? " active" : ""}`}
+                      aria-pressed={voiceLang === l.code}
+                      aria-label={`Voice language ${l.label}`}
+                      disabled={listening}
+                      onClick={() => selectVoiceLang(l.code)}
+                    >
+                      {isPhoneLayout ? l.short : l.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
+
+            {typeInstead ? (
+              <div className="chat-ask-controls-row">
+                <button
+                  type="button"
+                  className="chat-options-btn"
+                  aria-label="Composer options"
+                  aria-expanded={optionsOpen}
+                  title="Memory, incognito, reasoning &amp; voice options"
+                  onClick={() => setOptionsOpen((o) => !o)}
+                >
+                  +
+                </button>
+                <textarea
+                  ref={inputRef}
+                  className="chat-ask-input"
+                  rows={1}
+                  value={question}
+                  onChange={(e) => setQuestion(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      if (streaming === null && question.trim()) ask(e);
+                    }
+                  }}
+                  placeholder="Ask your documents…"
+                  aria-label="Question"
+                  disabled={streaming !== null}
+                />
+                {streaming !== null ? (
+                  <button type="button" onClick={stop} className="chat-ask-submit is-stop">
+                    Stop
+                  </button>
+                ) : (
+                  <button type="submit" className="chat-ask-submit">Ask</button>
+                )}
+              </div>
+            ) : (
+              <div className="chat-speak-body" role="region" aria-label="Voice mode">
+                <div className="chat-speak-bar">
+                  <button
+                    type="button"
+                    className={`voice-orb chat-speak-orb${listening ? " is-on" : ""}`}
+                    aria-label={listening ? "Stop voice dictation" : "Start voice dictation"}
+                    aria-pressed={listening}
+                    disabled={streaming !== null && !listening}
+                    onClick={toggleVoiceInput}
+                    title={
+                      listening
+                        ? "Stop and send question"
+                        : `Speak your question in ${labelForLangCode(voiceLang)}`
+                    }
+                  >
+                    {listening ? (
+                      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+                      </svg>
+                    ) : (
+                      MIC_ICON
+                    )}
+                  </button>
+                  <div className="chat-speak-center">
+                    <div className="voice-stage-status chat-speak-status" role="status" aria-live="polite">
+                      {listening
+                        ? `Listening · ${labelForLangCode(voiceLang)}`
+                        : streaming !== null
+                          ? streaming.answer.trim()
+                            ? "Answering…"
+                            : "Searching & thinking…"
+                          : `Ready — click orb to speak in ${labelForLangCode(voiceLang)}`}
+                    </div>
+                    <div className="voice-stage-live chat-speak-live">
+                      {listening || voiceLiveText ? (
+                        voiceLiveText || voiceInterim ? (
+                          voiceLiveText
+                        ) : (
+                          <em>Speak now…</em>
+                        )
+                      ) : lastVoiceAnswer && streaming === null ? (
+                        <em>{lastVoiceAnswer}</em>
+                      ) : (
+                        <em>
+                          Speak in {labelForLangCode(voiceLang)} — your question goes to normal Chat
+                          with Documents.
+                        </em>
+                      )}
+                    </div>
+                    <div className="chat-ask-controls-row chat-speak-controls-row">
+                      <button
+                        type="button"
+                        className="chat-options-btn"
+                        aria-label="Composer options"
+                        aria-expanded={optionsOpen}
+                        title="Memory, incognito, reasoning &amp; voice options"
+                        onClick={() => setOptionsOpen((o) => !o)}
+                      >
+                        +
+                      </button>
+                      <textarea
+                        ref={inputRef}
+                        className="chat-ask-input"
+                        rows={1}
+                        value={question}
+                        onChange={(e) => setQuestion(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            if (streaming === null && question.trim()) ask(e);
+                          }
+                        }}
+                        placeholder="Or type here…"
+                        aria-label="Question"
+                        disabled={streaming !== null}
+                      />
+                      {streaming !== null ? (
+                        <button type="button" onClick={stop} className="chat-ask-submit is-stop">
+                          Stop
+                        </button>
+                      ) : (
+                        <button type="submit" className="chat-ask-submit">Ask</button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </form>
 
           {voiceError && (

@@ -115,19 +115,37 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe("ChatPanel voice mode Option E", () => {
-  it("shows the voice stage with your chosen defaults (auto-send on, read aloud on, hands-free off)", async () => {
+function enterSpeak() {
+  const btn = screen.getByRole("button", { name: "Speak" });
+  if (btn.getAttribute("aria-pressed") !== "true") fireEvent.click(btn);
+}
+
+describe("ChatPanel Write/Speak composer (Epic #848 Variant 1)", () => {
+  it("defaults to Write (languages hidden) and reveals Speak language pills and voice defaults on Speak", async () => {
     render(<ChatPanel />);
+    expect(screen.getByRole("button", { name: "Write" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: "Voice language Deutsch" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Voice mode" })).not.toBeInTheDocument();
+
+    enterSpeak();
     const stage = screen.getByRole("region", { name: "Voice mode" });
     expect(stage).toBeInTheDocument();
-    expect(screen.getByLabelText("Read answers aloud")).toBeChecked();
-    expect(screen.getByLabelText("Hands-free continue listening")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Speak" })).toHaveAttribute("aria-pressed", "true");
+    // Languages appear only in Speak; Auto-send / TTS toggles stay out of the bar (in + menu).
     expect(screen.getByRole("button", { name: "Voice language Deutsch" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(/Ready — click orb to speak in Deutsch/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Read answers aloud")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Auto-send after dictation")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
+    expect(screen.getByLabelText("Auto-send after dictation")).toBeChecked();
+    expect(screen.getByLabelText("Read answers aloud")).toBeChecked();
+    expect(screen.getByLabelText("Hands-free continue listening")).not.toBeChecked();
   });
 
-  it("dictates in German into the stage, auto-sends on stop and speaks the answer in de-DE", async () => {
+  it("dictates in German into the Speak bar, auto-sends on stop and speaks the answer in de-DE", async () => {
     render(<ChatPanel />);
+    enterSpeak();
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     const rec = FakeChromeSpeech.instances[0];
     expect(rec.lang).toBe("de-DE");
@@ -159,6 +177,7 @@ describe("ChatPanel voice mode Option E", () => {
   it("Română language chip pins recognition and answer/TTS language to Romanian", async () => {
     answerText = "A devenit cetățean german pe 14 iunie.";
     render(<ChatPanel />);
+    enterSpeak();
     fireEvent.click(screen.getByRole("button", { name: "Voice language Română" }));
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     expect(FakeChromeSpeech.instances[0].lang).toBe("ro-RO");
@@ -175,6 +194,7 @@ describe("ChatPanel voice mode Option E", () => {
 
   it("review mode when Auto-send after dictation is turned off puts text in composer", async () => {
     render(<ChatPanel />);
+    enterSpeak();
     fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
     await userEvent.click(screen.getByLabelText("Auto-send after dictation"));
     fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
@@ -193,7 +213,10 @@ describe("ChatPanel voice mode Option E", () => {
 
   it("hands-free loop restarts dictation after spoken answer ends; barge-in cancels speech", async () => {
     render(<ChatPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
     await userEvent.click(screen.getByLabelText("Hands-free continue listening"));
+    fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
+    enterSpeak();
 
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     act(() => FakeChromeSpeech.instances[0].emit([{ t: "Hallo DokTok bitte antworte kurz", final: true }]));
@@ -207,10 +230,14 @@ describe("ChatPanel voice mode Option E", () => {
     expect(synthCancelCount).toBeGreaterThanOrEqual(1);
   });
 
-  it("Type instead expands the text input and On-device toggle sets processLocally", async () => {
+  it("Write/Speak toggle switches modes and On-device toggle sets processLocally", async () => {
     render(<ChatPanel />);
-    fireEvent.click(screen.getByRole("button", { name: "Type instead" }));
-    expect(screen.getByRole("button", { name: "Hide text input" })).toBeInTheDocument();
+    enterSpeak();
+    expect(screen.getByRole("region", { name: "Voice mode" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Write" }));
+    expect(screen.queryByRole("region", { name: "Voice mode" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Question")).toBeInTheDocument();
+    enterSpeak();
 
     fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
     await userEvent.click(screen.getByLabelText("On-device voice only (processLocally)"));
@@ -221,6 +248,7 @@ describe("ChatPanel voice mode Option E", () => {
 
   it("shows error banner on microphone permission denial", async () => {
     render(<ChatPanel />);
+    enterSpeak();
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     const rec = FakeChromeSpeech.instances[0];
     act(() => { rec.onerror?.({ error: "not-allowed" }); rec.onend?.(); });

@@ -142,8 +142,7 @@ test("selecting Agentic mode sends agent_mode=agentic on the stream request", as
   );
 
   render(<ChatPanel />);
-  openOptionsMenu();
-  await userEvent.selectOptions(screen.getByLabelText("Chat mode"), "agentic");
+  await userEvent.click(within(screen.getByRole("group", { name: "Chat level" })).getByRole("button", { name: "Agentic" }));
   await userEvent.type(screen.getByLabelText("Question"), "what is tomorrow?");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
@@ -1356,8 +1355,7 @@ test("selecting Quick mode sends agent_mode=quick on the stream request", async 
   );
 
   render(<ChatPanel />);
-  openOptionsMenu();
-  await userEvent.selectOptions(screen.getByLabelText("Chat mode"), "quick");
+  await userEvent.click(within(screen.getByRole("group", { name: "Chat level" })).getByRole("button", { name: "Quick" }));
   await userEvent.type(screen.getByLabelText("Question"), "multi test?");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
@@ -1515,7 +1513,7 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   render(<ChatPanel mode="simple" />);
   openOptionsMenu();
   expect(screen.getByRole("region", { name: "Composer options menu" })).toBeInTheDocument();
-  expect(screen.queryByLabelText("Chat mode")).not.toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Use memories" })).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Learn memories" })).toBeInTheDocument();
@@ -1534,7 +1532,7 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   expect(screen.getByRole("log", { name: "Conversation" })).not.toHaveTextContent("350 tok");
 });
 
-test("simple mode always sends quick even when advanced mode selection was agent", async () => {
+test("simple mode uses the selected chat level and omits reasoning", async () => {
   localStorage.setItem("doktok.chat.mode", '"agent"');
   let streamBody: Record<string, unknown> | null = null;
   vi.stubGlobal(
@@ -1556,7 +1554,7 @@ test("simple mode always sends quick even when advanced mode selection was agent
 
   await waitFor(() => expect(screen.getByText("Classic answer.")).toBeInTheDocument());
   expect(streamBody).not.toBeNull();
-  expect(streamBody!.agent_mode).toBe("quick");
+  expect(streamBody!.agent_mode).toBe("agentic");
   expect(streamBody!).not.toHaveProperty("reasoning");
 });
 
@@ -1565,15 +1563,18 @@ test("switching UI mode preserves the composer draft and changes the visible con
   const { rerender } = render(<ChatPanel mode="simple" />);
   await userEvent.type(screen.getByLabelText("Question"), "Draft worth keeping");
   openOptionsMenu();
-  expect(screen.queryByLabelText("Chat mode")).not.toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
 
   rerender(<ChatPanel mode="advanced" />);
   expect(screen.getByLabelText("Question")).toHaveValue("Draft worth keeping");
-  expect(screen.getByLabelText("Chat mode")).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Show reasoning" })).toBeInTheDocument();
 
   rerender(<ChatPanel mode="simple" />);
   expect(screen.getByLabelText("Question")).toHaveValue("Draft worth keeping");
-  expect(screen.queryByLabelText("Chat mode")).not.toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
 });
 
 test("switching UI mode preserves an active stream", async () => {
@@ -1613,7 +1614,8 @@ test("ChatPanel defaults to advanced for existing callers", () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
   render(<ChatPanel />);
   openOptionsMenu();
-  expect(screen.getByLabelText("Chat mode")).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Activity panel" })).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Show reasoning" })).toBeInTheDocument();
 });
 
@@ -1925,15 +1927,13 @@ test("resuming another conversation resets expanded L2 and skips orphan trailing
 test("legacy localStorage chat modes migrate and persist on load", async () => {
   localStorage.setItem("doktok.chat.mode", '"classic"');
   const first = render(<ChatPanel mode="advanced" />);
-  openOptionsMenu();
-  expect(screen.getByLabelText("Chat mode")).toHaveValue("deep");
+  expect(within(screen.getByRole("group", { name: "Chat level" })).getByRole("button", { name: "Deep" })).toHaveAttribute("aria-pressed", "true");
   expect(localStorage.getItem("doktok.chat.mode")).toBe('"deep"');
   first.unmount();
 
   localStorage.setItem("doktok.chat.mode", '"agent"');
   render(<ChatPanel mode="advanced" />);
-  openOptionsMenu();
-  expect(screen.getByLabelText("Chat mode")).toHaveValue("agentic");
+  expect(within(screen.getByRole("group", { name: "Chat level" })).getByRole("button", { name: "Agentic" })).toHaveAttribute("aria-pressed", "true");
   expect(localStorage.getItem("doktok.chat.mode")).toBe('"agentic"');
 });
 
@@ -2014,4 +2014,50 @@ test("unchecking Show reasoning sends reasoning=false explicitly in advanced mod
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(streamBody).not.toBeNull());
   expect(streamBody!.reasoning).toBe(false);
+});
+
+
+test("Simple mode can switch Quick/Deep/Agentic from topbar and sends selected mode", async () => {
+  let streamBody: Record<string, unknown> | null = null;
+  vi.stubGlobal(
+    "fetch",
+    stubChat((init) => {
+      streamBody = JSON.parse((init?.body as string) ?? "{}");
+      return sseResponse([
+        frame("meta", {}),
+        frame("token", { delta: "Agentic answer." }),
+        frame("sources", { citations: [] }),
+        frame("done", { grounded: true }),
+      ]);
+    }),
+  );
+
+  render(<ChatPanel mode="simple" />);
+  const group = screen.getByRole("group", { name: "Chat level" });
+  await userEvent.click(within(group).getByRole("button", { name: "Quick" }));
+  expect(within(group).getByRole("button", { name: "Quick" })).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(within(group).getByRole("button", { name: "Agentic" }));
+  expect(within(group).getByRole("button", { name: "Agentic" })).toHaveAttribute("aria-pressed", "true");
+
+  await userEvent.type(screen.getByLabelText("Question"), "try agentic");
+  await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(screen.getByText("Agentic answer.")).toBeInTheDocument());
+  expect(streamBody!.agent_mode).toBe("agentic");
+});
+
+test("topbar Sources button opens the evidence dock on demand in Workspace Dock", async () => {
+  stubOneSourceAnswer();
+  render(<ChatPanel mode="simple" />);
+  await askForOneSourceAnswer();
+  const topSources = screen.getByRole("button", { name: "Sources" });
+  await userEvent.click(topSources);
+  expect(screen.getByRole("complementary", { name: "Sources" })).toBeInTheDocument();
+});
+
+test("Speak language pills render full language names on desktop and codes on narrow screens", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
+  render(<ChatPanel mode="simple" />);
+  await userEvent.click(screen.getByRole("button", { name: "Speak" }));
+  expect(screen.getByRole("button", { name: "Voice language Deutsch" })).toHaveTextContent("Deutsch");
+  expect(screen.getByRole("button", { name: "Voice language Română" })).toHaveTextContent("Română");
 });

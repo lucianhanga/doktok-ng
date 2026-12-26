@@ -550,7 +550,7 @@ export function DocumentsFilterControls({
     <div className="docs-filter-fields">
       <fieldset className="docs-filter-group">
         <legend>Status</legend>
-        <div className="docs-filter-option-list">
+        <div className="docs-filter-option-list docs-status-options">
           {STATUSES.map((status) => (
             <label key={status}>
               <input

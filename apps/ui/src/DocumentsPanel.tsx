@@ -45,7 +45,7 @@ import {
   type DocumentsFilterPreset,
   type DocumentsUiPrefs,
 } from "./documentsState";
-import { useInterval } from "./hooks";
+import { useInterval, useMediaQuery } from "./hooks";
 import { currentUser } from "./session";
 import type { UiMode } from "./mode";
 import { loadJSON, saveJSON } from "./persist";
@@ -1509,6 +1509,21 @@ export function DocumentsPanel({
   });
   const [uiPrefs, setUiPrefs] = useState<DocumentsUiPrefs>(initialUi);
   const view = uiPrefs.view;
+  const isPhone = useMediaQuery("(max-width: 640px)");
+  const [phonePerRow, setPhonePerRow] = useState<1 | 2>(() => {
+    try {
+      return localStorage.getItem("doktok.docs.phonePerRow") === "1" ? 1 : 2;
+    } catch {
+      return 2;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("doktok.docs.phonePerRow", String(phonePerRow));
+    } catch {
+      // storage unavailable (private mode quota) - non-fatal
+    }
+  }, [phonePerRow]);
   const sort = uiPrefs.sort;
   const dir = uiPrefs.dir;
   const setView = useCallback((next: View) => setUiPrefs((current) => ({ ...current, view: next })), []);
@@ -1527,6 +1542,7 @@ export function DocumentsPanel({
   const [activeCellDocId, setActiveCellDocId] = useState<string | null>(null);
   const [thumbsGridEl, setThumbsGridEl] = useState<HTMLDivElement | null>(null);
   const gridColumnCount = useGridColumnCount(thumbsGridEl, thumbSize);
+  const effectiveGridCols = isPhone ? phonePerRow : gridColumnCount;
   const [selectionMode, setSelectionMode] = useState<SelectionMode>("manual");
   const [loading, setLoading] = useState(true);
   // When the snapshot was truncated at the cap, the banner must say "first N of total", not "all".
@@ -1566,8 +1582,6 @@ export function DocumentsPanel({
   const requestSeqRef = useRef(0);
   const selectAllAbort = useRef<AbortController | null>(null);
   const lastToggled = useRef<string | null>(null);
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
   const bulkTagTriggerRef = useRef<HTMLButtonElement>(null);
   // The header "select all" checkbox needs an indeterminate (some-but-not-all) visual; React has no
   // prop for it, so we drive the DOM property from an effect.
@@ -1983,7 +1997,7 @@ export function DocumentsPanel({
     label: string,
     onlyIds?: string[],
   ) {
-    if (modeRef.current !== "advanced" || !beginBusy()) return;
+    if (!beginBusy()) return;
     setNotice("");
     setBulkRetry(null);
     const ids = onlyIds ?? [...selected];
@@ -1995,7 +2009,6 @@ export function DocumentsPanel({
     let cursor = 0;
     async function worker() {
       for (;;) {
-        if (modeRef.current !== "advanced") return;
         const index = cursor++;
         if (index >= ids.length) return;
         try {
@@ -2012,14 +2025,12 @@ export function DocumentsPanel({
     clearSelection();
     setBulkProgress(null);
     endBusy();
-    if (modeRef.current === "advanced") {
-      setNotice(
-        failedIds.length === 0
-          ? `${label}: ${ids.length} document(s) succeeded.`
-          : `${label}: ${ids.length - failedIds.length} succeeded, ${failedIds.length} failed.`,
-      );
-      setBulkRetry(failedIds.length > 0 ? { label, action, ids: failedIds } : null);
-    }
+    setNotice(
+      failedIds.length === 0
+        ? `${label}: ${ids.length} document(s) succeeded.`
+        : `${label}: ${ids.length - failedIds.length} succeeded, ${failedIds.length} failed.`,
+    );
+    setBulkRetry(failedIds.length > 0 ? { label, action, ids: failedIds } : null);
     load(false);
   }
 
@@ -2665,6 +2676,11 @@ export function DocumentsPanel({
     [onOpenDocument, state],
   );
 
+  const simpleColumnsWithSelect = useMemo(
+    () => (columns[0] ? [columns[0], ...simpleColumns] : simpleColumns),
+    [columns, simpleColumns],
+  );
+
   return (
     <section aria-label="Documents" className="panel" data-mode={mode}>
       <div className="result-head">
@@ -2705,7 +2721,24 @@ export function DocumentsPanel({
             <SortControl order={orderFor(sort, dir)} onChange={setOrder} />
             {view === "thumbnails" && (
               <>
-                <ThumbSizeControl size={thumbSize} onChange={setThumbSize} />
+                {isPhone ? (
+                  <div className="docs-perrow-control" role="group" aria-label="Cards per row">
+                    {([1, 2] as const).map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        aria-label={`${n} per row`}
+                        aria-pressed={phonePerRow === n}
+                        className={phonePerRow === n ? "active" : ""}
+                        onClick={() => setPhonePerRow(n)}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <ThumbSizeControl size={thumbSize} onChange={setThumbSize} />
+                )}
                 {mode === "advanced" && (
                   <FieldsControl fields={tileFields} onChange={setTileFields} />
                 )}
@@ -2753,7 +2786,7 @@ export function DocumentsPanel({
         )}
       />
 
-      {mode === "advanced" && selected.size > 0 && (
+      {selected.size > 0 && (
         <div className="bulk-bar" role="toolbar" aria-label="Actions for selected documents">
           <span aria-live="polite">
             {bulkProgress
@@ -2763,14 +2796,16 @@ export function DocumentsPanel({
           {!canReprocess && (
             <span className="muted bulk-permission-hint">Reprocessing requires editor or admin role.</span>
           )}
-          <button
-            ref={bulkTagTriggerRef}
-            type="button"
-            disabled={busy}
-            onClick={() => setBulkTagOpen(true)}
-          >
-            Tags…
-          </button>
+          {mode === "advanced" && (
+            <button
+              ref={bulkTagTriggerRef}
+              type="button"
+              disabled={busy}
+              onClick={() => setBulkTagOpen(true)}
+            >
+              Tags…
+            </button>
+          )}
           <button
             type="button"
             disabled={busy || !canReprocess}
@@ -2983,7 +3018,7 @@ export function DocumentsPanel({
         <DataTable<DokDocument>
           key={mode}
           data={docs}
-          columns={mode === "simple" ? simpleColumns : columns}
+          columns={mode === "simple" ? simpleColumnsWithSelect : columns}
           getRowId={(doc) => doc.id}
           label="Documents table"
           persistKey={mode === "simple" ? "documents-table-simple" : "documents-table-v2"}
@@ -3011,26 +3046,24 @@ export function DocumentsPanel({
           )}
           showColumnControls={mode === "advanced"}
           rowClassName={(doc) =>
-            mode === "advanced" && selected.has(doc.id) ? "row-selected" : undefined
+            selected.has(doc.id) ? "row-selected" : undefined
           }
         />
       )}
 
       {state.kind === "ok" && docs.length > 0 && view === "thumbnails" && (
         <>
-          {mode === "advanced" && (
-            <div className="docs-select-all">
-              <label>
-                <input
-                  type="checkbox"
-                  aria-label="Select all loaded documents"
-                  checked={allLoadedSelected}
-                  onChange={toggleAll}
-                />{" "}
-                Select all loaded
-              </label>
-            </div>
-          )}
+          <div className="docs-select-all">
+            <label>
+              <input
+                type="checkbox"
+                aria-label="Select all loaded documents"
+                checked={allLoadedSelected}
+                onChange={toggleAll}
+              />{" "}
+              Select all loaded
+            </label>
+          </div>
           <span id="docs-grid-keyboard-hint" className="visually-hidden">
             Use arrow keys between cards, Home and End for row edges, Ctrl plus Home or End for grid edges, Enter to open the focused card, and Tab to enter card controls. Press Escape inside card controls to return to card navigation.
           </span>
@@ -3041,7 +3074,7 @@ export function DocumentsPanel({
             role="grid"
             aria-label="Documents thumbnail grid"
             aria-describedby="docs-grid-keyboard-hint"
-            aria-colcount={gridColumnCount}
+            aria-colcount={effectiveGridCols}
             onKeyDown={(event) => {
               if (event.defaultPrevented || event.altKey || event.metaKey || event.shiftKey) return;
               const grid = event.currentTarget as HTMLElement;
@@ -3081,15 +3114,15 @@ export function DocumentsPanel({
               target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
             }}
           >
-            {Array.from({ length: Math.ceil(docs.length / gridColumnCount) }, (_, rowIdx) => (
+            {Array.from({ length: Math.ceil(docs.length / effectiveGridCols) }, (_, rowIdx) => (
               <div
                 role="row"
                 className="docs-grid-row"
-                key={docs[rowIdx * gridColumnCount]?.id ?? rowIdx}
-                style={{ gridTemplateColumns: `repeat(${gridColumnCount}, minmax(0, 1fr))` }}
+                key={docs[rowIdx * effectiveGridCols]?.id ?? rowIdx}
+                style={{ gridTemplateColumns: `repeat(${effectiveGridCols}, minmax(0, 1fr))` }}
               >
-                {docs.slice(rowIdx * gridColumnCount, (rowIdx + 1) * gridColumnCount).map((doc, colIdx) => {
-                  const flatIndex = rowIdx * gridColumnCount + colIdx;
+                {docs.slice(rowIdx * effectiveGridCols, (rowIdx + 1) * effectiveGridCols).map((doc, colIdx) => {
+                  const flatIndex = rowIdx * effectiveGridCols + colIdx;
                   const activeId = docs.some((d) => d.id === activeCellDocId) ? activeCellDocId : docs[0]?.id;
                   return (
                     <div
@@ -3111,7 +3144,7 @@ export function DocumentsPanel({
                         category={state.stats[doc.id]?.category}
                         mode={mode}
                         selected={selected.has(doc.id)}
-                        selectionEnabled={mode === "advanced"}
+                        selectionEnabled={true}
                         onToggle={toggle}
                         onOpen={onOpenDocument}
                         onReprocessFailed={reprocessFailedDocument}

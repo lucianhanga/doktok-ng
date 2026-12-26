@@ -222,6 +222,7 @@ test("opening and closing DocumentDetail preserves every loaded Documents page",
   localStorage.clear();
   localStorage.setItem("doktok-ui-mode", '"advanced"');
   window.history.replaceState(null, "", "#/documents");
+  localStorage.setItem("doktok.docs.ui", JSON.stringify({ version: 2, view: "list" }));
   const docs = Array.from({ length: 60 }, (_, index) => ({
     id: `d${index}`,
     original_filename: `d${index}.pdf`,
@@ -281,6 +282,7 @@ test("opening and closing DocumentDetail preserves every loaded Documents page",
 test("a resized Documents column survives navigating to Chat and back (#522)", async () => {
   localStorage.clear();
   localStorage.setItem("doktok-ui-mode", '"advanced"');
+  localStorage.setItem("doktok.docs.ui", JSON.stringify({ version: 2, view: "list" }));
   const DOC = {
     id: "d1",
     original_filename: "report.pdf",

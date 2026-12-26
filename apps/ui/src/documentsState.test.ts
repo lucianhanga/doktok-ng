@@ -70,7 +70,7 @@ test("any library-state parameter uses system defaults for omitted values", () =
 
   const parsed = parseDocumentsHash("#/documents?status=failed", stored);
 
-  expect(parsed).toEqual({ prefs: prefs({ statuses: ["failed"] }), explicit: true });
+  expect(parsed).toEqual({ prefs: prefs({ view: "thumbnails", statuses: ["failed"] }), explicit: true });
 });
 
 test("canonical state and structured legacy tokens round-trip", () => {
@@ -166,16 +166,16 @@ test("invalid values fall back safely and explicit deep links beat stored values
       stored,
     ),
   ).toEqual({
-    prefs: prefs({ categories: ["deep-category"], needsAttention: true }),
+    prefs: prefs({ view: "thumbnails", categories: ["deep-category"], needsAttention: true }),
     explicit: true,
   });
   for (const order of ["constructor", "toString"]) {
     expect(parseDocumentsHash(`#/documents?order=${order}`, stored)).toEqual({
-      prefs: prefs(),
+      prefs: prefs({ view: "thumbnails" }),
       explicit: true,
     });
   }
-  expect(migrateDocumentsUiPrefs(null)).toEqual(prefs());
+  expect(migrateDocumentsUiPrefs(null)).toEqual(prefs({ view: "thumbnails" }));
   expect(
     migrateDocumentsUiPrefs({
       version: 2,
@@ -192,7 +192,7 @@ test("invalid values fall back safely and explicit deep links beat stored values
       tokens: "Acme",
       tokenMatch: "invalid",
     }),
-  ).toEqual(prefs({ categories: ["Invoices"], tags: ["t1"] }));
+  ).toEqual(prefs({ view: "thumbnails", categories: ["Invoices"], tags: ["t1"] }));
 });
 
 test("default serialization remains explicit and deterministic for another user", () => {

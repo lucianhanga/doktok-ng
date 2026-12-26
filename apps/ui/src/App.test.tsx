@@ -27,6 +27,9 @@ function mockRoutes() {
           status: 200,
         });
       }
+      if (url.includes("/api/v1/entities/stats")) {
+        return new Response(JSON.stringify({ entity_count: 0, edge_count: 0, by_type: [] }), { status: 200 });
+      }
       if (url.includes("/health")) {
         return new Response(JSON.stringify(HEALTH), { status: 200 });
       }

@@ -990,7 +990,7 @@ test("right rail opens Activity via toggle and switches to DocumentDetail on sou
   expect(screen.getByRole("complementary", { name: "Activity" })).toBeInTheDocument();
 });
 
-test("incognito mode disables Remember (no persistence/recall)", async () => {
+test("incognito mode disables Use memories and Learn memories (no persistence/recall)", async () => {
   vi.stubGlobal(
     "fetch",
     stubChat(() =>
@@ -1006,11 +1006,13 @@ test("incognito mode disables Remember (no persistence/recall)", async () => {
   openOptionsMenu();
   const incognito = screen.getByLabelText("Incognito");
   expect(incognito).not.toBeChecked();
-  // Remember is independent until incognito is on...
-  expect(screen.getByLabelText("Remember")).toBeEnabled();
+  // Memory toggles are independent until incognito is on...
+  expect(screen.getByLabelText("Use memories")).toBeEnabled();
+  expect(screen.getByLabelText("Learn memories")).toBeEnabled();
   await userEvent.click(incognito);
-  // ...then incognito forces memory off and locks the Remember toggle.
-  expect(screen.getByLabelText("Remember")).toBeDisabled();
+  // ...then incognito forces memory off and locks both toggles.
+  expect(screen.getByLabelText("Use memories")).toBeDisabled();
+  expect(screen.getByLabelText("Learn memories")).toBeDisabled();
 });
 
 // --- Bucket A parity items (#485) ---
@@ -1515,7 +1517,8 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   expect(screen.getByRole("region", { name: "Composer options menu" })).toBeInTheDocument();
   expect(screen.queryByLabelText("Chat mode")).not.toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
-  expect(screen.getByRole("checkbox", { name: "Remember" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Use memories" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Learn memories" })).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Incognito" })).toBeInTheDocument();
 
   await userEvent.type(screen.getByLabelText("Question"), "what is the total?");

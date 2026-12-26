@@ -18,7 +18,15 @@ import {
   type RankedChunk,
   type TraceStep,
   type TurnMetrics,
+  type MemorySource,
 } from "./api";
+import {
+  loadMemoryRead,
+  loadMemoryWrite,
+  saveMemoryRead,
+  saveMemoryWrite,
+  subscribeMemoryPrefs,
+} from "./memoryPrefs";
 import { AuthImg } from "./AuthImg";
 import { ChatActivityTimeline } from "./ChatActivityTimeline";
 import { InfoHint } from "./InfoHint";
@@ -115,6 +123,8 @@ interface Streaming {
   segments?: NarrationSegment[];
   stepLiveText?: Record<string, string>;
   citations: Citation[];
+  memories: MemorySource[];
+  savedMemories: MemorySource[];
   rewrittenQuery: string | null;
   filters: QueryFilters | null;
   ranking: RankedChunk[];
@@ -132,6 +142,8 @@ interface TurnView {
   stepLiveText?: Record<string, string>;
   answer: string;
   citations: Citation[];
+  memories: MemorySource[];
+  savedMemories: MemorySource[];
   rewrittenQuery: string | null;
   filters: QueryFilters | null;
   grounded: boolean;
@@ -647,6 +659,7 @@ function AnswerBlock({
               Generation stopped.
             </p>
           )}
+          <MemorySourcesStrip memories={turn.memories} savedMemories={turn.savedMemories} />
           {!turn.streaming && <InlineSourcesS1 citations={turn.citations} onOpenDocument={onOpenDocument} />}
           {mode === "advanced" && !turn.streaming && turn.metrics && metricsTotalTokens(turn.metrics) > 0 && (
             <p
@@ -661,6 +674,68 @@ function AnswerBlock({
           {mode === "advanced" && !turn.streaming && (
             <InlineContextDisclosure metrics={turn.metrics} />
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MemorySourcesStrip({
+  memories,
+  savedMemories,
+}: {
+  memories: MemorySource[];
+  savedMemories: MemorySource[];
+}) {
+  const [open, setOpen] = useState(false);
+  if (memories.length === 0 && savedMemories.length === 0) return null;
+  return (
+    <div className="chat-mem-strip">
+      {memories.length > 0 && (
+        <button
+          type="button"
+          className="chat-mem-chip"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+        >
+          Memory used ({memories.length})
+        </button>
+      )}
+      {savedMemories.length > 0 && (
+        <button
+          type="button"
+          className="chat-mem-saved-chip"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+        >
+          Saved to memory ({savedMemories.length})
+        </button>
+      )}
+      {open && (
+        <div className="chat-mem-panel" role="region" aria-label="Memory sources">
+          {memories.length > 0 && (
+            <div>
+              <h5 className="chat-mem-panel-title">Memories used as personal context</h5>
+              <ul>
+                {memories.map((m) => (
+                  <li key={m.id}>{m.text}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {savedMemories.length > 0 && (
+            <div>
+              <h5 className="chat-mem-panel-title">Saved to memory this turn</h5>
+              <ul>
+                {savedMemories.map((m) => (
+                  <li key={m.id}>{m.text}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <a className="chat-mem-manage-link" href="#/insights/memory">
+            Manage memories
+          </a>
         </div>
       )}
     </div>
@@ -891,9 +966,18 @@ export function ChatPanel({
   useEffect(() => {
     saveDraft(question);
   }, [question]);
-  // Long-term memory (ADR-0022): recall facts from past chats + store one. On by default; turn off
-  // (or use Incognito) for a private conversation that neither recalls nor stores memory.
-  const [remember, setRemember] = useState(true);
+  // Long-term memory (ADR-0027): split recall vs auto-learn controls, persisted per user and
+  // synced live with the Memory manager panel. Incognito overrides both off for this conversation.
+  const [memoryRead, setMemoryRead] = useState(loadMemoryRead);
+  const [memoryWrite, setMemoryWrite] = useState(loadMemoryWrite);
+  useEffect(
+    () =>
+      subscribeMemoryPrefs(() => {
+        setMemoryRead(loadMemoryRead());
+        setMemoryWrite(loadMemoryWrite());
+      }),
+    [],
+  );
   // Incognito (personalAI parity): this conversation is not persisted - no thread is created (the
   // backend is stateless without a thread_id) and nothing is stored or recalled from memory.
   const [incognito, setIncognito] = useState(false);
@@ -975,6 +1059,19 @@ export function ChatPanel({
   }
 
   useEffect(refreshThreads, []);
+
+  // Support #/chat?thread=<id> deep links (e.g. "Source chat" links in the Memory manager).
+  const didDeepLinkThread = useRef(false);
+  useEffect(() => {
+    if (didDeepLinkThread.current) return;
+    const q = window.location.hash.split("?")[1] ?? "";
+    const targetId = new URLSearchParams(q).get("thread");
+    if (targetId) {
+      didDeepLinkThread.current = true;
+      didAutoResume.current = true; // deep link wins over last-opened thread auto-resume
+      resume(targetId);
+    }
+  }, []);
 
   // Restore the last active thread on return so Chat doesn't come back to an empty panel. The id is
   // captured at mount (before the persist effect below can overwrite it) and resumed once the thread
@@ -1074,6 +1171,8 @@ export function ChatPanel({
           answer: answerText,
           citations: s.citations,
           grounded,
+          memories: s.memories,
+          saved_memories: s.savedMemories,
           rewritten_query: s.rewrittenQuery,
           filters: s.filters,
         },
@@ -1110,6 +1209,8 @@ export function ChatPanel({
       segments: [],
       stepLiveText: {},
       citations: [],
+      memories: [],
+      savedMemories: [],
       rewrittenQuery: null,
       filters: null,
       ranking: [],
@@ -1176,6 +1277,8 @@ export function ChatPanel({
               })),
             onToken: (d) => patchThread(key, (s) => ({ ...s, answer: s.answer + d })),
             onSources: (c) => patchThread(key, (s) => ({ ...s, citations: c })),
+            onMemory: (m, saved) =>
+              patchThread(key, (s) => ({ ...s, memories: m, savedMemories: saved })),
             onRanking: (r) => patchThread(key, (s) => ({ ...s, ranking: r })),
             onMetrics: (m) => patchThread(key, (s) => ({ ...s, metrics: m })),
             onError: (m) => {
@@ -1185,7 +1288,12 @@ export function ChatPanel({
           controller.signal,
           tid,
           mode === "advanced" ? chatMode : "quick",
-          remember && !incognito,
+          (memoryRead || memoryWrite) && !incognito,
+          {
+            memory_read: memoryRead && !incognito,
+            memory_write: memoryWrite && !incognito,
+            incognito,
+          },
         );
         completeStream(key, grounded);
       } catch (err) {
@@ -1275,6 +1383,7 @@ export function ChatPanel({
               answer: reply?.content ?? "",
               citations: reply?.citations ?? [],
               grounded: true,
+              memories: reply?.memories ?? [],
             },
           });
           if (reply) i++;
@@ -1333,6 +1442,8 @@ export function ChatPanel({
     stepLiveText: ex.stepLiveText,
     answer: ex.answer.answer,
     citations: ex.answer.citations,
+    memories: ex.answer.memories ?? [],
+    savedMemories: ex.answer.saved_memories ?? [],
     rewrittenQuery: ex.answer.rewritten_query ?? null,
     filters: ex.answer.filters ?? null,
     grounded: ex.answer.grounded,
@@ -1351,6 +1462,8 @@ export function ChatPanel({
       stepLiveText: streaming.stepLiveText,
       answer: streaming.answer,
       citations: streaming.citations,
+      memories: streaming.memories,
+      savedMemories: streaming.savedMemories,
       rewrittenQuery: streaming.rewrittenQuery,
       filters: streaming.filters,
       grounded: false,
@@ -1554,17 +1667,41 @@ export function ChatPanel({
               <label className="chat-reasoning-toggle">
                 <input
                   type="checkbox"
-                  checked={remember && !incognito}
-                  onChange={(e) => setRemember(e.target.checked)}
+                  checked={memoryRead && !incognito}
+                  onChange={(e) => {
+                    saveMemoryRead(e.target.checked);
+                    setMemoryRead(e.target.checked);
+                  }}
                   disabled={streaming !== null || incognito}
                 />
-                <span className="muted">Remember</span>
+                <span className="muted">Use memories</span>
               </label>
-              <InfoHint label="Remember">
-                <strong>Recalls</strong> relevant facts from your past conversations to inform this
-                answer, and <strong>saves</strong> noteworthy facts from this chat for future ones.
-                Turn <strong>off</strong> for a <strong>private</strong> conversation that neither
-                recalls nor stores <strong>long-term memory</strong>.
+              <InfoHint label="Use memories">
+                <strong>Recalls</strong> relevant saved memories into this answer as personal
+                context (never cited as document evidence). Answers that used memories show a{" "}
+                <strong>Memory used</strong> chip so you can see exactly which facts were included.
+              </InfoHint>
+            </span>
+
+            <span className="chat-menu-item">
+              <label className="chat-reasoning-toggle">
+                <input
+                  type="checkbox"
+                  checked={memoryWrite && !incognito}
+                  onChange={(e) => {
+                    saveMemoryWrite(e.target.checked);
+                    setMemoryWrite(e.target.checked);
+                  }}
+                  disabled={streaming !== null || incognito}
+                />
+                <span className="muted">Learn memories</span>
+              </label>
+              <InfoHint label="Learn memories">
+                Automatically saves lasting preferences and personal facts in the background
+                (Mem0 extraction, never document facts). You can also type{" "}
+                <em>&quot;Remember this: …&quot;</em> anytime outside Incognito to save a fact
+                immediately. Choose <a href="#/insights/memory">Manage memories</a> to edit,
+                delete, or review version history.
               </InfoHint>
             </span>
 

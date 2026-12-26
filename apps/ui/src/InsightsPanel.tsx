@@ -29,7 +29,7 @@ const SUB_TABS: { id: InsightsSub; label: string }[] = [
 const SUB_IDS = new Set<string>(SUB_TABS.map((t) => t.id));
 const STORAGE_KEY = "insights-sub";
 const COLLAPSE_KEY = "insights-subnav-collapsed";
-const DEFAULT_SUB: InsightsSub = "memory";
+const DEFAULT_SUB: InsightsSub = "graph";
 
 /** One- or two-letter initials shown in the collapsed rail (full names stay in title/aria-label). */
 const SUB_INITIALS: Record<InsightsSub, string> = {

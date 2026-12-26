@@ -218,6 +218,29 @@ does not move them out of staging). Consequences:
 - **Failed documents still show their known metadata** (filename, size and whatever features were
   already derived) in the Documents List and Thumbnail views instead of looking blank.
 
+### Long-term chat memory (Mem0 + PostgreSQL, ADR-0027)
+
+Long-term memory for Chat uses the **Mem0 OSS** engine (`mem0ai`) with our own Postgres store — all
+memory rows, vectors, revision history and extraction session context live in PostgreSQL tables
+`mem0_memories`, `mem0_memory_history` and `mem0_session_messages` (migration `0063`, applied
+automatically on backend startup). The legacy `chat_memories` table is retained for rollback and is
+no longer written by chat.
+
+- **Backups:** memory data is plain Postgres data — covered by the normal pgBackRest / logical dumps
+  and DRP restore procedures (no separate SQLite file to back up).
+- **Tuning env vars:** `DOKTOK_CHAT_MEMORY_RECALL_LIMIT` (default **5** memories per answer) and
+  `DOKTOK_CHAT_MEMORY_MIN_SIMILARITY` (default **0.35** semantic cosine gate before Mem0's hybrid
+  score fusion).
+- **Privacy / egress:** Mem0 telemetry (`MEM0_TELEMETRY=false`) and its spaCy model downloader are
+  hard-disabled in code. Embedding calls and extraction LLM calls go through the same providers as
+  Chat (Settings → AI model selection and `DOKTOK_NO_EGRESS` apply). `vector` columns are
+  dimensionless with dimension guards, so switching embedding models does not break SQL — old
+  vectors of a different dimension are skipped in recall until re-learned.
+- **Scoping & cleanup:** memories are scoped per authenticated `user_id` (static tenant tokens
+  without a user share a token scope). Users manage their own memories at `Insights → Memory` (Add,
+  Edit, History, Delete, `Forget everything` — deletes their own memories and their revision
+  history, never chat threads). Users can also open it from Chat options → *Manage memories*.
+
 ### Upload size limits (defaults)
 
 - **Per-file limit:** `DOKTOK_MAX_REQUEST_MB` = **40 MB** (raised from 25 MB in #959). A single file

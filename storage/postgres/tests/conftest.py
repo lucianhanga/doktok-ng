@@ -29,6 +29,9 @@ DSN = (
 def _clean_test_tenants(database: Database) -> None:
     with database.connection() as conn:
         conn.execute("DELETE FROM audit_events WHERE tenant_id LIKE 'test%'")
+        conn.execute("DELETE FROM mem0_memories WHERE tenant_id LIKE 'test%'")
+        conn.execute("DELETE FROM mem0_memory_history WHERE tenant_id LIKE 'test%'")
+        conn.execute("DELETE FROM mem0_session_messages WHERE tenant_id LIKE 'test%'")
         conn.execute("DELETE FROM document_activity WHERE tenant_id LIKE 'test%'")
         conn.execute("DELETE FROM document_chunks WHERE tenant_id LIKE 'test%'")
         conn.execute("DELETE FROM kg_entity_aliases WHERE tenant_id LIKE 'test%'")

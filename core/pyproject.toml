@@ -17,6 +17,9 @@ dependencies = [
     # dep (unlike libpostal, which is a heavy engine extra; see `make address-libpostal`).
     "phonenumbers>=8.13",
     "nameparser>=1.4.0",
+    # Mem0 OSS long-term memory engine (fact extraction / hybrid recall pipeline). Bridges to our
+    # own LLM/embedder ports and Postgres stores; telemetry disabled.
+    "mem0ai>=2.2.1,<3",
 ]
 
 [tool.hatch.build.targets.wheel]

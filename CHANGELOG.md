@@ -8,6 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **State-of-the-art long-term memory on Mem0 OSS (Epic #995, ADR-0027).** Integrates the mainstream
+  **Mem0** (`mem0ai 2.2`) `Memory` extraction and hybrid retrieval engine through our own
+  `ChatModelProvider`/`EmbeddingProvider` ports and a PostgreSQL `LongTermMemoryStore` — vectors
+  (dimensionless pgvector `vector` column with dimension guard), full-text keyword search feeding
+  Mem0's hybrid semantic+BM25 score fusion, revision history, and session context all stored in
+  Postgres (no SQLite sidecars, no Qdrant container, telemetry and spaCy model auto-downloads
+  hard-disabled). Adds:
+  - Per-user memory isolation enforced in SQL (`tenant_id` + `scope_user_id`); self-scoped
+    `/chat/memories*` API mounted without the editor write-guard so viewers manage only their own
+    memories, with idempotent audited `DELETE` and per-user `Forget everything` that also purges
+    revision history and session context.
+  - Separate persisted **Use memories** (recall) and **Learn memories** (auto-learn) preferences
+    (default on, synced per user, never reset on reload) plus an explicit **Incognito** mode that
+    suppresses recall, saves and thread persistence.
+  - Immediate explicit **`Remember this: …`** commands (English, German, Romanian prefixes) saved
+    synchronously without an extraction LLM; automatic learning via Mem0 V3 extraction with strict
+    anti-topic instructions and a post-filter that removes `"User is interested in..."` noise.
+  - Per-answer **Memory used / Saved to memory** chips (SSE `memory` event + persisted
+    `chat_messages.memories`) showing exactly which memories informed an answer — never cited as
+    document evidence — and an upgraded **Memory manager UI** (`Insights → Memory`) with global
+    toggles, manual Add, search and category filters, inline Edit, version-history timeline,
+    source-thread links (`#/chat?thread=…`), and a background error status banner.
+  - **Insights** now opens on **Knowledge Graph** by default instead of Memory.
 - **Clean PERSON identity & OCR-aware entity resolution (KAG-1/KAG-2/KAG-4, #968, #969, #971).**
   Person nodes are minted at write time from a deterministic title-stripped key (`person_name.py`,
   stripping `frau`/`herr`/`mrs`/degrees and expanding comma inversion; joint two-person blobs are
@@ -68,6 +91,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crowded out by cross edges.
 
 ### Fixed
+- **Memory correctness fixes (Epic #995).** Quick threads now fold overflow turns into the rolling
+  thread summary (`prepare_context`) instead of silently dropping messages older than the last 8.
+  Memory background failures are logged at WARNING and surfaced in Memory status instead of
+  swallowed at `debug` level, and the vector column no longer hardcodes one embedding dimension.
 - **Failed extraction no longer loses the source file (#978, PR #979; Reprocess fallback #964).**
   Staged originals in `in.process/` are only cleaned after activation commits, and the
   interrupted-processing sweep never reaps a `RUNNING` extract row (nor a `PENDING` one with an

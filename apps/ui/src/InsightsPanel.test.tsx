@@ -82,18 +82,14 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test("renders the Memory sub-tab by default and shows the memory panel heading", async () => {
+test("renders the Knowledge Graph sub-tab by default (#998)", async () => {
   mockFetch();
   render(<InsightsPanel onFilterByCategory={vi.fn()} />);
 
-  // The Memory sub-tab button should be active.
-  const memBtn = screen.getByRole("tab", { name: "Memory" });
-  expect(memBtn).toHaveAttribute("aria-selected", "true");
-
-  // The MemoryPanel content renders.
-  await waitFor(() =>
-    expect(screen.getByText(/What DokTok remembers/)).toBeInTheDocument(),
-  );
+  const kgBtn = screen.getByRole("tab", { name: "Knowledge Graph" });
+  expect(kgBtn).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "Memory" })).toHaveAttribute("aria-selected", "false");
+  expect(screen.getByLabelText("Search entities by name")).toBeInTheDocument();
 });
 
 test("the sub-menu switches views: clicking Categories shows the categories bar chart", async () => {
@@ -173,12 +169,12 @@ test("#/insights/map opens the Embedding Map sub-tab on mount", async () => {
   await waitFor(() => expect(screen.getByText("Loading…")).toBeInTheDocument());
 });
 
-test("an unknown sub in the hash falls back to Memory", async () => {
+test("an unknown sub in the hash falls back to Knowledge Graph", async () => {
   mockFetch();
   window.location.hash = "#/insights/unknown-sub";
   render(<InsightsPanel onFilterByCategory={vi.fn()} />);
 
-  expect(screen.getByRole("tab", { name: "Memory" })).toHaveAttribute(
+  expect(screen.getByRole("tab", { name: "Knowledge Graph" })).toHaveAttribute(
     "aria-selected",
     "true",
   );

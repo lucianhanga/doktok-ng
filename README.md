@@ -41,9 +41,14 @@ tooling, a mobile app, and a read-only MCP server on top. Concretely:
   re-derivable from the stored artifacts.
 - **Search.** Hybrid retrieval — pgvector cosine + Postgres FTS fused with Reciprocal Rank Fusion,
   optional local reranker — at `GET /api/v1/search` and the Insights surface.
-- **Chat.** `POST /api/v1/chat` (and streamed) answers **only from retrieved excerpts** with `[n]`
-  citations and refuses when evidence is insufficient; an agent mode adds a read-only tool loop
-  (ADR-0022). Threads have memory and per-message reasoning overrides.
+- **Chat & memory.** Three complexity levels (`agent_mode`): **Quick** (multilingual
+  DE/EN/RO query plan + fast search/KAG), **Deep** (RAG + KAG + reranker + CRAG-lite) and **Agentic**
+  (Pydantic AI `Agent` runtime with typed tools, internet search when no-egress permits, budgets and
+  a quote-grounded judge). Answers cite retrieved documents with `[n]` and refuse when evidence is
+  insufficient. **Long-term memory** runs on **Mem0 OSS** over PostgreSQL/pgvector (ADR-0027):
+  separate recall vs auto-learn preferences, explicit `"Remember this:"` commands, per-answer
+  `Memory used` sources chips, and a full Memory manager (add, edit, version history, delete,
+  user-scoped Forget-all). **Incognito** neither recalls/saves memory nor persists the thread.
 - **Knowledge graph & KAG.** Deterministic clean PERSON identities (title/honorific stripping and
   clean display names), OCR-aware match cascade, an explicit Duplicates inbox workbench (proposed
   groups, batch Unite, Merge basket, custom naming on every merge path, and lineage-backed Undo),

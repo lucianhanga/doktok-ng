@@ -75,6 +75,9 @@ from doktok_contracts.schemas import (
     KgSurnameGroup,
     ListAnchor,
     Memory,
+    MemoryRecall,
+    MemoryRevision,
+    MemorySource,
     MergeVerdict,
     OcrSettings,
     ProjectionRequest,
@@ -95,6 +98,7 @@ from doktok_contracts.schemas import (
     TraceStep,
     TurnMetrics,
     User,
+    VectorHit,
 )
 
 # --- Repositories ---------------------------------------------------------------------------
@@ -1473,6 +1477,7 @@ class ChatThreadRepository(Protocol):
         ranking: list[RankedChunk] | None = None,
         metrics: TurnMetrics | None = None,
         steps: list[TraceStep] | None = None,
+        memories: list[MemorySource] | None = None,
     ) -> ChatMessage: ...
     def thread_exists(self, tenant_id: str, thread_id: str) -> bool: ...
     def delete_thread(self, tenant_id: str, thread_id: str) -> None: ...
@@ -1658,3 +1663,152 @@ class SecurityPolicy(Protocol):
 @runtime_checkable
 class QuarantineService(Protocol):
     def quarantine(self, path: str, reason: str) -> None: ...
+
+
+@runtime_checkable
+class LongTermMemoryStore(Protocol):
+    """Data-plane storage for long-term memory vectors, payloads, revision history and sessions.
+
+    Every method MUST filter by ``tenant_id`` at SQL level; memory rows are additionally scoped by
+    ``scope_user_id``. DELETE history events store NULL text so deleted facts are not retained.
+    """
+
+    def vector_insert(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        vectors: list[list[float]],
+        ids: list[str],
+        payloads: list[dict[str, Any]],
+    ) -> None: ...
+
+    def vector_search(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        vector: list[float],
+        *,
+        top_k: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[VectorHit]: ...
+
+    def vector_keyword_search(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        query: str,
+        *,
+        top_k: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[VectorHit]: ...
+
+    def vector_get(self, tenant_id: str, vector_id: str) -> VectorHit | None: ...
+
+    def vector_update(
+        self,
+        tenant_id: str,
+        vector_id: str,
+        vector: list[float] | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> None: ...
+
+    def vector_delete(self, tenant_id: str, vector_id: str) -> None: ...
+
+    def vector_list(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        *,
+        top_k: int = 200,
+        filters: dict[str, Any] | None = None,
+    ) -> list[VectorHit]: ...
+
+    def touch_vectors(self, tenant_id: str, vector_ids: list[str]) -> None: ...
+
+    def history_add(
+        self,
+        tenant_id: str,
+        *,
+        memory_id: str,
+        old_memory: str | None,
+        new_memory: str | None,
+        event: str,
+        created_at: str | None = None,
+        updated_at: str | None = None,
+        is_deleted: int = 0,
+        actor_id: str | None = None,
+        role: str | None = None,
+    ) -> None: ...
+
+    def history_batch_add(self, tenant_id: str, records: list[dict[str, Any]]) -> None: ...
+
+    def history_get(self, tenant_id: str, memory_id: str) -> list[dict[str, Any]]: ...
+
+    def session_save(
+        self, tenant_id: str, session_scope: str, messages: list[dict[str, Any]]
+    ) -> None: ...
+
+    def session_last(
+        self, tenant_id: str, session_scope: str, limit: int = 10
+    ) -> list[dict[str, Any]]: ...
+
+    def forget_scope(
+        self, tenant_id: str, scope_user_id: str, session_scopes: list[str]
+    ) -> int: ...
+
+
+@runtime_checkable
+class LongTermMemoryService(Protocol):
+    """User-scoped long-term memory domain service (implemented by the Mem0 engine adapter)."""
+
+    def recall(
+        self,
+        tenant_id: str,
+        user_id: str | None,
+        query: str,
+        *,
+        limit: int = 5,
+        min_score: float = 0.35,
+    ) -> list[MemoryRecall]: ...
+
+    def add_explicit(
+        self,
+        tenant_id: str,
+        user_id: str | None,
+        text: str,
+        *,
+        category: str = "explicit",
+        thread_id: str | None = None,
+    ) -> Memory: ...
+
+    def learn_from_turn(
+        self,
+        tenant_id: str,
+        user_id: str | None,
+        question: str,
+        answer: str,
+        *,
+        thread_id: str | None = None,
+    ) -> list[Memory]: ...
+
+    def list_memories(
+        self,
+        tenant_id: str,
+        user_id: str | None,
+        *,
+        query: str | None = None,
+        category: str | None = None,
+        limit: int = 200,
+    ) -> list[Memory]: ...
+
+    def update_memory(
+        self, tenant_id: str, user_id: str | None, memory_id: str, text: str
+    ) -> Memory | None: ...
+
+    def delete_memory(self, tenant_id: str, user_id: str | None, memory_id: str) -> bool: ...
+
+    def forget_all(self, tenant_id: str, user_id: str | None) -> int: ...
+
+    def memory_history(
+        self, tenant_id: str, user_id: str | None, memory_id: str
+    ) -> list[MemoryRevision] | None: ...

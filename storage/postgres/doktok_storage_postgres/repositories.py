@@ -60,6 +60,7 @@ from doktok_contracts.schemas import (
     KgSurnameGroup,
     ListAnchor,
     Memory,
+    MemorySource,
     MerchantRollup,
     OcrSettings,
     ProjectionPoint,
@@ -4331,6 +4332,7 @@ class PostgresChatThreadRepository:
             ranking=[RankedChunk(**rc) for rc in (r.get("ranking") or [])],
             metrics=TurnMetrics(**metrics) if metrics else None,
             steps=list(r.get("steps") or []),
+            memories=[MemorySource(**m) for m in (r.get("memories") or []) if isinstance(m, dict)],
         )
 
     def get_messages(self, tenant_id: str, thread_id: str) -> list[ChatMessage]:
@@ -4338,7 +4340,7 @@ class PostgresChatThreadRepository:
             cur = conn.cursor(row_factory=dict_row)
             rows = cur.execute(
                 "SELECT id, role, content, created_at, reasoning, citations, ranking, metrics, "
-                "steps FROM chat_messages WHERE tenant_id=%s AND thread_id=%s "
+                "steps, memories FROM chat_messages WHERE tenant_id=%s AND thread_id=%s "
                 "ORDER BY created_at, id",
                 (tenant_id, thread_id),
             ).fetchall()
@@ -4356,20 +4358,22 @@ class PostgresChatThreadRepository:
         ranking: list[RankedChunk] | None = None,
         metrics: TurnMetrics | None = None,
         steps: list[TraceStep] | None = None,
+        memories: list[MemorySource] | None = None,
     ) -> ChatMessage:
         message_id = uuid.uuid4().hex
         citation_json = Json([c.model_dump() for c in (citations or [])])
         ranking_json = Json([rc.model_dump() for rc in (ranking or [])])
         metrics_json = Json(metrics.model_dump() if metrics is not None else {})
         steps_json = Json([s.model_dump() for s in (steps or [])])
+        memories_json = Json([m.model_dump() for m in (memories or [])])
         with self._db.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=dict_row)
             row = cur.execute(
                 "INSERT INTO chat_messages "
                 "(id, thread_id, tenant_id, role, content, reasoning, citations, ranking, metrics, "
-                "steps) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "steps, memories) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                 "RETURNING id, role, content, created_at, reasoning, citations, ranking, metrics, "
-                "steps",
+                "steps, memories",
                 (
                     message_id,
                     thread_id,
@@ -4381,6 +4385,7 @@ class PostgresChatThreadRepository:
                     ranking_json,
                     metrics_json,
                     steps_json,
+                    memories_json,
                 ),
             ).fetchone()
             # Bump the thread's activity time; seed the title from this message only while it is

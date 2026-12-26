@@ -184,40 +184,46 @@ def test_agentic_falls_back_to_deep_without_tool_model(
     assert resp.json()["grounded"] is False
 
 
-def test_quick_uses_compact_history_not_fold(
+def test_quick_folds_overflow_into_rolling_summary(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = {"compact": 0, "prepare": 0}
-    orig_compact = chat_mod.compact_history
+    """Quick threads now fold older turns into the rolling summary (#997).
 
-    def spy_compact(*a: Any, **k: Any) -> Any:
-        calls["compact"] += 1
-        return orig_compact(*a, **k)
+    Previously Quick only read the existing summary and took history[-8:], silently dropping
+    turns 1..N-8 once a Quick thread grew past ~4 exchanges.
+    """
+    from doktok_core.chat.summary import prepare_context as orig_prepare
+
+    last_result: list[Any] = []
+    calls = {"prepare": 0}
 
     def spy_prepare(*a: Any, **k: Any) -> Any:
         calls["prepare"] += 1
-        raise AssertionError("prepare_context fold must not run for quick")
+        res = orig_prepare(*a, **k)
+        last_result[:] = res
+        return res
 
-    monkeypatch.setattr(chat_mod, "compact_history", spy_compact)
-    monkeypatch.setattr(chat_mod, "prepare_context", spy_prepare)
+    monkeypatch.setattr("doktok_api.routers.chat.prepare_context", spy_prepare)
     monkeypatch.setattr(chat_mod, "run_quick_stream", lambda *a, **k: _fake_stream())
     monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
     h = AUTH
     tid = client.post("/api/v1/chat/threads", headers=h).json()["id"]
-    # Populate thread history through turns.
-    for i in range(10):
-        client.post(
+    for i in range(6):
+        r = client.post(
             "/api/v1/chat",
-            json={"question": f"question {i}?", "thread_id": tid, "agent_mode": "quick"},
+            json={
+                "question": f"fact number {i} about topic alpha",
+                "thread_id": tid,
+                "agent_mode": "quick",
+            },
             headers=h,
         )
-    calls["compact"] = 0
-    resp = client.post(
-        "/api/v1/chat",
-        json={"question": "follow-up question?", "thread_id": tid, "agent_mode": "quick"},
-        headers=h,
-    )
-    assert resp.status_code == 200 and calls["compact"] >= 1 and calls["prepare"] == 0
+        assert r.status_code == 200
+    # 6 user+assistant rounds = 12 messages (> 8 keep_recent): overflow must be folded into summary.
+    assert calls["prepare"] >= 4
+    assert last_result[0].role == "system"
+    assert "Summary of earlier conversation:" in last_result[0].content
+    assert len(last_result) == 9  # 1 summary turn + keep_recent 8 messages
 
 
 def test_memory_recall_and_background_consolidation(
@@ -226,15 +232,20 @@ def test_memory_recall_and_background_consolidation(
     recalls: list[dict[str, Any]] = []
     scheduled: list[tuple[str, str, str | None]] = []
 
-    def fake_recall(repo: Any, emb: Any, tid: str, q: str, **kw: Any) -> list[str]:
-        recalls.append(kw)
-        return ["User likes tea"]
+    class _FakeMemSvc:
+        def recall(self, tid: str, uid: Any, q: str, *, limit: int, min_score: float) -> list[Any]:
+            from doktok_contracts.schemas import MemoryRecall
 
-    def fake_sched(repo: Any, emb: Any, llm: Any, tid: str, q: str, ans: str, **kw: Any) -> None:
-        scheduled.append((tid, q, kw.get("thread_id")))
+            recalls.append({"limit": limit, "min_score": min_score})
+            return [MemoryRecall(id="r1", text="User likes tea", score=0.9)]
 
-    monkeypatch.setattr(chat_mod, "recall_user_memories", fake_recall)
-    monkeypatch.setattr(chat_mod, "schedule_memory_consolidation", fake_sched)
+    def fake_sched(
+        service: Any, tracker: Any, tid: str, uid: Any, q: str, ans: str, thread_id: str | None
+    ) -> None:
+        scheduled.append((tid, q, thread_id))
+
+    monkeypatch.setattr(chat_mod, "get_long_term_memory_service", lambda r: _FakeMemSvc())
+    monkeypatch.setattr(chat_mod, "schedule_turn_learning", fake_sched)
 
     def fake_quick(*a: Any, **k: Any) -> Iterator[ChatEvent]:
         recall = k.get("recall_memories")
@@ -260,7 +271,7 @@ def test_memory_recall_and_background_consolidation(
         headers=AUTH,
     )
     assert r1.status_code == 200
-    assert recalls and "min_similarity" in recalls[0] and "limit" in recalls[0]
+    assert recalls and "min_score" in recalls[0] and "limit" in recalls[0]
     assert scheduled == [("tenant-a", "remember my tea preference?", None)]
 
 
@@ -272,8 +283,8 @@ def test_persists_completed_steps_once_and_memory_after_stream(
     monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
     monkeypatch.setattr(
         chat_mod,
-        "schedule_memory_consolidation",
-        lambda repo, emb, llm, tid, q, ans, **kw: scheduled.append(ans),
+        "schedule_turn_learning",
+        lambda service, tracker, tid, uid, q, ans, thread_id: scheduled.append(ans),
     )
     tid = client.post("/api/v1/chat/threads", headers=AUTH).json()["id"]
     resp = client.post(

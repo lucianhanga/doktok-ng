@@ -290,8 +290,9 @@ class InMemoryKnowledgeGraphRepository:
         entity_ids: Sequence[str],
         *,
         hops: int = 1,
-        edge_limit: int = 64,
+        edge_limit: int = 250,
     ) -> tuple[list[KgEdge], list[KgEdgeProvenance]]:
+        seed_set = set(entity_ids)
         tenant_edges = [e for e in self._edges.values() if e.tenant_id == tenant_id]
         reached: set[str] = set(entity_ids)
         frontier: set[str] = set(entity_ids)
@@ -309,8 +310,14 @@ class InMemoryKnowledgeGraphRepository:
         edges = [
             e for e in tenant_edges if e.src_entity_id in reached and e.dst_entity_id in reached
         ]
-        edges.sort(key=lambda e: (e.evidence_count, e.id), reverse=True)
-        edges = edges[:edge_limit]
+        edges.sort(
+            key=lambda e: (
+                0 if (e.src_entity_id in seed_set or e.dst_entity_id in seed_set) else 1,
+                -e.evidence_count,
+                e.id,
+            )
+        )
+        edges = edges[: max(0, edge_limit)]
         prov = self._provenance_for(tenant_id, {e.id for e in edges})
         return [e.model_copy(deep=True) for e in edges], prov
 

@@ -643,15 +643,16 @@ def get_kg_neighborhood(
     kg: KgRepo,
     entity_id: str,
     hops: Annotated[int, Query(ge=1, le=3)] = 1,
-    edge_limit: Annotated[int, Query(ge=1, le=500)] = 64,
+    edge_limit: Annotated[int, Query(ge=1, le=2000)] = 250,
 ) -> KgNeighborhood:
     focus = kg.get_entity(tenant.tenant_id, entity_id)
     if focus is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="entity not found")
-    edges, _ = kg.neighborhood(tenant.tenant_id, [entity_id], hops=hops, edge_limit=edge_limit)
+    # Seed traversal with the resolved canonical root id (entity_id may be a merged alias id, #989).
+    edges, _ = kg.neighborhood(tenant.tenant_id, [focus.id], hops=hops, edge_limit=edge_limit)
     if not edges:
         return KgNeighborhood(focus=focus, nodes=[focus], edges=[])
-    node_ids: set[str] = {entity_id}
+    node_ids: set[str] = {focus.id}
     for edge in edges:
         node_ids.add(edge.src_entity_id)
         node_ids.add(edge.dst_entity_id)

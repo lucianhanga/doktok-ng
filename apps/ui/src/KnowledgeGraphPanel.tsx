@@ -764,7 +764,7 @@ export function KnowledgeGraphPanel({
     setFocusLoading(true);
     setFocusError(null);
     const req = ++reqRef.current;
-    fetchKgNeighborhood(id)
+    fetchKgNeighborhood(id, { edge_limit: 300 })
       .then(nb => applyMerge(nb, id, req))
       .catch(err => {
         if (reqRef.current !== req) return;

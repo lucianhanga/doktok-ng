@@ -1165,9 +1165,12 @@ class KnowledgeGraphRepository(Protocol):
         entity_ids: Sequence[str],
         *,
         hops: int = 1,
-        edge_limit: int = 64,
+        edge_limit: int = 250,
     ) -> tuple[list[KgEdge], list[KgEdgeProvenance]]:
         """The bounded ``hops``-hop edge neighborhood around the seed ``entity_ids`` (KAG Phase 3).
+
+        Default ``edge_limit`` is 250 (#989); edges directly touching a seed are always ranked
+        before neighbor-to-neighbor cross edges so cross links never crowd out star edges.
 
         Returns the edges of the connected subgraph reachable within ``hops`` of any seed (both
         endpoints inside the reached set), capped at ``edge_limit`` (highest-evidence first), plus

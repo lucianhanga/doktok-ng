@@ -103,6 +103,8 @@ export function UniteEntitiesModal({
   const survItem = items.find((m) => m.id === survivor);
   const effectiveName = nameEdited ? name : (survItem?.label ?? name);
   const warning = manualUniteWarning(items);
+  const typesPresent = Array.from(new Set(items.map((i) => i.type))).sort();
+  const mixedTypes = typesPresent.length > 1;
 
   async function confirm() {
     if (!ack || busy || items.length < 2) return;
@@ -166,7 +168,10 @@ export function UniteEntitiesModal({
                   <div className="kgd-cand-info">
                     <div className="kgd-cand-title">
                       <strong>{m.label}</strong>
-                      {isSurv && <span className="kgd-chip tok_set">Survives</span>}
+                      <span style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+                        <span className="kgd-chip">{m.type}</span>
+                        {isSurv && <span className="kgd-chip tok_set">Survives</span>}
+                      </span>
                     </div>
                     <div className="kgd-muted kgd-small">
                       <code>{m.value}</code>
@@ -197,7 +202,12 @@ export function UniteEntitiesModal({
             </span>
           </div>
 
-          {warning ? (
+          {mixedTypes ? (
+            <div className="kgd-warn-box" role="note">
+              Different entity types selected ({typesPresent.join(", ")}). Please unite only nodes
+              of the same type — for example GPE places with GPE places, not postal codes (Z) with places (G).
+            </div>
+          ) : warning ? (
             <div className="kgd-warn-box">{warning}</div>
           ) : (
             <div className="kgd-ok-box">
@@ -224,7 +234,7 @@ export function UniteEntitiesModal({
           <button
             type="button"
             className="kgd-primary-btn"
-            disabled={!ack || busy || items.length < 2}
+            disabled={!ack || busy || items.length < 2 || mixedTypes}
             onClick={() => void confirm()}
           >
             {busy ? "Uniting…" : "Unite into one"}

@@ -11154,3 +11154,5 @@ tr.row-selected {
   .kg-rail-resizer { display: none !important; }
   .kg-entity-rail { flex-basis: auto !important; }
 }
+
+.kg-rail-mixed-warn { color: var(--warning); font-size: 0.74rem; line-height: 1.35; }

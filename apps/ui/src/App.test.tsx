@@ -353,12 +353,14 @@ test("the header mode toggle changes Chat controls without remounting the panel"
   render(<App />);
 
   await waitFor(() => expect(screen.getByLabelText("Question")).toBeInTheDocument());
-  expect(screen.queryByLabelText("Chat mode")).not.toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Activity panel" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
-  fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
-  expect(screen.getByLabelText("Chat mode")).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Activity panel" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Simple" }));
-  expect(screen.queryByLabelText("Chat mode")).not.toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Activity panel" })).not.toBeInTheDocument();
 });
 
 

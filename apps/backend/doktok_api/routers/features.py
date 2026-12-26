@@ -189,23 +189,33 @@ def inflight_documents(tenant: Tenant, docs: DocRepo, repo: Repo) -> list[Inflig
             ],
         )
 
-    for doc in docs.list_processing(tenant.tenant_id, older_than=now):
-        rows = repo.list_for_document(tenant.tenant_id, doc.id)
+    proc_docs = docs.list_processing(tenant.tenant_id, older_than=now)
+    open_ids = set(repo.documents_with_open_features(tenant.tenant_id))
+    proc_ids = {d.id for d in proc_docs}
+    missing_open_ids = [doc_id for doc_id in sorted(open_ids) if doc_id not in proc_ids]
+    extra_docs = docs.get_many(tenant.tenant_id, missing_open_ids) if missing_open_ids else []
+    extra_by_id = {
+        d.id: d
+        for d in extra_docs
+        if d.status in (DocumentStatus.PROCESSING, DocumentStatus.ACTIVE)
+    }
+
+    # Two batched lookups instead of per-document list_for_document / get N+1 round-trips.
+    all_doc_ids = [d.id for d in proc_docs] + list(extra_by_id.keys())
+    rows_by_doc: dict[str, list[DocumentFeature]] = {}
+    for row in repo.list_for_documents(tenant.tenant_id, all_doc_ids):
+        rows_by_doc.setdefault(row.document_id, []).append(row)
+
+    for doc in proc_docs:
+        rows = rows_by_doc.get(doc.id, [])
         # A processing document with no ledger rows is still in pre-intake work.
         if rows and not _has_actionable_features(rows):
             continue
         emit(doc, rows)
-    for doc_id in repo.documents_with_open_features(tenant.tenant_id):
+    for doc_id, candidate in extra_by_id.items():
         if doc_id in by_id:
             continue
-        candidate = docs.get(tenant.tenant_id, doc_id)
-        # Only genuinely in-flight states: a failed/quarantined document with leftover open rows
-        # is shown under Needs attention, not here.
-        if candidate is not None and candidate.status in (
-            DocumentStatus.PROCESSING,
-            DocumentStatus.ACTIVE,
-        ):
-            rows = repo.list_for_document(tenant.tenant_id, candidate.id)
-            if _has_actionable_features(rows):
-                emit(candidate, rows)
+        rows = rows_by_doc.get(doc_id, [])
+        if _has_actionable_features(rows):
+            emit(candidate, rows)
     return sorted(by_id.values(), key=lambda d: d.created_at)

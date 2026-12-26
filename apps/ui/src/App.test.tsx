@@ -6,6 +6,7 @@ import App from "./App";
 import type { HealthStatus } from "./api";
 
 afterEach(() => {
+  sessionStorage.clear();
   vi.restoreAllMocks();
   window.location.hash = ""; // reset the routing hash so deep-link tests don't bleed
 });
@@ -487,4 +488,44 @@ test("Simple Overview P1 status line jumps to Documents with status=processing (
     const urls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/api/v1/documents?"));
     expect(urls.some((u) => new URL(u, "http://localhost").searchParams.getAll("status").includes("processing"))).toBe(true);
   });
+});
+
+test("Overview stays mounted (hidden) across tab switches with values preserved (#1043)", async () => {
+  localStorage.clear();
+  sessionStorage.clear();
+  localStorage.setItem("doktok-ui-mode", '"simple"');
+  mockRoutes();
+  const fetchMock = vi.mocked(fetch);
+  const base = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/api/v1/stats")) {
+      return new Response(
+        JSON.stringify({
+          documents: 42,
+          jobs: {},
+          entities: 9,
+          pending_ingest: 0,
+          documents_pending_features: 0,
+          documents_processing_features: 0,
+        }),
+        { status: 200 },
+      );
+    }
+    return base(input, init);
+  });
+  window.location.hash = "#/overview";
+  const { container } = render(<App />);
+  await waitFor(() => expect(container.querySelector(".ov-big-num")).toHaveTextContent("42"));
+
+  fireEvent.click(screen.getByRole("tab", { name: "Documents" }));
+  await waitFor(() => expect(window.location.hash).toBe("#/documents"));
+  const mount = container.querySelector(".app-overview-mount")!;
+  expect(mount).not.toBeNull();
+  expect(mount).toHaveAttribute("hidden");
+  expect(mount.querySelector(".ov-big-num")).toHaveTextContent("42"); // state kept while hidden
+
+  fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+  await waitFor(() => expect(mount).not.toHaveAttribute("hidden"));
+  expect(mount.querySelector(".ov-big-num")).toHaveTextContent("42");
 });

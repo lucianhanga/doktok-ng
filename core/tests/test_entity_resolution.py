@@ -378,3 +378,76 @@ def test_retarget_keeps_disjoint_clusters_separate() -> None:
         "viviana cornelia cotirlea",
     }
     assert len(out) == 2
+
+
+def test_match_cascade_bounded_memory_skips_huge_gram_buckets_and_matches_reference() -> None:
+    import time
+
+    from doktok_core.knowledge_graph.entity_resolution import (
+        _MAX_GRAM_POSTING,
+        MatchCascade,
+        canonical_preference,
+    )
+
+    def mk(i: int, name: str) -> KgEntity:
+        return KgEntity(
+            id=f"e-{i}", tenant_id="t1", entity_type=EntityType.ORG, normalized_value=name
+        )
+
+    # Small random-ish set: exact equality with naive full pair-set reference.
+    small = [
+        mk(i, n)
+        for i, n in enumerate(
+            [
+                "munchener verlag",
+                "munchner verlag",
+                "munchener presse",
+                "berliner verlag",
+                "deutsche bahn",
+                "deutsche post",
+                "deutsche telekom",
+                "allianz munchen",
+                "allianz versicherung",
+                "allianz se",
+                "siemens ag",
+                "siemens energy",
+                "bmw group",
+                "bmw bank",
+                "munich re",
+                "munich airport",
+            ]
+        )
+    ]
+    cascade = MatchCascade()
+    reference: list[KgMergeSuggestion] = []
+    for i in range(len(small)):
+        for j in range(i + 1, len(small)):
+            a, b = small[i], small[j]
+            d = cascade.score_pair(a, b)
+            if d is None:
+                continue
+            method, score = d
+            canon, alias = canonical_preference(a, b)
+            reference.append(
+                KgMergeSuggestion(
+                    tenant_id=canon.tenant_id,
+                    entity_type=canon.entity_type,
+                    canonical_id=canon.id,
+                    canonical_value=canon.normalized_value,
+                    alias_id=alias.id,
+                    alias_value=alias.normalized_value,
+                    method=method,
+                    score=score,
+                )
+            )
+    reference.sort(key=lambda s: (-s.score, s.canonical_id, s.alias_id))
+    assert cascade.propose(small, limit=50) == reference[:50]
+
+    # Huge shared gram bucket ('gmb' in 3,000 names) is skipped and completes fast without OOM.
+    big = [mk(i, f"firma gmbh betriebsstaette nummer {i}") for i in range(3000)]
+    t0 = time.perf_counter()
+    out = cascade.propose(big, limit=50)
+    elapsed = time.perf_counter() - t0
+    assert isinstance(out, list)
+    assert elapsed < 5.0
+    assert _MAX_GRAM_POSTING < 1500

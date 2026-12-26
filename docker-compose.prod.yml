@@ -133,7 +133,7 @@ services:
     container_name: doktok-prod-ollama
     environment:
       OLLAMA_MAX_LOADED_MODELS: "1"
-      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_NUM_PARALLEL: "${OLLAMA_NUM_PARALLEL:-4}"
       OLLAMA_KEEP_ALIVE: "60m"
     volumes:
       - doktok-ollama:/root/.ollama
@@ -147,7 +147,7 @@ services:
       resources:
         limits:
           memory: 1792m
-          cpus: "4.0"
+          cpus: "${OLLAMA_CPUS:-4.0}"
     restart: unless-stopped
 
   backend:

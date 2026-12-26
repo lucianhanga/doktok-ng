@@ -19,6 +19,7 @@ import {
   type Stats,
 } from "./api";
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
+import { currentUser } from "./session";
 import { useInterval, useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";
 import { StatusLegend } from "./StatusLegend";
@@ -663,24 +664,58 @@ function InFlightList({
   );
 }
 
+interface CachedStatsSnapshot {
+  stats: Stats;
+  updatedAt: number;
+}
+
+function readStatsSnapshot(key: string): CachedStatsSnapshot | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedStatsSnapshot>;
+    if (!parsed || typeof parsed !== "object" || !parsed.stats || typeof parsed.updatedAt !== "number") {
+      return null;
+    }
+    return { stats: parsed.stats, updatedAt: parsed.updatedAt };
+  } catch {
+    return null;
+  }
+}
+
+function writeStatsSnapshot(key: string, stats: Stats, updatedAt: number): void {
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ stats, updatedAt }));
+  } catch {
+    // sessionStorage unavailable or full - cached state in memory still works
+  }
+}
+
 export function OverviewPanel({
   mode = "simple",
+  active = true,
   onShowPendingFeatures,
   onShowDocumentsFilter,
   onOpenActivity,
 }: {
   mode?: UiMode;
+  active?: boolean;
   onShowPendingFeatures?: () => void;
   onShowDocumentsFilter?: (preset: { needsAttention?: boolean; statuses?: string[] }) => void;
   onOpenActivity?: (eventId: string) => void;
 }) {
+  const statsCacheKey = `doktok.ov.stats.${currentUser()?.tenant_id ?? "default"}`;
+  const [initialSnapshot] = useState(() => readStatsSnapshot(statsCacheKey));
   const isPhone = useMediaQuery("(max-width: 640px)");
   const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const pendingLoads = useRef(0);
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [stats, setStats] = useState<Stats | null>(initialSnapshot?.stats ?? null);
+  const [statsUpdatedAt, setStatsUpdatedAt] = useState<number | null>(initialSnapshot?.updatedAt ?? null);
+  const [statsRefreshing, setStatsRefreshing] = useState(true);
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const statsInFlightRef = useRef(false);
   const [recent, setRecent] = useState<AuditEvent[]>([]);
   const [categories, setCategories] = useState<CategorySummary[]>([]);
   const [jobs, setJobs] = useState<IngestionJob[]>([]);
@@ -718,21 +753,44 @@ export function OverviewPanel({
     load();
   }
 
+  // Stats load independently from the other endpoints: never gated behind slow /inflight, never
+  // overlapping a previous /stats request, and cached values stay visible (dimmed) until it answers.
+  const loadStats = useCallback(() => {
+    if (statsInFlightRef.current) return;
+    statsInFlightRef.current = true;
+    setStatsRefreshing(true);
+    fetchStats()
+      .then((s) => {
+        const now = Date.now();
+        setStats(s);
+        setStatsUpdatedAt(now);
+        setNowMs(now);
+        setStatsError(null);
+        writeStatsSnapshot(statsCacheKey, s, now);
+      })
+      .catch((err: unknown) => {
+        setStatsError(err instanceof Error ? err.message : "unknown error");
+      })
+      .finally(() => {
+        statsInFlightRef.current = false;
+        setStatsRefreshing(false);
+      });
+  }, [statsCacheKey]);
+
   const load = useCallback(() => {
+    loadStats();
     nextLoadId.current += 1;
     const requestId = nextLoadId.current;
     pendingLoads.current += 1;
     setLoading(true);
     Promise.all([
-      fetchStats(),
       fetchActivity(),
       fetchCategories(),
       fetchIngestionJobs(),
       fetchInflightDocuments(),
     ])
-      .then(([s, a, c, j, d]) => {
+      .then(([a, c, j, d]) => {
         setRefreshId(requestId);
-        setStats(s);
         setRecent(a.slice(0, 8));
         setCategories(c);
         setJobs(j);
@@ -763,15 +821,18 @@ export function OverviewPanel({
         pendingLoads.current = Math.max(0, pendingLoads.current - 1);
         if (pendingLoads.current === 0) {
           setLoading(false);
-          setLastLoadedAt(Date.now());
           setNowMs(Date.now());
         }
       });
-  }, []);
+  }, [loadStats]);
   const upload = useDocumentUpload({ onUploaded: handleUploaded });
 
-  useEffect(load, [load]);
-  useInterval(load, 5000);
+  // Load on mount and when becoming the visible tab again; pause polling while hidden so cached
+  // values stay in memory and background CPU/DB is not wasted on non-visible screens.
+  useEffect(() => {
+    if (active) load();
+  }, [active, load]);
+  useInterval(load, active ? 5000 : null);
 
   useEffect(() => {
     const scheduledJobIds = new Set<string>();
@@ -923,7 +984,8 @@ export function OverviewPanel({
     pendingFeatures > 0 ? `${pendingFeatures} need attention` : null,
   ].filter(Boolean);
   const warnText = warnParts.join(" · ");
-  const ageSec = lastLoadedAt ? Math.max(0, Math.floor((nowMs - lastLoadedAt) / 1000)) : 0;
+  const ageSec = statsUpdatedAt ? Math.max(0, Math.floor((nowMs - statsUpdatedAt) / 1000)) : 0;
+  const statsBusy = statsRefreshing;
 
   const doneFeatureCount = inflightDocs.reduce(
     (sum, d) => sum + d.features.filter((f) => f.status === "done").length,
@@ -937,6 +999,25 @@ export function OverviewPanel({
         ? Math.min(98, Math.max(4, Math.round((taskSums.running / (taskSums.running + taskSums.queued)) * 100)))
         : 35;
 
+  const metaFreshContent = statsError && !statsBusy ? (
+    <span className="ov-live-label ov-stale-offline" role="alert">
+      <span className="ov-dot ov-dot-danger" aria-hidden="true" />
+      {statsUpdatedAt
+        ? `Offline — values from ${new Date(statsUpdatedAt).toLocaleTimeString([], { hour12: false })}, refresh failed`
+        : `Offline — refresh failed (${statsError})`}
+    </span>
+  ) : statsBusy ? (
+    <span className="ov-live-label ov-stale-busy">
+      <span className="ov-dot ov-dot-warn" aria-hidden="true" />
+      {stats ? `Updating in background · data age ${ageSec}s` : "Loading stats…"}
+    </span>
+  ) : (
+    <span className="ov-live-label muted">
+      <span className={`ov-dot ${error ? "ov-dot-danger" : "ov-dot-ok"}`} aria-hidden="true" />
+      {statsUpdatedAt ? `Live · updated ${ageSec}s ago` : "Connecting…"}
+    </span>
+  );
+
   const openUploadCta = () => {
     if (upload.busy) return;
     if (isPhone) setSourceSheetOpen(true);
@@ -944,7 +1025,7 @@ export function OverviewPanel({
   };
 
   useEffect(() => {
-    if (mode !== "simple") return;
+    if (mode !== "simple" || !active) return;
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
@@ -967,7 +1048,7 @@ export function OverviewPanel({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode, upload.busy, upload.openFiles, isPhone, load]);
+  }, [mode, active, upload.busy, upload.openFiles, isPhone, load]);
 
   const pendingIngestBlock = hasPendingIngest ? (
     <div className="pending-ingest" role="status">
@@ -989,12 +1070,18 @@ export function OverviewPanel({
         <h2 className="ov-sr-only">Overview</h2>
         <UploadFileInputs upload={upload} />
         <div className={`ov-simple${isPhone ? " ov-phone" : ""}`} data-device={isPhone ? "phone" : "laptop"}>
-          {error && (
+          {(error || (!stats && statsError)) && (
             <p role="alert" className="status-error">
-              Could not load overview: {error}
+              Could not load overview: {error ?? statsError}
             </p>
           )}
+          {statsBusy && (
+            <div className="ov-refresh-top" aria-hidden="true">
+              <span />
+            </div>
+          )}
 
+          <div className={statsBusy ? "ov-values-wrap ov-values-dim" : "ov-values-wrap"}>
           <div className="ov-hero">
             <div className="ov-big-line">
               {onShowDocumentsFilter ? (
@@ -1081,6 +1168,7 @@ export function OverviewPanel({
               </>
             )}
           </div>
+          </div>
 
           {pendingIngestBlock}
 
@@ -1098,14 +1186,7 @@ export function OverviewPanel({
           )}
 
           <div className="ov-meta-row">
-            <span className="ov-live-label muted">
-              <span className={`ov-dot ${error ? "ov-dot-danger" : "ov-dot-ok"}`} aria-hidden="true" />
-              {loading
-                ? "Refreshing…"
-                : lastLoadedAt
-                  ? `Live · updated ${ageSec}s ago`
-                  : "Connecting…"}
-            </span>
+            {metaFreshContent}
             <button
               type="button"
               className="ov-refresh-mini"
@@ -1113,7 +1194,7 @@ export function OverviewPanel({
               aria-label="Refresh"
               title="Refresh now (R)"
             >
-              <span className={loading ? "ov-spin" : ""} aria-hidden="true">↻</span>
+              <span className={statsBusy || loading ? "ov-spin" : ""} aria-hidden="true">↻</span>
             </button>
           </div>
 
@@ -1203,7 +1284,12 @@ export function OverviewPanel({
         </p>
       )}
 
-      <div className="stat-tiles t5 ov-kpi-tiles">
+      {statsBusy && (
+        <div className="ov-refresh-top" aria-hidden="true">
+          <span />
+        </div>
+      )}
+      <div className={statsBusy ? "stat-tiles t5 ov-kpi-tiles ov-values-dim" : "stat-tiles t5 ov-kpi-tiles"}>
         {tiles.map(renderTile)}
       </div>
 

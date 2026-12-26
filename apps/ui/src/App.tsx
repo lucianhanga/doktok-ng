@@ -208,14 +208,16 @@ export default function App() {
               state - e.g. a chat conversation or document-list filters - survives opening a document
               and coming back. Unmounting it (the old ternary) reset that state to empty. */}
           <div className="app-content" hidden={openDoc !== null}>
-            {view === "overview" && (
+            {/* Keep Overview mounted (hidden) like Chat so cached stats and loaded state survive tab switches. */}
+            <div className="app-overview-mount" hidden={view !== "overview"}>
               <OverviewPanel
                 mode={uiMode}
+                active={view === "overview"}
                 onShowPendingFeatures={showPendingFeatures}
                 onShowDocumentsFilter={openDocumentsWithPreset}
                 onOpenActivity={openActivity}
               />
-            )}
+            </div>
             {view === "documents" && (
               <DocumentsPanel
                 key={`docs-preset-${docsFilterLink?.nonce ?? 0}`}

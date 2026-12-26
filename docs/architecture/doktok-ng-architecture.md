@@ -175,6 +175,16 @@ embedding -> indexing -> activating -> active
 A document must not become `active` until extraction, canonical artifacts, chunks, embeddings, FTS
 indexes, entities, and the audit event are all complete.
 
+**Staged source retention and recovery (#978, #979).** The staged file under `in.process/<job_id>/`
+is kept until DB activation commits (artifacts are copied to `docs.active`, not moved out of
+staging), so extract failures, retries and activation races never delete the original source.
+`fail_interrupted_processing` never reaps a `RUNNING` extract row or a `PENDING` one with an intact
+staged file, and Reprocess can rebuild a failed-before-activation document from its surviving staged
+bytes (or an uncommitted `docs.active/original.*`) — see
+[docs/operations/running.md](../operations/running.md#failed-extract-staged-source-retention-and-reprocess-964-978).
+Upload limits default to **40 MB per file** (`DOKTOK_MAX_REQUEST_MB`), **101 files** per batch
+(`DOKTOK_MAX_UPLOAD_FILES`), and **4040 MB** total batch body (`DOKTOK_MAX_UPLOAD_MB`, #959).
+
 ## 9. Search and retrieval
 
 **Hybrid retrieval from the first search milestone** (ADR-0005), never vector-only. Signals:
@@ -184,11 +194,47 @@ reranker (`LlmReranker`, M6.1) as the fallback.
 Search results carry document id, title/filename, chunk id, page number, snippet, score components,
 extraction method, and citation metadata.
 
+**Additive KAG graph retrieval.** Alongside chunk retrieval, `DefaultGraphRetriever` (`knowledge_graph/retrieval.py`)
+deterministically links question terms to canonical KG nodes via a cached `KGLinkingDictionary`
+(order-insensitive token windows plus unambiguous person `(given, family)` pairs, invalidated on KG
+writes by `_kg_epoch` bumps). For two linked entities it traverses their shortest `path_between`
+(bounded BFS), otherwise their bounded neighborhood, and returns `SearchHit`s and relationship
+triples carrying edge-provenance document/chunk ids so citations work identically to hybrid hits.
+See [knowledge-graph-entities.md §12](knowledge-graph-entities.md#12-query-time-kag-linking-neighborhood-budgets-and-path-finding-971-989-991).
+
 ## 10. RAG chat
 
 RAG answers must include citations (document id, title/filename, page, chunk id, extraction method,
 OCR confidence where relevant). The answerer must be able to say it could not find enough evidence,
 rather than producing ungrounded answers.
+
+### Chat complexity levels (`agent_mode`, #942, #963)
+
+`ChatRequest.agent_mode` selects three complexity levels (default `"agentic"`/`"agent"`; legacy
+`"classic"` maps to `"deep"`):
+
+- **Level 1 — Quick (`"quick"`, `core/doktok_core/chat/quick.py`)**: fast KAG/index search plus
+  memory/history. One multilingual *understand* call builds a search plan — fixes spelling and
+  name misspellings (`bekame` → `became`), includes original-spelling hedges, and expands domain
+  synonyms across **German, English and Romanian** (including umlaut-less OCR forms like
+  `Einburgerung` alongside `Einbürgerung` / `Staatsangehörigkeit` and Romanian `cetățenie germană`)
+  — then parallel search + graph lookup and **one** streamed answer call with global citations.
+- **Level 2 — Deep (`"deep"`, `core/doktok_core/chat/deep.py`)**: deeper query rewrite, fused
+  **RAG + KAG** retrieval, cross-encoder **reranker** and a **CRAG-lite** corrective retry pass
+  before streaming the grounded answer. (The answer prompt is instructed to reason across parts of
+  a whole — e.g. an insurance composed of multiple policies/modules — and consulted sources are
+  surfaced with cited flags, cited first, #961.)
+- **Level 3 — Agentic (`"agentic"`/`"agent"`, `core/doktok_core/chat/agentic_pai.py`)**: runs on the
+  mainstream **Pydantic AI** `Agent` framework (typed tool-argument validation/retry, parallel tool
+  execution, hard `UsageLimits` and run timeout), streaming its events over the `ChatEvent`
+  contract. Deterministic tenant-scoped domain tools sit behind `ToolGateway`, an **internet
+  search tool** is available in agentic mode when no-egress permits, and global citation indices,
+  quote-grounded judge and refusal-calibrated abstention wrap the loop. Falls back to Deep when the
+  selected model lacks tool-calling.
+
+Long-term memory (`remember`, ADR-0022) is opt-in per request (default `false` = private/incognito:
+no recall, no write); per-turn `reasoning` override and streamed `TraceStep` events (per-step timing
+and input/output tokens) back the UI's live step display.
 
 ### OCR routing (M3)
 
@@ -250,11 +296,15 @@ general `pipeline`, `rag`, and `embedding`); they need no egress. Benchmarks and
 decision: [ADR-0023](../adr/ADR-0023-pluggable-ner-and-relation-backends.md), reproducible with
 `make ner-bench` / `make kg-bench`.
 
-**Knowledge-graph entity model.** How mentions become cross-document nodes, and every special case
-(one-node-per-person with name parts as attributes, token-sorted identity, reversible merges,
-suggestions-never-auto-merge, postal-code/city split, the shared-surname *possible family* hint) is
-documented in [knowledge-graph-entities.md](knowledge-graph-entities.md). Read it before changing
-entity identity, merges, or relation edges.
+**Knowledge-graph entity model, resolution & UI.** How mentions become cross-document nodes and
+every special case — clean title-stripped PERSON identity keys and automatic display names (#968),
+OCR-aware PERSON matching and explicit Tier-A/Tier-B resolution (#969, #970), atomic multi-node
+Unite with custom `display_name` and lineage-backed reversible split (#973, migration `0062`),
+postal-code/city split, and the shared-surname *possible family* hint — plus the query-time linking
+dictionary, `path-between` API, Duplicates inbox workbench, Canvas/Flow graph views, Fullscreen and
+New window modes (#989, #991) are documented in
+[knowledge-graph-entities.md](knowledge-graph-entities.md). Read it before changing entity identity,
+merges, or relation edges.
 
 Later: domain dictionaries, richer normalization. (The Settings-UI backend selector shipped — NER/KEG
 backends are selectable per purpose in Settings → AI, ADR-0023.)

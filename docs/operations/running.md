@@ -189,6 +189,43 @@ manual intervention. Two recovery mechanisms run before it processes the live qu
 A parallel reconciliation stream similarly re-queues per-document features that a prior worker left
 mid-flight, so partially processed documents are completed rather than stuck.
 
+### Failed extract, staged-source retention and Reprocess (#964, #978)
+
+Extraction (`ExtractStage`, `core/doktok_core/ingestion/extract_stage.py`) works on the staged file
+under `storage/files/<tenant>/in.process/<job_id>/` and **keeps that staged original on disk until
+database activation commits** (`write_document_artifacts` copies the bytes into `docs.active`, it
+does not move them out of staging). Consequences:
+
+- **Failures never delete the source original.** On an extraction error, activation race or skipped
+  activation, only uncommitted `docs.active` artifacts are removed; the staged copy stays in
+  `in.process/` so the document can be retried or **Reprocess**ed. Staged workdirs are cleaned only
+  after a successful activation. (The duplicate-content path that loses activation to another worker
+  drops its uncommitted artifacts; the winner already holds identical bytes.)
+- **The interrupted-processing sweep does not kill live or queued work.**
+  `fail_interrupted_processing` (`core/doktok_core/ingestion/pipeline.py`) skips any document whose
+  `extract` feature row is `RUNNING` — a long OCR pass may transiently move staged files, and
+  `doc.created_at` includes queue wait time — and skips `PENDING` rows with an intact staged file.
+  It marks a `processing` document `failed` only with `source_missing` (staged file gone and no
+  surviving `docs.active/original.*` — checked via `_resolve_source` which copies a surviving
+  `original.*` back to staging first), `intake_interrupted` (no `extract` ledger row after the
+  cutoff), or `extract_interrupted` (terminal `FAILED` after `max_attempts`).
+- **Reprocess works for documents that failed before activation.** `_read_original`
+  (`apps/backend/doktok_api/routers/documents.py`) reads bytes in order of preference: canonical
+  `storage_path` original → surviving staged file in `metadata.staged_source` (validated to live
+  inside that tenant's `in.process/` tree) → uncommitted `docs.active/<id>/original.*`. It then
+  purges the failed row and drops the bytes back into `ingest/` (or `ingest.enhanced/` for Enhanced
+  re-OCR). Only when none of those files exist does Reprocess return **404** asking to re-upload.
+- **Failed documents still show their known metadata** (filename, size and whatever features were
+  already derived) in the Documents List and Thumbnail views instead of looking blank.
+
+### Upload size limits (defaults)
+
+- **Per-file limit:** `DOKTOK_MAX_REQUEST_MB` = **40 MB** (raised from 25 MB in #959). A single file
+  above this is rejected on its own; larger non-upload bodies share this JSON body cap.
+- **Batch limits:** `DOKTOK_MAX_UPLOAD_FILES` = **101** files per request (rejects the whole batch
+  above that) and `DOKTOK_MAX_UPLOAD_MB` = **4040 MB** total request body, so a full batch of
+  max-size files always fits through the upload route.
+
 Practically: after a reboot you start the worker and ingestion continues from where it stopped. You
 do not need to re-drop files that were already in `ingest/`.
 

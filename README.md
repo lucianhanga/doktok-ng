@@ -44,9 +44,13 @@ tooling, a mobile app, and a read-only MCP server on top. Concretely:
 - **Chat.** `POST /api/v1/chat` (and streamed) answers **only from retrieved excerpts** with `[n]`
   citations and refuses when evidence is insufficient; an agent mode adds a read-only tool loop
   (ADR-0022). Threads have memory and per-message reasoning overrides.
-- **Knowledge graph.** Canonical entity identities with LLM-adjudicated merge suggestions, shared-
-  surname family hints, curation actions (merge/split/rename/decompose), and an interactive graph
-  view (ADR-0016 area, `docs/architecture/knowledge-graph-entities.md`).
+- **Knowledge graph & KAG.** Deterministic clean PERSON identities (title/honorific stripping and
+  clean display names), OCR-aware match cascade, an explicit Duplicates inbox workbench (proposed
+  groups, batch Unite, Merge basket, custom naming on every merge path, and lineage-backed Undo),
+  multi-node Unite from the graph's resizable entity rail, shared-surname family hints, a
+  switchable **Canvas view** (collision-free labels, spotlight) / **Flow view** (lane cards +
+  A→B **Trace path**), **Full screen** and **New window** modes, and a cached KAG linking dictionary
+  feeding graph retrieval into chat (`docs/architecture/knowledge-graph-entities.md`).
 - **Interfaces.** The web UI (Overview, Documents, Insights, Chat, Activity, Settings, Admin), an
   Android **mobile app** (library grid with badges, upload + ingestion tracking, chat, notes/tags,
   insights, admin activity/DRP views — `apps/mobile/`), and a read-only **MCP server**

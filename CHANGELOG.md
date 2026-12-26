@@ -7,6 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Clean PERSON identity & OCR-aware entity resolution (KAG-1/KAG-2/KAG-4, #968, #969, #971).**
+  Person nodes are minted at write time from a deterministic title-stripped key (`person_name.py`,
+  stripping `frau`/`herr`/`mrs`/degrees and expanding comma inversion; joint two-person blobs are
+  skipped) with clean auto display names (`Viviana (Cornelia) Cotirlea`) that refresh on upsert
+  until a human renames them. A deterministic OCR-aware PERSON match cascade segments concatenated
+  names, tolerates weighted OCR typos (`l/i/1`, `o/0`, `rn→m`), and vetoes surname-only nodes and
+  conflicting frequent given names. Query-time KAG linking uses a cached `KGLinkingDictionary`
+  (epoch invalidation + TTL) with order-insensitive and unambiguous `(given, family)` matching.
+- **Explicit tiered resolution and lineage-backed undo (KAG-3/KAG-5, #970, #973).** New endpoints:
+  `POST /entities/resolution/preview` (dry-run Tier-A groups + review pairs, optional bounded LLM
+  check for Tier B), `POST /entities/resolution/run` (applies Tier A and LLM-approved Tier B at
+  confidence ≥ 0.90 under deterministic survivorship with a 409 overlap guard),
+  `POST /entities/merge-suggestions/bulk` (bulk approve/reject), and atomic multi-node
+  `POST /entities/unite` (2–50 same-type nodes, chosen survivor, optional custom `display_name`,
+  soft mismatch warnings, one transaction). Migration `0062` adds `kg_merge_lineage` so
+  `split_entity` restores the exact mentions, edges, provenance rows, child aliases and alias keys
+  of that merge — successive unites (even after new documents arrive) and Undo stay reversible.
+- **Duplicates inbox & single merge workbench UI (#980–#988).** `Insights → Knowledge Graph` now has
+  inner tabs `Graph view` and `Duplicates inbox` (`#/insights/duplicates` deep-links to it; the old
+  standalone Duplicates sidebar tab and redundant merge panels are gone). `Duplicates inbox`
+  provides dry-run `Proposed duplicate groups` with per-group survivor pick and `Order by` sorting
+  (variants, group documents, survivor documents, name; persisted), group checkboxes + `Select all
+  groups` + `Unite selected groups (N)` (each group into its own survivor; groups stay separate),
+  a manual **Merge basket**, bulk `Approve`/`Reject` and `Approve & name…`, a shared Unite modal
+  with custom naming on every merge path, and a 45-second lineage-backed Undo toast. In `Graph view`
+  the left entity list is resizable (drag/keyboard/double-click reset, persisted) with full-label
+  tooltips and per-row checkboxes to `Unite N into one` directly (mixed types blocked with a reason).
+- **Knowledge Graph presentation rework (#991, PR #992).**
+  - **`Canvas view` / `Flow view` toggle** (persisted). Canvas uses clean circles with a small rim
+    type chip instead of a large in-node letter, constant-size collision-free label pills placed
+    by priority (hovered/selected/focus → neighbors → roots → degree), and spotlight on
+    hover/selection (accent incident edges + collision-checked predicate pills; default Spread 2).
+  - **Flow view** renders lane cards (`SEED ENTITY → RELATION → CONNECTED ENTITY → SECOND HOP`)
+    with optional 2nd-hop toggle, zoom controls and click-to-reseed cards, plus **Trace path**
+    (`From → To`, up to 4 hops) backed by new `GET /entities/path-between` (ordered `path_node_ids`,
+    edges, nodes) and bounded level-by-level BFS in Postgres `path_between` (replacing an
+    exponential simple-path recursive CTE).
+  - **`Full screen`** (native Fullscreen API on the canvas area with toolbar kept interactive) and
+    **`New window`** (pop-out at `#/kg-window?mode=...&seed=...` with synchronous sessionStorage
+    credential handoff, full 3-pane explorer and `Open in app` / `Close window` actions). Renaming
+    custom labels and all Unite/Undo paths remain unchanged and work in both views.
+- **Upload limit raised to 40 MB per file** (`DOKTOK_MAX_REQUEST_MB`, #959, PR #960) so 25–40 MB
+  documents are accepted by default; batch caps remain `DOKTOK_MAX_UPLOAD_FILES` (101) and
+  `DOKTOK_MAX_UPLOAD_MB` (4040).
+
+### Changed
+- **Three-level chat runtime (#942, #961, #963).** `agent_mode` offers **Quick** (one multilingual
+  German/English/Romanian query-understanding call with typo and name-spelling correction plus
+  synonym expansion, parallel search + KAG lookup, then one streamed answer call), **Deep** (rewrite
+  + fused RAG/KAG + reranker + CRAG-lite retry, whole-composition reasoning prompt and full consulted
+  sources list with cited-first flags) and **Agentic** (rebuilt on the Pydantic AI `Agent` framework
+  with typed tools, budgets/timeout, optional internet search when no-egress permits, global
+  citations and quote-grounded judge; falls back to Deep for non-tool-calling models).
+- **Neighborhood traversal prioritizes star edges (#989, PR #990).** `GET /entities/{id}/neighborhood`
+  defaults to `edge_limit=250` (max 2000), seeds traversal with the canonical resolved `focus.id`
+  (so merged-alias ids work), and ranks edges touching the seed ahead of neighbor-to-neighbor cross
+  edges — hubs like a person with 68 relations now show all direct neighbors instead of having them
+  crowded out by cross edges.
+
+### Fixed
+- **Failed extraction no longer loses the source file (#978, PR #979; Reprocess fallback #964).**
+  Staged originals in `in.process/` are only cleaned after activation commits, and the
+  interrupted-processing sweep never reaps a `RUNNING` extract row (nor a `PENDING` one with an
+  intact staged file). Reprocess falls back to surviving staged bytes (and uncommitted
+  `docs.active/original.*`) for documents that failed before activation, and failed rows keep
+  showing their filename, size and already-derived metadata in List and Thumbnail views.
+- **Unite error messages and mixed-type guard (PR #986).** Unite surfaces the backend's real
+  error detail instead of a generic message, and the UI blocks mixed-type Unite selections before
+  sending the request.
+
 ## [0.3.0] - 2026-08-20
 
 First public release. Everything since the 0.2.0 marker (2026-06-26), including the mobile app,

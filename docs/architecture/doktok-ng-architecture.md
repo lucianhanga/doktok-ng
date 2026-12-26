@@ -204,6 +204,8 @@ See [knowledge-graph-entities.md §12](knowledge-graph-entities.md#12-query-time
 
 ## 10. RAG chat
 
+> Full user & under-the-hood guide, SVG diagrams and interactive self-contained HTML: [Chat with documents](chat-with-documents.md) · [Interactive HTML](chat-with-documents.html) · [Memory ADR-0027](../adr/ADR-0027-mem0-long-term-memory.md).
+
 RAG answers must include citations (document id, title/filename, page, chunk id, extraction method,
 OCR confidence where relevant). The answerer must be able to say it could not find enough evidence,
 rather than producing ungrounded answers.

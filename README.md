@@ -49,6 +49,8 @@ tooling, a mobile app, and a read-only MCP server on top. Concretely:
   separate recall vs auto-learn preferences, explicit `"Remember this:"` commands, per-answer
   `Memory used` sources chips, and a full Memory manager (add, edit, version history, delete,
   user-scoped Forget-all). **Incognito** neither recalls/saves memory nor persists the thread.
+  Full architecture & interactive guide: `docs/architecture/chat-with-documents.md` and
+  `docs/architecture/chat-with-documents.html` (offline single-file interactive walkthroughs).
 - **Knowledge graph & KAG.** Deterministic clean PERSON identities (title/honorific stripping and
   clean display names), OCR-aware match cascade, an explicit Duplicates inbox workbench (proposed
   groups, batch Unite, Merge basket, custom naming on every merge path, and lineage-backed Undo),

@@ -1777,32 +1777,55 @@ class PostgresKnowledgeGraphRepository:
     ) -> tuple[list[KgEdge], list[KgEdgeProvenance]]:
         if src_entity_id == dst_entity_id:
             return [], []
+        hops = max(1, max_hops)
+        # Level-by-level BFS: a recursive CTE enumerates ALL simple paths up to max_hops before
+        # ORDER BY depth LIMIT 1, which explodes combinatorially around hubs (degree 50+ at hop 6).
+        # Expanding one hop per indexed query with a global visited set is exact shortest-path and
+        # bounded in memory.
+        frontier: list[str] = [src_entity_id]
+        visited: set[str] = {src_entity_id}
+        came_from: dict[str, tuple[str, KgEdge]] = {}
+        found = False
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
-            # Walk outward accumulating the edge path; never reuse an edge (cycle guard), bounded
-            # by depth. ORDER BY depth LIMIT 1 takes the shortest path found within max_hops.
-            row = cur.execute(
-                "WITH RECURSIVE walk(node, edges, depth) AS ("
-                "  SELECT %s::text, ARRAY[]::text[], 0"
-                "  UNION ALL"
-                "  SELECT CASE WHEN e.src_entity_id = w.node THEN e.dst_entity_id "
-                "              ELSE e.src_entity_id END, w.edges || e.id, w.depth + 1"
-                "  FROM walk w JOIN kg_edges e "
-                "    ON e.tenant_id = %s AND (e.src_entity_id = w.node OR e.dst_entity_id = w.node)"
-                "  WHERE w.depth < %s AND NOT (e.id = ANY(w.edges))"
-                ") SELECT edges FROM walk WHERE node = %s ORDER BY depth LIMIT 1",
-                (src_entity_id, tenant_id, max(1, max_hops), dst_entity_id),
-            ).fetchone()
-            if not row or not row["edges"]:
+            for _depth in range(hops):
+                if not frontier or found:
+                    break
+                frontier_set = set(frontier)
+                rows = cur.execute(
+                    "SELECT id, tenant_id, src_entity_id, predicate, dst_entity_id, "
+                    "evidence_count, metadata FROM kg_edges "
+                    "WHERE tenant_id = %s AND (src_entity_id = ANY(%s) OR dst_entity_id = ANY(%s)) "
+                    "ORDER BY id LIMIT 20000",
+                    (tenant_id, frontier, frontier),
+                ).fetchall()
+                next_frontier: list[str] = []
+                for row in rows:
+                    s_id = str(row["src_entity_id"])
+                    d_id = str(row["dst_entity_id"])
+                    for prev_node, nxt in ((s_id, d_id), (d_id, s_id)):
+                        if prev_node not in frontier_set or nxt in visited:
+                            continue
+                        visited.add(nxt)
+                        came_from[nxt] = (prev_node, _row_to_kg_edge(row))
+                        if nxt == dst_entity_id:
+                            found = True
+                            break
+                        next_frontier.append(nxt)
+                    if found:
+                        break
+                frontier = next_frontier
+            if not found:
                 return [], []
-            edge_ids = list(row["edges"])[:edge_limit]
-            edge_rows = cur.execute(
-                "SELECT id, tenant_id, src_entity_id, predicate, dst_entity_id, "
-                "evidence_count, metadata FROM kg_edges WHERE tenant_id = %s AND id = ANY(%s)",
-                (tenant_id, edge_ids),
-            ).fetchall()
-            edges = [_row_to_kg_edge(row) for row in edge_rows]
-            prov = self._provenance_for_edges(conn, tenant_id, edge_ids)
+            edges: list[KgEdge] = []
+            node = dst_entity_id
+            while node != src_entity_id and node in came_from:
+                prev_node, edge = came_from[node]
+                edges.append(edge)
+                node = prev_node
+            edges.reverse()
+            edges = edges[: max(0, edge_limit)]
+            prov = self._provenance_for_edges(conn, tenant_id, [e.id for e in edges])
         return edges, prov
 
     def _provenance_for_edges(

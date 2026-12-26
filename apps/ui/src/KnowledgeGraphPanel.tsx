@@ -30,6 +30,7 @@ import {
   type KgSurnameGroup,
 } from "./api";
 import { ENTITY_TYPE_META } from "./entityTypes";
+import { KgFlowView } from "./KgFlowView";
 import { loadJSON, saveJSON } from "./persist";
 import {
   UniteEntitiesModal,
@@ -44,6 +45,8 @@ const KG_RAIL_WIDTH_KEY = "kg-entity-rail-width-px";
 const KG_RAIL_DEFAULT_W = 240;
 const KG_RAIL_MIN_W = 180;
 const KG_RAIL_MAX_W = 600;
+const KG_MODE_KEY = "kg-presentation-mode";
+type KgGraphMode = "canvas" | "flow";
 
 function clampRailWidth(px: number, maxPx: number = KG_RAIL_MAX_W): number {
   return Math.min(maxPx, Math.max(KG_RAIL_MIN_W, Math.round(px)));
@@ -113,7 +116,7 @@ const SELECT_RIPPLE_MS = 450;
 
 // ---- "Spread" (hub declutter) ----
 // A 1..6 slider scales node repulsion + link length so a dense hub fans out on demand.
-const SPREAD_DEFAULT = 1;
+const SPREAD_DEFAULT = 2;
 const SPREAD_MIN = 1;
 const SPREAD_MAX = 6;
 const SPREAD_BASE_CHARGE = -30; // charge strength = base * spread (more negative = more repulsion)
@@ -256,6 +259,37 @@ export function pickLabeledNodeIds(
   return labeled;
 }
 
+// ---- Collision-free label placement helpers ----
+
+interface ScreenRect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+function rectsOverlap(a: ScreenRect, b: ScreenRect): boolean {
+  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+}
+
+function rectHitsCircle(rect: ScreenRect, cx: number, cy: number, r: number): boolean {
+  const px = Math.max(rect.x0, Math.min(cx, rect.x1));
+  const py = Math.max(rect.y0, Math.min(cy, rect.y1));
+  const dx = px - cx;
+  const dy = py - cy;
+  return dx * dx + dy * dy < r * r;
+}
+
+interface LabelBoxPlan {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  tx: number;
+  ty: number;
+  selected: boolean;
+}
+
 // ---- Canvas color helpers (resolved at draw time so theme toggling works) ----
 
 function canvasColors() {
@@ -274,9 +308,22 @@ function canvasColors() {
 
 export function KnowledgeGraphPanel({
   onOpenDocument,
+  standalone = false,
+  initialMode,
+  initialSeedId,
 }: {
   onOpenDocument?: (documentId: string) => void;
+  standalone?: boolean;
+  initialMode?: KgGraphMode;
+  initialSeedId?: string | null;
 } = {}): JSX.Element {
+  const [graphMode, setGraphMode] = useState<KgGraphMode>(() => {
+    if (initialMode) return initialMode;
+    const saved = loadJSON<string>(KG_MODE_KEY, "canvas");
+    return saved === "flow" ? "flow" : "canvas";
+  });
+  const [flowSeedId, setFlowSeedId] = useState<string | null>(initialSeedId ?? null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   // Graph state -- rebuilt from refs on each neighborhood merge
   const [graphNodes, setGraphNodes] = useState<GraphNode[]>([]);
   const [graphEdges, setGraphEdges] = useState<GraphLink[]>([]);
@@ -395,6 +442,10 @@ export function KnowledgeGraphPanel({
     new Map(),
   );
   const graphRef = useRef<ForceGraphMethods | undefined>(undefined);
+  const labelPlanRef = useRef<Map<string, LabelBoxPlan>>(new Map());
+  const linkLabelBoxesRef = useRef<ScreenRect[]>([]);
+  const nodeCirclesRef = useRef<Array<{ id: string; x: number; y: number; r: number }>>([]);
+  const linkLabelCountRef = useRef(0);
   const reqRef = useRef(0);
 
   const reduced = useMemo(prefersReducedMotion, []);
@@ -415,6 +466,17 @@ export function KnowledgeGraphPanel({
       g.d3ReheatSimulation();
     }
   }, [spread, graphNodes, reduced]);
+
+  useEffect(() => {
+    if (!standalone) saveJSON(KG_MODE_KEY, graphMode);
+  }, [graphMode, standalone]);
+
+  // Fullscreen change events fire on both enter and exit (including Esc key).
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
 
   // id -> entityType, so linkVisibility can hide an edge whose endpoint type is filtered off.
   const nodeTypeById = useMemo(() => {
@@ -457,6 +519,10 @@ export function KnowledgeGraphPanel({
     rootIdsRef.current = new Set(focusRoots.map(r => r.id));
   }, [focusRoots]);
   const selectedIdRef = useRef<string | null>(null);
+  const focusNodeIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    focusNodeIdRef.current = focusId;
+  }, [focusId]);
   // Selection ripple: one-shot animation driven by resuming the canvas redraw for its window.
   const [selectAnimating, setSelectAnimating] = useState(false);
   const selectAnimRef = useRef<{ id: string; start: number } | null>(null);
@@ -574,12 +640,20 @@ export function KnowledgeGraphPanel({
     const measure = () => {
       setCanvasWidth(el.offsetWidth || 600);
       const layoutEl = kgLayoutRef.current;
-      if (layoutEl) {
+      if (standalone || isFullscreen) {
+        setLayoutHeight(undefined);
+      } else if (layoutEl) {
         const top = layoutEl.getBoundingClientRect().top;
         setLayoutHeight(Math.max(360, Math.round(window.innerHeight - top - 12)));
       }
       const wrapH = canvasWrapRef.current?.offsetHeight ?? 0;
-      setCanvasHeight(wrapH > 200 ? wrapH : measuredCanvasHeight());
+      setCanvasHeight(
+        wrapH > 200
+          ? wrapH
+          : isFullscreen || standalone
+            ? Math.max(360, (el.offsetHeight || window.innerHeight) - 120)
+            : measuredCanvasHeight(),
+      );
     };
     measure();
     let ob: ResizeObserver | undefined;
@@ -587,6 +661,7 @@ export function KnowledgeGraphPanel({
       ob = new ResizeObserver(measure);
       ob.observe(el);
       if (canvasWrapRef.current) ob.observe(canvasWrapRef.current);
+      if (kgLayoutRef.current) ob.observe(kgLayoutRef.current);
     }
     // ResizeObserver on the area catches width changes; window resize catches viewport-height
     // changes that do not alter the area width.
@@ -595,7 +670,7 @@ export function KnowledgeGraphPanel({
       ob?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, []);
+  }, [graphMode, isFullscreen, standalone, graphNodes.length > 0]);
 
   // ---- Data effects ----
 
@@ -761,6 +836,7 @@ export function KnowledgeGraphPanel({
   function loadNeighborhood(id: string): void {
     if (!id) return;
     setFocusId(id);
+    setFlowSeedId(id);
     setFocusLoading(true);
     setFocusError(null);
     const req = ++reqRef.current;
@@ -779,6 +855,50 @@ export function KnowledgeGraphPanel({
       prev.some(r => r.id === entity.id) ? prev : [...prev, { id: entity.id, label }],
     );
     loadNeighborhood(entity.id);
+  }
+
+  // Pop-out deep-link: open straight onto a requested seed entity.
+  const didInitialSeedRef = useRef(false);
+  useEffect(() => {
+    if (!didInitialSeedRef.current && initialSeedId) {
+      didInitialSeedRef.current = true;
+      setFlowSeedId(initialSeedId);
+      loadNeighborhood(initialSeedId);
+    }
+  }, [initialSeedId]);
+
+  function handleFlowSelectEntity(id: string): void {
+    loadNeighborhood(id);
+  }
+
+  function toggleFullscreen(): void {
+    const el = canvasAreaRef.current;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else if (el?.requestFullscreen) {
+      el.requestFullscreen().catch(() => {});
+    }
+  }
+
+  function openKgWindow(): void {
+    const params = new URLSearchParams({ mode: graphMode });
+    const seed = (graphMode === "flow" ? (flowSeedId ?? focusId) : (focusId ?? flowSeedId)) ?? null;
+    if (seed) params.set("seed", seed);
+    const targetUrl = `${window.location.pathname}${window.location.search}#/kg-window?${params.toString()}`;
+    // Open about:blank synchronously inside the click gesture: it is same-origin, so sessionStorage
+    // (JWT + user) can be copied before navigating. This survives implicit noopener on _blank links.
+    const w = window.open("about:blank", "_blank");
+    if (!w) return;
+    try {
+      const t = window.sessionStorage.getItem("doktok.session.token");
+      const u = window.sessionStorage.getItem("doktok.session.user");
+      if (t) w.sessionStorage.setItem("doktok.session.token", t);
+      if (u) w.sessionStorage.setItem("doktok.session.user", u);
+    } catch {
+      /* storage unavailable: session may not carry over */
+    }
+    w.location.href = targetUrl;
+    w.focus();
   }
 
   /** Rebuild the graph arrays from the current refs, marking `focus` as the focused node. */
@@ -1255,6 +1375,133 @@ export function KnowledgeGraphPanel({
     return ids;
   }
 
+  /**
+   * Plan collision-free label boxes once per frame in priority order:
+   * selected/hovered/focus -> their 1-hop neighbors -> roots -> degree-ranked tier labels.
+   * Each label tries right / left / above / below and is skipped rather than overlapping an
+   * already-placed label or another node's circle.
+   */
+  function planLabelsForFrame(ctx: CanvasRenderingContext2D, globalScale: number): void {
+    linkLabelBoxesRef.current = [];
+    linkLabelCountRef.current = 0;
+    const plan = new Map<string, LabelBoxPlan>();
+    labelPlanRef.current = plan;
+    const gAny = graphRef.current as unknown as
+      | { graphData?: () => { nodes: NodeObject[]; links: LinkObject[] } }
+      | undefined;
+    const data = gAny?.graphData?.();
+    const rawNodes = (data?.nodes ?? graphNodes) as unknown as Array<
+      GraphNode & { x?: number; y?: number }
+    >;
+    const rawLinks = (data?.links ?? graphEdges) as unknown as LinkObject[];
+    if (rawNodes.length === 0) return;
+
+    const k = globalScale || 1;
+    const nodeMap = new Map(rawNodes.map(n => [String(n.id), n]));
+    const neighborsOf = new Map<string, Set<string>>();
+    for (const l of rawLinks) {
+      const s = resolveEndpointId(l, "source");
+      const t = resolveEndpointId(l, "target");
+      if (!s || !t) continue;
+      if (!neighborsOf.has(s)) neighborsOf.set(s, new Set());
+      if (!neighborsOf.has(t)) neighborsOf.set(t, new Set());
+      neighborsOf.get(s)!.add(t);
+      neighborsOf.get(t)!.add(s);
+    }
+
+    const selId = selectedIdRef.current;
+    const hoverId = hoverRef.current.active ? hoverRef.current.id : null;
+    const focusNid = focusNodeIdRef.current ?? rawNodes.find(n => n.focus)?.id ?? null;
+    const anchor = hoverId ?? selId;
+
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const push = (id: string | null | undefined) => {
+      if (id && !seen.has(id) && nodeMap.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    };
+    push(anchor);
+    push(selId);
+    push(focusNid);
+    if (anchor) {
+      for (const nb of neighborsOf.get(anchor) ?? []) {
+        if (!isFaded(nb)) push(nb);
+      }
+    }
+    if (selId && selId !== anchor) {
+      for (const nb of neighborsOf.get(selId) ?? []) push(nb);
+    }
+    for (const n of rawNodes) if (rootIdsRef.current.has(String(n.id))) push(String(n.id));
+
+    const tier = tierRef.current;
+    const extraBudget = tier === "overview" ? 0 : tier === "orient" ? 22 : tier === "read" ? 40 : 80;
+    const degreeLabeled = labeledIdsForDraw(globalScale);
+    let extraCount = 0;
+    for (const n of rawNodes) {
+      if (extraCount >= extraBudget) break;
+      const id = String(n.id);
+      if (!degreeLabeled.has(id) || seen.has(id)) continue;
+      if (isFaded(id)) continue;
+      seen.add(id);
+      ordered.push(id);
+      extraCount++;
+    }
+
+    const fontSize = LABEL_SCREEN_PX / k;
+    ctx.font = `600 ${fontSize}px sans-serif`;
+    const padX = 4 / k;
+    const boxH = fontSize + 4 / k;
+    const nodeObstacles = rawNodes
+      .filter(n => typeof n.x === "number" && typeof n.y === "number" && nodeVisible(n))
+      .map(n => ({
+        id: String(n.id),
+        x: n.x as number,
+        y: n.y as number,
+        r: Math.sqrt(Math.max(0, n.val ?? 5)) * 2 + 1.5 / k,
+      }));
+    nodeCirclesRef.current = nodeObstacles;
+
+    const placed: ScreenRect[] = [];
+    for (const id of ordered) {
+      const n = nodeMap.get(id);
+      if (!n || !nodeVisible(n)) continue;
+      if (typeof n.x !== "number" || typeof n.y !== "number") continue;
+      const nx = n.x;
+      const ny = n.y;
+      const r = Math.sqrt(Math.max(0, n.val ?? 5)) * 2;
+      const text = n.label.length > 70 ? `${n.label.slice(0, 69)}…` : n.label;
+      const boxW = ctx.measureText(text).width + padX * 2;
+      const off = r + 6 / k;
+      const candidates: ScreenRect[] = [
+        { x0: nx + off, y0: ny - boxH / 2, x1: nx + off + boxW, y1: ny + boxH / 2 },
+        { x0: nx - off - boxW, y0: ny - boxH / 2, x1: nx - off, y1: ny + boxH / 2 },
+        { x0: nx - boxW / 2, y0: ny + off, x1: nx + boxW / 2, y1: ny + off + boxH },
+        { x0: nx - boxW / 2, y0: ny - off - boxH, x1: nx + boxW / 2, y1: ny - off },
+      ];
+      for (const c of candidates) {
+        const hitsLabel = placed.some(p => rectsOverlap(p, c));
+        if (hitsLabel) continue;
+        const hitsNode = nodeObstacles.some(
+          o => o.id !== id && rectHitsCircle(c, o.x, o.y, o.r),
+        );
+        if (hitsNode) continue;
+        placed.push(c);
+        plan.set(id, {
+          x: c.x0,
+          y: c.y0,
+          w: c.x1 - c.x0,
+          h: c.y1 - c.y0,
+          tx: c.x0 + padX,
+          ty: (c.y0 + c.y1) / 2,
+          selected: id === selId,
+        });
+        break;
+      }
+    }
+  }
+
   function nodeCanvasObject(
     node: NodeObject,
     ctx: CanvasRenderingContext2D,
@@ -1263,12 +1510,10 @@ export function KnowledgeGraphPanel({
     const n = node as unknown as GraphNode & { x: number; y: number };
     const { ink, haloBg, rootRing } = canvasColors();
     const r = Math.sqrt(Math.max(0, n.val ?? 5)) * 2;
-    const tier = tierRef.current;
     const isRoot = rootIdsRef.current.has(n.id);
     const isSel = n.id === selectedIdRef.current;
+    const k = globalScale || 1;
 
-    // Hover focus+context: fade nodes outside the hovered node's neighborhood. Root/selected nodes
-    // never fully vanish (0.4 floor) so the user keeps track of their anchors.
     ctx.save();
     if (isFaded(n.id)) ctx.globalAlpha = isRoot || isSel ? 0.4 : 0.15;
 
@@ -1281,84 +1526,84 @@ export function KnowledgeGraphPanel({
       ctx.beginPath();
       ctx.arc(n.x, n.y, r + 5, 0, 2 * Math.PI);
       ctx.strokeStyle = "#6ea8fe";
-      ctx.lineWidth = 1.5 / globalScale;
+      ctx.lineWidth = 1.5 / k;
       ctx.stroke();
     }
 
-    // Node circle
+    // Clean colored node circle (no giant letter inside — type moves to a small rim chip).
     ctx.beginPath();
     ctx.arc(n.x, n.y, r, 0, 2 * Math.PI);
     ctx.fillStyle = n.color ?? "#555";
     ctx.fill();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
-    ctx.lineWidth = 1 / globalScale;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+    ctx.lineWidth = 1 / k;
     ctx.stroke();
 
-    // Root ring (offset RED) = "an entity you added". A haloBg knockout band under the red keeps it
-    // readable even on a reddish type fill (EMAIL/DATE). Red only means "added" on this canvas.
+    // Root ring (offset RED) = "an entity you added".
     if (isRoot) {
       ctx.beginPath();
       ctx.arc(n.x, n.y, r + 3, 0, 2 * Math.PI);
       ctx.strokeStyle = haloBg;
-      ctx.lineWidth = 3.5 / globalScale;
+      ctx.lineWidth = 3.5 / k;
       ctx.stroke();
       ctx.beginPath();
       ctx.arc(n.x, n.y, r + 3, 0, 2 * Math.PI);
       ctx.strokeStyle = rootRing;
-      ctx.lineWidth = 2 / globalScale;
+      ctx.lineWidth = 2 / k;
       ctx.stroke();
     }
 
-    // Selection ring (thick, hugging, with a knockout gap) = "editing this one".
+    // Selection ring (thick, hugging, with a knockout gap) = "inspecting this one".
     if (isSel) {
       ctx.beginPath();
       ctx.arc(n.x, n.y, r + 1.6, 0, 2 * Math.PI);
-      ctx.strokeStyle = haloBg; // knockout underlay guarantees separation on any fill
-      ctx.lineWidth = 4 / globalScale;
+      ctx.strokeStyle = haloBg;
+      ctx.lineWidth = 4 / k;
       ctx.stroke();
       ctx.beginPath();
       ctx.arc(n.x, n.y, r + 1.6, 0, 2 * Math.PI);
       ctx.strokeStyle = ink;
-      ctx.lineWidth = 2 / globalScale;
+      ctx.lineWidth = 2 / k;
       ctx.stroke();
     }
 
-    // Inspect tier: draw the type badge letter inside the node.
-    if (tier === "inspect") {
-      const badge = typeMeta(n.entityType).badge;
-      const badgeSize = r * 1.1;
-      ctx.font = `700 ${badgeSize}px sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
-      ctx.fillText(badge, n.x, n.y);
-    }
+    // Small type badge chip on the top-right rim (constant on-screen size).
+    const br = 5.4 / k;
+    const bx = n.x + (r + br * 0.5) * 0.72;
+    const by = n.y - (r + br * 0.5) * 0.72;
+    const badgeBg = document.documentElement.getAttribute("data-theme") === "light" ? "#ffffff" : "#161b22";
+    ctx.beginPath();
+    ctx.arc(bx, by, br, 0, 2 * Math.PI);
+    ctx.fillStyle = badgeBg;
+    ctx.fill();
+    ctx.strokeStyle = n.color ?? "#555";
+    ctx.lineWidth = 1.2 / k;
+    ctx.stroke();
+    ctx.font = `700 ${6.8 / k}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = ink;
+    ctx.fillText(typeMeta(n.entityType).badge, bx, by + 0.2 / k);
 
-    // Label: only for the tier's labeled set, at a CONSTANT on-screen size (12/globalScale so it
-    // does not inflate when you zoom). Overview tier draws no labels.
-    const labeled = labeledIdsForDraw(globalScale);
-    if (labeled.has(n.id) || isRoot || isSel) {
-      const lbl = n.label;
-      const fontSize = LABEL_SCREEN_PX / globalScale;
-      ctx.font = `${isRoot ? "600 " : ""}${fontSize}px sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "top";
-      const tw = ctx.measureText(lbl).width;
-      const pad = 2 / globalScale;
-      const lx = n.x - tw / 2 - pad;
-      const ly = n.y + r + 2 / globalScale;
-
-      // Halo background for readability
+    // Collision-free halo label pill (planned pre-frame in priority order).
+    const lb = labelPlanRef.current.get(n.id);
+    if (lb) {
+      const fontSize = LABEL_SCREEN_PX / k;
+      ctx.font = `600 ${fontSize}px sans-serif`;
       ctx.fillStyle = haloBg;
-      ctx.fillRect(lx, ly, tw + pad * 2, fontSize + pad * 2);
-
-      // Label text
+      ctx.fillRect(lb.x, lb.y, lb.w, lb.h);
+      if (lb.selected) {
+        ctx.strokeStyle = "rgba(90, 160, 230, 0.65)";
+        ctx.lineWidth = 1 / k;
+        ctx.strokeRect(lb.x, lb.y, lb.w, lb.h);
+      }
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
       ctx.fillStyle = ink;
-      ctx.fillText(lbl, n.x, ly + pad);
+      ctx.fillText(n.label.length > 70 ? `${n.label.slice(0, 69)}…` : n.label, lb.tx, lb.ty);
     }
 
-    // Selection ripple (topmost, transient): one expanding, fading ink ring on the just-selected
-    // node. Drives its own redraw window via autoPauseRedraw; nothing runs once it ends.
+    // Selection ripple (topmost, transient).
     const anim = selectAnimRef.current;
     if (anim && anim.id === n.id) {
       const p = Math.min(1, (performance.now() - anim.start) / SELECT_RIPPLE_MS);
@@ -1367,10 +1612,10 @@ export function KnowledgeGraphPanel({
       ctx.arc(n.x, n.y, r + 1.6 + eased * (10 - 1.6), 0, 2 * Math.PI);
       ctx.globalAlpha = 0.9 * (1 - p);
       ctx.strokeStyle = ink;
-      ctx.lineWidth = 2 / globalScale;
+      ctx.lineWidth = 2 / k;
       ctx.stroke();
     }
-    ctx.restore(); // end hover-fade globalAlpha
+    ctx.restore();
   }
 
   function linkCanvasObject(
@@ -1378,47 +1623,87 @@ export function KnowledgeGraphPanel({
     ctx: CanvasRenderingContext2D,
     globalScale: number,
   ): void {
-    const tier = tierRef.current;
-    // Predicates appear from the Read tier onward. In Read we only annotate edges touching the
-    // focus node; in Inspect we annotate every visible edge.
-    if (tier !== "read" && tier !== "inspect") return;
-
-    // After the force tick, source/target are node objects with x/y
     const l = link as unknown as {
-      source: ({ x?: number; y?: number; id?: string; focus?: boolean }) | string;
-      target: ({ x?: number; y?: number; id?: string; focus?: boolean }) | string;
+      source: ({ x?: number; y?: number; id?: string } | string);
+      target: ({ x?: number; y?: number; id?: string } | string);
       predicate: string;
     };
-
     if (typeof l.source !== "object" || typeof l.target !== "object") return;
 
-    if (tier === "read") {
-      const touchesFocus = l.source.focus === true || l.target.focus === true;
-      if (!touchesFocus) return;
-    }
+    const sid = resolveEndpointId(link, "source");
+    const tid = resolveEndpointId(link, "target");
+    const k = globalScale || 1;
+    // Spotlight: predicates appear on edges incident to hovered node, else selected node, else focus.
+    const anchor = hoverRef.current.active
+      ? hoverRef.current.id
+      : (selectedIdRef.current ?? focusNodeIdRef.current);
+    if (!anchor || (sid !== anchor && tid !== anchor)) return;
+    if (linkLabelCountRef.current >= 8) return;
 
     const sx = l.source.x ?? 0;
     const sy = l.source.y ?? 0;
     const tx = l.target.x ?? 0;
     const ty = l.target.y ?? 0;
+    const mx = (sx + tx) / 2;
+    const my = (sy + ty) / 2;
 
-    const { predicate: predColor } = canvasColors();
-    // Constant on-screen size (matches the node-label treatment).
-    const fontSize = (LABEL_SCREEN_PX - 2) / globalScale;
-    ctx.font = `${fontSize}px sans-serif`;
+    const fontSize = (LABEL_SCREEN_PX - 2) / k;
+    ctx.font = `600 ${fontSize}px sans-serif`;
+    const tw = ctx.measureText(l.predicate).width;
+    const padX = 4 / k;
+    const boxH = fontSize + 3 / k;
+    const box: ScreenRect = {
+      x0: mx - tw / 2 - padX,
+      y0: my - boxH / 2,
+      x1: mx + tw / 2 + padX,
+      y1: my + boxH / 2,
+    };
+    if (linkLabelBoxesRef.current.some(b => rectsOverlap(b, box))) return;
+    // Avoid covering planned node labels.
+    for (const lb of labelPlanRef.current.values()) {
+      if (rectsOverlap(box, { x0: lb.x, y0: lb.y, x1: lb.x + lb.w, y1: lb.y + lb.h })) return;
+    }
+    for (const c of nodeCirclesRef.current) {
+      if (c.id !== sid && c.id !== tid && rectHitsCircle(box, c.x, c.y, c.r)) return;
+    }
+    linkLabelBoxesRef.current.push(box);
+    linkLabelCountRef.current++;
+
+    ctx.save();
+    ctx.fillStyle = canvasColors().haloBg;
+    ctx.fillRect(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
+    ctx.font = `600 ${fontSize}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = predColor;
-    ctx.fillText(l.predicate, (sx + tx) / 2, (sy + ty) / 2);
+    ctx.fillStyle = "#5aa0e6";
+    ctx.fillText(l.predicate, mx, my);
+    ctx.restore();
   }
 
   function linkColor(link: LinkObject): string {
     const base = canvasColors().link;
-    if (!hoverRef.current.active) return base;
-    const touchesHover =
-      resolveEndpointId(link, "source") === hoverRef.current.id ||
-      resolveEndpointId(link, "target") === hoverRef.current.id;
-    return touchesHover ? base : "rgba(140, 140, 140, 0.06)";
+    const sid = resolveEndpointId(link, "source");
+    const tid = resolveEndpointId(link, "target");
+    if (hoverRef.current.active) {
+      const touchesHover = sid === hoverRef.current.id || tid === hoverRef.current.id;
+      return touchesHover ? "#5aa0e6" : "rgba(140, 140, 140, 0.07)";
+    }
+    if (selectedIdRef.current && (sid === selectedIdRef.current || tid === selectedIdRef.current)) {
+      return "#5aa0e6";
+    }
+    return base;
+  }
+
+  function linkWidth(link: LinkObject): number {
+    const sid = resolveEndpointId(link, "source");
+    const tid = resolveEndpointId(link, "target");
+    if (hoverRef.current.active) {
+      return sid === hoverRef.current.id || tid === hoverRef.current.id ? 1.9 : 1;
+    }
+    if (selectedIdRef.current) {
+      return sid === selectedIdRef.current || tid === selectedIdRef.current ? 1.7 : 1;
+    }
+    return 1;
   }
 
   // ---- Detail rail helpers ----
@@ -1440,6 +1725,7 @@ export function KnowledgeGraphPanel({
     <>
     <div className="kg-panel">
       {/* Stats header */}
+      {!standalone && (
       <div className="kg-stats-header" aria-label="Knowledge graph statistics">
         {statsError ? (
           <span role="alert" className="status-error">
@@ -1473,12 +1759,13 @@ export function KnowledgeGraphPanel({
           </span>
         )}
       </div>
+      )}
 
       {/* Three-column layout: entity rail | canvas | detail rail */}
       <div
         ref={kgLayoutRef}
-        className="kg-layout"
-        style={layoutHeight ? { height: `${layoutHeight}px` } : undefined}
+        className={`kg-layout${standalone ? " kg-layout-standalone" : ""}`}
+        style={standalone || isFullscreen ? undefined : layoutHeight ? { height: `${layoutHeight}px` } : undefined}
       >
         {/* Left: entity browser rail */}
         <aside className="kg-entity-rail" aria-label="Entity browser" style={{ flexBasis: `${railWidth}px` }}>
@@ -1626,36 +1913,87 @@ export function KnowledgeGraphPanel({
           onKeyDown={handleRailResizerKeyDown}
         />
 
-        {/* Center: force-graph canvas */}
+        {/* Center: canvas / flow area (fullscreen target — toolbar lives inside it) */}
         <div className="kg-canvas-area" ref={canvasAreaRef}>
-          {graphNodes.length > 0 && (
-            <div className="kg-controls">
+          <div className="kg-controls">
+            <div className="kg-mode-toggle" role="group" aria-label="Graph presentation mode">
               <button
                 type="button"
-                className="kg-ctrl-btn"
-                onClick={() => graphRef.current?.zoomToFit(400, 40)}
+                className={`kg-mode-btn${graphMode === "canvas" ? " active" : ""}`}
+                aria-pressed={graphMode === "canvas"}
+                onClick={() => setGraphMode("canvas")}
               >
-                Fit view
+                Canvas view
               </button>
-              <button type="button" className="kg-ctrl-btn" onClick={handleReset}>
-                Reset graph
+              <button
+                type="button"
+                className={`kg-mode-btn${graphMode === "flow" ? " active" : ""}`}
+                aria-pressed={graphMode === "flow"}
+                onClick={() => setGraphMode("flow")}
+              >
+                Flow view
               </button>
-              <label className="kg-spread">
-                <span>Spread</span>
-                <input
-                  type="range"
-                  min={SPREAD_MIN}
-                  max={SPREAD_MAX}
-                  step={1}
-                  value={spread}
-                  aria-label={`Spread nodes (${spread} of ${SPREAD_MAX})`}
-                  onChange={e => setSpread(Number(e.target.value))}
-                />
-              </label>
             </div>
-          )}
+            {graphMode === "canvas" && graphNodes.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="kg-ctrl-btn"
+                  onClick={() => graphRef.current?.zoomToFit(400, 40)}
+                >
+                  Fit view
+                </button>
+                <button type="button" className="kg-ctrl-btn" onClick={handleReset}>
+                  Reset graph
+                </button>
+                <label className="kg-spread">
+                  <span>Spread</span>
+                  <input
+                    type="range"
+                    min={SPREAD_MIN}
+                    max={SPREAD_MAX}
+                    step={1}
+                    value={spread}
+                    aria-label={`Spread nodes (${spread} of ${SPREAD_MAX})`}
+                    onChange={e => setSpread(Number(e.target.value))}
+                  />
+                </label>
+              </>
+            )}
+            <span className="kg-controls-spacer" />
+            <button
+              type="button"
+              className="kg-ctrl-btn kg-fs-btn"
+              aria-label={isFullscreen ? "Exit full screen" : "Full screen"}
+              onClick={toggleFullscreen}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                aria-hidden="true"
+              >
+                <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
+              </svg>
+              {isFullscreen ? "Exit full screen" : "Full screen"}
+            </button>
+            {!standalone && (
+              <button
+                type="button"
+                className="kg-ctrl-btn kg-popout-btn"
+                aria-label="Open graph in new window"
+                title="Open this graph in its own browser window"
+                onClick={openKgWindow}
+              >
+                ↗ New window
+              </button>
+            )}
+          </div>
 
-          {focusRoots.length > 0 && (
+          {graphMode === "canvas" && focusRoots.length > 0 && (
             <ul className="kg-chips" aria-label="Entities in the graph">
               {focusRoots.map(root => (
                 <li key={root.id} className="kg-chip">
@@ -1685,13 +2023,18 @@ export function KnowledgeGraphPanel({
             </ul>
           )}
 
-          {cappedMessage && (
+          {graphMode === "canvas" && cappedMessage && (
             <p className="kg-cap-warning" aria-live="polite">
               {cappedMessage}
             </p>
           )}
 
-          {graphNodes.length === 0 ? (
+          {graphMode === "flow" ? (
+            <KgFlowView
+              seedId={flowSeedId ?? focusId}
+              onSelectEntity={handleFlowSelectEntity}
+            />
+          ) : graphNodes.length === 0 ? (
             <div className="kg-empty" role="status">
               <p>Select an entity from the list to explore its connections.</p>
             </div>
@@ -1715,12 +2058,12 @@ export function KnowledgeGraphPanel({
                 autoPauseRedraw={!selectAnimating}
                 enableNodeDrag={!reduced}
                 onNodeDragEnd={(node) => {
-                  // Pin where the user dropped it, so a hub's neighbors pulled apart stay apart
-                  // instead of the simulation snapping them back. Cleared by Reset graph.
+                  // Pin where the user dropped it so a fanned-out hub stays spread.
                   node.fx = node.x;
                   node.fy = node.y;
                 }}
                 linkColor={linkColor}
+                linkWidth={linkWidth}
                 linkLabel={(link: unknown) => (link as unknown as GraphLink).predicate}
                 linkDirectionalArrowLength={3.5}
                 linkDirectionalArrowRelPos={1}
@@ -1731,6 +2074,7 @@ export function KnowledgeGraphPanel({
                 onNodeClick={handleNodeClick}
                 onBackgroundClick={handleBackgroundClick}
                 onZoom={handleZoom}
+                onRenderFramePre={planLabelsForFrame}
                 nodeCanvasObjectMode={() => "replace"}
                 nodeCanvasObject={nodeCanvasObject}
                 linkCanvasObjectMode={() => "after"}

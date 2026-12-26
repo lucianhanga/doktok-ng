@@ -35,12 +35,20 @@ COPY tools/mcp/pyproject.toml tools/mcp/pyproject.toml
 # all BEFORE source is copied so they are never reinstalled on a code-only change.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --package doktok-worker --no-install-workspace
-# Bake the PaddleOCR runtime into the image (not in the lockfile; mirrors `make ocr-paddle`). (#317)
+# Bake OCR engine runtimes (optional `engine` extras outside uv.lock's worker closure; mirrors
+# `make ocr-paddle`). Pinned to prod-verified versions in ONE resolver pass/layer so cold rebuilds
+# are reproducible and do not pull breaking minor OpenVINO/Paddle upgrades. ARGs sit after uv sync
+# so version bumps only invalidate this layer, not third-party uv.lock deps (#317, M17 #375).
+ARG PADDLEOCR_VERSION=3.8.0
+ARG PADDLEPADDLE_VERSION=3.3.1
+ARG RAPIDOCR_ONNX_VERSION=1.4.4
+ARG RAPIDOCR_OPENVINO_VERSION=1.3.25
+ARG OPENVINO_VERSION=2024.6.0
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python paddleocr paddlepaddle pillow numpy
-# RapidOCR engines (M17 #375): ONNX (any CPU) + OpenVINO (<2025 API for rapidocr-openvino).
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python rapidocr-onnxruntime rapidocr-openvino "openvino<2025"
+    uv pip install --python /app/.venv/bin/python \
+    "paddleocr==${PADDLEOCR_VERSION}" "paddlepaddle==${PADDLEPADDLE_VERSION}" \
+    "rapidocr-onnxruntime==${RAPIDOCR_ONNX_VERSION}" "rapidocr-openvino==${RAPIDOCR_OPENVINO_VERSION}" \
+    "openvino==${OPENVINO_VERSION}" "pillow==12.3.0" "numpy==2.1.3"
 # Static .pth links workspace source dirs in doktok-worker's non-dev closure into sys.path without
 # touching .venv after COPY (keeps the multi-GB .venv runtime layer cached). Entrypoint script
 # mirrors doktok-worker = "doktok_worker.main:main". (#926)

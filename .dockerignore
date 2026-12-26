@@ -34,3 +34,7 @@ backups.*
 .superpowers
 .import_linter_cache
 .coverage
+
+# Local TypeScript incremental build info and macOS folder metadata (avoid cache-busting UI COPY).
+**/*.tsbuildinfo
+**/.DS_Store

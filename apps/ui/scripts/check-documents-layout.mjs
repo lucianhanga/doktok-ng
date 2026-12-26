@@ -387,6 +387,9 @@ function apiResponse(request) {
       body: sseEvents.map((ev) => `data: ${JSON.stringify(ev)}\n\n`).join(""),
     };
   }
+  if (pathname === "/api/v1/entities/stats") return { status: 200, body: { entity_count: 0, edge_count: 0, by_type: [] } };
+  if (pathname === "/api/v1/entities/nodes") return { status: 200, body: [] };
+  if (pathname === "/api/v1/entities/family-suggestions") return { status: 200, body: [] };
   if (pathname === "/api/v1/chat/threads") return { status: 200, body: [] };
   if (pathname === "/api/v1/chat/memories") return { status: 200, body: [] };
   if (pathname === "/api/v1/features") return { status: 200, body: features };

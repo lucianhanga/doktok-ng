@@ -2047,6 +2047,8 @@ export interface RagAnswer {
   filters?: QueryFilters | null;
   ranking?: RankedChunk[];
   metrics?: TurnMetrics | null;
+  memories?: MemorySource[];
+  saved_memories?: MemorySource[];
 }
 
 export interface ChatTurn {
@@ -2135,6 +2137,8 @@ export interface ChatEvent {
   ranking?: RankedChunk[];
   metrics?: TurnMetrics | null;
   step_id?: string;
+  memories?: MemorySource[];
+  saved_memories?: MemorySource[];
 }
 
 /** Coerce a `step` SSE frame to a TraceStep, tolerating older delta-only frames (label = delta). */
@@ -2178,6 +2182,7 @@ export interface ChatStreamHandlers {
   onSources?: (citations: Citation[]) => void;
   onRanking?: (ranking: RankedChunk[]) => void;
   onMetrics?: (metrics: TurnMetrics) => void;
+  onMemory?: (memories: MemorySource[], savedMemories: MemorySource[]) => void;
   onError?: (message: string) => void;
 }
 
@@ -2205,8 +2210,10 @@ export async function chatStream(
   threadId?: string | null,
   // Chat level (#942): "quick" | "deep" | "agentic" (backend also accepts legacy aliases).
   mode?: string,
-  // Long-term memory (ADR-0022): recall past facts + store one after this turn. Default off/private.
+  // Long-term memory: legacy master flag fallback when `memoryOpts` is omitted.
   remember?: boolean,
+  // Fine-grained controls (ADR-0027): recall saved memories vs learn new ones, plus incognito.
+  memoryOpts?: { memory_read: boolean; memory_write: boolean; incognito: boolean },
 ): Promise<{ grounded: boolean }> {
   const response = await fetch("/api/v1/chat/stream", {
     method: "POST",
@@ -2219,7 +2226,14 @@ export async function chatStream(
       reasoning,
       thread_id: threadId ?? null,
       agent_mode: mode ?? "classic",
-      remember: remember ?? false,
+      remember: memoryOpts ? memoryOpts.memory_read || memoryOpts.memory_write : remember ?? false,
+      ...(memoryOpts
+        ? {
+            memory_read: memoryOpts.memory_read,
+            memory_write: memoryOpts.memory_write,
+            incognito: memoryOpts.incognito,
+          }
+        : {}),
     }),
     signal,
   });
@@ -2262,6 +2276,9 @@ export async function chatStream(
           break;
         case "sources":
           handlers.onSources?.(event.citations ?? []);
+          break;
+        case "memory":
+          handlers.onMemory?.(event.memories ?? [], event.saved_memories ?? []);
           break;
         case "ranking":
           handlers.onRanking?.(event.ranking ?? []);
@@ -2306,9 +2323,16 @@ export interface ChatMessage {
   metrics?: TurnMetrics | null;
   // The persisted per-turn activity trace, so a resumed turn re-shows the composition bar.
   steps?: TraceStep[];
+  memories?: MemorySource[];
 }
 
-/** A stored long-term memory (ADR-0022). */
+export interface MemorySource {
+  id: string;
+  text: string;
+  score?: number | null;
+}
+
+/** A stored long-term memory (ADR-0027, Mem0-backed). */
 export interface Memory {
   id: string;
   kind: string;
@@ -2317,13 +2341,72 @@ export interface Memory {
   superseded: boolean;
   source: Record<string, unknown>;
   created_at?: string | null;
+  category?: string;
+  score?: number | null;
+  updated_at?: string | null;
+  metadata?: Record<string, unknown>;
 }
 
-/** List the long-term memories DokTok has stored (newest first). */
-export async function fetchMemories(): Promise<Memory[]> {
-  const r = await fetch("/api/v1/chat/memories");
+export interface MemoryRevision {
+  id: string;
+  memory_id: string;
+  old_text?: string | null;
+  new_text?: string | null;
+  event: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+  is_deleted?: boolean;
+}
+
+export interface MemoryStatusInfo {
+  engine: string;
+  last_error: string | null;
+  last_consolidation_at: string | null;
+  total_saved: number;
+  principal_scope?: string;
+}
+
+/** List the caller's own long-term memories (newest first). */
+export async function fetchMemories(opts: { q?: string; category?: string } = {}): Promise<Memory[]> {
+  const p = new URLSearchParams();
+  if (opts.q?.trim()) p.set("q", opts.q.trim());
+  if (opts.category && opts.category !== "all") p.set("category", opts.category);
+  const qs = p.toString();
+  const r = await fetch(`/api/v1/chat/memories${qs ? `?${qs}` : ""}`);
   if (!r.ok) throw friendlyHttpError(r.status);
   return (await r.json()) as Memory[];
+}
+
+export async function createMemory(text: string, category = "explicit"): Promise<Memory> {
+  const r = await fetch("/api/v1/chat/memories", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, category }),
+  });
+  if (!r.ok) throw friendlyHttpError(r.status);
+  return (await r.json()) as Memory;
+}
+
+export async function updateMemory(id: string, text: string): Promise<Memory> {
+  const r = await fetch(`/api/v1/chat/memories/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  if (!r.ok) throw friendlyHttpError(r.status);
+  return (await r.json()) as Memory;
+}
+
+export async function fetchMemoryHistory(id: string): Promise<MemoryRevision[]> {
+  const r = await fetch(`/api/v1/chat/memories/${encodeURIComponent(id)}/history`);
+  if (!r.ok) throw friendlyHttpError(r.status);
+  return (await r.json()) as MemoryRevision[];
+}
+
+export async function fetchMemoryStatus(): Promise<MemoryStatusInfo> {
+  const r = await fetch("/api/v1/chat/memories/status");
+  if (!r.ok) throw friendlyHttpError(r.status);
+  return (await r.json()) as MemoryStatusInfo;
 }
 
 export async function deleteMemory(id: string): Promise<void> {

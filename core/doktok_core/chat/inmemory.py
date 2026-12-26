@@ -11,6 +11,7 @@ from doktok_contracts.schemas import (
     ChatThread,
     Citation,
     Memory,
+    MemorySource,
     RankedChunk,
     TraceStep,
     TurnMetrics,
@@ -130,6 +131,7 @@ class InMemoryChatThreadRepository:
         ranking: list[RankedChunk] | None = None,
         metrics: TurnMetrics | None = None,
         steps: list[TraceStep] | None = None,
+        memories: list[MemorySource] | None = None,
     ) -> ChatMessage:
         message = ChatMessage(
             id=uuid.uuid4().hex,
@@ -141,6 +143,7 @@ class InMemoryChatThreadRepository:
             ranking=list(ranking or []),
             metrics=metrics,
             steps=list(steps or []),
+            memories=list(memories or []),
         )
         self._messages.setdefault((tenant_id, thread_id), []).append(message)
         thread = self._threads.get((tenant_id, thread_id))

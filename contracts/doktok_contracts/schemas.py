@@ -884,6 +884,48 @@ class Memory(BaseModel):
     superseded: bool = False
     source: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime | None = None
+    category: str = "general"
+    score: float | None = None
+    updated_at: datetime | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class MemoryRecall(BaseModel):
+    """A recalled memory with its hybrid relevance score."""
+
+    id: str
+    text: str
+    score: float = 0.0
+    category: str = "general"
+
+
+class MemoryRevision(BaseModel):
+    """One revision event in a memory's version history."""
+
+    id: str
+    memory_id: str
+    old_text: str | None = None
+    new_text: str | None = None
+    event: str
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    is_deleted: bool = False
+
+
+class MemorySource(BaseModel):
+    """A saved memory shown to the user as personal context used for an answer (ADR-0027)."""
+
+    id: str
+    text: str
+    score: float | None = None
+
+
+class VectorHit(BaseModel):
+    """A vector-store result record with id, similarity score and JSON payload."""
+
+    id: str
+    score: float | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class RetrieveResponse(BaseModel):
@@ -1146,6 +1188,12 @@ class ChatRequest(BaseModel):
     # context and store a memory after this turn. Default false = private ("incognito") - no recall,
     # no write. Each direction costs one embedding call, so it is opt-in.
     remember: bool = False
+    # Fine-grained memory controls (#997): None falls back to `remember` for older clients.
+    # Explicit False disables that direction; Incognito sends both False and remember=False.
+    memory_read: bool | None = None
+    memory_write: bool | None = None
+    # Explicit incognito (#997): no memory recall/write regardless of other flags.
+    incognito: bool = False
 
 
 class ChatMessage(BaseModel):
@@ -1166,6 +1214,8 @@ class ChatMessage(BaseModel):
     # The per-turn chronological activity trace so a resumed thread re-shows the composition bar
     # (ADR-0022); assistant turns only, empty for user turns.
     steps: list[TraceStep] = Field(default_factory=list)
+    # Saved memories recalled into this answer (personal context, not document citations; ADR-0027).
+    memories: list[MemorySource] = Field(default_factory=list)
 
     @field_validator("steps", mode="before")
     @classmethod
@@ -1225,6 +1275,8 @@ class RagAnswer(BaseModel):
     # Per-turn ranking trace + metrics (M8), so the one-shot path persists the same as streaming.
     ranking: list[RankedChunk] = Field(default_factory=list)
     metrics: TurnMetrics | None = None
+    memories: list[MemorySource] = Field(default_factory=list)
+    saved_memories: list[MemorySource] = Field(default_factory=list)
 
 
 class TraceStep(BaseModel):
@@ -1297,6 +1349,9 @@ class ChatEvent(BaseModel):
     ranking: list[RankedChunk] = Field(default_factory=list)  # ranking (M8 #4/#7)
     metrics: TurnMetrics | None = None  # metrics (M8 #2/#3/#11)
     step_id: str = ""  # step_progress: target TraceStep.id (#922)
+    # memory events: recalled saved memories and/or newly saved this turn (ADR-0027).
+    memories: list[MemorySource] = Field(default_factory=list)
+    saved_memories: list[MemorySource] = Field(default_factory=list)
 
 
 class DocumentContent(BaseModel):

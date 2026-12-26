@@ -232,9 +232,15 @@ rather than producing ungrounded answers.
   quote-grounded judge and refusal-calibrated abstention wrap the loop. Falls back to Deep when the
   selected model lacks tool-calling.
 
-Long-term memory (`remember`, ADR-0022) is opt-in per request (default `false` = private/incognito:
-no recall, no write); per-turn `reasoning` override and streamed `TraceStep` events (per-step timing
-and input/output tokens) back the UI's live step display.
+Long-term memory runs on **Mem0 OSS** integrated over our own LLM/embedder ports and PostgreSQL/pgvector
+stores (no SQLite/Qdrant sidecars, telemetry and spaCy downloads disabled; [ADR-0027](../adr/ADR-0027-mem0-long-term-memory.md)).
+It separates recall (`memory_read` / **Use memories**) from auto-learning (`memory_write` / **Learn
+memories**) with per-user persisted defaults, honors explicit `"Remember this: …"` commands via
+synchronous `infer=False` saves, stores user-scoped memories with revision history in Postgres, and
+surfaces recalled memories per answer as `MemorySource` chips (persisted in `chat_messages.memories`).
+**Incognito** (`ChatRequest.incognito`) disables recall/save and thread persistence. Per-turn
+`reasoning` override and streamed `TraceStep` events back the UI's live step display, and all three
+levels fold overflow thread history into the rolling summary (`keep_recent=8`).
 
 ### OCR routing (M3)
 

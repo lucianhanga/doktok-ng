@@ -58,7 +58,9 @@ from doktok_core.settings.effective import (
 from fastapi import Depends, Header, HTTPException, Request, status
 
 if TYPE_CHECKING:
+    from doktok_contracts.ports import LongTermMemoryService
     from doktok_core.config import Settings
+    from doktok_core.memory.service import MemoryStatusTracker
     from doktok_core.tools import ToolRegistry
     from doktok_core.visualizations.map_service import EmbeddingMapService
     from doktok_storage_postgres import Database
@@ -712,13 +714,51 @@ def get_memory_repository(request: Request) -> MemoryRepository:
     return repository
 
 
+def get_memory_status_tracker(request: Request) -> MemoryStatusTracker:
+    """Shared app-wide memory health tracker (thread-safe, in-process)."""
+    from doktok_core.memory.service import MemoryStatusTracker
+
+    tracker = getattr(request.app.state, "memory_status_tracker", None)
+    if tracker is None:
+        tracker = MemoryStatusTracker()
+        request.app.state.memory_status_tracker = tracker
+    return tracker
+
+
+def get_long_term_memory_service(request: Request) -> LongTermMemoryService:
+    """Mem0-backed ``LongTermMemoryService`` (or registry-registered test double).
+
+    ``llm_factory`` resolves ``get_quick_model(request)`` lazily inside each consolidation call,
+    so Settings model changes and registry fakes are respected and no client is shared across
+    concurrent runs. Store + tracker are shared on ``app.state`` (connection pool is shared).
+    """
+    from doktok_contracts.ports import LongTermMemoryService
+    from doktok_core.memory.service import Mem0LongTermMemoryService
+    from doktok_storage_postgres import PostgresLongTermMemoryStore
+
+    registry = request.app.state.registry
+    if registry.is_registered(LongTermMemoryService):
+        return cast(LongTermMemoryService, registry.resolve(LongTermMemoryService))
+
+    store = getattr(request.app.state, "mem0_memory_store", None)
+    if store is None:
+        store = PostgresLongTermMemoryStore(_get_database(request))
+        request.app.state.mem0_memory_store = store
+
+    return Mem0LongTermMemoryService(
+        store=store,
+        llm_factory=lambda: get_quick_model(request),
+        embedder=get_embedding_provider(request),
+        tracker=get_memory_status_tracker(request),
+    )
+
+
 def get_tool_registry(
     request: Request, *, enable_memory: bool = False, enable_web: bool = False
 ) -> ToolRegistry:
     """The agentic-chat tool set (ADR-0022 Phase 2b), wired to this tenant's repositories. Rebuilt
     per request (cheap) so it always reflects the current providers/settings."""
     from doktok_core.aggregation.enumeration import run_tool_type_enumeration
-    from doktok_core.chat.memory import recall_user_memories
     from doktok_core.tools.library import build_default_registry
 
     settings = request.app.state.settings
@@ -731,15 +771,17 @@ def get_tool_registry(
         no_egress = effective_tenant_no_egress(app_settings, tid, settings)
         web_searcher = build_web_searcher(settings, no_egress=no_egress)
 
+    caller = require_tenant(request, request.headers.get("authorization"))
+
     def _memory_recall(tid: str, query: str, limit: int) -> list[str]:
-        return recall_user_memories(
-            get_memory_repository(request),
-            get_embedding_provider(request),
+        found = get_long_term_memory_service(request).recall(
             tid,
+            caller.user_id,
             query,
             limit=limit,
-            min_similarity=settings.chat_memory_min_similarity,
+            min_score=settings.chat_memory_min_similarity,
         )
+        return [m.text for m in found]
 
     return build_default_registry(
         documents=get_document_repository(request),

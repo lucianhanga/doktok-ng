@@ -122,7 +122,24 @@ def test_memory_deletion_is_audited(tmp_path: Path) -> None:
     registry.register(TenantRegistry, reg)  # type: ignore[type-abstract]
     registry.register(AuditLogRepository, audit2)  # type: ignore[type-abstract]
     registry.register(ChatThreadRepository, InMemoryChatThreadRepository())  # type: ignore[type-abstract]
-    registry.register(MemoryRepository, mem)  # type: ignore[type-abstract]
+    from doktok_contracts.ports import LongTermMemoryService
+    from doktok_core.memory.inmemory_store import InMemoryLongTermMemoryStore
+    from doktok_core.memory.service import Mem0LongTermMemoryService
+
+    class _NoopEmb:
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            return [[0.0] * 8 for _ in texts]
+
+    class _DummyLLM:
+        def complete(self, prompt: str) -> str:
+            return '{"memory": []}'
+
+    msvc = Mem0LongTermMemoryService(
+        store=InMemoryLongTermMemoryStore(),
+        llm_factory=_DummyLLM,
+        embedder=_NoopEmb(),
+    )
+    registry.register(LongTermMemoryService, msvc)  # type: ignore[type-abstract]
     settings = Settings(  # type: ignore[call-arg]
         env="test",
         auth_jwt_secret=JWT_SECRET,

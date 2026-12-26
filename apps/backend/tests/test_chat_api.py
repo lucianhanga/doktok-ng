@@ -3,8 +3,15 @@ from collections.abc import Iterator
 
 import pytest
 from doktok_api.main import create_app
-from doktok_contracts.ports import RagAnswerer
+from doktok_contracts.ports import (
+    AuditLogRepository,
+    ChatModelProvider,
+    ChatThreadRepository,
+    RagAnswerer,
+)
 from doktok_contracts.schemas import ChatEvent, Citation, RagAnswer
+from doktok_core.audit.inmemory import InMemoryAuditLogRepository
+from doktok_core.chat.inmemory import InMemoryChatThreadRepository
 from doktok_core.config import Settings
 from doktok_core.registry import build_registry
 from fastapi.testclient import TestClient
@@ -79,8 +86,6 @@ class _SemanticChat:
 
 def _client(answerer: FakeRagAnswerer) -> TestClient:
     _ANSWERER_HOLDER["ans"] = answerer
-    from doktok_contracts.ports import AuditLogRepository, ChatModelProvider, ChatThreadRepository
-    from doktok_core.audit.inmemory import InMemoryAuditLogRepository
     from doktok_core.chat.inmemory import InMemoryChatThreadRepository
 
     registry = build_registry()
@@ -97,36 +102,51 @@ def test_requires_token() -> None:
     assert resp.status_code == 401
 
 
-def test_memory_management_endpoints() -> None:
-    # list / delete / forget-all over an in-memory store registered for the test (ADR-0022 P2-C).
-    from doktok_contracts.ports import (
-        AuditLogRepository,
-        ChatModelProvider,
-        ChatThreadRepository,
-        MemoryRepository,
-    )
-    from doktok_contracts.schemas import Memory
-    from doktok_core.audit.inmemory import InMemoryAuditLogRepository
-    from doktok_core.chat.inmemory import InMemoryChatThreadRepository, InMemoryMemoryRepository
+class _DummyEmbedder:
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return [[1.0, 0.0, 0.0] for _ in texts]
 
-    mem = InMemoryMemoryRepository()
-    mem.remember("tenant-a", Memory(id="m1", text="Rent is 900 EUR"), [1.0, 0.0])
-    mem.remember("tenant-a", Memory(id="m2", text="Insured by Allianz"), [0.0, 1.0])
+
+class _DummyLLM:
+    def complete(self, prompt: str) -> str:
+        return '{"memory": []}'
+
+
+def test_memory_management_endpoints() -> None:
+    """CRUD + forget-all against a Mem0-backed service over an in-memory store (#997)."""
+    from doktok_contracts.ports import (
+        LongTermMemoryService,
+    )
+    from doktok_core.chat.inmemory import InMemoryChatThreadRepository
+    from doktok_core.memory.inmemory_store import InMemoryLongTermMemoryStore
+    from doktok_core.memory.service import Mem0LongTermMemoryService
+
+    svc = Mem0LongTermMemoryService(
+        store=InMemoryLongTermMemoryStore(),
+        llm_factory=_DummyLLM,
+        embedder=_DummyEmbedder(),
+    )
+    svc.add_explicit("tenant-a", None, "Rent is 900 EUR")
+    svc.add_explicit("tenant-a", None, "Insured by Allianz")
+
+    _ANSWERER_HOLDER["ans"] = FakeRagAnswerer()
     registry = build_registry()
     registry.register(RagAnswerer, FakeRagAnswerer())  # type: ignore[type-abstract]
     registry.register(ChatModelProvider, _SemanticChat())  # type: ignore[type-abstract]
     registry.register(ChatThreadRepository, InMemoryChatThreadRepository())  # type: ignore[type-abstract]
-    registry.register(MemoryRepository, mem)  # type: ignore[type-abstract]
     registry.register(AuditLogRepository, InMemoryAuditLogRepository())  # type: ignore[type-abstract]
+    registry.register(LongTermMemoryService, svc)  # type: ignore[type-abstract]
     settings = Settings(env="test", tenant_tokens=TOKENS, _env_file=None)  # type: ignore[call-arg]
     client = TestClient(create_app(settings=settings, registry=registry))
     auth = {"Authorization": "Bearer tok-a"}
 
     listed = client.get("/api/v1/chat/memories", headers=auth)
-    assert listed.status_code == 200 and {m["id"] for m in listed.json()} == {"m1", "m2"}
+    assert listed.status_code == 200
+    ids = [m["id"] for m in listed.json()]
+    assert len(ids) == 2
 
-    assert client.delete("/api/v1/chat/memories/m1", headers=auth).status_code == 204
-    assert {m["id"] for m in client.get("/api/v1/chat/memories", headers=auth).json()} == {"m2"}
+    assert client.delete(f"/api/v1/chat/memories/{ids[0]}", headers=auth).status_code == 204
+    assert len(client.get("/api/v1/chat/memories", headers=auth).json()) == 1
 
     assert client.delete("/api/v1/chat/memories", headers=auth).status_code == 204
     assert client.get("/api/v1/chat/memories", headers=auth).json() == []
@@ -380,12 +400,9 @@ class FakeRecordRepository:
 
 def test_aggregation_question_answered_from_records_not_rag() -> None:
     from doktok_contracts.ports import (
-        ChatModelProvider,
-        ChatThreadRepository,
         DocumentRepository,
         RecordRepository,
     )
-    from doktok_core.chat.inmemory import InMemoryChatThreadRepository
     from doktok_core.documents.inmemory import InMemoryDocumentRepository
 
     answerer = FakeRagAnswerer()

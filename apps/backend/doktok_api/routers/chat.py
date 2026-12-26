@@ -23,7 +23,7 @@ from doktok_contracts.schemas import (
     ChatThreadUpdate,
     ChatTurn,
     Citation,
-    Memory,
+    MemorySource,
     QueryFilters,
     RagAnswer,
     RankedChunk,
@@ -48,12 +48,12 @@ from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.chat.agentic import AgenticBudget
 from doktok_core.chat.agentic_pai import run_agentic_pai_stream
 from doktok_core.chat.deep import run_deep_stream
-from doktok_core.chat.memory import recall_user_memories, schedule_memory_consolidation
 from doktok_core.chat.pipeline_common import drain_answer
 from doktok_core.chat.quick import run_quick_stream
 from doktok_core.chat.summary import compact_history as compact_history
 from doktok_core.chat.summary import prepare_context
 from doktok_core.chat.title import generate_thread_title
+from doktok_core.memory.service import parse_explicit_memory_request, schedule_turn_learning
 from doktok_core.tools import ToolGateway
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -68,9 +68,9 @@ from doktok_api.dependencies import (
     get_configured_graph_retriever,
     get_configured_reranker,
     get_document_repository,
-    get_embedding_provider,
     get_entity_repository,
-    get_memory_repository,
+    get_long_term_memory_service,
+    get_memory_status_tracker,
     get_quick_model,
     get_record_repository,
     get_retriever,
@@ -176,37 +176,86 @@ def _fts_search_fn(
     return None
 
 
+def _memory_read_enabled(request: ChatRequest) -> bool:
+    return bool(request.memory_read if request.memory_read is not None else request.remember)
+
+
+def _memory_write_enabled(request: ChatRequest) -> bool:
+    return bool(request.memory_write if request.memory_write is not None else request.remember)
+
+
 def _recall_fn_for(
-    http_request: Request, tenant_id: str, enabled: bool
+    http_request: Request,
+    tenant_id: str,
+    user_id: str | None,
+    enabled: bool,
+    captured: list[MemorySource],
 ) -> Callable[[str], list[str]] | None:
     if not enabled:
         return None
     settings = http_request.app.state.settings
+    svc = get_long_term_memory_service(http_request)
 
     def _recall(query: str) -> list[str]:
-        return recall_user_memories(
-            get_memory_repository(http_request),
-            get_embedding_provider(http_request),
+        found = svc.recall(
             tenant_id,
+            user_id,
             query,
             limit=settings.chat_memory_recall_limit,
-            min_similarity=settings.chat_memory_min_similarity,
+            min_score=settings.chat_memory_min_similarity,
         )
+        captured[:] = [MemorySource(id=m.id, text=m.text, score=m.score) for m in found]
+        return [m.text for m in found]
 
     return _recall
 
 
-def _schedule_memory(
-    http_request: Request, tenant_id: str, question: str, answer: str, thread_id: str | None
+def _save_explicit_command(
+    http_request: Request,
+    tenant_id: str,
+    user_id: str | None,
+    question: str,
+    thread_id: str | None,
+    *,
+    incognito: bool,
+) -> tuple[str | None, list[MemorySource]]:
+    """Save a direct 'Remember this: ...' command synchronously (no extraction LLM needed).
+
+    Explicit user request is honored even when background auto-learning is toggled off — only
+    Incognito suppresses it. Returns (explicit_text, saved_sources).
+    """
+    explicit_text = parse_explicit_memory_request(question)
+    if not explicit_text or incognito:
+        return explicit_text, []
+    svc = get_long_term_memory_service(http_request)
+    try:
+        saved = svc.add_explicit(
+            tenant_id, user_id, explicit_text, category="explicit", thread_id=thread_id
+        )
+        return explicit_text, [MemorySource(id=saved.id, text=saved.text, score=1.0)]
+    except Exception as exc:  # noqa: BLE001 - surface via status tracker; never block chat answer
+        get_memory_status_tracker(http_request).record_error(str(exc))
+        logger.warning("explicit memory save failed: %s", exc)
+        return explicit_text, []
+
+
+def _schedule_learning(
+    http_request: Request,
+    tenant_id: str,
+    user_id: str | None,
+    question: str,
+    answer: str,
+    thread_id: str | None,
 ) -> None:
-    schedule_memory_consolidation(
-        get_memory_repository(http_request),
-        get_embedding_provider(http_request),
-        get_quick_model(http_request),
+    tracker = get_memory_status_tracker(http_request)
+    schedule_turn_learning(
+        get_long_term_memory_service(http_request),
+        tracker,
         tenant_id,
+        user_id,
         question,
         answer,
-        thread_id=thread_id,
+        thread_id,
     )
 
 
@@ -219,8 +268,17 @@ def _history_for_level(
     history: list[ChatTurn],
 ) -> list[ChatTurn]:
     if level == "quick":
-        summary = threads.get_summary(tenant_id, thread_id)[0] if thread_id else ""
-        return compact_history(history, summary=summary, keep_recent=8)
+        # Fold overflow into the rolling thread summary (fast understand model) instead of silently
+        # dropping everything older than the last 8 messages (#997). Previously Quick only READ the
+        # summary, so Quick-only threads forgot earlier turns after ~5 exchanges.
+        return prepare_context(
+            threads,
+            get_quick_model(http_request),
+            tenant_id,
+            thread_id,
+            history,
+            keep_recent=8,
+        )
     return prepare_context(threads, get_chat_model(http_request), tenant_id, thread_id, history)
 
 
@@ -282,7 +340,7 @@ def _level_events(
         if bundle is not None:
             pai_model, pai_settings = bundle
             registry = get_tool_registry(
-                http_request, enable_memory=request.remember, enable_web=True
+                http_request, enable_memory=_memory_read_enabled(request), enable_web=True
             )
             tools = [t for n in registry.names() if (t := registry.get(n)) is not None]
             memories = list(recall_fn(question)) if recall_fn is not None else []
@@ -414,7 +472,7 @@ def chat(
         tenant_id = tenant.tenant_id
         level = normalize_chat_mode(request.agent_mode)
         history = request.history
-        if request.thread_id:
+        if request.thread_id and not request.incognito:
             history = _load_thread(threads, tenant_id, request.thread_id, question)
             if not history:  # first turn: give the thread a short LLM title
                 _maybe_title_thread(http_request, threads, tenant_id, request.thread_id, question)
@@ -422,17 +480,40 @@ def chat(
                 level, http_request, threads, tenant_id, request.thread_id, history
             )
 
+        read_mem = _memory_read_enabled(request) and not request.incognito
+        write_mem = _memory_write_enabled(request) and not request.incognito
+        explicit_text, saved_sources = _save_explicit_command(
+            http_request,
+            tenant_id,
+            tenant.user_id,
+            question,
+            request.thread_id,
+            incognito=request.incognito,
+        )
+        recalled: list[MemorySource] = []
         structured = _try_structured(question, http_request, tenant_id)
         if structured is not None:
-            answer = structured
+            answer = structured.model_copy(
+                update={"memories": recalled, "saved_memories": saved_sources}
+            )
         else:
-            recall_fn = _recall_fn_for(http_request, tenant_id, request.remember)
+            recall_fn = _recall_fn_for(http_request, tenant_id, tenant.user_id, read_mem, recalled)
             answer = drain_answer(
                 _level_events(level, request, http_request, tenant_id, question, history, recall_fn)
             )
-        if request.remember and answer.answer:
-            _schedule_memory(http_request, tenant_id, question, answer.answer, request.thread_id)
-        if request.thread_id:
+            answer = answer.model_copy(
+                update={"memories": list(recalled), "saved_memories": saved_sources}
+            )
+        if write_mem and not request.incognito and explicit_text is None and answer.answer:
+            _schedule_learning(
+                http_request,
+                tenant_id,
+                tenant.user_id,
+                question,
+                answer.answer,
+                request.thread_id,
+            )
+        if request.thread_id and not request.incognito:
             threads.append_message(
                 tenant_id,
                 request.thread_id,
@@ -441,6 +522,7 @@ def chat(
                 citations=answer.citations,
                 ranking=answer.ranking,
                 metrics=answer.metrics,
+                memories=list(recalled),
             )
         return answer
     finally:
@@ -500,14 +582,27 @@ def chat_stream(
         tenant_id = tenant.tenant_id
         level = normalize_chat_mode(request.agent_mode)
         history = request.history
-        if request.thread_id:
+        if request.thread_id and not request.incognito:
             history = _load_thread(threads, tenant_id, request.thread_id, question)
             if not history:  # first turn: give the thread a short LLM title
                 _maybe_title_thread(http_request, threads, tenant_id, request.thread_id, question)
             history = _history_for_level(
                 level, http_request, threads, tenant_id, request.thread_id, history
             )
-        recall_fn = _recall_fn_for(http_request, tenant_id, request.remember)
+        read_mem = _memory_read_enabled(request) and not request.incognito
+        write_mem = _memory_write_enabled(request) and not request.incognito
+        explicit_text, saved_sources = _save_explicit_command(
+            http_request,
+            tenant_id,
+            tenant.user_id,
+            question,
+            request.thread_id,
+            incognito=request.incognito,
+        )
+        captured_memories: list[MemorySource] = []
+        recall_fn = _recall_fn_for(
+            http_request, tenant_id, tenant.user_id, read_mem, captured_memories
+        )
         structured = _try_structured(question, http_request, tenant_id)
 
         def events() -> Generator[str, None, None]:
@@ -518,8 +613,17 @@ def chat_stream(
                 ranking: list[RankedChunk] = []
                 steps: list[TraceStep] = []
                 metrics: TurnMetrics | None = None
+                memory_event_sent = False
                 if structured is not None:
                     yield _sse(ChatEvent(type="meta"))
+                    memory_event_sent = True
+                    yield _sse(
+                        ChatEvent(
+                            type="memory",
+                            memories=list(captured_memories),
+                            saved_memories=saved_sources,
+                        )
+                    )
                     yield _sse(ChatEvent(type="token", delta=structured.answer))
                     yield _sse(ChatEvent(type="sources", citations=structured.citations))
                     yield _sse(ChatEvent(type="done", grounded=structured.grounded))
@@ -530,6 +634,20 @@ def chat_stream(
                         for event in _level_events(
                             level, request, http_request, tenant_id, question, history, recall_fn
                         ):
+                            if not memory_event_sent and event.type in (
+                                "token",
+                                "reasoning",
+                                "sources",
+                                "done",
+                            ):
+                                memory_event_sent = True
+                                yield _sse(
+                                    ChatEvent(
+                                        type="memory",
+                                        memories=list(captured_memories),
+                                        saved_memories=saved_sources,
+                                    )
+                                )
                             if event.type == "token":
                                 parts.append(event.delta)
                             elif event.type == "reasoning":
@@ -556,12 +674,26 @@ def chat_stream(
                             )
                         )
                         yield _sse(ChatEvent(type="done", grounded=False))
-                answer_text = "".join(parts).strip()
-                if request.remember and answer_text:
-                    _schedule_memory(
-                        http_request, tenant_id, question, answer_text, request.thread_id
+                if not memory_event_sent:
+                    memory_event_sent = True
+                    yield _sse(
+                        ChatEvent(
+                            type="memory",
+                            memories=list(captured_memories),
+                            saved_memories=saved_sources,
+                        )
                     )
-                if request.thread_id and answer_text:
+                answer_text = "".join(parts).strip()
+                if write_mem and not request.incognito and explicit_text is None and answer_text:
+                    _schedule_learning(
+                        http_request,
+                        tenant_id,
+                        tenant.user_id,
+                        question,
+                        answer_text,
+                        request.thread_id,
+                    )
+                if request.thread_id and not request.incognito and answer_text:
                     threads.append_message(
                         tenant_id,
                         request.thread_id,
@@ -572,6 +704,7 @@ def chat_stream(
                         ranking=ranking,
                         metrics=metrics,
                         steps=steps,
+                        memories=list(captured_memories),
                     )
             finally:
                 http_request.app.state.chat_semaphore.release()
@@ -599,38 +732,3 @@ def chat_retrieve(request: ChatRequest, http_request: Request, tenant: Tenant) -
         logger.debug("retrieval explorer failed", exc_info=True)
         citations = []
     return RetrieveResponse(query=request.question, citations=citations)
-
-
-# ---- Long-term memory management (ADR-0022): inspect + prune what DokTok remembers ----
-
-
-@router.get("/memories", response_model=list[Memory])
-def list_memories(tenant: Tenant, http_request: Request) -> list[Memory]:
-    return get_memory_repository(http_request).list_memories(tenant.tenant_id)
-
-
-@router.delete("/memories", status_code=204)
-def forget_all_memories(tenant: Tenant, http_request: Request) -> None:
-    get_memory_repository(http_request).forget_all(tenant.tenant_id)
-    # F-21 (#635): forgetting memories erases user data - record who did it.
-    record_activity(
-        get_audit_repository(http_request),
-        tenant.tenant_id,
-        AuditEventType.CHAT_MEMORY_DELETED,
-        actor=actor_identity(tenant),
-        actor_kind="user",
-        details={"all": True},
-    )
-
-
-@router.delete("/memories/{memory_id}", status_code=204)
-def delete_memory(memory_id: str, tenant: Tenant, http_request: Request) -> None:
-    get_memory_repository(http_request).delete_memory(tenant.tenant_id, memory_id)
-    record_activity(
-        get_audit_repository(http_request),
-        tenant.tenant_id,
-        AuditEventType.CHAT_MEMORY_DELETED,
-        actor=actor_identity(tenant),
-        actor_kind="user",
-        details={"memory_id": memory_id},
-    )

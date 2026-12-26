@@ -41,6 +41,7 @@ from doktok_api.routers import (
     tokens,
     visualizations,
 )
+from doktok_api.routers import memory as memory_router
 from doktok_api.routers import (
     settings as settings_router,
 )
@@ -588,6 +589,9 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     # Per-user preferences (#558): self-scoped read/write for ANY authenticated caller (a viewer
     # sets their own UI prefs), so no role write-guard.
     app.include_router(preferences.router)
+    # Self-scoped personal chat memory (#997): any authenticated user manages ONLY their own
+    # memories, so no editor write-guard (same trust model as user preferences).
+    app.include_router(memory_router.router)
     app.include_router(ingestion.router, dependencies=editor_writes)
     app.include_router(documents.router, dependencies=editor_writes)
     app.include_router(audit.router, dependencies=editor_writes)

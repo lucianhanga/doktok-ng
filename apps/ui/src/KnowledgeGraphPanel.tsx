@@ -729,7 +729,7 @@ export function KnowledgeGraphPanel({
       c.signal,
     )
       .then(nodes => {
-        setEntityRail(nodes);
+        setEntityRail(Array.isArray(nodes) ? nodes : []);
         setRailLoading(false);
       })
       .catch(err => {
@@ -1731,7 +1731,7 @@ export function KnowledgeGraphPanel({
           <span role="alert" className="status-error">
             {statsError}
           </span>
-        ) : stats ? (
+        ) : stats && typeof stats.entity_count === "number" ? (
           <>
             <span className="kg-stat">
               <strong className="kg-stat-value">{stats.entity_count.toLocaleString()}</strong>

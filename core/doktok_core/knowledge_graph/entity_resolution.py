@@ -401,6 +401,11 @@ def retarget_to_cluster_root(suggestions: list[KgMergeSuggestion]) -> list[KgMer
     return result
 
 
+# Trigram buckets shared by more entities than this are non-selective noise (e.g. 'gmb', 'ich')
+# and explode O(n^2) candidate counts; skip them in blocking.
+_MAX_GRAM_POSTING = 150
+
+
 @dataclass(frozen=True)
 class MatchCascade:
     """The ordered stage cascade; the FIRST stage to fire labels the pair."""
@@ -432,39 +437,47 @@ class MatchCascade:
     def propose(self, entities: list[KgEntity], *, limit: int = 50) -> list[KgMergeSuggestion]:
         """Candidate merges among CANONICAL nodes, best-scoring first, capped at ``limit``.
 
-        Blocked by ``entity_type``, then candidate pairs come from a shared-trigram inverted
-        index (only pairs with at least one common trigram are scored) - the in-memory analogue
-        of the Postgres GIN-index `%` pre-filter, so this is not an O(n^2) scan.
+        Bounded-memory blocking: neighbor sets are deduplicated per left node (never building a
+        global set of all pair tuples, which OOM-killed the backend on ~15k non-PERSON entities with
+        common trigrams), overly generic trigram buckets (> _MAX_GRAM_POSTING postings) are skipped
+        as non-selective, and only a bounded top-limit suggestion buffer is kept in memory.
         """
         canonicals = [e for e in entities if is_canonical(e)]
         by_gram: dict[str, list[int]] = {}
         for idx, entity in enumerate(canonicals):
             for gram in trigram_set(entity.normalized_value):
                 by_gram.setdefault(gram, []).append(idx)
-        candidate_pairs: set[tuple[int, int]] = set()
-        for indices in by_gram.values():
-            for i, left in enumerate(indices):
-                for right in indices[i + 1 :]:
-                    candidate_pairs.add((left, right))
-        suggestions: list[KgMergeSuggestion] = []
-        for left, right in candidate_pairs:
-            a, b = canonicals[left], canonicals[right]
-            decision = self.score_pair(a, b)
-            if decision is None:
-                continue
-            method, score = decision
-            canonical, alias = canonical_preference(a, b)
-            suggestions.append(
-                KgMergeSuggestion(
-                    tenant_id=canonical.tenant_id,
-                    entity_type=canonical.entity_type,
-                    canonical_id=canonical.id,
-                    canonical_value=canonical.normalized_value,
-                    alias_id=alias.id,
-                    alias_value=alias.normalized_value,
-                    method=method,
-                    score=score,
+        best: list[KgMergeSuggestion] = []
+        trim_at = max(limit * 16, 512)
+        for left in range(len(canonicals)):
+            neighbors: set[int] = set()
+            for gram in trigram_set(canonicals[left].normalized_value):
+                posting = by_gram.get(gram)
+                if posting is None or len(posting) > _MAX_GRAM_POSTING or len(posting) <= 1:
+                    continue
+                for right in posting:
+                    if right > left:
+                        neighbors.add(right)
+            for right in sorted(neighbors):
+                a, b = canonicals[left], canonicals[right]
+                decision = self.score_pair(a, b)
+                if decision is None:
+                    continue
+                method, score = decision
+                canonical, alias = canonical_preference(a, b)
+                best.append(
+                    KgMergeSuggestion(
+                        tenant_id=canonical.tenant_id,
+                        entity_type=canonical.entity_type,
+                        canonical_id=canonical.id,
+                        canonical_value=canonical.normalized_value,
+                        alias_id=alias.id,
+                        alias_value=alias.normalized_value,
+                        method=method,
+                        score=score,
+                    )
                 )
-            )
-        suggestions.sort(key=lambda s: (-s.score, s.canonical_id, s.alias_id))
-        return suggestions[:limit]
+            if len(best) >= trim_at:
+                best = sorted(best, key=lambda s: (-s.score, s.canonical_id, s.alias_id))[:limit]
+        best.sort(key=lambda s: (-s.score, s.canonical_id, s.alias_id))
+        return best[:limit]

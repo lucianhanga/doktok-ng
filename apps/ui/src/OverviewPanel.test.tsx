@@ -6,6 +6,7 @@ import { OverviewPanel, sampleQueueTicks } from "./OverviewPanel";
 import { FakeXMLHttpRequest, stubFakeXhr } from "./test/fakeXhr";
 
 afterEach(() => {
+  sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   FakeXMLHttpRequest.reset();
@@ -1162,4 +1163,112 @@ test("Laptop Simple CTA and U open files input directly without phone sheet", as
 
   fireEvent.keyDown(window, { key: "u" });
   expect(clickSpy).toHaveBeenCalledTimes(2);
+});
+
+test("Option B: cached snapshot shows immediately with top bar + dim and clears on /stats alone (#1043)", async () => {
+  sessionStorage.setItem(
+    "doktok.ov.stats.default",
+    JSON.stringify({
+      stats: { ...EMPTY_STATS, documents: 777, entities: 50 },
+      updatedAt: Date.now() - 45_000,
+    }),
+  );
+  let resolveStats!: (r: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/stats")) {
+        return new Promise<Response>((res) => {
+          resolveStats = res;
+        });
+      }
+      if (url.includes("/api/v1/features/inflight")) {
+        return new Promise<Response>(() => {}); // slow inflight never returns during test
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }),
+  );
+  const { container } = render(<OverviewPanel mode="simple" />);
+
+  // Cached numbers visible synchronously on first render:
+  expect(container.querySelector(".ov-big-num")).toHaveTextContent("777");
+  expect(container.querySelector(".ov-refresh-top")).not.toBeNull();
+  expect(container.querySelector(".ov-values-dim")).not.toBeNull();
+  expect(screen.getByText(/Updating in background/)).toBeInTheDocument();
+
+  await act(async () => {
+    resolveStats(
+      new Response(JSON.stringify({ ...EMPTY_STATS, documents: 888, entities: 60 }), { status: 200 }),
+    );
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(container.querySelector(".ov-refresh-top")).toBeNull());
+  expect(container.querySelector(".ov-values-dim")).toBeNull();
+  expect(container.querySelector(".ov-big-num")).toHaveTextContent("888");
+  expect(screen.getByText(/Live · updated/)).toBeInTheDocument();
+});
+
+test("Non-overlapping stats polling skips refresh while /stats is still in flight (#1043)", async () => {
+  let statsCalls = 0;
+  stubFakeXhr();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/stats")) {
+        statsCalls += 1;
+        return new Promise<Response>(() => {});
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }),
+  );
+  render(<OverviewPanel mode="simple" />);
+  await waitFor(() => expect(statsCalls).toBe(1));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(statsCalls).toBe(1);
+});
+
+test("Offline /stats failure keeps cached values and warning until next success (#1043)", async () => {
+  sessionStorage.setItem(
+    "doktok.ov.stats.default",
+    JSON.stringify({
+      stats: { ...EMPTY_STATS, documents: 555 },
+      updatedAt: Date.now() - 60_000,
+    }),
+  );
+  let failStats = true;
+  stubFakeXhr();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/stats")) {
+        if (failStats) return Promise.reject(new Error("network down"));
+        return new Response(JSON.stringify({ ...EMPTY_STATS, documents: 999 }), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }),
+  );
+  const { container } = render(<OverviewPanel mode="simple" />);
+  expect(container.querySelector(".ov-big-num")).toHaveTextContent("555");
+  await screen.findByText(/Offline — values from/);
+  expect(container.querySelector(".ov-refresh-top")).toBeNull();
+  expect(container.querySelector(".ov-values-dim")).toBeNull();
+  expect(container.querySelector(".ov-big-num")).toHaveTextContent("555");
+
+  failStats = false;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(container.querySelector(".ov-big-num")).toHaveTextContent("999"));
+  expect(screen.queryByText(/Offline — values from/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Live · updated/)).toBeInTheDocument();
+});
+
+test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {
+  stubApi();
+  const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+  render(<OverviewPanel mode="simple" active={false} />);
+  fireEvent.keyDown(window, { key: "u" });
+  expect(clickSpy).not.toHaveBeenCalled();
 });

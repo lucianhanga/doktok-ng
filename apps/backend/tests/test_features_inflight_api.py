@@ -212,3 +212,34 @@ def test_partial_group_reprocess_timer_ignores_prior_run_done_stages() -> None:
     from datetime import datetime as dt
 
     assert dt.fromisoformat(entry["processing_started_at"]).timestamp() == claim_t.timestamp()
+
+
+def test_inflight_uses_batched_lookups_not_n_plus_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = InMemoryDocumentRepository()
+    features = InMemoryFeatureRepository()
+    for i in range(6):
+        did = f"d{i}"
+        _doc(docs, did, DocumentStatus.ACTIVE)
+        features.seed_for_document("tenant-a", did, [("extract", 1)])
+
+    single_get_calls = []
+    single_rows_calls = []
+    orig_get = docs.get
+    orig_rows = features.list_for_document
+
+    def spy_get(tenant_id: str, document_id: str):
+        single_get_calls.append(document_id)
+        return orig_get(tenant_id, document_id)
+
+    def spy_rows(tenant_id: str, document_id: str):
+        single_rows_calls.append(document_id)
+        return orig_rows(tenant_id, document_id)
+
+    monkeypatch.setattr(docs, "get", spy_get)
+    monkeypatch.setattr(features, "list_for_document", spy_rows)
+    client = _client(docs, features)
+    body = client.get("/api/v1/features/inflight", headers=AUTH)
+    assert body.status_code == 200
+    assert len(body.json()) >= 1
+    assert single_get_calls == []
+    assert single_rows_calls == []

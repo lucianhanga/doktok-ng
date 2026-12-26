@@ -12583,3 +12583,50 @@ button.ov-warn-line:hover {
   white-space: nowrap;
   border: 0;
 }
+
+/* Overview Option B (#1043): top progress hairline + dimmed cached values until /stats answers. */
+.app-overview-mount {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.ov-refresh-top {
+  height: 2px;
+  background: var(--track-fill);
+  border-radius: 2px;
+  overflow: hidden;
+  position: relative;
+  margin-bottom: 4px;
+}
+.ov-refresh-top > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 38%;
+  background: var(--accent);
+  border-radius: 2px;
+  animation: ov-top-slide 1.15s ease-in-out infinite;
+}
+@keyframes ov-top-slide {
+  0% { left: -38%; }
+  100% { left: 100%; }
+}
+.ov-values-wrap {
+  transition: opacity 0.25s ease;
+}
+.ov-values-dim {
+  opacity: 0.62;
+}
+.ov-stale-busy,
+.ov-stale-offline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.ov-stale-busy {
+  color: var(--warning);
+}
+.ov-stale-offline {
+  color: var(--danger);
+}

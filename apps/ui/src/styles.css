@@ -11664,3 +11664,111 @@ tr.row-selected {
   margin: 0 0 0.35rem;
   padding-left: 1.15rem;
 }
+
+/* Chrome Web Speech voice input (#1004) */
+.chat-mic-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: 0 0 auto;
+}
+.chat-voice-lang-mini {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.3rem 0.2rem;
+  cursor: pointer;
+  height: 34px;
+}
+.chat-mic-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong, var(--border));
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.chat-mic-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.chat-mic-btn.is-listening {
+  background: rgba(220, 38, 38, 0.16);
+  border-color: #dc2626;
+  color: #ef4444;
+  box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.16);
+}
+.chat-mic-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.chat-mic-live-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  animation: chat-mic-pulse 1.2s ease-in-out infinite;
+}
+.chat-mic-btn .chat-mic-live-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+}
+@keyframes chat-mic-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+.chat-voice-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.4rem 0 0;
+  padding: 0.45rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid rgba(220, 38, 38, 0.45);
+  background: rgba(220, 38, 38, 0.09);
+  font-size: 0.82rem;
+  color: var(--text);
+}
+.chat-voice-banner .kg-ctrl-btn {
+  margin-left: auto;
+}
+.chat-voice-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0.4rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+.chat-voice-error span { flex: 1; }
+.chat-voice-dismiss {
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 1.1rem;
+  cursor: pointer;
+  line-height: 1;
+}
+.chat-voice-pack-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  padding-left: 1.5rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-mic-live-dot { animation: none; }
+}

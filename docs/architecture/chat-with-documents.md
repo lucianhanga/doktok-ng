@@ -328,6 +328,49 @@ opening `#/chat?thread=<id>` restores the same answer, trace and memory chips.
 
 ---
 
+## 10. Voice input (Chrome Web Speech API) & answer language
+
+DokTok's chat supports **browser voice dictation** through Chrome's Web Speech API — no server audio
+upload, no Python speech library and no change to the Chat with Documents logic after transcription:
+
+- **Browser API:** `window.SpeechRecognition || window.webkitSpeechRecognition` (`speechRecognition.ts`),
+  `lang` set to one of `de-DE` (Deutsch), `en-US` (English), `ro-RO` (Română), `continuous = true`,
+  `interimResults = true`, `maxAlternatives = 1`.
+- **Live transcript without duplication:** each `result` event rebuilds final and interim strings from
+  the instance's `results` list; when Chrome closes a recognition session after silence and the session
+  auto-restarts, already-finalized text is folded into `committedBase` so earlier words are neither lost
+  nor repeated.
+- **Into normal Chat:** transcribed text is placed in the composer textarea (reviewable/editable) or sent
+  directly when **Auto-send after dictation** is enabled. `chatStream` passes the voice language as
+  `ChatRequest.query_language` (e.g. `"de"`). Between transcription and streaming answer it runs the
+  exact same pipeline (SQL shortcuts, Quick/Deep/Agentic, retrieval, tools, SSE, memory).
+- **Answer in the asked language (`query_language` → `answer_language`):** `resolve_answer_language`
+  (`core/doktok_core/chat/language.py`) resolves the ISO code (or detects from text via seeded
+  `langdetect` when hint is non-empty/unknown). `build_answer_prompt` (Quick/Deep) and the Pydantic AI
+  Agentic instructions add a strict rule to answer **entirely in that language** even when excerpts or
+  web results are in another language. Refusal sentences are localized for `de`/`en`/`ro` and
+  `is_refusal_text` recognizes all three so `grounded=false` and source withholding stay correct.
+- **Permissions-Policy:** the Caddy SPA config sends `Permissions-Policy: microphone=(self), camera=(),
+  geolocation=()`.
+
+### Browser secure-context & privacy notes (important on a LAN)
+
+- **Secure context / HTTPS:** Chrome restricts speech recognition on plain HTTP origins. On a LAN
+  `http://192.168.x.x` URL Chrome may block `start()` with `not-allowed`. Ways to use voice on prod:
+  1. SSH local port-forward to a `localhost` URL (secure context, zero cert changes):
+     `ssh -N -L 18080:localhost:80 cloudadmin@<prod-host>` → open `http://localhost:18080`.
+  2. Enable Caddy local TLS (`tls internal` / `DOKTOK_SITE_ADDRESS` with `https://`) and trust Caddy's
+     local CA on client machines.
+  3. Chrome testing flag `chrome://flags/#unsafely-treat-insecure-origin-as-secure` adding the exact
+     LAN origin (e.g. `http://192.168.1.90`) then Relaunch.
+- **Audio privacy vs backend `no_egress`:** DokTok's `no_egress` governs backend egress. By default
+  Chrome's speech service sends microphone audio to Google, regardless of DokTok's no-egress flag.
+  **On-device voice only (`processLocally`)** asks Chrome 139+ unprefixed `SpeechRecognition` for local
+  recognition (`SpeechRecognition.available({langs:[tag], processLocally:true})`, optional
+  `SpeechRecognition.install(...)` for `downloadable` packs). On-device pack availability is
+  language- and browser-dependent (Chrome documents `de-DE` and `en-US` packs; `ro-RO` on-device support
+  varies — the UI checks and reports availability honestly). Audio never touches DokTok's server.
+
 ## 10. Configuration & deployment notes
 
 See the filterable table in the [interactive HTML](chat-with-documents.html#config) or the env vars below

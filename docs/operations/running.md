@@ -218,6 +218,30 @@ does not move them out of staging). Consequences:
 - **Failed documents still show their known metadata** (filename, size and whatever features were
   already derived) in the Documents List and Thumbnail views instead of looking blank.
 
+### Voice dictation in Chat (Chrome Web Speech API)
+
+Chat's microphone button and `DE / EN / RO` selector use the browser's **Web Speech API**
+(`SpeechRecognition` / `webkitSpeechRecognition`) in Chrome. Transcription runs in the browser; only
+the resulting text goes to DokTok's normal `/api/v1/chat/stream` pipeline, with `query_language`
+pinning the answer to German, English or Romanian (including localized refusal wording).
+
+- **HTTPS / secure context:** Chrome's speech recognition works reliably on `https://...` or
+  `http://localhost`. On a plain HTTP LAN address (e.g. `http://192.168.1.90`) Chrome may deny
+  microphone start (`not-allowed`) and the UI shows an actionable message. Options:
+  1. Zero-config test via SSH tunnel to localhost: `ssh -N -L 18080:localhost:80 cloudadmin@<host>`
+     then open `http://localhost:18080` (considered a secure context by Chrome).
+  2. Enable Caddy internal TLS in `apps/ui/Caddyfile` (`tls internal` + `https://` site address) and
+     install/trust Caddy's root CA on client machines.
+  3. For testing in Chrome: `chrome://flags/#unsafely-treat-insecure-origin-as-secure` → add the exact
+     origin (e.g. `http://192.168.1.90`) → Relaunch Chrome, then allow microphone permission.
+- **Permissions-Policy:** `apps/ui/Caddyfile` explicitly sends `Permissions-Policy: microphone=(self)`.
+- **Audio egress & on-device mode:** browser speech recognition is separate from backend `no_egress`.
+  By default Chrome may use Google's speech servers. **On-device voice only (`processLocally`)** in
+  Chat's `+` options requests local Chrome 139+ recognition and can download/install language packs
+  via `SpeechRecognition.install` when `downloadable`. Romanian (`ro-RO`) on-device availability is
+  browser-dependent — the options menu checks `SpeechRecognition.available` and displays the real
+  status.
+
 ### Long-term chat memory (Mem0 + PostgreSQL, ADR-0027)
 
 Long-term memory for Chat uses the **Mem0 OSS** engine (`mem0ai`) with our own Postgres store — all

@@ -42,6 +42,17 @@ import {
 import { Markdown } from "./Markdown";
 import { keyboardOffsetPx, useMediaQuery } from "./hooks";
 import { loadJSON, saveJSON } from "./persist";
+import {
+  VoiceDictationSession,
+  checkOnDeviceAvailability,
+  getSpeechRecognitionConstructor,
+  installOnDeviceLanguage,
+  isVoiceLangCode,
+  labelForLangCode,
+  tagForCode,
+  type OnDeviceStatus,
+  type VoiceLangCode,
+} from "./speechRecognition";
 import type { UiMode } from "./mode";
 
 const SIDEBAR_KEY = "doktok.chat.sidebarCollapsed";
@@ -49,6 +60,9 @@ const SIDEBAR_KEY = "doktok.chat.sidebarCollapsed";
 const LAST_THREAD_KEY = "doktok.chat.lastThread";
 // Chat level (Quick / Deep / Agentic); all stream. Persisted across sessions.
 const CHAT_MODE_KEY = "doktok.chat.mode";
+const VOICE_LANG_KEY = "doktok.voice.lang";
+const VOICE_AUTOSEND_KEY = "doktok.voice.autosend";
+const VOICE_ONDEVICE_KEY = "doktok.voice.ondevice";
 export type ChatMode = "quick" | "deep" | "agentic";
 
 export function migrateChatMode(v: unknown): ChatMode {
@@ -981,6 +995,33 @@ export function ChatPanel({
   // Incognito (personalAI parity): this conversation is not persisted - no thread is created (the
   // backend is stateless without a thread_id) and nothing is stored or recalled from memory.
   const [incognito, setIncognito] = useState(false);
+  // Voice dictation via Chrome Web Speech API (#1004). Default: dictate into composer, review, Ask.
+  const [voiceLang, setVoiceLang] = useState<VoiceLangCode>(() => {
+    const saved = loadJSON<string>(VOICE_LANG_KEY, "de");
+    return isVoiceLangCode(saved) ? saved : "de";
+  });
+  const [autoSendVoice, setAutoSendVoice] = useState<boolean>(() =>
+    loadJSON<boolean>(VOICE_AUTOSEND_KEY, false),
+  );
+  const [preferOnDevice, setPreferOnDevice] = useState<boolean>(() =>
+    loadJSON<boolean>(VOICE_ONDEVICE_KEY, false),
+  );
+  const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [draftVoiceLang, setDraftVoiceLang] = useState<string | null>(null);
+  const [onDeviceStatus, setOnDeviceStatus] = useState<OnDeviceStatus | null>(null);
+  const [onDeviceBusy, setOnDeviceBusy] = useState(false);
+  const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
+  const voiceStateRef = useRef({ autoSendVoice, voiceLang, streaming: null as unknown });
+  voiceStateRef.current = { autoSendVoice, voiceLang, streaming };
+  const askRef = useRef<((e?: { preventDefault?: () => void }, opts?: { text?: string; queryLanguage?: string }) => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      voiceSessionRef.current?.dispose();
+      voiceSessionRef.current = null;
+    };
+  }, []);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
   const [mobileRailSheetOpen, setMobileRailSheetOpen] = useState(false);
@@ -1195,11 +1236,16 @@ export function ChatPanel({
     if (!activeRef.current) onBackgroundDone?.(); // also flag the Chat tab unread when off-tab
   }
 
-  function ask(e?: { preventDefault: () => void }) {
-    e?.preventDefault();
-    const q = question.trim();
+  function ask(
+    e?: { preventDefault?: () => void },
+    opts?: { text?: string; queryLanguage?: string },
+  ) {
+    e?.preventDefault?.();
+    const q = (opts?.text ?? question).trim();
+    const qLang = opts?.queryLanguage ?? draftVoiceLang ?? undefined;
     if (!q || streaming) return; // one in-flight turn per conversation
     setQuestion("");
+    setDraftVoiceLang(null);
     setErrorMsg(null);
     const init: Streaming = {
       question: q,
@@ -1293,6 +1339,7 @@ export function ChatPanel({
             memory_read: memoryRead && !incognito,
             memory_write: memoryWrite && !incognito,
             incognito,
+            ...(qLang ? { query_language: qLang } : {}),
           },
         );
         completeStream(key, grounded);
@@ -1319,7 +1366,99 @@ export function ChatPanel({
 
   // New conversation: switch to a fresh empty thread. Any in-flight stream keeps running in the
   // background (we do NOT abort it) and lands as an unread conversation when it finishes.
+  function toggleVoiceInput() {
+    const existing = voiceSessionRef.current;
+    if (listening && existing) {
+      existing.stop();
+      return;
+    }
+    const Ctor = getSpeechRecognitionConstructor();
+    if (!Ctor) {
+      setVoiceError(
+        window.isSecureContext === false
+          ? "Voice input needs Chrome over HTTPS or localhost (this page is on plain HTTP, which Chrome may block for voice recognition). See options for details."
+          : "Voice recognition is not available in this browser. Open DokTok in Google Chrome to use voice dictation.",
+      );
+      return;
+    }
+    setVoiceError(null);
+    const langAtStart = voiceLang;
+    const tag = tagForCode(langAtStart);
+    const session = new VoiceDictationSession(
+      { tag, preferOnDevice, continuous: true, autoRestart: true, ctor: Ctor },
+      {
+        onStart: () => setListening(true),
+        onUpdate: (fullText) => {
+          setQuestion(fullText);
+          setDraftVoiceLang(langAtStart);
+        },
+        onEnd: (finalText) => {
+          setListening(false);
+          if (voiceSessionRef.current === session) voiceSessionRef.current = null;
+          const t = finalText.trim();
+          if (t) {
+            setQuestion(t);
+            setDraftVoiceLang(langAtStart);
+          }
+          const latest = voiceStateRef.current;
+          if (latest.autoSendVoice && t && latest.streaming === null) {
+            window.setTimeout(() => {
+              askRef.current?.(undefined, { text: t, queryLanguage: langAtStart });
+            }, 0);
+          }
+        },
+        onError: (message) => {
+          setVoiceError(message);
+          setListening(false);
+        },
+      },
+    );
+    voiceSessionRef.current?.dispose();
+    voiceSessionRef.current = session;
+    setDraftVoiceLang(langAtStart);
+    const ok = session.start();
+    setListening(ok);
+    if (!ok) voiceSessionRef.current = null;
+  }
+
+  function stopVoiceInput() {
+    voiceSessionRef.current?.stop();
+  }
+
+  useEffect(() => {
+    askRef.current = ask;
+  });
+
+  useEffect(() => {
+    if (!optionsOpen || !preferOnDevice) {
+      setOnDeviceStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void checkOnDeviceAvailability(tagForCode(voiceLang)).then((st) => {
+      if (!cancelled) setOnDeviceStatus(st);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [optionsOpen, preferOnDevice, voiceLang]);
+
+  async function downloadOnDevicePack() {
+    setOnDeviceBusy(true);
+    try {
+      await installOnDeviceLanguage(tagForCode(voiceLang));
+      setOnDeviceStatus(await checkOnDeviceAvailability(tagForCode(voiceLang)));
+    } finally {
+      setOnDeviceBusy(false);
+    }
+  }
+
   function reset() {
+    voiceSessionRef.current?.abort();
+    voiceSessionRef.current = null;
+    setListening(false);
+    setDraftVoiceLang(null);
+    setVoiceError(null);
     setStreaming(null);
     setExchanges([]);
     setErrorMsg(null);
@@ -1722,6 +1861,92 @@ export function ChatPanel({
               </InfoHint>
             </span>
 
+            <span className="chat-menu-item">
+              <label className="chat-reasoning-toggle">
+                <span className="muted">Voice language</span>
+                <select
+                  className="chat-mode-select"
+                  aria-label="Voice recognition language"
+                  value={voiceLang}
+                  onChange={(e) => {
+                    const next = e.target.value as VoiceLangCode;
+                    if (isVoiceLangCode(next)) {
+                      setVoiceLang(next);
+                      saveJSON(VOICE_LANG_KEY, next);
+                    }
+                  }}
+                  disabled={listening}
+                >
+                  <option value="de">Deutsch (de-DE)</option>
+                  <option value="en">English (en-US)</option>
+                  <option value="ro">Română (ro-RO)</option>
+                </select>
+              </label>
+              <InfoHint label="Voice input (Chrome)">
+                Dictates straight into the question box using Chrome's speech recognition (Web
+                Speech API) in German, English or Romanian. Answers are returned{" "}
+                <strong>in the dictated language</strong> even when source documents are in another
+                language. By default Chrome may send audio to its vendor speech service;{" "}
+                <strong>On-device only</strong> keeps it on this device when a Chrome pack is
+                installed. Chrome voice recognition needs <strong>HTTPS or localhost</strong> (or
+                Chrome's insecure-origin flag for a LAN IP).
+              </InfoHint>
+            </span>
+
+            <span className="chat-menu-item">
+              <label className="chat-reasoning-toggle">
+                <input
+                  type="checkbox"
+                  checked={autoSendVoice}
+                  onChange={(e) => {
+                    setAutoSendVoice(e.target.checked);
+                    saveJSON(VOICE_AUTOSEND_KEY, e.target.checked);
+                  }}
+                />
+                <span className="muted">Auto-send after dictation</span>
+              </label>
+              <InfoHint label="Auto-send after dictation">
+                Off (default): your transcript appears in the question box so you can check or edit
+                spelling before pressing Ask. On: clicking Stop dictation immediately sends the
+                question to Chat.
+              </InfoHint>
+            </span>
+
+            <span className="chat-menu-item" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+              <label className="chat-reasoning-toggle">
+                <input
+                  type="checkbox"
+                  checked={preferOnDevice}
+                  onChange={(e) => {
+                    setPreferOnDevice(e.target.checked);
+                    saveJSON(VOICE_ONDEVICE_KEY, e.target.checked);
+                  }}
+                />
+                <span className="muted">On-device voice only (processLocally)</span>
+              </label>
+              {preferOnDevice && onDeviceStatus && (
+                <div className="chat-voice-pack-row" role="status">
+                  <span className="muted" style={{ fontSize: "0.78rem" }}>
+                    {onDeviceStatus === "available" && "On-device pack installed for this language."}
+                    {onDeviceStatus === "downloadable" && "On-device pack can be downloaded by Chrome."}
+                    {onDeviceStatus === "downloading" && "Chrome is downloading the pack…"}
+                    {onDeviceStatus === "unavailable" && "No on-device pack for this language (try turning this off for browser speech service)."}
+                    {onDeviceStatus === "unsupported" && "This Chrome version has no on-device API (update Chrome 139+)."}
+                  </span>
+                  {onDeviceStatus === "downloadable" && (
+                    <button
+                      type="button"
+                      className="kg-ctrl-btn"
+                      disabled={onDeviceBusy}
+                      onClick={() => void downloadOnDevicePack()}
+                    >
+                      {onDeviceBusy ? "Installing…" : "Install pack"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </span>
+
               </div>
             )}
             <button
@@ -1755,6 +1980,45 @@ export function ChatPanel({
               aria-label="Question"
               disabled={streaming !== null}
             />
+            <div className="chat-mic-cluster" role="group" aria-label="Voice input controls">
+              <select
+                className="chat-voice-lang-mini"
+                aria-label="Voice input language"
+                title={`Dictation language: ${labelForLangCode(voiceLang)}`}
+                value={voiceLang}
+                onChange={(e) => {
+                  const next = e.target.value as VoiceLangCode;
+                  if (isVoiceLangCode(next) && !listening) {
+                    setVoiceLang(next);
+                    saveJSON(VOICE_LANG_KEY, next);
+                  }
+                }}
+                disabled={streaming !== null || listening}
+              >
+                <option value="de">DE</option>
+                <option value="en">EN</option>
+                <option value="ro">RO</option>
+              </select>
+              <button
+                type="button"
+                className={`chat-mic-btn${listening ? " is-listening" : ""}`}
+                aria-label={listening ? "Stop voice dictation" : "Start voice dictation"}
+                aria-pressed={listening}
+                title={
+                  listening
+                    ? "Stop dictation"
+                    : `Dictate question in ${labelForLangCode(voiceLang)} (Chrome Web Speech API)`
+                }
+                disabled={streaming !== null}
+                onClick={toggleVoiceInput}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 10a7 7 0 0 0 14 0M12 19v3" />
+                </svg>
+                {listening && <span className="chat-mic-live-dot" aria-hidden="true" />}
+              </button>
+            </div>
             {streaming !== null ? (
               <button type="button" onClick={stop} className="chat-ask-submit is-stop">
                 Stop
@@ -1763,6 +2027,32 @@ export function ChatPanel({
               <button type="submit" className="chat-ask-submit">Ask</button>
             )}
           </form>
+
+          {listening && (
+            <div role="status" className="chat-voice-banner" aria-live="polite">
+              <span className="chat-mic-live-dot" aria-hidden="true" />
+              <span>
+                Listening in <strong>{labelForLangCode(voiceLang)}</strong> — speak now. Text appears
+                above as you talk.
+              </span>
+              <button type="button" className="kg-ctrl-btn" onClick={stopVoiceInput}>
+                Stop dictation
+              </button>
+            </div>
+          )}
+          {voiceError && (
+            <div role="alert" className="chat-voice-error status-error">
+              <span>{voiceError}</span>
+              <button
+                type="button"
+                className="chat-voice-dismiss"
+                aria-label="Dismiss voice message"
+                onClick={() => setVoiceError(null)}
+              >
+                ×
+              </button>
+            </div>
+          )}
 
           {incognito && (
             <p role="status" className="banner-warning chat-incognito-note">

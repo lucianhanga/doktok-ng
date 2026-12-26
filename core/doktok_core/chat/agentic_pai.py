@@ -254,8 +254,9 @@ def _wrap_domain_tool(t: Tool) -> PaiTool:
 
 
 def _is_refusal(text: str) -> bool:
-    s = (text or "").strip().strip('"').strip()
-    return not s or REFUSAL in s
+    from doktok_core.chat.language import is_refusal_text
+
+    return is_refusal_text(text)
 
 
 def _judge_prompt(
@@ -333,6 +334,7 @@ async def _drive(
     reasoning: bool | None,
     context_limit: int,
     budget: AgenticBudget,
+    answer_language: str | None = None,
 ) -> None:
     def emit(ev: ChatEvent) -> None:
         out_q.put(ev)
@@ -344,9 +346,20 @@ async def _drive(
         tool_names={t.name for t in tools},
         gc=GlobalCitations(),
     )
+    from doktok_core.chat.language import LANG_NAMES, refusal_for_language
+
     instructions = _BASE_INSTRUCTIONS
     if any(t.name == "internet_search" for t in tools):
         instructions += "\nWeb results are external sources: cite them with their [N] numbers too."
+    refusal_txt = refusal_for_language(answer_language)
+    if answer_language:
+        lang_name = LANG_NAMES.get(answer_language, "English")
+        instructions += (
+            f"\nLanguage rule: respond entirely in {lang_name} — the language the user asked in — "
+            f"even when document sources or web results are in another language (translate facts "
+            f"naturally; keep names/numbers exact). If evidence is insufficient, reply with "
+            f'EXACTLY this sentence in {lang_name}: "{refusal_txt}"'
+        )
 
     agent: Agent[_Deps, str] = Agent(
         model=model,
@@ -507,7 +520,7 @@ async def _drive(
             draft_step = None
 
         if not final_text:
-            final_text = REFUSAL
+            final_text = refusal_txt
 
         # Judge phase (skipped on honest abstention; never forces a refusal into a guess).
         verdict = "pass"
@@ -654,7 +667,7 @@ async def _drive(
         ]
         emit(ChatEvent(type="ranking", ranking=ranking_out))
         emit(ChatEvent(type="sources", citations=sources_out))
-        out_text = final_text or REFUSAL
+        out_text = final_text or refusal_txt
         for i in range(0, len(out_text), 30):
             emit(ChatEvent(type="token", delta=out_text[i : i + 30]))
         emit(
@@ -698,7 +711,9 @@ def _run_async_thread(
         logger.exception("agentic-pai worker thread crashed")
         if not state["done_flag"].get("done"):
             out_q.put(ChatEvent(type="error", message="Agentic run failed."))
-            out_q.put(ChatEvent(type="token", delta=REFUSAL))
+            from doktok_core.chat.language import refusal_for_language as _rfl
+
+            out_q.put(ChatEvent(type="token", delta=_rfl(kwargs.get("answer_language"))))
             out_q.put(ChatEvent(type="metrics", metrics=TurnMetrics(estimated=True)))
             out_q.put(ChatEvent(type="done", grounded=False))
     finally:
@@ -721,6 +736,7 @@ def run_agentic_pai_stream(
     context_limit: int = 0,
     budget: AgenticBudget | None = None,
     model_settings: ModelSettings | None = None,
+    answer_language: str | None = None,
 ) -> Iterator[ChatEvent]:
     """Stream Level 3 events from a Pydantic AI agent running in a background event-loop thread.
 
@@ -742,6 +758,7 @@ def run_agentic_pai_stream(
         "reasoning": reasoning,
         "context_limit": context_limit,
         "budget": budget or AgenticBudget(),
+        "answer_language": answer_language,
     }
     th = threading.Thread(
         target=_run_async_thread, args=(out_q, state, kwargs), daemon=True, name="agentic-pai"

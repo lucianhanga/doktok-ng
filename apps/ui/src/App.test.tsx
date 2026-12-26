@@ -451,3 +451,37 @@ test("Overview Needs attention tile jumps to Documents with needs_attention=true
     })).toBe(true);
   });
 });
+
+test("Simple Overview P1 status line jumps to Documents with status=processing (#1033)", async () => {
+  localStorage.clear();
+  localStorage.setItem("doktok-ui-mode", '"simple"');
+  mockRoutes();
+  const fetchMock = vi.mocked(fetch);
+  const base = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.includes("/api/v1/stats")) {
+      return new Response(
+        JSON.stringify({
+          documents: 50,
+          jobs: {},
+          entities: 10,
+          pending_ingest: 0,
+          documents_pending_features: 0,
+          documents_processing_features: 3,
+        }),
+        { status: 200 },
+      );
+    }
+    return base(input, init);
+  });
+  window.location.hash = "#/overview";
+  render(<App />);
+
+  fireEvent.click(await screen.findByRole("button", { name: /Processing 3 files/ }));
+  await waitFor(() => expect(window.location.hash).toBe("#/documents"));
+  await waitFor(() => {
+    const urls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/api/v1/documents?"));
+    expect(urls.some((u) => new URL(u, "http://localhost").searchParams.getAll("status").includes("processing"))).toBe(true);
+  });
+});

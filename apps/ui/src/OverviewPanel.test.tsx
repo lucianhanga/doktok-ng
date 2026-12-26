@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
@@ -74,7 +74,7 @@ function stubApi({
   return calls;
 }
 
-test("simple mode (default): hero dropzone, library tiles, in-flight rows - and nothing else", async () => {
+test("simple mode (default): spartan big count, P1 status line, hairline CTA - no advanced sections", async () => {
   stubApi({
     stats: { ...EMPTY_STATS, documents: 3, entities: 7 },
     activity: [
@@ -98,17 +98,18 @@ test("simple mode (default): hero dropzone, library tiles, in-flight rows - and 
       },
     ],
   });
-  render(<OverviewPanel />);
-  await waitFor(() => expect(screen.getByText("contract.pdf")).toBeInTheDocument());
-  expect(screen.getByText("Drag documents here to ingest")).toBeInTheDocument();
-  expect(screen.getByText("In flight")).toBeInTheDocument();
-  expect(screen.getByText("7")).toBeInTheDocument(); // entities tile
-  expect(screen.getByText("Documents")).toBeInTheDocument();
-  expect(screen.getByText("Entities")).toBeInTheDocument();
-  expect(screen.getByText("Categories")).toBeInTheDocument();
-  // Simple mode cuts the advanced surfaces.
+  render(<OverviewPanel onShowDocumentsFilter={() => {}} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: /Processing \d+ files?/ })).toBeInTheDocument());
+  expect(screen.getByRole("heading", { name: "Overview", level: 2 })).toBeInTheDocument();
+  expect(screen.getByText("3")).toBeInTheDocument();
+  expect(screen.getByText(/7 entities · 0 categories/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "+ Upload documents" })).toBeInTheDocument();
+  expect(screen.queryByText("Drag documents here to ingest")).not.toBeInTheDocument();
+  expect(screen.queryByText("In flight")).not.toBeInTheDocument();
+  expect(screen.queryByText("contract.pdf")).not.toBeInTheDocument();
   expect(screen.queryByText("Recent activity")).not.toBeInTheDocument();
   expect(screen.queryByText("Pipeline")).not.toBeInTheDocument();
+  expect(screen.queryByText("Stage queues")).not.toBeInTheDocument();
   expect(screen.queryByText("Needs attention")).not.toBeInTheDocument();
 });
 
@@ -131,7 +132,7 @@ test("in-flight rows are only jobs without a document; pre-intake failures stay 
       },
     ],
   });
-  render(<OverviewPanel />);
+  render(<OverviewPanel mode="advanced" />);
   await waitFor(() => expect(screen.getByText("a.pdf")).toBeInTheDocument());
   expect(screen.getByText("b.pdf")).toBeInTheDocument();
   expect(screen.getByText("d.tiff")).toBeInTheDocument();
@@ -241,16 +242,17 @@ test("Pipeline Processing counts documents_processing_features (#920 supersedes 
 
 test("the (?) legend button explains the status colors", async () => {
   stubApi();
-  render(<OverviewPanel />);
+  render(<OverviewPanel mode="advanced" />);
   await waitFor(() => expect(screen.getByText("In flight")).toBeInTheDocument());
   const toggle = screen.getByRole("button", { name: /explain status colors/i });
   expect(screen.queryByText("Queued / waiting")).not.toBeInTheDocument();
   fireEvent.click(toggle);
-  expect(screen.getByText("Queued / waiting")).toBeInTheDocument();
-  expect(screen.getByText("Processing")).toBeInTheDocument();
-  expect(screen.getByText("Failed")).toBeInTheDocument();
-  expect(screen.getByText("Needs attention")).toBeInTheDocument();
-  expect(screen.getByText("Done")).toBeInTheDocument();
+  const note = screen.getByRole("note");
+  expect(within(note).getByText("Queued / waiting")).toBeInTheDocument();
+  expect(within(note).getByText("Processing")).toBeInTheDocument();
+  expect(within(note).getByText("Failed")).toBeInTheDocument();
+  expect(within(note).getByText("Needs attention")).toBeInTheDocument();
+  expect(within(note).getByText("Done")).toBeInTheDocument();
 });
 
 test("dropping/selecting documents uploads them for ingestion and shows feedback", async () => {
@@ -417,7 +419,7 @@ test("in-flight rows show the ORIGINAL filename, not the workdir source.pdf", as
       },
     ],
   });
-  render(<OverviewPanel />);
+  render(<OverviewPanel mode="advanced" />);
   await waitFor(() => expect(screen.getByText("contract-2024.pdf")).toBeInTheDocument());
   expect(screen.queryByText("source.pdf")).not.toBeInTheDocument();
 });
@@ -443,7 +445,7 @@ test("in-flight rows show the granular pipeline stage and a segmented stage bar"
       },
     ],
   });
-  const { container } = render(<OverviewPanel />);
+  const { container } = render(<OverviewPanel mode="advanced" />);
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
   // Human-readable stage labels, not a bare "processing".
   expect(screen.getByText("extracting text / OCR")).toBeInTheDocument();
@@ -490,7 +492,8 @@ test("simple mode does not show the stage queues", async () => {
     },
   });
   render(<OverviewPanel />);
-  await waitFor(() => expect(screen.getByText("Library")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByRole("button", { name: "+ Upload documents" })).toBeInTheDocument());
+  expect(screen.queryByText("Pipeline")).not.toBeInTheDocument();
   expect(screen.queryByText("Stage queues")).not.toBeInTheDocument();
 });
 
@@ -510,7 +513,7 @@ test("processing documents show 10 stage-hue segments matching Stage queues and 
       },
     ],
   });
-  const { container } = render(<OverviewPanel />);
+  const { container } = render(<OverviewPanel mode="advanced" />);
   await waitFor(() => expect(screen.getByText("contract-2024.pdf")).toBeInTheDocument());
   expect(screen.getByText(/chunk/i)).toBeInTheDocument();
   expect(container.querySelectorAll(".stage-seg").length).toBe(10); // fixed 10 stage slots
@@ -552,7 +555,7 @@ test("a not-yet-started document is 'scheduled for' its FIRST pipeline stage, wh
       },
     ],
   });
-  render(<OverviewPanel />);
+  render(<OverviewPanel mode="advanced" />);
   await waitFor(() => expect(screen.getByText("fresh.pdf")).toBeInTheDocument());
   expect(screen.getByText("scheduled for Extract / OCR")).toBeInTheDocument();
 });
@@ -592,7 +595,7 @@ test("a failed stage segment turns red while done segments keep their stage hue"
       },
     ],
   });
-  const { container } = render(<OverviewPanel />);
+  const { container } = render(<OverviewPanel mode="advanced" />);
   await waitFor(() => expect(screen.getByText("deep.pdf")).toBeInTheDocument());
   expect(container.querySelectorAll(".stage-seg.seg-f-extract").length).toBe(1);
   expect(container.querySelectorAll(".stage-seg.seg-f-chunk_embed").length).toBe(1);
@@ -633,7 +636,7 @@ test("in-flight timers use individual processing_started_at and tick each second
         },
       ],
     });
-    render(<OverviewPanel />);
+    render(<OverviewPanel mode="advanced" />);
     await vi.waitFor(() => expect(screen.getByText("ten-sec.pdf")).toBeInTheDocument());
     const timerOf = (name: string) =>
       screen.getByText(name).closest("li")!.querySelector(".inflight-elapsed")!.textContent;
@@ -681,7 +684,7 @@ test("a completed document lingers 30s with a full stage-hue bar, then leaves", 
         return new Response(JSON.stringify([]), { status: 200 });
       }),
     );
-    render(<OverviewPanel />);
+    render(<OverviewPanel mode="advanced" />);
     await vi.waitFor(() => expect(screen.getByText("almost-done.pdf")).toBeInTheDocument());
 
     inflight = []; // the ledger finished; the endpoint no longer returns the document
@@ -1026,7 +1029,7 @@ test("Cancel button aborts upload without opening the file picker and keeps acce
   expect(FakeXMLHttpRequest.instances[1].aborted).toBe(true);
   await screen.findByText(/Upload canceled — 8 file\(s\) queued/);
   expect(screen.queryByRole("progressbar")).toBeNull();
-  expect(screen.getByText("Drag documents here to ingest")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "+ Upload documents" })).toBeEnabled();
   await waitFor(() =>
     expect(screen.getByText("8 files waiting to be scheduled")).toBeInTheDocument(),
   );});
@@ -1048,4 +1051,115 @@ test("Failed and Needs attention tiles and pipeline rows invoke onShowDocumentsF
 
   fireEvent.click(screen.getByRole("button", { name: "Filter documents: Needs attention" }));
   expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ needsAttention: true });
+});
+
+test("Simple deep links: big count opens all, P1 status opens processing, warning line opens attention/failed", async () => {
+  const onShowDocumentsFilter = vi.fn();
+  stubApi({
+    stats: { ...EMPTY_STATS, documents: 10, entities: 20, documents_failed: 0, documents_pending_features: 0, documents_processing_features: 4 },
+  });
+  render(<OverviewPanel mode="simple" onShowDocumentsFilter={onShowDocumentsFilter} />);
+  await waitFor(() => expect(screen.getByText("10")).toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: /need attention/ })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: /All documents: 10/ }));
+  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({});
+
+  fireEvent.click(screen.getByRole("button", { name: /open processing documents/ }));
+  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ statuses: ["processing"] });
+
+  stubApi({ stats: { ...EMPTY_STATS, documents: 10, documents_failed: 2, documents_pending_features: 5, documents_processing_features: 4 } });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  const warnBtn = await screen.findByRole("button", { name: /need attention — open filtered documents/ });
+  fireEvent.click(warnBtn);
+  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ needsAttention: true });
+
+  stubApi({ stats: { ...EMPTY_STATS, documents: 10, documents_failed: 2, documents_pending_features: 0, documents_processing_features: 0 } });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: /2 failed — open filtered documents/ })).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: /2 failed — open filtered documents/ }));
+  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ statuses: ["failed"] });
+});
+
+test("Simple keeps failed pre-intake Retry/Dismiss visible but hides active In-flight rows", async () => {
+  stubApi({
+    jobs: [
+      { id: "j-mov", source_path: "/drop/active-intake.pdf", metadata: { original_ingest_path: "/drop/active-intake.pdf" }, status: "extracting", document_id: null, started_at: null },
+      { id: "j-brk", source_path: "/i/d.tiff", status: "failed", document_id: null, error_message: "bad header", started_at: null },
+    ],
+    inflight: [
+      { document_id: "doc-f", filename: "feature-doc.pdf", title: null, created_at: "2026-06-10T00:00:00Z", features: [{ feature: "extract", status: "running" }] },
+    ],
+    stats: { ...EMPTY_STATS, documents_processing_features: 1 },
+  });
+  render(<OverviewPanel mode="simple" />);
+  await waitFor(() => expect(screen.getByText("d.tiff")).toBeInTheDocument());
+  expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+  expect(screen.queryByText("active-intake.pdf")).not.toBeInTheDocument();
+  expect(screen.queryByText("feature-doc.pdf")).not.toBeInTheDocument();
+});
+
+function mockPhoneMedia(isPhone: boolean) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 640px)" ? isPhone : false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    onchange: null,
+    dispatchEvent: () => false,
+  }));
+}
+
+test("Phone Simple CTA opens source sheet with Files & Camera inputs and Escape closes", async () => {
+  mockPhoneMedia(true);
+  stubApi();
+  const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+  const { container } = render(<OverviewPanel mode="simple" />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "+ Upload documents" }));
+  const dialog = screen.getByRole("dialog", { name: "Add documents" });
+  expect(within(dialog).getByRole("button", { name: /Upload from Files/ })).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: /Take photo \/ scan/ })).toBeInTheDocument();
+
+  fireEvent.click(within(dialog).getByRole("button", { name: /Upload from Files/ }));
+  expect(screen.queryByRole("dialog", { name: "Add documents" })).not.toBeInTheDocument();
+  expect(clickSpy).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole("button", { name: "+ Upload documents" }));
+  fireEvent.click(screen.getByRole("button", { name: /Take photo \/ scan/ }));
+  expect(screen.queryByRole("dialog", { name: "Add documents" })).not.toBeInTheDocument();
+  expect(clickSpy).toHaveBeenCalledTimes(2);
+
+  const camInput = container.querySelector('input[capture="environment"]') as HTMLInputElement;
+  expect(camInput).not.toBeNull();
+  expect(camInput.getAttribute("accept")).toBe("image/*");
+
+  fireEvent.click(screen.getByRole("button", { name: "+ Upload documents" }));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Add documents" })).not.toBeInTheDocument();
+
+  const beforeFetch = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
+  fireEvent.keyDown(window, { key: "u" });
+  expect(screen.getByRole("dialog", { name: "Add documents" })).toBeInTheDocument();
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.keyDown(window, { key: "r" });
+  await waitFor(() =>
+    expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(beforeFetch),
+  );
+});
+
+test("Laptop Simple CTA and U open files input directly without phone sheet", async () => {
+  mockPhoneMedia(false);
+  stubApi();
+  const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+  render(<OverviewPanel mode="simple" />);
+  fireEvent.click(await screen.findByRole("button", { name: "+ Upload documents" }));
+  expect(screen.queryByRole("dialog", { name: "Add documents" })).not.toBeInTheDocument();
+  expect(clickSpy).toHaveBeenCalledTimes(1);
+
+  fireEvent.keyDown(window, { key: "u" });
+  expect(clickSpy).toHaveBeenCalledTimes(2);
 });

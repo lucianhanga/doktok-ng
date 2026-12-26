@@ -2578,6 +2578,30 @@ export function fetchKgNeighborhood(
   );
 }
 
+export interface KgPathBetween {
+  found: boolean;
+  src_id: string;
+  dst_id: string;
+  max_hops: number;
+  path_node_ids: string[];
+  edges: KgEdge[];
+  nodes: KgEntity[];
+}
+
+export function fetchKgPathBetween(
+  srcId: string,
+  dstId: string,
+  maxHops: number = 4,
+  signal?: AbortSignal,
+): Promise<KgPathBetween> {
+  const p = new URLSearchParams({
+    src_id: srcId,
+    dst_id: dstId,
+    max_hops: String(maxHops),
+  });
+  return getJson<KgPathBetween>(`/api/v1/entities/path-between?${p.toString()}`, signal);
+}
+
 // ---- Knowledge graph: entity resolution (merge/split, issue #508 Wave 2b) ----
 
 export interface KgMergeSuggestion {

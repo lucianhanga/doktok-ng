@@ -7,6 +7,7 @@ import { DocumentDetail } from "./DocumentDetail";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { GlobalDropOverlay } from "./GlobalDropOverlay";
 import { InsightsPanel } from "./InsightsPanel";
+import { KgWindowStandalone } from "./KgWindowStandalone";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { OverviewPanel } from "./OverviewPanel";
 import { SettingsPanel } from "./SettingsPanel";
@@ -76,12 +77,18 @@ function viewFromHash(): View {
   return TAB_IDS.has(first) ? (first as View) : "overview";
 }
 
+function isKgWindowHash(): boolean {
+  const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0] ?? "";
+  return raw === "kg-window";
+}
+
 function hrefFor(view: View): string {
   return `#/${view}`;
 }
 
 export default function App() {
   const [view, setView] = useState<View>(viewFromHash);
+  const [kgWindow, setKgWindow] = useState<boolean>(isKgWindowHash);
   // Simple/advanced UI detail level (#848): persisted, simple is the default.
   const [uiMode, setUiMode] = useState<UiMode>(loadUiMode);
   const [openDoc, setOpenDoc] = useState<string | null>(null);
@@ -100,6 +107,7 @@ export default function App() {
   // do inline live here so every entry point (link, programmatic, new tab) behaves identically.
   useEffect(() => {
     function sync() {
+      setKgWindow(isKgWindowHash());
       const next = viewFromHash();
       setOpenDoc(null);
       if (next !== "documents") setDocsFilterLink(null);
@@ -149,6 +157,8 @@ export default function App() {
     saveUiMode(next);
     setUiMode(next);
   }
+
+  if (kgWindow) return <KgWindowStandalone />;
 
   return (
     <div className="app-shell" data-mode={uiMode}>

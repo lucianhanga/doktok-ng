@@ -11170,3 +11170,250 @@ tr.row-selected {
   padding: 0.5rem 0.7rem; margin-bottom: 0.65rem;
 }
 .kgd-batch-bar .kgd-primary-btn { margin-left: auto; }
+
+/* Knowledge Graph presentation rework (#991): Canvas / Flow toggle, Fullscreen, New window */
+.kg-controls {
+  flex-wrap: wrap;
+}
+.kg-controls-spacer {
+  flex: 1 1 auto;
+}
+.kg-mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.kg-mode-btn {
+  border: none;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0.22rem 0.65rem;
+  cursor: pointer;
+}
+.kg-mode-btn + .kg-mode-btn {
+  border-left: 1px solid var(--border);
+}
+.kg-mode-btn.active {
+  background: var(--selected-fill);
+  color: var(--accent);
+}
+.kg-mode-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kg-fs-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.kg-popout-btn {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.kg-canvas-area:fullscreen {
+  background: var(--bg);
+  padding: 0.85rem 1.2rem;
+  height: 100vh;
+  box-sizing: border-box;
+}
+
+/* Standalone pop-out window shell */
+.kg-window-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+.kg-window-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.55rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex: 0 0 auto;
+}
+.kg-window-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  font-size: 0.95rem;
+}
+.kg-window-sub {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.kg-window-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.kg-window-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+.kg-window-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0.6rem 1rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.kg-window-body .kg-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.kg-layout-standalone {
+  flex: 1 0 420px;
+  height: auto !important;
+  min-height: 420px !important;
+}
+
+/* Option D — Layered Flow + Path Trace */
+.kg-flow {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.kg-flow-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.kg-flow-bar select {
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  max-width: 175px;
+}
+.kg-flow-arrow {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.kg-flow-hop2-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.76rem;
+  color: var(--muted);
+  margin-left: 0.25rem;
+  cursor: pointer;
+}
+.kg-flow-hop2-toggle input {
+  accent-color: var(--accent);
+}
+.kg-flow-zoom {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 0.2rem;
+  align-items: center;
+}
+.kg-ctrl-btn-active {
+  border-color: var(--accent);
+  background: var(--selected-fill);
+  color: var(--accent);
+}
+.kg-flow-path-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.kg-flow-path-meta {
+  color: var(--muted);
+}
+.kg-flow-path-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.kg-flow-path-pred {
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 0.73rem;
+}
+.kg-flow-path-node {
+  color: var(--text);
+}
+.kg-flow-trace-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin: 0.1rem 0;
+}
+.kg-flow-wrap {
+  flex: 1 1 auto;
+  min-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 0.25rem;
+}
+.kg-flow-col-head {
+  fill: var(--accent);
+  font: 700 10.5px system-ui, sans-serif;
+  letter-spacing: 0.06em;
+}
+.kg-flow-card-title {
+  fill: var(--text);
+}
+.kg-flow-card-sub {
+  fill: var(--muted);
+}
+.kg-flow-pred-text {
+  fill: var(--accent);
+  font: 600 9.5px system-ui, sans-serif;
+}
+.kg-flow-card:focus {
+  outline: none;
+}
+.kg-flow-card:focus-visible rect:first-of-type {
+  stroke: var(--accent);
+  stroke-width: 2.4;
+}
+.kg-flow-hint {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+.kg-flow-empty {
+  flex: 1 1 0;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.kg-flow-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -626,6 +627,95 @@ def unite_entities(
         merged_count=merged_count,
         skipped=max(0, len(resolved_others) - merged_count),
         warnings=warnings,
+    )
+
+
+class KgPathBetweenResponse(BaseModel):
+    found: bool
+    src_id: str
+    dst_id: str
+    max_hops: int
+    path_node_ids: list[str]
+    edges: list[KgEdge]
+    nodes: list[KgEntity]
+
+
+def _ordered_path_node_ids(src_id: str, dst_id: str, edges: list[KgEdge]) -> list[str]:
+    """Order `edges` into an undirected node chain src_id -> ... -> dst_id (BFS shortest chain)."""
+    adj: dict[str, list[str]] = {}
+    for e in edges:
+        adj.setdefault(e.src_entity_id, []).append(e.dst_entity_id)
+        adj.setdefault(e.dst_entity_id, []).append(e.src_entity_id)
+    if src_id not in adj:
+        return []
+    prev: dict[str, str | None] = {src_id: None}
+    q: deque[str] = deque([src_id])
+    while q:
+        cur = q.popleft()
+        if cur == dst_id:
+            chain: list[str] = []
+            node: str | None = cur
+            while node is not None:
+                chain.append(node)
+                node = prev[node]
+            return list(reversed(chain))
+        for nxt in adj.get(cur, []):
+            if nxt not in prev:
+                prev[nxt] = cur
+                q.append(nxt)
+    return []
+
+
+@router.get("/path-between", response_model=KgPathBetweenResponse)
+def get_kg_path_between(
+    tenant: Tenant,
+    kg: KgRepo,
+    src_id: Annotated[str, Query(min_length=1)],
+    dst_id: Annotated[str, Query(min_length=1)],
+    max_hops: Annotated[int, Query(ge=1, le=6)] = 4,
+) -> KgPathBetweenResponse:
+    """Shortest undirected path between two entities (for Flow-view path tracing, #991)."""
+    src = kg.get_entity(tenant.tenant_id, src_id)
+    dst = kg.get_entity(tenant.tenant_id, dst_id)
+    if src is None or dst is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="entity not found")
+    if src.id == dst.id:
+        return KgPathBetweenResponse(
+            found=True,
+            src_id=src.id,
+            dst_id=dst.id,
+            max_hops=max_hops,
+            path_node_ids=[src.id],
+            edges=[],
+            nodes=[src],
+        )
+    edges, _ = kg.path_between(
+        tenant.tenant_id, src.id, dst.id, max_hops=max_hops, edge_limit=max_hops + 2
+    )
+    chain = _ordered_path_node_ids(src.id, dst.id, edges)
+    if not chain:
+        return KgPathBetweenResponse(
+            found=False,
+            src_id=src.id,
+            dst_id=dst.id,
+            max_hops=max_hops,
+            path_node_ids=[],
+            edges=[],
+            nodes=[],
+        )
+    node_ids = set(chain)
+    for e in edges:
+        node_ids.add(e.src_entity_id)
+        node_ids.add(e.dst_entity_id)
+    nodes = kg.get_entities(tenant.tenant_id, sorted(node_ids))
+    return KgPathBetweenResponse(
+        found=True,
+        src_id=src.id,
+        dst_id=dst.id,
+        max_hops=max_hops,
+        path_node_ids=chain,
+        edges=edges,
+        nodes=nodes,
     )
 
 

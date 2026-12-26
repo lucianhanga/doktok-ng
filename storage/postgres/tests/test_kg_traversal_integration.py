@@ -1,5 +1,5 @@
 """Integration tests for the Postgres knowledge-graph traversal (KAG Phase 3): bounded k-hop
-neighborhood + shortest A<->B path via recursive CTEs. Runs against a real database; the ``db``
+neighborhood + shortest A<->B path via bounded BFS. Runs against a real database; the ``db``
 fixture skips automatically when none is reachable and only ever touches ``test*`` tenants.
 """
 
@@ -192,3 +192,29 @@ def test_mentions_for_entity_paginates_and_documents_batch_fetch(db: Database) -
     found = docs.get_many(tid, ["dp0", "dp2", "dp4"])
     assert {d.id for d in found} == {"dp0", "dp2", "dp4"}
     assert docs.get_many(tid, []) == []
+
+
+def test_path_between_hub_fanout_shortest(db: Database) -> None:
+    """BFS finds a 2-hop path through a dense hub quickly without enumerating simple paths."""
+    tenant = "test-kgt-hub"
+    kg = PostgresKnowledgeGraphRepository(db)
+    alice = _node(tenant, EntityType.PERSON, "hub-alice")
+    target = _node(tenant, EntityType.GPE, "hub-target")
+    spokes = [_node(tenant, EntityType.ORG, f"hub-org-{i}") for i in range(120)]
+    kg.upsert_entities([alice, target, *spokes])
+    for i, org in enumerate(spokes):
+        e_out = _edge(tenant, alice.id, "RELATED_TO", org.id)
+        kg.replace_edges_for_document(
+            tenant, f"doc-out-{i}", [e_out], [_prov(tenant, e_out.id, f"doc-out-{i}", "c")]
+        )
+        if i < 20:
+            e_back = _edge(tenant, org.id, "RELATED_TO", alice.id)
+            kg.replace_edges_for_document(
+                tenant, f"doc-back-{i}", [e_back], [_prov(tenant, e_back.id, f"doc-back-{i}", "c")]
+            )
+    bridge = _edge(tenant, spokes[0].id, "LOCATED_IN", target.id)
+    kg.replace_edges_for_document(
+        tenant, "doc-bridge", [bridge], [_prov(tenant, bridge.id, "doc-bridge", "c")]
+    )
+    edges, _ = kg.path_between(tenant, alice.id, target.id, max_hops=2)
+    assert len(edges) == 2

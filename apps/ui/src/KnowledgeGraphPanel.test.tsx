@@ -807,3 +807,39 @@ describe("KnowledgeGraphPanel - select & unite from left entity rail", () => {
     expect(await screen.findByRole("status", { name: "Graph merge result" })).toBeInTheDocument();
   });
 });
+
+describe("KnowledgeGraphPanel - resizable left rail & full-label tooltip", () => {
+  const longName = "Cotirlea, Viviana-Cornelia-Extended-Family-Name-That-Would-Truncate";
+  const nodes: KgEntity[] = [
+    { id: "p-long", tenant_id: "t1", entity_type: "PERSON", normalized_value: longName.toLowerCase(), display_name: longName, metadata: {} },
+  ];
+
+  it("shows full label on tooltip and resizes column via keyboard with persistence and reset", async () => {
+    stubFetch({ nodes });
+    const { unmount } = render(<KnowledgeGraphPanel />);
+
+    await waitFor(() => screen.getByText(longName));
+    const li = screen.getByText(longName).closest("li");
+    expect(li).not.toBeNull();
+    expect(li!.getAttribute("title")).toBe(longName);
+
+    const sep = screen.getByRole("separator", { name: "Resize entity column width" });
+    const rail = screen.getByRole("complementary", { name: "Entity browser" }) as HTMLElement;
+
+    expect(rail.style.flexBasis).toBe("240px");
+    fireEvent.keyDown(sep, { key: "ArrowRight" });
+    expect(rail.style.flexBasis).toBe("260px");
+    expect(rail.style.flexBasis).not.toBe("");
+
+    // Persisted across remount
+    unmount();
+    render(<KnowledgeGraphPanel />);
+    await waitFor(() => expect(screen.getByRole("separator", { name: "Resize entity column width" })).toBeInTheDocument());
+    const rail2 = screen.getByRole("complementary", { name: "Entity browser" }) as HTMLElement;
+    expect(rail2.style.flexBasis).toBe("260px");
+
+    // Double-click resets to default 240px
+    fireEvent.doubleClick(screen.getByRole("separator", { name: "Resize entity column width" }));
+    expect(rail2.style.flexBasis).toBe("240px");
+  });
+});

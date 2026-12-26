@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import type { JSX } from "react";
 import ForceGraph2D from "react-force-graph-2d";
 import type { ForceGraphMethods, LinkObject, NodeObject } from "react-force-graph-2d";
@@ -23,6 +30,7 @@ import {
   type KgSurnameGroup,
 } from "./api";
 import { ENTITY_TYPE_META } from "./entityTypes";
+import { loadJSON, saveJSON } from "./persist";
 import {
   UniteEntitiesModal,
   type UniteCandidate,
@@ -32,6 +40,14 @@ import {
 // ---- Domain constants ----
 
 const MAX_NODES = 200;
+const KG_RAIL_WIDTH_KEY = "kg-entity-rail-width-px";
+const KG_RAIL_DEFAULT_W = 240;
+const KG_RAIL_MIN_W = 180;
+const KG_RAIL_MAX_W = 600;
+
+function clampRailWidth(px: number, maxPx: number = KG_RAIL_MAX_W): number {
+  return Math.min(maxPx, Math.max(KG_RAIL_MIN_W, Math.round(px)));
+}
 const LABEL_COUNT = 8; // max auto-labeled nodes beyond the focus node (Orient tier)
 const SEARCH_DEBOUNCE_MS = 250;
 
@@ -287,6 +303,9 @@ export function KnowledgeGraphPanel({
   const [mergeCheckedIds, setMergeCheckedIds] = useState<Set<string>>(new Set());
   const [mergeModalItems, setMergeModalItems] = useState<UniteCandidate[] | null>(null);
   const [railNonce, setRailNonce] = useState(0);
+  const [railWidth, setRailWidth] = useState<number>(() =>
+    clampRailWidth(loadJSON<number>(KG_RAIL_WIDTH_KEY, KG_RAIL_DEFAULT_W)),
+  );
   const [railUndo, setRailUndo] = useState<{
     message: string;
     aliasIds: string[];
@@ -970,6 +989,57 @@ export function KnowledgeGraphPanel({
     }
   }
 
+  function persistRailWidth(px: number): void {
+    setRailWidth(px);
+    saveJSON(KG_RAIL_WIDTH_KEY, px);
+  }
+
+  function startRailResize(e: ReactPointerEvent<HTMLDivElement>): void {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = railWidth;
+    const measuredW = kgLayoutRef.current?.clientWidth ?? 0;
+    const containerW = measuredW > 0 ? measuredW : 1200;
+    const maxW = Math.max(KG_RAIL_MIN_W, Math.min(KG_RAIL_MAX_W, containerW * 0.45));
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: PointerEvent) => {
+      setRailWidth(clampRailWidth(startW + (ev.clientX - startX), maxW));
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      persistRailWidth(clampRailWidth(startW + (ev.clientX - startX), maxW));
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  function handleRailResizerKeyDown(e: ReactKeyboardEvent<HTMLDivElement>): void {
+    const measuredW = kgLayoutRef.current?.clientWidth ?? 0;
+    const containerW = measuredW > 0 ? measuredW : 1200;
+    const maxW = Math.max(KG_RAIL_MIN_W, Math.min(KG_RAIL_MAX_W, containerW * 0.45));
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      persistRailWidth(clampRailWidth(railWidth - 20, maxW));
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      persistRailWidth(clampRailWidth(railWidth + 20, maxW));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      persistRailWidth(KG_RAIL_MIN_W);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      persistRailWidth(maxW);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      persistRailWidth(KG_RAIL_DEFAULT_W);
+    }
+  }
+
   function handleReset(): void {
     nodeDataRef.current.clear();
     edgeDataRef.current.clear();
@@ -1406,12 +1476,12 @@ export function KnowledgeGraphPanel({
 
       {/* Three-column layout: entity rail | canvas | detail rail */}
       <div
-        className="kg-layout"
         ref={kgLayoutRef}
+        className="kg-layout"
         style={layoutHeight ? { height: `${layoutHeight}px` } : undefined}
       >
         {/* Left: entity browser rail */}
-        <aside className="kg-entity-rail" aria-label="Entity browser">
+        <aside className="kg-entity-rail" aria-label="Entity browser" style={{ flexBasis: `${railWidth}px` }}>
           <div className="kg-type-chips" role="group" aria-label="Filter by entity type">
             <button
               type="button"
@@ -1462,7 +1532,7 @@ export function KnowledgeGraphPanel({
             ) : (
               <ul className="kg-entity-list" aria-label="Entities">
                 {entityRail.map(entity => (
-                  <li key={entity.id} className="kg-entity-li-row">
+                  <li key={entity.id} className="kg-entity-li-row" title={entityDisplayName(entity)}>
                     <input
                       type="checkbox"
                       className="kg-rail-merge-check"
@@ -1527,6 +1597,21 @@ export function KnowledgeGraphPanel({
             </div>
           )}
         </aside>
+
+        <div
+          className="kg-rail-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize entity column width"
+          aria-valuenow={railWidth}
+          aria-valuemin={KG_RAIL_MIN_W}
+          aria-valuemax={KG_RAIL_MAX_W}
+          title="Drag to resize the entity list (double-click to reset)"
+          tabIndex={0}
+          onPointerDown={startRailResize}
+          onDoubleClick={() => persistRailWidth(KG_RAIL_DEFAULT_W)}
+          onKeyDown={handleRailResizerKeyDown}
+        />
 
         {/* Center: force-graph canvas */}
         <div className="kg-canvas-area" ref={canvasAreaRef}>

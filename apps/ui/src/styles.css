@@ -6582,7 +6582,7 @@ tr.row-selected {
 
 /* Left entity browser rail */
 .kg-entity-rail {
-  flex: 0 0 180px;
+  flex: 0 0 240px;
   min-width: 0;
   height: 100%;
   overflow-y: auto;
@@ -11121,3 +11121,36 @@ tr.row-selected {
   border-radius: 7px; padding: 0.38rem 0.7rem; font-size: 0.8rem; font-weight: 600; cursor: pointer; white-space: nowrap;
 }
 .kg-rail-unite-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+
+/* Draggable width splitter between left entity rail and KG canvas (desktop only) */
+.kg-rail-resizer {
+  flex: 0 0 8px;
+  margin: 0 -0.4rem; /* sit inside the .85rem flex gap without stealing canvas width */
+  align-self: stretch;
+  cursor: col-resize;
+  position: relative;
+  z-index: 3;
+  touch-action: none;
+}
+.kg-rail-resizer::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
+  border-radius: 2px;
+  transition: background-color 0.15s ease;
+}
+.kg-rail-resizer:hover::after,
+.kg-rail-resizer:focus-visible::after {
+  background: var(--accent);
+}
+.kg-rail-resizer:focus-visible { outline: none; }
+
+@media (max-width: 920px) {
+  .kg-rail-resizer { display: none !important; }
+  .kg-entity-rail { flex-basis: auto !important; }
+}

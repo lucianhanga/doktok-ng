@@ -6,6 +6,11 @@ whole engine works and is testable with no cloud account. See also
 [backup-restore-consistency.md](backup-restore-consistency.md) (the app-level guarantees) and the
 M12 epic (#366).
 
+> **Visual guide:** open the [interactive animated backup & DRP guide](backup-architecture.html)
+> offline in a browser — self-contained HTML/SVG/JS with packet flow animations, a restic dedup
+> simulator, key-unlock demo, and a step-by-step disaster restore walkthrough. Key points are
+> summarized below in [Encryption, restic and off-box secrets](#encryption-restic-and-off-box-secrets-drp-essentials).
+
 ## Targets
 
 | Data | RPO | Mechanism |
@@ -49,6 +54,111 @@ $DOKTOK_BACKUP_DIR/            # default ./backups (gitignored); on the box a re
     history.jsonl             # append-only, tamper-evident backup-event history (chmod 0644)
     requests/drill.request    # on-demand drill request file (dropped by the backend, consumed by a root path-unit)
 ```
+
+
+## Encryption, restic and off-box secrets (DRP essentials)
+
+![Backup and encryption pipeline — local repositories to Azure](diagrams/backup-pipeline-overview.svg)
+
+### What restic is (and why DokTok uses it next to pgBackRest)
+
+[restic](https://restic.net/) is an open-source, cross-platform snapshot backup program. DokTok uses
+it for filesystem snapshots and encrypted shipping to Azure; **pgBackRest** handles database-native
+Postgres backups and WAL archiving.
+
+- **Versioned snapshots:** each run writes an immutable point-in-time snapshot (`restic snapshots`
+  lists them; you restore a chosen snapshot, not one overwritten archive).
+- **Deduplication first:** restic splits files into variable-size chunks and hashes each chunk. Chunks
+  already in the repo index are reused — subsequent snapshots only pack and upload **new/changed
+  chunks**, even across different folders or snapshots.
+- **Client-side encryption, always on:** restic encrypts packs locally with **AES-256-CTR** plus
+  **Poly1305-AES** authentication before a byte leaves the host. Restic has no unencrypted mode —
+  local disks and Azure Blob only ever hold ciphertext. (The tiny root `config` blob holds public
+  format metadata like `version`, `id` and chunker hash — not document data.)
+- **Master key wrapped by your password:** each restic repository generates a random master key and
+  stores it inside an encrypted `keys/<keyid>` blob. Your password derives the unwrapping key via
+  **scrypt** (memory-hard KDF with salt and cost parameters `N`, `r`, `p`). Wrong password → key unwrap
+  fails authentication → every pack stays unreadable. Passwords cannot be recovered from `config`
+  or from Azure.
+- **Retention:** `restic forget --prune` deletes snapshot manifests per retention schedule and removes
+  only pack chunks no longer referenced by any surviving snapshot.
+
+![Inside restic — deduplication, snapshots and encryption](diagrams/restic-internals.svg)
+
+### Encryption and repository map
+
+| Leg / destination | Engine | Encryption | Unlock secret | Location / Azure path |
+|---|---|---|---|---|
+| Postgres base + WAL (local) | pgBackRest | **AES-256-CBC** | `DOKTOK_PGBACKREST_CIPHER_PASS` | `$DOKTOK_BACKUP_DIR/pg` (`/var/lib/doktok/pg` in DB container) |
+| Document files (local) | restic | AES-256-CTR + Poly1305 (scrypt-wrapped key) | `DOKTOK_RESTIC_PASSWORD` | `$DOKTOK_BACKUP_DIR/files` |
+| Azure offsite `files` | restic (`azure-sync.sh` files leg) | AES-256-CTR + Poly1305 | `DOKTOK_RESTIC_PASSWORD` (same repo password on this box) | `azure:<container>:/files` (prefix `files/`) |
+| Azure offsite `pg` | restic wrapping local pgBackRest repo | restic AES outer **plus** pgBackRest AES-CBC inside | `DOKTOK_RESTIC_PASSWORD` (outer) + `DOKTOK_PGBACKREST_CIPHER_PASS` (when restoring pg files) | `azure:<container>:/pg` (prefix `pg/`) |
+
+`azure-sync.sh` uploads via **direct `restic backup`** into Azure's own repos — it never mirrors local
+repo IDs. So wiping/recreating the **local** restic repo does not break future Azure syncs.
+
+### Where the secrets live on the server
+
+| File | Mode / owner | Secret keys it holds |
+|---|---|---|
+| `/etc/doktok/backup.env` | `0600`, `root:root` | `DOKTOK_RESTIC_PASSWORD`, `DOKTOK_PGBACKREST_CIPHER_PASS`, `DOKTOK_AZURE_SAS` (`rwcl` no-delete), `DOKTOK_AZURE_SAS_PRUNE` (`rwcld` delete), non-secret `DOKTOK_AZURE_ACCOUNT` / `DOKTOK_AZURE_CONTAINER` |
+| Repo `.env` (or `.env.production` per `DOKTOK_COMPOSE_ENV_FILE`) | `0600`, deploy user | `DOKTOK_SECRETS_KEY` (encrypts API keys in DB `app_settings`), `DOKTOK_DB_PASSWORD` (Postgres password), restic/pgBackRest passphrases for compose substitution |
+
+`DOKTOK_SECRETS_KEY` note: DB + files restore without it, but encrypted API keys stored in Settings
+cannot be decrypted — you would re-enter them in Settings. `DOKTOK_COMPOSE_ENV_FILE` must match the
+actual env file name on that box (production `.81` uses `.env`; some scripts default to
+`.env.production` if unset).
+
+### Off-box DRP secret backup (required — do this on day 1)
+
+A server loss without off-box passphrases means **permanent, unrecoverable loss of encrypted backups**.
+
+1. **View on the box** (over SSH; never paste into tickets, chat logs, git, or public notes):
+   `sudo less /etc/doktok/backup.env` and `less .env` (in the repo checkout).
+2. **Copy out these four secrets:** `DOKTOK_RESTIC_PASSWORD`, `DOKTOK_PGBACKREST_CIPHER_PASS`,
+   `DOKTOK_SECRETS_KEY`, `DOKTOK_DB_PASSWORD`. Add a non-secret reference line with Azure storage
+   account, container name, resource group and region.
+3. **Store in two places outside the server:**
+   - a **password manager** secure note (synced off this machine);
+   - a second **offline / physical copy** (encrypted KeePass file on USB, or printed sheet in a safe)
+     kept at a **different physical location**.
+4. **Never store the passwords inside the backup they unlock** (circular) or in the git repo.
+5. **SAS tokens vs passwords — know the difference:**
+   - **Passphrases cannot be regenerated.** Azure/Microsoft cannot recover them for you.
+   - **SAS tokens can be replaced at restore time.** Current tokens expire `2027-12-27`; in an
+     emergency log into Azure Portal with your Microsoft/Entra account → Storage account → container
+     → generate a fresh **Read + List** SAS (`rl`, HTTPS-only). `deploy/azure-fetch.sh` only needs to
+     read/list blobs. You do **not** need to preserve an expiring SAS for years.
+
+### Why the two SAS tokens are split (and lock-retry noise is normal)
+
+- `DOKTOK_AZURE_SAS` has permissions **`rwcl` (no delete)** — used for every upload, so a compromised
+  app/server cannot wipe offsite history. Under this SAS, restic's exit-time deletion of its own lock
+  blob returns `403 AuthorizationPermissionMismatch` and retries with backoff before exiting
+  (non-fatal); `azure-sync.sh` also passes `--no-lock` on sync uploads.
+- `DOKTOK_AZURE_SAS_PRUNE` has **`rwcld` (delete)** — used **only** by the final prune step for
+  `restic forget --prune` (7d / 4w / 12m / 1y) and `restic unlock --remove-all`, which sweeps those
+  orphan locks cleanly. Both SAS are HTTPS-only (`spr=https`) and container-scoped.
+
+### Clean-slate reset of local backup repositories
+
+If you deliberately discard all local backup history and start from one fresh full backup:
+
+1. Pause `doktok-backup-diff.timer` and `doktok-pg-wal-freshness.timer`; confirm no backup service is
+   currently running. Record `pg_stat_archiver` before.
+2. **Delete contents only — never remove the `pg/` directory itself:**
+   `find "$PG_DIR" -mindepth 1 -delete` and `find "$FILES_DIR" -mindepth 1 -delete`.
+   Removing or renaming the bind-mounted `pg/` directory breaks Postgres's container mount inode and
+   stops `archive_command` until DB restart. Keep `status/` (holds anomaly-guard baselines).
+3. Run the official full backup with the systemd env (`deploy/backup.sh full` in compose mode). It
+   explicitly bootstraps a wiped pgBackRest repo (`mkdir log/lock` + `pgbackrest stanza-create` as
+   `postgres` before `pgbackrest backup --type=full`) and initializes a fresh encrypted restic repo.
+4. **Verify before declaring done:** `pgbackrest --stanza=doktok info` shows `status: ok` and a new full,
+   `pgbackrest --stanza=doktok check` passes, `restic check` on `backups/files` reports no errors, and
+   `pg_stat_archiver.last_archived_time` advances past backup start (brief transient WAL push failures
+   during the few seconds of stanza recreation retry automatically in Postgres).
+5. **Restart the timers** you stopped and verify `systemctl is-active` is `active`. Offsite Azure repos
+   are independent (next step to refresh offsite is running `deploy/azure-sync.sh`).
 
 ## Freshness sentinels (the DRP source of truth)
 
@@ -245,7 +355,8 @@ restores its repo into a fresh data dir. Three things must travel with the repos
    [Restore](#restore). Without it, moving A -> B means **copying `$DOKTOK_BACKUP_DIR` by hand**
    (USB / `scp` / rsync).
 2. **The passphrases** - `DOKTOK_RESTIC_PASSWORD` and `DOKTOK_PGBACKREST_CIPHER_PASS`. They are NOT
-   in the backup (off-box by design); the repos are unrecoverable without them. Carry
+   in the backup (off-box by design); the repos are unrecoverable without them (full checklist and
+   Azure/SAS rules: [Off-box DRP secret backup](#off-box-drp-secret-backup-required--do-this-on-day-1)). Carry
    `DOKTOK_SECRETS_KEY` too - `app_settings` (incl. the OpenAI key) is in the DB backup and B needs
    the same key to decrypt the stored OpenAI key (everything else restores regardless; without it you
    just re-enter the key in Settings).

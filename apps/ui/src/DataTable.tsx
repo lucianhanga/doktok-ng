@@ -518,7 +518,10 @@ function FragmentRow<T>({
               aria-expanded={isOpen}
               aria-controls={detailId}
               aria-label={isOpen ? "Collapse details" : "Expand details"}
-              onClick={onToggle}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggle();
+              }}
             >
               {isOpen ? "▾" : "▸"}
             </button>

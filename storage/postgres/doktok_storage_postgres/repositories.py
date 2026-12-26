@@ -82,6 +82,7 @@ from doktok_contracts.schemas import (
     TurnMetrics,
     User,
 )
+from doktok_core.caching import BoundedTtlCache
 from doktok_core.knowledge_graph.person_match import propose_all_merges
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import entity_resolution_key
@@ -1083,6 +1084,7 @@ class PostgresEntityRepository:
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        self._summary_cache: BoundedTtlCache[list[Any]] = BoundedTtlCache(20.0, max_entries=512)
 
     def add_entities(self, entities: list[DocumentEntity]) -> None:
         if not entities:
@@ -1152,32 +1154,43 @@ class PostgresEntityRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> list[EntitySummary]:
-        clause = "WHERE tenant_id=%s"
-        params: list[object] = [tenant_id]
-        if entity_type is not None:
-            clause += " AND entity_type=%s"
-            params.append(entity_type.value)
-        params.extend([limit, offset])
-        with self._db.connection() as conn:
-            cur = conn.cursor(row_factory=dict_row)
-            rows = cur.execute(
-                "SELECT entity_type, normalized_value, "
-                "COUNT(DISTINCT document_id) AS document_count, "
-                "COALESCE(SUM(frequency), 0) AS occurrences "
-                f"FROM document_entities {clause} "
-                "GROUP BY entity_type, normalized_value "
-                "ORDER BY occurrences DESC, normalized_value ASC LIMIT %s OFFSET %s",
-                tuple(params),
-            ).fetchall()
-        return [
-            EntitySummary(
-                entity_type=EntityType(row["entity_type"]),
-                normalized_value=row["normalized_value"],
-                document_count=int(row["document_count"]),
-                occurrences=int(row["occurrences"]),
-            )
-            for row in rows
-        ]
+        cache_key = (
+            "distinct",
+            tenant_id,
+            entity_type.value if entity_type else None,
+            limit,
+            offset,
+        )
+
+        def load_items() -> list[EntitySummary]:
+            clause = "WHERE tenant_id=%s"
+            params: list[object] = [tenant_id]
+            if entity_type is not None:
+                clause += " AND entity_type=%s"
+                params.append(entity_type.value)
+            params.extend([limit, offset])
+            with self._db.connection() as conn:
+                cur = conn.cursor(row_factory=dict_row)
+                rows = cur.execute(
+                    "SELECT entity_type, normalized_value, "
+                    "COUNT(DISTINCT document_id) AS document_count, "
+                    "COALESCE(SUM(frequency), 0) AS occurrences "
+                    f"FROM document_entities {clause} "
+                    "GROUP BY entity_type, normalized_value "
+                    "ORDER BY occurrences DESC, normalized_value ASC LIMIT %s OFFSET %s",
+                    tuple(params),
+                ).fetchall()
+            return [
+                EntitySummary(
+                    entity_type=EntityType(row["entity_type"]),
+                    normalized_value=row["normalized_value"],
+                    document_count=int(row["document_count"]),
+                    occurrences=int(row["occurrences"]),
+                )
+                for row in rows
+            ]
+
+        return list(self._summary_cache.get_or_compute(cache_key, load_items))
 
     def documents_for_entity(
         self,
@@ -1263,40 +1276,51 @@ class PostgresEntityRepository:
         selected: list[str] | None = None,
         limit: int = 10,
     ) -> list[TokenSuggestion]:
-        like = _like_prefix(prefix)
-        selected_lower = [s.lower() for s in (selected or [])]
-        with self._db.connection() as conn:
-            cur = conn.cursor(row_factory=dict_row)
-            if selected_lower:
-                rows = cur.execute(
-                    "WITH matching AS ("
-                    "  SELECT document_id FROM document_entities"
-                    "  WHERE tenant_id=%s AND lower(normalized_value) = ANY(%s)"
-                    "  GROUP BY document_id"
-                    "  HAVING COUNT(DISTINCT lower(normalized_value)) = %s) "
-                    "SELECT normalized_value AS value, COUNT(DISTINCT document_id) AS dc "
-                    "FROM document_entities "
-                    "WHERE tenant_id=%s AND document_id IN (SELECT document_id FROM matching) "
-                    "AND normalized_value ILIKE %s AND lower(normalized_value) <> ALL(%s) "
-                    "GROUP BY normalized_value ORDER BY dc DESC, value ASC LIMIT %s",
-                    (
-                        tenant_id,
-                        selected_lower,
-                        len(selected_lower),
-                        tenant_id,
-                        like,
-                        selected_lower,
-                        limit,
-                    ),
-                ).fetchall()
-            else:
-                rows = cur.execute(
-                    "SELECT normalized_value AS value, COUNT(DISTINCT document_id) AS dc "
-                    "FROM document_entities WHERE tenant_id=%s AND normalized_value ILIKE %s "
-                    "GROUP BY normalized_value ORDER BY dc DESC, value ASC LIMIT %s",
-                    (tenant_id, like, limit),
-                ).fetchall()
-        return [TokenSuggestion(value=r["value"], document_count=int(r["dc"])) for r in rows]
+        cache_key = (
+            "suggest",
+            tenant_id,
+            prefix,
+            tuple(s.lower() for s in (selected or [])),
+            limit,
+        )
+
+        def load_items() -> list[TokenSuggestion]:
+            like = _like_prefix(prefix)
+            selected_lower = [s.lower() for s in (selected or [])]
+            with self._db.connection() as conn:
+                cur = conn.cursor(row_factory=dict_row)
+                if selected_lower:
+                    rows = cur.execute(
+                        "WITH matching AS ("
+                        "  SELECT document_id FROM document_entities"
+                        "  WHERE tenant_id=%s AND lower(normalized_value) = ANY(%s)"
+                        "  GROUP BY document_id"
+                        "  HAVING COUNT(DISTINCT lower(normalized_value)) = %s) "
+                        "SELECT normalized_value AS value, COUNT(DISTINCT document_id) AS dc "
+                        "FROM document_entities "
+                        "WHERE tenant_id=%s AND document_id IN (SELECT document_id FROM matching) "
+                        "AND normalized_value ILIKE %s AND lower(normalized_value) <> ALL(%s) "
+                        "GROUP BY normalized_value ORDER BY dc DESC, value ASC LIMIT %s",
+                        (
+                            tenant_id,
+                            selected_lower,
+                            len(selected_lower),
+                            tenant_id,
+                            like,
+                            selected_lower,
+                            limit,
+                        ),
+                    ).fetchall()
+                else:
+                    rows = cur.execute(
+                        "SELECT normalized_value AS value, COUNT(DISTINCT document_id) AS dc "
+                        "FROM document_entities WHERE tenant_id=%s AND normalized_value ILIKE %s "
+                        "GROUP BY normalized_value ORDER BY dc DESC, value ASC LIMIT %s",
+                        (tenant_id, like, limit),
+                    ).fetchall()
+            return [TokenSuggestion(value=r["value"], document_count=int(r["dc"])) for r in rows]
+
+        return list(self._summary_cache.get_or_compute(cache_key, load_items))
 
     def documents_for_tokens(
         self,
@@ -2711,8 +2735,8 @@ class PostgresStatsRepository:
             ).fetchall()
             entities = self._scalar(
                 cur,
-                "SELECT COUNT(DISTINCT (entity_type, normalized_value)) AS n "
-                "FROM document_entities WHERE tenant_id=%s",
+                "SELECT COUNT(*) AS n FROM (SELECT 1 FROM document_entities WHERE tenant_id=%s "
+                "GROUP BY entity_type, normalized_value) AS d",
                 tenant_id,
             )
             # Documents needing attention = those with a FAILED feature (not merely in-progress).

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from doktok_contracts.media import OcrPageResult, PageLayout, RenderedPage
+from doktok_contracts.media import OcrPageResult, PageLayout, RenderedPage, SearchablePageSpec
 from doktok_contracts.ports import (
     ChatModelProvider,
     DocumentNormalizer,
@@ -291,23 +291,40 @@ def _extract_pdf(
     )
     normalized = None
     if all(used_ocr) and builder is not None:
-        # Stream small render windows into the searchable PDF builder so PNG bytes are not all
-        # retained in a second full-document list (#932).
-        def _iter_rendered() -> Iterator[RenderedPage]:
-            all_indices = list(range(len(pages)))
-            for start in range(0, len(all_indices), window_size):
-                idxs = all_indices[start : start + window_size]
-                rendered = renderer.render_pages_subset(path, idxs, dpi=ocr_dpi)
-                for i in idxs:
-                    if i not in rendered:
-                        continue
-                    r = ocr_results.get(i)
-                    yield RenderedPage(
-                        rendered[i],
-                        pages[i],
-                        r.lines if r is not None else [],
-                        rotation=r.rotation if r is not None else 0,
-                    )
+        build_from_pdf = getattr(builder, "build_from_pdf", None)
+        if callable(build_from_pdf):
+            # Sandwich PDF path: reuse original PDF page streams (JPEGs stay compressed) and
+            # overlay OCR boxes directly - no second PNG re-render of the document.
+            specs = [
+                SearchablePageSpec(
+                    page_index=i,
+                    text=pages[i],
+                    lines=r.lines if r is not None else [],
+                    rotation=r.rotation if r is not None else 0,
+                    width_px=r.width if r is not None else 0,
+                    height_px=r.height if r is not None else 0,
+                )
+                for i in range(len(pages))
+            ]
+            normalized = build_from_pdf(path, specs)
+        else:
+            # Stream small render windows into the searchable PDF builder so PNG bytes are not all
+            # retained in a second full-document list (#932).
+            def _iter_rendered() -> Iterator[RenderedPage]:
+                all_indices = list(range(len(pages)))
+                for start in range(0, len(all_indices), window_size):
+                    idxs = all_indices[start : start + window_size]
+                    rendered = renderer.render_pages_subset(path, idxs, dpi=ocr_dpi)
+                    for i in idxs:
+                        if i not in rendered:
+                            continue
+                        r = ocr_results.get(i)
+                        yield RenderedPage(
+                            rendered[i],
+                            pages[i],
+                            r.lines if r is not None else [],
+                            rotation=r.rotation if r is not None else 0,
+                        )
 
-        normalized = builder.build(_iter_rendered())
+            normalized = builder.build(_iter_rendered())
     return result, normalized

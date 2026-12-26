@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from typing import Protocol
+from typing import Any, Protocol
 
 from doktok_contracts.errors import RenderLimitExceededError
-from doktok_contracts.media import RenderedPage
+from doktok_contracts.media import OcrTextLine, RenderedPage, SearchablePageSpec
 
 
 def rotate_source(data: bytes, mime: str | None, degrees: int) -> bytes:
@@ -169,46 +169,148 @@ class PyMuPdfThumbnailer:
         return self._render(source_path, page_index, max_edge)
 
 
+def _image_png_to_jpeg(image_png: bytes, quality: int) -> tuple[bytes, int, int]:
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(image_png)) as im:
+        rgb = im.convert("RGB")
+        w_px, h_px = rgb.size
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+        return buf.getvalue(), w_px, h_px
+
+
 class SearchablePdfBuilder:
-    """``SearchablePdfBuilder`` assembling a PDF of page images + an invisible OCR text layer."""
+    """``SearchablePdfBuilder`` assembling a searchable sandwich PDF (original page content plus an
+    invisible OCR text layer).
+
+    For PDF inputs, ``build_from_pdf`` keeps the original PDF page streams (JPEG images stay JPEG)
+    and overlays OCR line boxes in matching page coordinates. For plain images or raster fallback,
+    ``build`` embeds JPEG-encoded pages instead of uncompressed RGB bitmaps. Text is placed with a
+    Unicode font (Noto Serif via PyMuPDF) so non-Latin-1 diacritics (Romanian
+    ``ș``/``ț``/``ă``) survive extraction intact.
+    """
+
+    # Noto Serif Regular vertical metrics (fraction of font size): baseline sits 1.069 above the
+    # box top and 0.293 above the box bottom when fontsize = box_height / 1.362.
+    _FONT_ASCENT = 1.069
+    _FONT_DESCENT = 0.293
+
+    def __init__(self, jpeg_quality: int = 88) -> None:
+        self.jpeg_quality = jpeg_quality
 
     def build(self, pages: Iterable[RenderedPage]) -> bytes:
         import fitz
 
         out = fitz.open()
+        font = fitz.Font()
         for page in pages:
-            # The Enhanced 4-way vote returns boxes in a rotated frame; rotate the image to match so
-            # it is stored upright and the boxes still line up.
             image_png = (
                 rotate_source(page.image_png, "image/png", page.rotation)
                 if page.rotation
                 else page.image_png
             )
-            image = fitz.open(stream=image_png, filetype="png")
-            rect = image[0].rect
-            image.close()
-            new_page = out.new_page(width=rect.width, height=rect.height)
-            new_page.insert_image(rect, stream=image_png)
-            # render_mode=3 -> invisible text: searchable/selectable, not drawn over the image.
-            if page.lines:
-                # Positioned layer: each line sits over the words it came from. The page is sized to
-                # the image's pixels, so the OCR boxes (image px) are already PDF points (DPI-safe).
-                # Use point-based insert_text (not insert_textbox, which rejects when the font is
-                # taller than the box): baseline near the box bottom, font fit to the box height.
-                for line in page.lines:
-                    if not line.text.strip():
-                        continue
-                    height = line.y1 - line.y0
-                    fontsize = max(1.0, height * 0.8)
-                    new_page.insert_text(
-                        (line.x0, line.y1 - height * 0.15),
-                        line.text,
-                        fontsize=fontsize,
-                        render_mode=3,
-                    )
-            elif page.text.strip():
-                # Fallback (no per-line boxes, e.g. the Ollama vision OCR path): whole-page flow.
-                new_page.insert_textbox(rect, page.text, fontsize=8, render_mode=3)
-        data: bytes = out.tobytes()
-        out.close()
-        return data
+            jpeg_bytes, w_px, h_px = _image_png_to_jpeg(image_png, self.jpeg_quality)
+            new_page = out.new_page(width=float(w_px), height=float(h_px))
+            new_page.insert_image(new_page.rect, stream=jpeg_bytes)
+            self._overlay_text(new_page, page.text, page.lines, w_px, h_px, font)
+        return self._finish(out)
+
+    def build_from_pdf(self, source_pdf_path: str, pages: Sequence[SearchablePageSpec]) -> bytes:
+        import fitz
+
+        out = fitz.open()
+        font = fitz.Font()
+        src = fitz.open(source_pdf_path)
+        try:
+            for spec in pages:
+                idx = spec.page_index
+                if idx < 0 or idx >= src.page_count:
+                    continue
+                sp = src[idx]
+                orig_rot = sp.rotation % 360
+                # Normalize in-memory rotation to 0 so show_pdf_page maps the unrotated page
+                # deterministically (the file on disk is never written to). Never pass clip here:
+                # show_pdf_page expects clip in rotated space and mismatched boxes shift content.
+                sp.set_rotation(0)
+                pw, ph = sp.rect.width, sp.rect.height
+                total_cw = (orig_rot + spec.rotation) % 360
+                tw = pw if total_cw in (0, 180) else ph
+                th = ph if total_cw in (0, 180) else pw
+                new_page = out.new_page(width=tw, height=th)
+                new_page.show_pdf_page(new_page.rect, src, idx, rotate=(360 - total_cw) % 360)
+                self._overlay_text(
+                    new_page, spec.text, spec.lines, spec.width_px, spec.height_px, font
+                )
+        finally:
+            src.close()
+        return self._finish(out)
+
+    @classmethod
+    def _overlay_text(
+        cls,
+        page: Any,
+        text: str,
+        lines: Sequence[OcrTextLine],
+        frame_w_px: float,
+        frame_h_px: float,
+        font: Any,
+    ) -> None:
+        import fitz
+
+        rect = page.rect
+        page_w, page_h = float(rect.width), float(rect.height)
+        clean_text = text.replace("\x00", "")
+        if not lines:
+            if clean_text.strip():
+                page.insert_textbox(rect, clean_text, fontsize=8, render_mode=3)
+            return
+
+        sx = page_w / frame_w_px if frame_w_px > 0 else 1.0
+        sy = page_h / frame_h_px if frame_h_px > 0 else 1.0
+        tw = fitz.TextWriter(rect)
+        appended = False
+        for ln in lines:
+            content = ln.text.replace("\x00", "")
+            if not content.strip():
+                continue
+            bw_px = ln.x1 - ln.x0
+            bh_px = ln.y1 - ln.y0
+            if bw_px <= 1 or bh_px <= 1:
+                continue
+            x_pt = ln.x0 * sx
+            y0_pt = ln.y0 * sy
+            y1_pt = ln.y1 * sy
+            w_pt = bw_px * sx
+            h_pt = y1_pt - y0_pt
+            if x_pt >= page_w or y0_pt >= page_h or y1_pt <= 0 or x_pt + w_pt <= 0:
+                continue
+            fontsize = max(1.0, h_pt / (cls._FONT_ASCENT + cls._FONT_DESCENT))
+            text_w = font.text_length(content, fontsize=fontsize)
+            if w_pt > 0 and text_w > w_pt:
+                fontsize = max(1.0, fontsize * (w_pt / text_w))
+            baseline = (y0_pt + y1_pt) / 2 + (cls._FONT_ASCENT - cls._FONT_DESCENT) / 2 * fontsize
+            tw.append((x_pt, baseline), content, font=font, fontsize=fontsize)
+            appended = True
+        if appended:
+            tw.write_text(page, render_mode=3)
+        elif clean_text.strip():
+            page.insert_textbox(rect, clean_text, fontsize=8, render_mode=3)
+
+    @staticmethod
+    def _finish(out: Any) -> bytes:
+        import contextlib
+        import tempfile
+        from pathlib import Path
+
+        try:
+            with contextlib.suppress(Exception):
+                out.subset_fonts()
+            with tempfile.TemporaryDirectory() as tmpdir:
+                target = Path(tmpdir) / "searchable.pdf"
+                out.save(str(target), garbage=4, deflate=True)
+                return target.read_bytes()
+        finally:
+            out.close()

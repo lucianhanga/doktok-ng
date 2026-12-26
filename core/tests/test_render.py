@@ -6,7 +6,7 @@ import io
 from pathlib import Path
 
 import pytest
-from doktok_contracts.media import OcrTextLine, RenderedPage
+from doktok_contracts.media import OcrTextLine, RenderedPage, SearchablePageSpec
 from doktok_modalities_files import (
     PyMuPdfClassifier,
     PyMuPdfRenderer,
@@ -172,3 +172,155 @@ def test_searchable_pdf_builder_accepts_generator(tmp_path: Path) -> None:
     with fitz.open(stream=data, filetype="pdf") as doc:
         assert doc.page_count == 2
         assert "word 1" in doc[1].get_text()
+
+
+def _make_scanned_pdf(tmp_path: Path, width_pt: float = 595.0, height_pt: float = 842.0) -> str:
+    import fitz
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (1654, 2339), "white")
+    draw = ImageDraw.Draw(im)
+    # Simulated scan grain + crisp dark bar (JPEG-compressible, not flat-color PNG).
+    import random
+
+    rng = random.Random(42)
+    for y in range(0, 2339, 2):
+        for x in range(0, 1654, 7):
+            v = rng.randint(235, 255)
+            draw.rectangle([x, y, x + 5, y + 1], fill=(v, v, v))
+    # Known printed bar whose pixel box we can locate exactly after rendering (word-like aspect):
+    draw.rectangle([400, 600, 1000, 660], fill=(20, 20, 20))
+    jpg = io.BytesIO()
+    im.save(jpg, format="JPEG", quality=85)
+
+    doc = fitz.open()
+    page = doc.new_page(width=width_pt, height=height_pt)
+    page.insert_image(page.rect, stream=jpg.getvalue())
+    path = tmp_path / "scan.pdf"
+    doc.save(str(path))
+    doc.close()
+    return str(path)
+
+
+def _dark_bbox(png_bytes: bytes) -> tuple[int, int, int, int]:
+    import numpy as np
+    from PIL import Image
+
+    arr = np.array(Image.open(io.BytesIO(png_bytes)).convert("L")) < 100
+    ys, xs = arr.nonzero()
+    return int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+
+
+@pytest.mark.parametrize("orig_pdf_rot", [0, 90, 180, 270])
+@pytest.mark.parametrize("ocr_rotation", [0, 90, 180, 270])
+def test_build_from_pdf_overlay_aligns_with_visible_page_pixels(
+    tmp_path: Path, orig_pdf_rot: int, ocr_rotation: int
+) -> None:
+    import fitz
+
+    src_path = _make_scanned_pdf(tmp_path)
+    with fitz.open(src_path) as doc:
+        doc[0].set_rotation(orig_pdf_rot)
+        rotated_bytes = doc.tobytes()
+    src_path_rot = tmp_path / f"scan_rot{orig_pdf_rot}.pdf"
+    src_path_rot.write_bytes(rotated_bytes)
+
+    # Render exactly as the OCR renderer does, then apply the OCR vote rotation:
+    png = PyMuPdfRenderer().render_pages_subset(str(src_path_rot), [0], dpi=200)[0]
+    from PIL import Image
+
+    im = Image.open(io.BytesIO(png)).convert("RGB")
+    if ocr_rotation:
+        im = im.rotate(-ocr_rotation, expand=True)
+    w_px, h_px = im.size
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    bx0, by0, bx1, by1 = _dark_bbox(buf.getvalue())
+
+    spec = SearchablePageSpec(
+        page_index=0,
+        text="INVOICE",
+        lines=[OcrTextLine("INVOICE", bx0, by0, bx1, by1)],
+        rotation=ocr_rotation,
+        width_px=w_px,
+        height_px=h_px,
+    )
+    out_bytes = SearchablePdfBuilder().build_from_pdf(str(src_path_rot), [spec])
+
+    # Small: JPEG background preserved, not expanded into ~11 MB raw RGB per page.
+    assert len(out_bytes) < 2_500_000
+    with fitz.open(stream=out_bytes, filetype="pdf") as out_doc:
+        page = out_doc[0]
+        assert page.rotation == 0
+        imgs = page.get_images(full=True)
+        assert imgs, "expected embedded page image"
+        assert imgs[0][7].startswith("DCTDecode") or imgs[0][8] == "DCTDecode"
+        # Visible page content is the rotated scan (DCTDecode JPEG), not a shifted/clipped bitmap:
+        assert page.rect.width / page.rect.height == pytest.approx(w_px / h_px, rel=1e-3)
+        words = [w for w in page.get_text("words") if w[4] == "INVOICE"]
+        assert words
+        wx0, wy0, wx1, wy1 = words[0][:4]
+        # Convert extracted word rect back to OCR image pixels:
+        px_per_pt_x = w_px / page.rect.width
+        px_per_pt_y = h_px / page.rect.height
+        word_px = (wx0 * px_per_pt_x, wy0 * px_per_pt_y, wx1 * px_per_pt_x, wy1 * px_per_pt_y)
+        assert word_px[0] == pytest.approx(bx0, abs=4.0)
+        assert word_px[1] >= by0 - 8
+        assert word_px[3] <= by1 + 8
+
+
+def test_build_from_pdf_preserves_romanian_and_german_diacritics(tmp_path: Path) -> None:
+    import fitz
+
+    src = _make_scanned_pdf(tmp_path)
+    text = "Büro für Größen: șofer în țară, înăuntru"
+    line = OcrTextLine(text, 100, 100, 900, 132)
+    out = SearchablePdfBuilder().build_from_pdf(
+        src,
+        [SearchablePageSpec(page_index=0, text=text, lines=[line], width_px=1654, height_px=2339)],
+    )
+    with fitz.open(stream=out, filetype="pdf") as doc:
+        extracted = doc[0].get_text()
+        assert "șofer" in extracted
+        assert "țară" in extracted
+        assert "înăuntru" in extracted
+        assert "Büro" in extracted and "Größen" in extracted
+
+
+def test_build_from_pdf_page_count_and_physical_size_match_original(tmp_path: Path) -> None:
+    import fitz
+
+    src = _make_pdf(tmp_path, "hello world")
+    with fitz.open(src) as doc:
+        orig_w, orig_h = doc[0].rect.width, doc[0].rect.height
+    out = SearchablePdfBuilder().build_from_pdf(
+        src,
+        [SearchablePageSpec(page_index=0, text="hello world", lines=[])],
+    )
+    with fitz.open(stream=out, filetype="pdf") as doc:
+        assert doc.page_count == 1
+        assert doc[0].rect.width == pytest.approx(orig_w, rel=1e-3)
+        assert doc[0].rect.height == pytest.approx(orig_h, rel=1e-3)
+        assert "hello world" in doc[0].get_text()
+
+
+def test_build_image_input_embeds_jpeg_not_lossless_bitmap(tmp_path: Path) -> None:
+    import fitz
+    from PIL import Image
+
+    im = Image.new("RGB", (1600, 2200), "white")
+    from PIL import ImageDraw
+
+    ImageDraw.Draw(im).rectangle([200, 300, 900, 350], fill=(30, 30, 30))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    line = OcrTextLine("test", 200, 300, 900, 350)
+    out = SearchablePdfBuilder().build(
+        [RenderedPage(image_png=buf.getvalue(), text="test", lines=[line])]
+    )
+    with fitz.open(stream=out, filetype="pdf") as doc:
+        assert doc.page_count == 1
+        xref = doc[0].get_images(full=True)[0][0]
+        assert doc.extract_image(xref)["ext"] == "jpeg"
+        words = [w for w in doc[0].get_text("words") if w[4] == "test"]
+        assert words and words[0][0] == pytest.approx(200, abs=3.0)

@@ -384,7 +384,7 @@ def test_lane_threads_finish_fast_lane_while_other_lane_is_blocked() -> None:
 
     rec = FeatureReconciler(
         repo,
-        [SlowRelations(), FastExtract()],  # type: ignore[list-item]
+        [SlowRelations(), FastExtract()],
         ["t1"],
         lane_limits={"relations": 1, "extract": 2},
         poll_interval_seconds=0.02,

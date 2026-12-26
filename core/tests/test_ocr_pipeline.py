@@ -374,3 +374,61 @@ def test_pdf_ocr_renders_only_requested_pages_in_bounded_windows(tmp_path: Path)
     assert result.extraction_method == "ocr"
     assert normalized == b"%PDF-windowed"
     assert builder.count == 20
+
+
+def test_extract_pdf_uses_sandwich_builder_without_extra_png_render() -> None:
+    from doktok_contracts.media import OcrTextLine, SearchablePageSpec
+
+    render_calls: list[list[int]] = []
+
+    class _PdfText:
+        def extract_pages(self, path: str) -> list[str]:  # noqa: ARG002
+            return ["", ""]
+
+    class _Renderer:
+        def render_pages(self, path: str, dpi: int = 200) -> list[bytes]:  # noqa: ARG002
+            return [b"png", b"png"]
+
+        def render_pages_subset(
+            self, path: str, page_indices: Sequence[int], dpi: int = 200
+        ) -> dict[int, bytes]:  # noqa: ARG002
+            render_calls.append(list(page_indices))
+            return dict.fromkeys(page_indices, b"png")
+
+    class _Ocr:
+        def ocr_image(self, image_png: bytes) -> OcrPageResult:  # noqa: ARG002
+            return OcrPageResult(
+                text="recognized",
+                lines=[OcrTextLine("recognized", 10, 20, 100, 40)],
+                width=1000,
+                height=1400,
+                rotation=90,
+            )
+
+    captured: list[list[SearchablePageSpec]] = []
+
+    class _SandwichBuilder:
+        def build(self, pages: Iterable[RenderedPage]) -> bytes:
+            raise AssertionError("build() raster fallback must not run when build_from_pdf exists")
+
+        def build_from_pdf(self, source_pdf_path: str, pages: list[SearchablePageSpec]) -> bytes:  # noqa: ARG002
+            captured.append(pages)
+            return b"%PDF-SANDWICH"
+
+    result, normalized = extract_document(
+        "application/pdf",
+        "scan.pdf",
+        text_extractor=DirectTextExtractor(),
+        pdf_extractor=_PdfText(),
+        ocr=_Ocr(),
+        renderer=_Renderer(),
+        builder=_SandwichBuilder(),
+    )
+    assert normalized == b"%PDF-SANDWICH"
+    assert result.extraction_method == "ocr"
+    assert sum(len(c) for c in render_calls) == 2, "only OCR pass renders PNG pages"
+    assert len(captured) == 1 and len(captured[0]) == 2
+    assert captured[0][0].width_px == 1000
+    assert captured[0][0].height_px == 1400
+    assert captured[0][0].rotation == 90
+    assert captured[0][0].lines[0].text == "recognized"

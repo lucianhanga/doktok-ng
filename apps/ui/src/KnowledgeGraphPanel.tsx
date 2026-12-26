@@ -1567,6 +1567,11 @@ export function KnowledgeGraphPanel({
               <span className="kg-rail-merge-count">
                 <strong>{checkedRailEntities.length}</strong> selected
               </span>
+              {new Set(checkedRailEntities.map(e => e.entity_type)).size > 1 && (
+                <span className="kg-rail-mixed-warn">
+                  Mixed types only — select just one type (e.g. G for places, Z for postal codes).
+                </span>
+              )}
               <div className="kg-rail-merge-actions">
                 <button
                   type="button"
@@ -1578,7 +1583,15 @@ export function KnowledgeGraphPanel({
                 <button
                   type="button"
                   className="kg-rail-unite-btn"
-                  disabled={checkedRailEntities.length < 2}
+                  disabled={
+                    checkedRailEntities.length < 2 ||
+                    new Set(checkedRailEntities.map(e => e.entity_type)).size > 1
+                  }
+                  title={
+                    new Set(checkedRailEntities.map(e => e.entity_type)).size > 1
+                      ? "Unite works within one entity type only"
+                      : undefined
+                  }
                   onClick={() =>
                     setMergeModalItems(
                       checkedRailEntities.map(e => ({

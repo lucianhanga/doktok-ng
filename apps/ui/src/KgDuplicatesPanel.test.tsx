@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { KgDuplicatesPanel } from "./KgDuplicatesPanel";
+import { UniteEntitiesModal } from "./UniteEntitiesModal";
+import { uniteKgEntities } from "./api";
 import type { KgResolutionReport } from "./api";
 
 const BROWSE_NODES = [
@@ -287,4 +289,36 @@ test("name fields show explicit hint that suggested name can be changed", async 
   );
   const dialog = screen.getByRole("dialog", { name: "Unite selected entities" });
   expect(within(dialog).getByText(/Edit this if the suggested name/)).toBeInTheDocument();
+});
+
+
+test("mixed entity types in modal show clear warning and disable confirm", async () => {
+  const user = userEvent.setup();
+  render(
+    <UniteEntitiesModal
+      items={[
+        { id: "g1", label: "80939 munchen", value: "80939 munchen", type: "GPE" },
+        { id: "z1", label: "80939", value: "80939", type: "POSTAL_CODE" },
+      ]}
+      onClose={() => {}}
+      onCompleted={() => {}}
+    />,
+  );
+  expect(screen.getByText(/Different entity types selected/)).toBeInTheDocument();
+  await user.click(
+    screen.getByRole("checkbox", {
+      name: "I checked that these records belong to the same real-world entity",
+    }),
+  );
+  expect(screen.getByRole("button", { name: "Unite into one" })).toBeDisabled();
+});
+
+test("postEntityJson surfaces backend detail string instead of generic 400", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({ detail: "custom backend reason" }), { status: 400 })),
+  );
+  await expect(
+    uniteKgEntities({ canonical_id: "a", alias_ids: ["b"] }),
+  ).rejects.toThrow("custom backend reason");
 });

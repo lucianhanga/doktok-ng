@@ -2948,6 +2948,28 @@ async function postEntityJson<T>(url: string, body: unknown, signal?: AbortSigna
     signal,
   });
   if (!response.ok) {
+    // Surface the backend's human-readable `detail` instead of a bare "Request failed (400)".
+    // Keep the friendly session-expired text for auth failures; format 422 field-error arrays.
+    if (response.status !== 401 && response.status !== 403) {
+      try {
+        const data = (await response.clone().json()) as { detail?: unknown };
+        if (typeof data.detail === "string" && data.detail.trim()) {
+          throw new Error(data.detail);
+        }
+        if (Array.isArray(data.detail)) {
+          const msgs = data.detail
+            .map((d: unknown) =>
+              d && typeof d === "object" && "msg" in d
+                ? String((d as { msg: unknown }).msg)
+                : "",
+            )
+            .filter(Boolean);
+          if (msgs.length) throw new Error(msgs.join("; "));
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message !== "" && !(err instanceof SyntaxError)) throw err;
+      }
+    }
     throw friendlyHttpError(response.status);
   }
   return (await response.json()) as T;

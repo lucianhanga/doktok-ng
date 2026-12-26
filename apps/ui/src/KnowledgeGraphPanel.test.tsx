@@ -843,3 +843,22 @@ describe("KnowledgeGraphPanel - resizable left rail & full-label tooltip", () =>
     expect(rail2.style.flexBasis).toBe("240px");
   });
 });
+
+
+describe("KnowledgeGraphPanel - rail mixed type guard", () => {
+  it("disables rail Unite and warns when GPE and POSTAL_CODE are selected together", async () => {
+    const nodes: KgEntity[] = [
+      { id: "g-a", tenant_id: "t1", entity_type: "GPE", normalized_value: "80939 munchen", display_name: "80939 munchen", metadata: {} },
+      { id: "z-a", tenant_id: "t1", entity_type: "POSTAL_CODE", normalized_value: "80939", display_name: "80939", metadata: {} },
+    ];
+    stubFetch({ nodes });
+    render(<KnowledgeGraphPanel />);
+
+    await waitFor(() => screen.getByRole("checkbox", { name: "Select 80939 munchen to merge" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select 80939 munchen to merge" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select 80939 to merge" }));
+
+    expect(screen.getByText(/Mixed types only/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unite 2 into one" })).toBeDisabled();
+  });
+});

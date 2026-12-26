@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Voice Mode Option E UI/UX (user-selected in browser, Epic #1002, #1005).** Replaces the baseline
+  mic cluster with the chosen **Conversational Voice Mode** stage above Chat's composer: `DE`/`EN`/`RO`
+  chips, large animated mic/stop voice orb, live final/italic-interim transcript inside the stage,
+  `Type instead` toggle and two switches — **Read answers aloud** (default on; Chrome `speechSynthesis`
+  in the spoken language with markdown/citation cleanup, voice matching and barge-in stop on new
+  dictation / thread switch / uncheck) and **Hands-free continue listening** (default off; optional
+  auto-relisten after spoken answer ends). Auto-send on stop defaults on and still passes
+  `query_language` into normal Chat with Documents so text answers and spoken answers both match the
+  asked language.
 - **Voice search in Chat via Chrome Web Speech API (DE/EN/RO) (#1003, #1004, Epic #1002).** Chat gains
   a microphone button and German (`de-DE`), English (`en-US`) and Romanian (`ro-RO`) language selector
   using Chrome's built-in `SpeechRecognition` / `webkitSpeechRecognition` — live interim + final

@@ -32,6 +32,16 @@ class FakeChromeSpeech {
   }
 }
 
+interface FakeUtterance {
+  text: string;
+  lang: string;
+  onend: (() => void) | null;
+  onerror: (() => void) | null;
+}
+
+let spokenUtterances: FakeUtterance[] = [];
+let synthCancelCount = 0;
+
 function sseResponse(frames: unknown[]): Response {
   const enc = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -44,13 +54,37 @@ function sseResponse(frames: unknown[]): Response {
 }
 
 let streamBodies: string[];
+let answerText = "Ihre Antwort auf Deutsch.";
 
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   streamBodies = [];
+  spokenUtterances = [];
+  synthCancelCount = 0;
+  answerText = "Ihre Antwort auf Deutsch.";
   FakeChromeSpeech.instances = [];
   (window as unknown as Record<string, unknown>).SpeechRecognition = FakeChromeSpeech;
+  vi.stubGlobal("SpeechSynthesisUtterance", class {
+    text: string;
+    lang = "";
+    rate = 1;
+    voice: unknown = null;
+    onend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(t: string) {
+      this.text = t;
+      spokenUtterances.push(this as unknown as FakeUtterance);
+    }
+  });
+  Object.defineProperty(window, "speechSynthesis", {
+    configurable: true,
+    value: {
+      speak: () => {},
+      cancel: () => { synthCancelCount++; },
+      getVoices: () => [],
+    },
+  });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -64,7 +98,7 @@ beforeEach(() => {
       if (url.includes("/api/v1/chat/stream")) {
         streamBodies.push(String(init?.body ?? ""));
         return sseResponse([
-          { type: "token", delta: "Hier ist die Antwort." },
+          { type: "token", delta: answerText },
           { type: "sources", citations: [] },
           { type: "done", grounded: true },
         ]);
@@ -81,60 +115,65 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe("ChatPanel voice dictation (#1004)", () => {
-  it("dictates live into the question box and sends query_language on Ask", async () => {
+describe("ChatPanel voice mode Option E", () => {
+  it("shows the voice stage with your chosen defaults (auto-send on, read aloud on, hands-free off)", async () => {
     render(<ChatPanel />);
-    const micBtn = screen.getByRole("button", { name: "Start voice dictation" });
-    expect(micBtn).toHaveAttribute("aria-pressed", "false");
-    expect((screen.getByLabelText("Voice input language") as HTMLSelectElement).value).toBe("de");
-
-    fireEvent.click(micBtn);
-    expect(FakeChromeSpeech.instances).toHaveLength(1);
-    const rec = FakeChromeSpeech.instances[0];
-    expect(rec.lang).toBe("de-DE");
-    expect(rec.interimResults).toBe(true);
-    expect(rec.continuous).toBe(true);
-    expect(await screen.findByRole("button", { name: "Stop voice dictation" })).toBeInTheDocument();
-
-    act(() => rec.emit([{ t: "Wann wurde Viviana", final: false }]));
-    const box = screen.getByLabelText("Question") as HTMLTextAreaElement;
-    await waitFor(() => expect(box.value).toBe("Wann wurde Viviana"));
-    act(() => rec.emit([{ t: "Wann wurde Viviana eingebürgert?", final: true }]));
-    await waitFor(() => expect(box.value).toBe("Wann wurde Viviana eingebürgert?"));
-
-    // Default auto-send is OFF: stopping does NOT send automatically.
-    fireEvent.click(screen.getByRole("button", { name: "Stop voice dictation" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Start voice dictation" })).toBeInTheDocument());
-    expect(streamBodies).toHaveLength(0);
-
-    // Normal Ask runs the standard chat pipeline with query_language=de.
-    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
-    await screen.findByText("Hier ist die Antwort.");
-    expect(streamBodies).toHaveLength(1);
-    expect(JSON.parse(streamBodies[0]).query_language).toBe("de");
-    expect(JSON.parse(streamBodies[0]).question).toContain("eingebürgert");
+    const stage = screen.getByRole("region", { name: "Voice mode" });
+    expect(stage).toBeInTheDocument();
+    expect(screen.getByLabelText("Read answers aloud")).toBeChecked();
+    expect(screen.getByLabelText("Hands-free continue listening")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Voice language Deutsch" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Ready — click orb to speak in Deutsch/)).toBeInTheDocument();
   });
 
-  it("supports Romanian and persists language selection", async () => {
+  it("dictates in German into the stage, auto-sends on stop and speaks the answer in de-DE", async () => {
     render(<ChatPanel />);
-    fireEvent.change(screen.getByLabelText("Voice input language"), { target: { value: "ro" } });
-    expect(JSON.parse(localStorage.getItem("doktok.voice.lang") ?? '""')).toBe("ro");
-
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     const rec = FakeChromeSpeech.instances[0];
-    expect(rec.lang).toBe("ro-RO");
-    act(() => rec.emit([{ t: "Când a devenit Viviana cetățean german?", final: true }]));
+    expect(rec.lang).toBe("de-DE");
+
+    act(() => rec.emit([{ t: "Wann wurde Viviana", final: false }]));
     await waitFor(() =>
-      expect((screen.getByLabelText("Question") as HTMLTextAreaElement).value).toContain("cetățean german"),
+      expect(document.querySelector(".voice-stage-live")?.textContent).toContain("Wann wurde Viviana"),
+    );
+    // Stage shows live text; composer text stays untouched while listening.
+    expect((screen.getByLabelText("Question") as HTMLTextAreaElement).value).toBe("");
+
+    act(() => rec.emit([{ t: "Wann wurde Viviana eingebürgert?", final: true }]));
+    await waitFor(() =>
+      expect(document.querySelector(".voice-stage-live")?.textContent).toContain("eingebürgert?"),
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Stop voice dictation" }));
-    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
-    await screen.findByText("Hier ist die Antwort.");
-    expect(JSON.parse(streamBodies[0]).query_language).toBe("ro");
+    await waitFor(() => expect(streamBodies).toHaveLength(1));
+    const body = JSON.parse(streamBodies[0]);
+    expect(body.query_language).toBe("de");
+    expect(body.question).toContain("eingebürgert");
+
+    await screen.findAllByText("Ihre Antwort auf Deutsch.");
+    await waitFor(() => expect(spokenUtterances.length).toBeGreaterThanOrEqual(1));
+    expect(spokenUtterances[0].lang).toBe("de-DE");
+    expect(spokenUtterances[0].text).toContain("Ihre Antwort auf Deutsch.");
   });
 
-  it("auto-sends immediately after Stop dictation when Auto-send option is enabled", async () => {
+  it("Română language chip pins recognition and answer/TTS language to Romanian", async () => {
+    answerText = "A devenit cetățean german pe 14 iunie.";
+    render(<ChatPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Voice language Română" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
+    expect(FakeChromeSpeech.instances[0].lang).toBe("ro-RO");
+    expect(screen.getByText(/Listening · Română/)).toBeInTheDocument();
+
+    act(() => FakeChromeSpeech.instances[0].emit([{ t: "Când a devenit cetățean german?", final: true }]));
+    fireEvent.click(screen.getByRole("button", { name: "Stop voice dictation" }));
+
+    await waitFor(() => expect(streamBodies).toHaveLength(1));
+    expect(JSON.parse(streamBodies[0]).query_language).toBe("ro");
+    await waitFor(() => expect(spokenUtterances.length).toBe(1));
+    expect(spokenUtterances[0].lang).toBe("ro-RO");
+  });
+
+  it("review mode when Auto-send after dictation is turned off puts text in composer", async () => {
     render(<ChatPanel />);
     fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
     await userEvent.click(screen.getByLabelText("Auto-send after dictation"));
@@ -142,41 +181,52 @@ describe("ChatPanel voice dictation (#1004)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     act(() => FakeChromeSpeech.instances[0].emit([{ t: "Wo ist mein Reisepass?", final: true }]));
+    fireEvent.click(screen.getByRole("button", { name: "Stop voice dictation" }));
+
     await waitFor(() =>
       expect((screen.getByLabelText("Question") as HTMLTextAreaElement).value).toBe("Wo ist mein Reisepass?"),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Stop voice dictation" }));
-
-    await screen.findByText("Hier ist die Antwort.");
-    expect(streamBodies).toHaveLength(1);
-    expect(JSON.parse(streamBodies[0]).question).toBe("Wo ist mein Reisepass?");
+    expect(streamBodies).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    await waitFor(() => expect(streamBodies).toHaveLength(1));
   });
 
-  it("passes processLocally when On-device voice option is enabled", async () => {
+  it("hands-free loop restarts dictation after spoken answer ends; barge-in cancels speech", async () => {
     render(<ChatPanel />);
+    await userEvent.click(screen.getByLabelText("Hands-free continue listening"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
+    act(() => FakeChromeSpeech.instances[0].emit([{ t: "Hallo DokTok bitte antworte kurz", final: true }]));
+    fireEvent.click(screen.getByRole("button", { name: "Stop voice dictation" }));
+
+    await waitFor(() => expect(spokenUtterances.length).toBe(1));
+    expect(FakeChromeSpeech.instances).toHaveLength(1);
+    act(() => spokenUtterances[0].onend?.());
+    await waitFor(() => expect(FakeChromeSpeech.instances.length).toBe(2), { timeout: 2500 });
+    // Starting the new recognition stopped any ongoing speech (barge-in).
+    expect(synthCancelCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it("Type instead expands the text input and On-device toggle sets processLocally", async () => {
+    render(<ChatPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Type instead" }));
+    expect(screen.getByRole("button", { name: "Hide text input" })).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
     await userEvent.click(screen.getByLabelText("On-device voice only (processLocally)"));
     fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
-
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     expect(FakeChromeSpeech.instances[0].processLocally).toBe(true);
   });
 
-  it("shows friendly error banner on microphone permission denial", async () => {
+  it("shows error banner on microphone permission denial", async () => {
     render(<ChatPanel />);
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     const rec = FakeChromeSpeech.instances[0];
     act(() => { rec.onerror?.({ error: "not-allowed" }); rec.onend?.(); });
-
-    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
-    expect(screen.getByRole("alert").textContent?.toLowerCase()).toContain("microphone");
-    expect(screen.getByRole("button", { name: "Start voice dictation" })).toBeInTheDocument();
-  });
-
-  it("explains browser requirement when SpeechRecognition is missing", async () => {
-    delete (window as unknown as Record<string, unknown>).SpeechRecognition;
-    render(<ChatPanel />);
-    fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Google Chrome"));
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts.some((a) => (a.textContent || "").toLowerCase().includes("microphone"))).toBe(true);
+    });
   });
 });

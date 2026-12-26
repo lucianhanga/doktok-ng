@@ -340,8 +340,21 @@ upload, no Python speech library and no change to the Chat with Documents logic 
   the instance's `results` list; when Chrome closes a recognition session after silence and the session
   auto-restarts, already-finalized text is folded into `committedBase` so earlier words are neither lost
   nor repeated.
-- **Into normal Chat:** transcribed text is placed in the composer textarea (reviewable/editable) or sent
-  directly when **Auto-send after dictation** is enabled. `chatStream` passes the voice language as
+- **Option E voice mode stage (user-chosen UX, #1005):** a dedicated **Voice mode** stage above the
+  composer with `DE` / `EN` / `RO` language chips, a large breathing mic/stop orb, state headline
+  (`Ready` / `Listening · <Lang>` / `Searching & thinking…` / `Answering…`), live transcript in the
+  stage (`final` + italic `interim`), `Type instead` text toggle and two stage switches:
+  **Read answers aloud** (default **on**) and **Hands-free continue listening** (default **off**).
+  **Auto-send on stop** is default **on** (also adjustable in `+` options).
+- **Into normal Chat:** stopping the orb sends the transcript through normal Chat with Documents
+  (auto-send on), passing `query_language` so answers and read-aloud speech use the spoken language.
+  With auto-send turned off, the transcript is placed in the text composer for review instead.
+  **Read aloud** uses Chrome `speechSynthesis` (`tts.ts`, `cleanTextForSpeech` strips `[n]` citation
+  markers and markdown), selects a matching system voice for `de-DE`/`en-US`/`ro-RO` and supports
+  **barge-in** (starting a new dictation or switching/resetting a thread stops speech immediately).
+  Unchecking `Read answers aloud` stops speech instantly. **Hands-free continue listening**, when
+  enabled, re-opens dictation after the spoken answer ends (after the `speechSynthesis` `end` event
+  when reading aloud, or after completion when muted). `chatStream` passes the voice language as
   `ChatRequest.query_language` (e.g. `"de"`). Between transcription and streaming answer it runs the
   exact same pipeline (SQL shortcuts, Quick/Deep/Agentic, retrieval, tools, SSE, memory).
 - **Answer in the asked language (`query_language` → `answer_language`):** `resolve_answer_language`

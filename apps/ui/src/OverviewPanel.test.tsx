@@ -3,6 +3,22 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
 import { OverviewPanel, sampleQueueTicks } from "./OverviewPanel";
+
+vi.mock("./PhoneScanner", () => ({
+  PhoneScanner: ({ onCancel, onUpload }: { onCancel: () => void; onUpload: (files: File[]) => void }) => (
+    <div data-testid="phone-scanner">
+      <button
+        type="button"
+        onClick={() => onUpload([new File(["%PDF-1.4"], "scan-pages.pdf", { type: "application/pdf" })])}
+      >
+        mock scanner submit
+      </button>
+      <button type="button" onClick={onCancel}>
+        mock scanner cancel
+      </button>
+    </div>
+  ),
+}));
 import { FakeXMLHttpRequest, stubFakeXhr } from "./test/fakeXhr";
 
 afterEach(() => {
@@ -1138,7 +1154,16 @@ test("Phone Simple CTA opens source sheet with Files & Camera inputs and Escape 
   fireEvent.click(screen.getByRole("button", { name: "+ Upload documents" }));
   fireEvent.click(screen.getByRole("button", { name: /Take photo \/ scan/ }));
   expect(screen.queryByRole("dialog", { name: "Add documents" })).not.toBeInTheDocument();
-  expect(clickSpy).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId("phone-scanner")).toBeInTheDocument();
+  expect(clickSpy).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText("mock scanner cancel"));
+  expect(screen.queryByTestId("phone-scanner")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "+ Upload documents" }));
+  fireEvent.click(screen.getByRole("button", { name: /Take photo \/ scan/ }));
+  fireEvent.click(screen.getByText("mock scanner submit"));
+  expect(screen.queryByTestId("phone-scanner")).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByText(/1 file\(s\) queued for ingestion/)).toBeInTheDocument());
 
   const camInput = container.querySelector('input[capture="environment"]') as HTMLInputElement;
   expect(camInput).not.toBeNull();

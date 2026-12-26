@@ -1727,7 +1727,7 @@ class PostgresKnowledgeGraphRepository:
         entity_ids: Sequence[str],
         *,
         hops: int = 1,
-        edge_limit: int = 64,
+        edge_limit: int = 250,
     ) -> tuple[list[KgEdge], list[KgEdgeProvenance]]:
         seeds = list(entity_ids)
         if not seeds:
@@ -1751,13 +1751,16 @@ class PostgresKnowledgeGraphRepository:
             reached = [row["id"] for row in reached_rows]
             if not reached:
                 return [], []
-            # Edges of the connected subgraph (both endpoints reached), strongest first, capped.
+            # Edges of the connected subgraph (both endpoints reached). Direct seed-star edges
+            # come BEFORE neighbor-to-neighbor cross edges (#989) so high-evidence cross links
+            # never crowd out the selected entity's own direct relationships.
             edge_rows = cur.execute(
                 "SELECT id, tenant_id, src_entity_id, predicate, dst_entity_id, "
                 "evidence_count, metadata FROM kg_edges "
                 "WHERE tenant_id = %s AND src_entity_id = ANY(%s) AND dst_entity_id = ANY(%s) "
-                "ORDER BY evidence_count DESC, id LIMIT %s",
-                (tenant_id, reached, reached, edge_limit),
+                "ORDER BY (src_entity_id = ANY(%s) OR dst_entity_id = ANY(%s)) DESC, "
+                "evidence_count DESC, id LIMIT %s",
+                (tenant_id, reached, reached, seeds, seeds, edge_limit),
             ).fetchall()
             edges = [_row_to_kg_edge(row) for row in edge_rows]
             prov = self._provenance_for_edges(conn, tenant_id, [e.id for e in edges])

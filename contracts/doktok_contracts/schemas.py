@@ -1194,6 +1194,9 @@ class ChatRequest(BaseModel):
     memory_write: bool | None = None
     # Explicit incognito (#997): no memory recall/write regardless of other flags.
     incognito: bool = False
+    # Optional explicit language hint for the answer ("de"/"en"/"ro" or BCP-47 tag like "de-DE"),
+    # used by voice input so the answer matches the language spoken (#1003).
+    query_language: str | None = None
 
 
 class ChatMessage(BaseModel):

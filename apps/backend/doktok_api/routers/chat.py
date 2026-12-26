@@ -48,6 +48,7 @@ from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.chat.agentic import AgenticBudget
 from doktok_core.chat.agentic_pai import run_agentic_pai_stream
 from doktok_core.chat.deep import run_deep_stream
+from doktok_core.chat.language import resolve_answer_language
 from doktok_core.chat.pipeline_common import drain_answer
 from doktok_core.chat.quick import run_quick_stream
 from doktok_core.chat.summary import compact_history as compact_history
@@ -306,6 +307,7 @@ def _deep_events(
         reasoning=(request.reasoning if request.reasoning is not None else True),
         retrieve_k=settings.chat_deep_retrieve_k,
         cr_min_score=settings.chat_deep_cr_min_score,
+        answer_language=resolve_answer_language(question, request.query_language),
     )
 
 
@@ -333,6 +335,7 @@ def _level_events(
             history=history,
             limit=settings.chat_quick_top_k,
             reasoning=request.reasoning,
+            answer_language=resolve_answer_language(question, request.query_language),
         )
         return
     if level == "agentic":
@@ -361,6 +364,7 @@ def _level_events(
                     max_llm_calls=settings.chat_agentic_max_llm_calls,
                     max_wall_seconds=settings.chat_agentic_max_wall_seconds,
                 ),
+                answer_language=resolve_answer_language(question, request.query_language),
             )
             return
         # Agentic model bundle unavailable (e.g. egress block) -> Deep pipeline keeps chat working.

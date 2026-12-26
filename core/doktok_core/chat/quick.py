@@ -18,8 +18,8 @@ from doktok_contracts.schemas import (
 )
 
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
+from doktok_core.chat.language import is_refusal_text, refusal_for_language
 from doktok_core.chat.pipeline_common import (
-    REFUSAL,
     build_answer_prompt,
     build_ranking,
     citations_for_answer,
@@ -111,6 +111,7 @@ def run_quick_stream(
     history: Sequence[ChatTurn] = (),
     limit: int = 10,
     reasoning: bool | None = False,
+    answer_language: str | None = None,
 ) -> Iterator[ChatEvent]:
     question = question.strip()
     t0 = time.monotonic()
@@ -202,7 +203,7 @@ def run_quick_stream(
 
     overhead_tokens = u_usage.total_tokens if u_usage else 0
     if not hits and not triples:
-        yield ChatEvent(type="token", delta=REFUSAL)
+        yield ChatEvent(type="token", delta=refusal_for_language(answer_language))
         yield ChatEvent(type="ranking", ranking=ranking)
         yield ChatEvent(type="sources", citations=[])
         yield ChatEvent(
@@ -228,6 +229,7 @@ def run_quick_stream(
         history=history,
         concise=True,
         extra_context=extra,
+        answer_language=answer_language,
     )
     compose_start = time.monotonic()
     first_ts: float | None = None
@@ -243,13 +245,13 @@ def run_quick_stream(
     end_ts = time.monotonic()
     answer = "".join(parts).strip()
     if not answer:
-        answer = REFUSAL
+        answer = refusal_for_language(answer_language)
         yield ChatEvent(type="token", delta=answer)
     yield step_event(
         tr.end(c_s, usage=get_usage(answer_model), output_summary=f"{len(answer)} characters")
     )
 
-    grounded = bool(answer) and REFUSAL not in answer
+    grounded = bool(answer) and not is_refusal_text(answer, answer_language)
     cits = citations_for_answer(
         answer, hits, relevance, fallback_to_hits=grounded, include_consulted=True
     )
@@ -281,6 +283,7 @@ def run_quick(
     history: Sequence[ChatTurn] = (),
     limit: int = 10,
     reasoning: bool | None = False,
+    answer_language: str | None = None,
 ) -> RagAnswer:
     return drain_answer(
         run_quick_stream(
@@ -295,5 +298,6 @@ def run_quick(
             history=history,
             limit=limit,
             reasoning=reasoning,
+            answer_language=answer_language,
         )
     )

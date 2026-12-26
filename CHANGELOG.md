@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Voice search in Chat via Chrome Web Speech API (DE/EN/RO) (#1003, #1004, Epic #1002).** Chat gains
+  a microphone button and German (`de-DE`), English (`en-US`) and Romanian (`ro-RO`) language selector
+  using Chrome's built-in `SpeechRecognition` / `webkitSpeechRecognition` — live interim + final
+  transcript directly into the question box, continuous dictation with automatic session restart and
+  duplicate-free accumulation across restarts, review-before-send by default or **Auto-send after
+  dictation**. Transcripts flow through the normal Chat with Documents pipeline (SQL shortcuts,
+  Quick/Deep/Agentic, retrieval, tools, SSE, Mem0 memory). Answers are pinned to the spoken language
+  (`ChatRequest.query_language` → `answer_language` rule in Quick/Deep/Agentic prompts) even when
+  source documents are in another language, with localized refusal sentences in all three languages
+  (`is_refusal_text` keeps `grounded=false` and source suppression accurate). Includes optional
+  **On-device voice only (`processLocally`)** mode with Chrome `SpeechRecognition.available/install`
+  pack checks, clear microphone/secure-context error guidance, and Caddy `Permissions-Policy:
+  microphone=(self)`.
 - **State-of-the-art long-term memory on Mem0 OSS (Epic #995, ADR-0027).** Integrates the mainstream
   **Mem0** (`mem0ai 2.2`) `Memory` extraction and hybrid retrieval engine through our own
   `ChatModelProvider`/`EmbeddingProvider` ports and a PostgreSQL `LongTermMemoryStore` — vectors

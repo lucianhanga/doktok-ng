@@ -2213,7 +2213,12 @@ export async function chatStream(
   // Long-term memory: legacy master flag fallback when `memoryOpts` is omitted.
   remember?: boolean,
   // Fine-grained controls (ADR-0027): recall saved memories vs learn new ones, plus incognito.
-  memoryOpts?: { memory_read: boolean; memory_write: boolean; incognito: boolean },
+  memoryOpts?: {
+    memory_read: boolean;
+    memory_write: boolean;
+    incognito: boolean;
+    query_language?: string;
+  },
 ): Promise<{ grounded: boolean }> {
   const response = await fetch("/api/v1/chat/stream", {
     method: "POST",
@@ -2232,6 +2237,7 @@ export async function chatStream(
             memory_read: memoryOpts.memory_read,
             memory_write: memoryOpts.memory_write,
             incognito: memoryOpts.incognito,
+            ...(memoryOpts.query_language ? { query_language: memoryOpts.query_language } : {}),
           }
         : {}),
     }),

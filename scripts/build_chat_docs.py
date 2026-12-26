@@ -1407,9 +1407,7 @@ def build_pipelines_svg() -> str:
     # Pre-compute layout heights so nothing ever overlaps.
     card_hs = {6: 104, 5: 116}
     max_bottom: float = 0.0
-    positions: list[
-        tuple[int, list[tuple[float, str, list[str], list[str]]], str, str, int]
-    ] = []
+    positions: list[tuple[int, list[tuple[float, str, list[str], list[str]]], str, str, int]] = []
     for x, title, ck, stages in cols:
         ch = card_hs[len(stages)]
         y = 142.0
@@ -1975,6 +1973,7 @@ tr.fallback-no { opacity: .9; }
   <a href="#streaming">7. SSE protocol & lifecycles</a>
   <a href="#tools">8. Tools & internet search</a>
   <a href="#config">9. Config & curl recipes</a>
+  <a href="#voice-input-doc">Voice input &amp; language</a>
   <a href="#code-map">10. Source code map</a>
 </nav>
 <main class="main" id="main-content">
@@ -2136,6 +2135,19 @@ tr.fallback-no { opacity: .9; }
     </table>
   </div>
   <div class="note-box warn"><strong>No-egress is a hard boundary for internet search:</strong> <code>build_web_searcher</code> returns <code>None</code> when tenant effective <code>no_egress</code> is on or <code>web_search_provider</code> is <code>off</code>. Only when egress is allowed does Agentic register <code>internet_search</code> — with provider order Tavily (if <code>DOKTOK_TAVILY_API_KEY</code> set) → Brave (if <code>DOKTOK_BRAVE_SEARCH_API_KEY</code> set) → keyless DuckDuckGo HTML. Search errors never echo API keys or credential-bearing URLs.</div>
+</section>
+
+<section class="doc-sec" id="voice-input-doc">
+  <h2>Voice input (Chrome Web Speech API) &amp; answer language</h2>
+  <div class="panel">
+    <p style="margin-top:0">Chat also supports browser voice dictation via Chrome's <code>SpeechRecognition</code> / <code>webkitSpeechRecognition</code> (Web Speech API) in <strong>Deutsch (<code>de-DE</code>)</strong>, <strong>English (<code>en-US</code>)</strong> and <strong>Română (<code>ro-RO</code>)</strong>. Between transcription and answer it uses the normal chat pipeline above.</p>
+    <ul style="color:var(--muted);font-size:14px">
+      <li><code>ChatRequest.query_language</code> carries the spoken language hint (<code>"de"</code>/<code>"en"</code>/<code>"ro"</code> or BCP-47 tag). Backend <code>resolve_answer_language</code> pins the answer prompt rule to respond in that language <em>even when excerpts are in another language</em>.</li>
+      <li>Refusals are localized in German, English and Romanian (<code>REFUSAL_BY_LANG</code>), and <code>is_refusal_text</code> detects all three so <code>grounded=false</code> and source suppression stay accurate.</li>
+      <li><strong>Browser secure context:</strong> Chrome requires HTTPS or <code>localhost</code> for reliable microphone recognition (plain HTTP LAN IPs can be blocked with <code>not-allowed</code>). SSH port-forward <code>ssh -N -L 18080:localhost:80 ...</code> + <code>http://localhost:18080</code> works with zero certificates.</li>
+      <li><strong>Audio privacy:</strong> default Chrome recognition may send audio to the browser vendor's speech service (independent of backend <code>no_egress</code>). Optional <code>processLocally</code> on-device mode keeps audio on-device where Chrome language packs exist (<code>SpeechRecognition.available/install</code>).</li>
+    </ul>
+  </div>
 </section>
 
 <section class="doc-sec" id="config">

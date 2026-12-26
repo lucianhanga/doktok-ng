@@ -37,7 +37,7 @@ from doktok_contracts.ports import (
 )
 from doktok_contracts.schemas import Memory, MemoryRecall, MemoryRevision, VectorHit
 
-from doktok_core.chat.pipeline_common import REFUSAL
+from doktok_core.chat.language import is_refusal_text
 
 # Force-disable Mem0 telemetry BEFORE importing mem0 (constant is bound at import time).
 os.environ["MEM0_TELEMETRY"] = "false"
@@ -581,7 +581,7 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
     ) -> list[Memory]:
         q = (question or "").strip()
         a = (answer or "").strip()
-        if len(q) < 12 or len(a) < 12 or a == REFUSAL:
+        if len(q) < 12 or len(a) < 12 or is_refusal_text(a):
             return []
         try:
             metadata: dict[str, Any] = {"origin": "auto"}
@@ -745,7 +745,7 @@ def schedule_turn_learning(
     """
     q = (question or "").strip()
     a = (answer or "").strip()
-    if len(q) < 12 or len(a) < 12 or a == REFUSAL:
+    if len(q) < 12 or len(a) < 12 or is_refusal_text(a):
         return
     if not _LEARN_SEM.acquire(blocking=False):
         tracker.record_error("memory learning queue is full; skipped background save")

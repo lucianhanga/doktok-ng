@@ -19,8 +19,8 @@ from doktok_contracts.schemas import (
 )
 
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
+from doktok_core.chat.language import is_refusal_text, refusal_for_language
 from doktok_core.chat.pipeline_common import (
-    REFUSAL,
     build_answer_prompt,
     build_ranking,
     citations_for_answer,
@@ -129,6 +129,7 @@ def run_deep_stream(
     reasoning: bool | None = None,
     retrieve_k: int = 30,
     cr_min_score: float = 0.25,
+    answer_language: str | None = None,
 ) -> Iterator[ChatEvent]:
     question = question.strip()
     t0 = time.monotonic()
@@ -262,7 +263,7 @@ def run_deep_stream(
 
     overhead_tokens = u_usage.total_tokens if u_usage else 0
     if not hits and not triples:
-        yield ChatEvent(type="token", delta=REFUSAL)
+        yield ChatEvent(type="token", delta=refusal_for_language(answer_language))
         yield ChatEvent(type="ranking", ranking=ranking)
         yield ChatEvent(type="sources", citations=[])
         yield ChatEvent(
@@ -280,7 +281,13 @@ def run_deep_stream(
     c_s = tr.begin("compose", "Composing the answer", input_summary=f"{len(hits)} passages")
     yield step_start_event(c_s)
     prompt = build_answer_prompt(
-        question, hits, triples, memories=memories, history=history, concise=False
+        question,
+        hits,
+        triples,
+        memories=memories,
+        history=history,
+        concise=False,
+        answer_language=answer_language,
     )
     compose_start = time.monotonic()
     first_ts: float | None = None
@@ -296,13 +303,13 @@ def run_deep_stream(
     end_ts = time.monotonic()
     answer = "".join(parts).strip()
     if not answer:
-        answer = REFUSAL
+        answer = refusal_for_language(answer_language)
         yield ChatEvent(type="token", delta=answer)
     yield step_event(
         tr.end(c_s, usage=get_usage(answer_model), output_summary=f"{len(answer)} characters")
     )
 
-    grounded = bool(answer) and REFUSAL not in answer
+    grounded = bool(answer) and not is_refusal_text(answer, answer_language)
     cits = citations_for_answer(
         answer, hits, relevance, fallback_to_hits=grounded, include_consulted=True
     )
@@ -337,6 +344,7 @@ def run_deep(
     reasoning: bool | None = None,
     retrieve_k: int = 30,
     cr_min_score: float = 0.25,
+    answer_language: str | None = None,
 ) -> RagAnswer:
     return drain_answer(
         run_deep_stream(
@@ -352,6 +360,7 @@ def run_deep(
             history=history,
             limit=limit,
             reasoning=reasoning,
+            answer_language=answer_language,
             retrieve_k=retrieve_k,
             cr_min_score=cr_min_score,
         )

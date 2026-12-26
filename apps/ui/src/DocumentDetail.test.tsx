@@ -1,3 +1,4 @@
+import { formatBytes } from "./api";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
@@ -1175,4 +1176,33 @@ test("Open and Download use authenticated blob fetch instead of navigating raw A
   const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   await userEvent.click(screen.getByRole("link", { name: "Download" }));
   await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+});
+
+test("file size renders in subline and failed banner without losing partial metadata (#1042)", async () => {
+  mockDetail(
+    [],
+    { status: "failed", title: null, original_filename: "0003194.pdf", detected_mime: "application/pdf", metadata: { page_count: 2, size_bytes: 866304 } },
+  );
+  render(<DocumentDetail id="d1" mode="simple" onClose={() => {}} />);
+  await screen.findByText("the excerpt text");
+  const sub = document.querySelector(".doc-detail-sub")!;
+  expect(sub.textContent).toContain("PDF");
+  expect(sub.textContent).toContain("2 pages");
+  expect(sub.textContent).toContain(formatBytes(866304));
+  const failedBanner = document.querySelector(".doc-failed-banner")!;
+  expect(failedBanner.textContent).toContain(formatBytes(866304));
+  expect(failedBanner.textContent).toContain("partial OCR / metadata preserved");
+  // Single set of action controls (CSS order places them bottom on phone; no duplicate bars).
+  expect(screen.getAllByRole("button", { name: "Preview" })).toHaveLength(1);
+  expect(screen.getAllByRole("link", { name: "Download" })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "More actions" })).toHaveLength(1);
+});
+
+test("size omitted cleanly in subline when size_bytes metadata absent (#1042)", async () => {
+  mockDetail([], { metadata: { page_count: 3 } });
+  render(<DocumentDetail id="d1" mode="simple" onClose={() => {}} />);
+  await screen.findByText("the excerpt text");
+  const sub = document.querySelector(".doc-detail-sub")!;
+  expect(sub.textContent).toContain("3 pages");
+  expect(sub.textContent).not.toContain("NaN");
 });

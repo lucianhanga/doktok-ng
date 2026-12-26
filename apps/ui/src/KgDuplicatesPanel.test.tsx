@@ -2,7 +2,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { KgDuplicatesPanel } from "./KgDuplicatesPanel";
+import { KgDuplicatesPanel, sortClusters } from "./KgDuplicatesPanel";
+import type { KgResolutionCluster } from "./api";
 import { UniteEntitiesModal } from "./UniteEntitiesModal";
 import { uniteKgEntities } from "./api";
 import type { KgResolutionReport } from "./api";
@@ -321,4 +322,76 @@ test("postEntityJson surfaces backend detail string instead of generic 400", asy
   await expect(
     uniteKgEntities({ canonical_id: "a", alias_ids: ["b"] }),
   ).rejects.toThrow("custom backend reason");
+});
+
+
+function cl(id: string, label: string, aliasCount: number, canonDocs: number, aliasDocsEach: number): KgResolutionCluster {
+  const ids = Array.from({ length: aliasCount - 1 }, (_, i) => `${id}-a${i}`);
+  return {
+    canonical_id: id,
+    canonical_label: label,
+    canonical_value: label.toLowerCase(),
+    alias_ids: ids,
+    alias_labels: ids,
+    alias_values: ids,
+    canonical_docs: canonDocs,
+    alias_docs: ids.map(() => aliasDocsEach),
+    methods: ["token_set"],
+    tier: "tier_a",
+  };
+}
+
+test("sortClusters orders by variants, docs, name without mutating input", () => {
+  const input = [
+    cl("c", "Gamma", 4, 100, 10), // 4 variants, 130 total docs
+    cl("a", "Alpha", 2, 500, 20), // 2 variants, 520 total docs
+    cl("b", "Beta", 3, 300, 5),   // 3 variants, 310 total docs
+  ];
+  const beforeIds = input.map((x) => x.canonical_id);
+  expect(sortClusters(input, "variants-desc").map((x) => x.canonical_id)).toEqual(["c", "b", "a"]);
+  expect(sortClusters(input, "variants-asc").map((x) => x.canonical_id)).toEqual(["a", "b", "c"]);
+  expect(sortClusters(input, "docs-group-desc").map((x) => x.canonical_id)).toEqual(["a", "b", "c"]);
+  expect(sortClusters(input, "docs-survivor-desc").map((x) => x.canonical_id)).toEqual(["a", "b", "c"]);
+  expect(sortClusters(input, "name-asc").map((x) => x.canonical_id)).toEqual(["a", "b", "c"]);
+  expect(sortClusters(input, "name-desc").map((x) => x.canonical_id)).toEqual(["c", "b", "a"]);
+  expect(sortClusters(input, "default").map((x) => x.canonical_id)).toEqual(beforeIds);
+  expect(input.map((x) => x.canonical_id)).toEqual(beforeIds); // original not mutated
+});
+
+test("Order by dropdown reorders group cards and persists selection", async () => {
+  const user = userEvent.setup();
+  const report = makeReport();
+  report.clusters = [
+    cl("c", "Gamma Group", 4, 10, 2),
+    cl("a", "Alpha Group", 2, 200, 5),
+    cl("b", "Beta Group", 3, 50, 10),
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/resolution/preview")) return new Response(JSON.stringify(report), { status: 200 });
+      if (url.includes("/entities/nodes")) return new Response("[]", { status: 200 });
+      return new Response("[]", { status: 200 });
+    }),
+  );
+  const groupLabels = () =>
+    Array.from(document.querySelectorAll(".kgd-group")).map(
+      (el) => el.querySelector(".kgd-group-title strong")?.textContent,
+    );
+
+  const { unmount } = render(<KgDuplicatesPanel />);
+  const select = await screen.findByRole("combobox", { name: "Order duplicate groups by" });
+  expect(groupLabels()).toEqual(["Gamma Group", "Alpha Group", "Beta Group"]);
+
+  await user.selectOptions(select, "name-asc");
+  expect(groupLabels()).toEqual(["Alpha Group", "Beta Group", "Gamma Group"]);
+
+  await user.selectOptions(select, "variants-desc");
+  expect(groupLabels()).toEqual(["Gamma Group", "Beta Group", "Alpha Group"]);
+
+  unmount();
+  render(<KgDuplicatesPanel />);
+  const select2 = await screen.findByRole("combobox", { name: "Order duplicate groups by" });
+  await waitFor(() => expect((select2 as HTMLSelectElement).value).toBe("variants-desc"));
 });

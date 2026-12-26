@@ -11156,3 +11156,8 @@ tr.row-selected {
 }
 
 .kg-rail-mixed-warn { color: var(--warning); font-size: 0.74rem; line-height: 1.35; }
+
+
+.kgd-section-actions { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.kgd-sort-label { display: inline-flex; align-items: center; gap: 0.4rem; }
+.kgd-sort-select { width: auto; padding: 0.3rem 0.55rem; font-size: 0.8rem; }

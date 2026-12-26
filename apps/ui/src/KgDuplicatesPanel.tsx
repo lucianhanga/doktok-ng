@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { loadJSON, saveJSON } from "./persist";
 
 import { UniteEntitiesModal, manualUniteWarning } from "./UniteEntitiesModal";
 import type { UniteCandidate, UniteCompletedInfo } from "./UniteEntitiesModal";
@@ -75,6 +76,74 @@ function clusterMembers(cl: KgResolutionCluster): BasketItem[] {
   return out;
 }
 
+
+export type GroupSortKey =
+  | "default"
+  | "variants-desc"
+  | "variants-asc"
+  | "docs-group-desc"
+  | "docs-survivor-desc"
+  | "name-asc"
+  | "name-desc";
+
+const GROUP_SORT_OPTIONS: { value: GroupSortKey; label: string }[] = [
+  { value: "default", label: "Default (server order)" },
+  { value: "variants-desc", label: "Variants (most first)" },
+  { value: "variants-asc", label: "Variants (fewest first)" },
+  { value: "docs-group-desc", label: "Documents in group (most first)" },
+  { value: "docs-survivor-desc", label: "Documents on survivor (most first)" },
+  { value: "name-asc", label: "Name (A–Z)" },
+  { value: "name-desc", label: "Name (Z–A)" },
+];
+
+const GROUP_SORT_STORAGE_KEY = "kg-duplicates-group-sort";
+
+function isGroupSortKey(v: unknown): v is GroupSortKey {
+  return GROUP_SORT_OPTIONS.some((o) => o.value === v);
+}
+
+function variantCount(cl: KgResolutionCluster): number {
+  return 1 + (cl.alias_ids?.length ?? 0);
+}
+
+function groupDocsTotal(cl: KgResolutionCluster): number {
+  const aliasSum = (cl.alias_docs ?? []).reduce((s, n) => s + (Number.isFinite(n) ? n : 0), 0);
+  return (cl.canonical_docs ?? 0) + aliasSum;
+}
+
+export function sortClusters(
+  clusters: KgResolutionCluster[],
+  key: GroupSortKey,
+): KgResolutionCluster[] {
+  const copy = clusters.slice();
+  const byName = (a: KgResolutionCluster, b: KgResolutionCluster) =>
+    (a.canonical_label || a.canonical_value).localeCompare(
+      b.canonical_label || b.canonical_value,
+      undefined,
+      { sensitivity: "base" },
+    );
+  copy.sort((a, b) => {
+    switch (key) {
+      case "variants-desc":
+        return variantCount(b) - variantCount(a) || groupDocsTotal(b) - groupDocsTotal(a) || byName(a, b);
+      case "variants-asc":
+        return variantCount(a) - variantCount(b) || groupDocsTotal(b) - groupDocsTotal(a) || byName(a, b);
+      case "docs-group-desc":
+        return groupDocsTotal(b) - groupDocsTotal(a) || variantCount(b) - variantCount(a) || byName(a, b);
+      case "docs-survivor-desc":
+        return (b.canonical_docs ?? 0) - (a.canonical_docs ?? 0) || variantCount(b) - variantCount(a) || byName(a, b);
+      case "name-asc":
+        return byName(a, b);
+      case "name-desc":
+        return byName(b, a);
+      case "default":
+      default:
+        return 0; // JS Array.sort is stable: preserves server order
+    }
+  });
+  return copy;
+}
+
 function bestSurvivorId(items: BasketItem[]): string {
   if (!items.length) return "";
   return items.slice().sort((a, b) => (b.docs ?? 0) - (a.docs ?? 0))[0].id;
@@ -89,6 +158,10 @@ export function KgDuplicatesPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [useLlm, setUseLlm] = useState(false);
+  const [groupSort, setGroupSort] = useState<GroupSortKey>(() => {
+    const saved = loadJSON<string>(GROUP_SORT_STORAGE_KEY, "default");
+    return isGroupSortKey(saved) ? saved : "default";
+  });
   const [reviewChecked, setReviewChecked] = useState<Record<string, boolean>>({});
   const [groupPicks, setGroupPicks] = useState<Record<string, string>>({});
 
@@ -421,7 +494,11 @@ export function KgDuplicatesPanel() {
     }
   }
 
-  const clusters = report?.clusters ?? [];
+  const clusters = useMemo(() => report?.clusters ?? [], [report]);
+  const sortedClusters = useMemo(
+    () => sortClusters(clusters, groupSort),
+    [clusters, groupSort],
+  );
   const review = report?.review ?? [];
   const checkedReviewCount = review.filter((s) => reviewChecked[pairKey(s)]).length;
   const allReviewChecked = review.length > 0 && checkedReviewCount === review.length;
@@ -474,20 +551,41 @@ export function KgDuplicatesPanel() {
           <section className="kgd-section" aria-label="Proposed duplicate groups">
             <div className="kgd-section-head">
               <div>
-                <h4>Proposed duplicate groups</h4>
+                <h4>Proposed duplicate groups ({clusters.length})</h4>
                 <span className="kgd-muted kgd-small">
                   Tier A high-confidence groups; nothing changes until you click Unite.
                 </span>
               </div>
-              {basket.length > 0 && (
-                <button
-                  type="button"
-                  className="btn-secondary kgd-btn-sm"
-                  onClick={() => setBasket([])}
-                >
-                  Clear basket ({basket.length})
-                </button>
-              )}
+              <div className="kgd-section-actions">
+                <label className="kgd-sort-label">
+                  <span className="kgd-muted kgd-small">Order by</span>
+                  <select
+                    className="kgd-input kgd-sort-select"
+                    aria-label="Order duplicate groups by"
+                    value={groupSort}
+                    onChange={(e) => {
+                      const next = e.target.value as GroupSortKey;
+                      setGroupSort(next);
+                      saveJSON(GROUP_SORT_STORAGE_KEY, next);
+                    }}
+                  >
+                    {GROUP_SORT_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {basket.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-secondary kgd-btn-sm"
+                    onClick={() => setBasket([])}
+                  >
+                    Clear basket ({basket.length})
+                  </button>
+                )}
+              </div>
             </div>
 
             {loading && !report ? (
@@ -497,7 +595,7 @@ export function KgDuplicatesPanel() {
             ) : clusters.length === 0 ? (
               <div className="kgd-empty-box">No deterministic duplicate groups right now.</div>
             ) : (
-              clusters.map((cl) => {
+              sortedClusters.map((cl) => {
                 const members = clusterMembers(cl);
                 const chosenSurv = groupPicks[cl.canonical_id] ?? cl.canonical_id;
                 return (

@@ -11772,3 +11772,136 @@ tr.row-selected {
 @media (prefers-reduced-motion: reduce) {
   .chat-mic-live-dot { animation: none; }
 }
+
+/* Option E — Conversational Voice Mode stage (user-chosen voice UX) */
+.voice-stage-card {
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 50% 26%, var(--selected-fill), transparent 68%),
+    var(--surface-2, var(--surface));
+  padding: 0.85rem 1rem 0.75rem;
+  margin: 0 auto 0.5rem;
+  text-align: center;
+  width: min(100%, 720px);
+}
+.voice-stage-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.voice-lang-chips {
+  display: inline-flex;
+  gap: 0.3rem;
+}
+.voice-lang-chip {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 0.2rem 0.62rem;
+  cursor: pointer;
+}
+.voice-lang-chip.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--selected-fill);
+}
+.voice-lang-chip:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.voice-orb-wrap {
+  display: flex;
+  justify-content: center;
+  margin: 0.35rem 0 0.4rem;
+}
+.voice-orb {
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: var(--selected-fill);
+  color: var(--accent);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.2s, background 0.2s, border-color 0.2s;
+}
+.voice-orb:hover:not(:disabled) {
+  transform: scale(1.04);
+}
+.voice-orb.is-on {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: #ef4444;
+  color: #ef4444;
+  animation: voice-orb-breath 1.8s ease-in-out infinite;
+}
+.voice-orb:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+@keyframes voice-orb-breath {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.3); }
+  50% { transform: scale(1.05); box-shadow: 0 0 0 16px rgba(239, 68, 68, 0); }
+}
+.voice-stage-status {
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--text);
+  margin-bottom: 0.3rem;
+}
+.voice-stage-live {
+  min-height: 2.4rem;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  color: var(--text);
+  margin: 0.2rem auto 0.4rem;
+  max-width: 62ch;
+  overflow-wrap: anywhere;
+}
+.voice-stage-live em {
+  color: var(--muted);
+}
+.voice-stage-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.voice-stage-toggles label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+}
+.voice-stage-toggles input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+.chat-ask-form-muted .chat-ask-controls-row {
+  opacity: 0.6;
+}
+.chat-ask-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  transition: opacity 0.15s;
+}
+.chat-ask-form.is-hidden-during-voice {
+  display: none;
+}
+.chat-ask-form {
+  flex-direction: column;
+  align-items: stretch;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-orb.is-on { animation: none; }
+}

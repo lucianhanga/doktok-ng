@@ -18,10 +18,25 @@ import sys
 import tempfile
 import time
 from collections import Counter
+from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
-from doktok_modalities_files.searchable_rebuild import rebuild_document
+from doktok_modalities_files.searchable_rebuild import DocRebuildResult, rebuild_document
+
+
+def _run_one(task: tuple[str, bool, float, float]) -> DocRebuildResult:
+    doc_path, apply, ratio, skip_recent = task
+    try:
+        return rebuild_document(
+            Path(doc_path),
+            apply=apply,
+            min_savings_ratio=ratio,
+            skip_recent_seconds=skip_recent,
+        )
+    except Exception as exc:
+        return DocRebuildResult(Path(doc_path).name, "error_exception", detail=str(exc))
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -49,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-savings-ratio", type=float, default=0.95)
     parser.add_argument("--skip-recent-seconds", type=float, default=900.0)
     parser.add_argument("--progress-every", type=int, default=25)
+    parser.add_argument("--workers", type=int, default=1, help="Parallel worker processes")
     args = parser.parse_args(argv)
 
     active_root = Path(args.root) / args.tenant / "docs.active"
@@ -81,36 +97,60 @@ def main(argv: list[str] | None = None) -> int:
         flush=True,
     )
 
-    counts: Counter[str] = Counter()
-    old_total = 0
-    new_total = 0
-    max_mad = 0.0
-    processed = 0
-    pending_state_writes = 0
-    started = time.monotonic()
-
+    todo: list[Path] = []
     for doc_dir in dirs:
         doc_id = doc_dir.name
         if args.apply and state.get(doc_id, {}).get("status") == "rebuilt":
             target = doc_dir / "normalized" / "searchable.pdf"
             if target.is_file() and target.stat().st_size == state[doc_id].get("new_bytes"):
                 continue
+        todo.append(doc_dir)
+    if args.limit:
+        todo = todo[: args.limit]
 
-        result = rebuild_document(
-            doc_dir,
-            apply=args.apply,
-            min_savings_ratio=args.min_savings_ratio,
-            skip_recent_seconds=args.skip_recent_seconds,
-        )
+    def results_iter() -> Iterator[DocRebuildResult]:
+        if args.workers <= 1:
+            for doc_dir in todo:
+                yield _run_one(
+                    (
+                        str(doc_dir),
+                        args.apply,
+                        args.min_savings_ratio,
+                        args.skip_recent_seconds,
+                    )
+                )
+            return
+        tasks = [
+            (
+                str(doc_dir),
+                args.apply,
+                args.min_savings_ratio,
+                args.skip_recent_seconds,
+            )
+            for doc_dir in todo
+        ]
+        with ProcessPoolExecutor(max_workers=args.workers, max_tasks_per_child=8) as pool:
+            futures = [pool.submit(_run_one, t) for t in tasks]
+            for fut in as_completed(futures):
+                yield fut.result()
+
+    counts: Counter[str] = Counter()
+    old_total = 0
+    new_total = 0
+    max_mad = 0.0
+    pending_state_writes = 0
+    started = time.monotonic()
+    total_count = len(todo)
+
+    for processed, result in enumerate(results_iter(), start=1):
         counts[result.status] += 1
-        processed += 1
 
         if result.status in ("rebuilt", "dry_run_ok"):
             old_total += result.old_bytes
             new_total += result.new_bytes
             max_mad = max(max_mad, result.visual_mad)
             if args.apply:
-                state[doc_id] = {
+                state[result.document_id] = {
                     "status": "rebuilt",
                     "old_bytes": result.old_bytes,
                     "new_bytes": result.new_bytes,
@@ -123,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
             "error"
         ):
             print(
-                f"[warn] {doc_id}: {result.status} method={result.method} "
+                f"[warn] {result.document_id}: {result.status} method={result.method} "
                 f"old={result.old_bytes} new={result.new_bytes} detail={result.detail}",
                 flush=True,
             )
@@ -136,14 +176,12 @@ def main(argv: list[str] | None = None) -> int:
             gb_saved = (old_total - new_total) / (1024**3)
             elapsed = time.monotonic() - started
             print(
-                f"progress processed={processed}/{len(dirs)} elapsed={elapsed:.0f}s "
+                f"progress processed={processed}/{total_count} elapsed={elapsed:.0f}s "
                 f"eligible={counts['rebuilt'] + counts['dry_run_ok']} "
                 f"old_gb={old_total / (1024**3):.2f} new_gb={new_total / (1024**3):.2f} "
                 f"saved_gb={gb_saved:.2f} max_mad={max_mad:.2f}",
                 flush=True,
             )
-        if args.limit and processed >= args.limit:
-            break
 
     if pending_state_writes and args.apply:
         _write_json_atomic(state_path, state)

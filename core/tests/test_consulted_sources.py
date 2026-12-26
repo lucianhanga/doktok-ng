@@ -73,9 +73,9 @@ def test_deep_returns_all_consulted_sources_with_cited_flags() -> None:
     ans = run_deep(
         "t1",
         "What did Lucian pay to Allianz in 2022?",
-        understand_model=_U(),  # type: ignore[arg-type]
-        answer_model=_Ans("Allianz confirmed €751.68 [2]."),  # type: ignore[arg-type]
-        retriever=_Ret(_hits()),  # type: ignore[arg-type]
+        understand_model=_U(),
+        answer_model=_Ans("Allianz confirmed €751.68 [2]."),
+        retriever=_Ret(_hits()),
         reranker=RrfPassthroughReranker(),
         limit=3,
     )
@@ -88,9 +88,9 @@ def test_quick_returns_all_consulted_sources_with_cited_flags() -> None:
     ans = run_quick(
         "t1",
         "What did Lucian pay to Allianz in 2022?",
-        understand_model=_U(),  # type: ignore[arg-type]
-        answer_model=_Ans("Allianz confirmed €751.68 [1]."),  # type: ignore[arg-type]
-        retriever=_Ret(_hits()),  # type: ignore[arg-type]
+        understand_model=_U(),
+        answer_model=_Ans("Allianz confirmed €751.68 [1]."),
+        retriever=_Ret(_hits()),
         limit=3,
     )
     assert len(ans.citations) == 3

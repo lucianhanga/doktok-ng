@@ -78,6 +78,29 @@ def _render_page_thumb(page: Any) -> Any:
     return _pil_gray_thumb(fitz_pix=pix)
 
 
+def _old_page_gray_thumb(doc: Any, page_index: int) -> tuple[Any, float] | None:
+    """Grayscale thumbnail + true pixel aspect ratio of the largest page image.
+
+    Uses ``fitz.Pixmap`` samples directly (avoids slow PNG re-encoding of large raw RGB streams in
+    ``extract_image`` during per-page rotation matching).
+    """
+    import fitz
+    from PIL import Image
+
+    imgs = doc[page_index].get_images(full=True)
+    if not imgs:
+        return None
+    best = max(imgs, key=lambda im: (im[2] or 0) * (im[3] or 0))
+    pix = fitz.Pixmap(doc, best[0])
+    if pix.alpha:
+        pix = fitz.Pixmap(pix, 0)
+    if pix.colorspace is None or pix.colorspace.n != 3:
+        pix = fitz.Pixmap(fitz.csRGB, pix)
+    im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
+    aspect = im.width / max(1, im.height)
+    return im.resize(THUMB_SIZE, Image.Resampling.BILINEAR), aspect
+
+
 def recover_ocr_rotation(
     orig_page: Any, old_page: Any, frame_w_px: int, frame_h_px: int
 ) -> tuple[int, float]:
@@ -87,30 +110,25 @@ def recover_ocr_rotation(
     Candidates are filtered by aspect ratio against the stored image (and OCR frame size), then
     compared by mean absolute grayscale difference. Returns ``(best_rotation, best_mad)``.
     """
-    import io
-
     from PIL import Image
 
-    pix2 = orig_page.get_pixmap(dpi=48)
-    base_full = Image.frombytes("RGB", (pix2.width, pix2.height), pix2.samples).convert("L")
-
-    old_img_bytes = _largest_image_bytes(old_page.parent, old_page.number)
+    pix = orig_page.get_pixmap(dpi=36)
+    base = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
+    base_w, base_h = base.size
     target_aspect = 0.0
     ref = None
-    if old_img_bytes is not None:
-        ref_im = Image.open(io.BytesIO(old_img_bytes)).convert("L")
-        target_aspect = ref_im.width / max(1, ref_im.height)
-        ref = ref_im.resize(THUMB_SIZE, Image.Resampling.BILINEAR)
-
-    if frame_w_px > 0 and frame_h_px > 0 and (target_aspect == 0.0):
+    got = _old_page_gray_thumb(old_page.parent, old_page.number)
+    if got is not None:
+        ref, target_aspect = got
+    if target_aspect <= 0 and frame_w_px > 0 and frame_h_px > 0:
         target_aspect = frame_w_px / frame_h_px
 
     candidates = []
     for rot in (0, 90, 180, 270):
-        rotated = base_full.rotate(-rot, expand=True) if rot else base_full
-        aspect = rotated.width / max(1, rotated.height)
-        if target_aspect > 0 and abs(aspect / target_aspect - 1.0) > 0.06:
+        rot_aspect = (base_w / base_h) if rot in (0, 180) else (base_h / base_w)
+        if target_aspect > 0 and abs(rot_aspect / target_aspect - 1.0) > 0.06:
             continue
+        rotated = base.rotate(-rot, expand=True) if rot else base
         thumb = rotated.resize(THUMB_SIZE, Image.Resampling.BILINEAR)
         mad = _mean_abs_diff(thumb, ref) if ref is not None else 0.0
         candidates.append((mad, rot))

@@ -1,24 +1,59 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { LoginError, loginRequest } from "./api";
 import { setSession } from "./session";
 
+const LAST_TENANT_KEY = "doktok.login.lastTenant";
+const LAST_EMAIL_KEY = "doktok.login.lastEmail";
+const MAX_REMEMBERED_LEN = 200;
+
+function readRemembered(key: string): string {
+  try {
+    const raw = localStorage.getItem(key);
+    if (typeof raw === "string" && raw.length <= MAX_REMEMBERED_LEN) return raw;
+  } catch {
+    /* localStorage unavailable: degrade to empty fields */
+  }
+  return "";
+}
+
+function writeRemembered(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* best-effort local-only persistence */
+  }
+}
+
 /** The login gate shown when the server has password login enabled and there is no active session
- * (Phase 3). On success it stores the session and calls onLoggedIn; the SPA then sends the bearer
- * JWT on every API call (the dev proxy no longer overrides it - see vite.config.ts). */
+ * (Phase 3). Remembers only the last non-sensitive tenant + email locally (never the password), so
+ * returning users only type their password; on success stores session and calls onLoggedIn. */
 export function LoginScreen({ onLoggedIn }: { onLoggedIn: () => void }) {
-  const [tenant, setTenant] = useState("");
-  const [email, setEmail] = useState("");
+  const [tenant, setTenant] = useState(() => readRemembered(LAST_TENANT_KEY));
+  const [email, setEmail] = useState(() => readRemembered(LAST_EMAIL_KEY));
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const passwordRef = useRef<HTMLInputElement>(null);
+
+  // Focus password on mount when both identifiers were remembered; user only types password.
+  useEffect(() => {
+    if (readRemembered(LAST_TENANT_KEY) && readRemembered(LAST_EMAIL_KEY)) {
+      passwordRef.current?.focus();
+    }
+  }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const result = await loginRequest(tenant.trim(), email.trim(), password);
+      const cleanTenant = tenant.trim();
+      const cleanEmail = email.trim();
+      const result = await loginRequest(cleanTenant, cleanEmail, password);
+      // Persist identifiers ONLY after a successful login; password is never persisted.
+      writeRemembered(LAST_TENANT_KEY, cleanTenant);
+      writeRemembered(LAST_EMAIL_KEY, cleanEmail);
       setSession(result.access_token, {
         id: result.user.id,
         email: result.user.email,
@@ -66,6 +101,7 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: () => void }) {
         <label>
           Password
           <input
+            ref={passwordRef}
             type="password"
             autoComplete="current-password"
             value={password}

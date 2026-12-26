@@ -25,18 +25,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("renders 4 plain anchor links with aria-current and a More button, with no role=tab", () => {
+test("renders 3 main anchor links + More button with aria-current and no role=tab (#1034)", () => {
   renderNav();
   const nav = screen.getByRole("navigation", { name: "Mobile sections" });
   for (const [name, href] of [
     ["Overview", "#/overview"],
     ["Documents", "#/documents"],
     ["Chat", "#/chat"],
-    ["Activity", "#/activity"],
   ] as const) {
     const link = within(nav).getByRole("link", { name });
     expect(link).toHaveAttribute("href", href);
   }
+  // Activity moved into More (1-tap links stay Overview, Documents, Chat + More).
+  expect(within(nav).queryByRole("link", { name: "Activity" })).not.toBeInTheDocument();
   expect(within(nav).getByRole("link", { name: "Documents" })).toHaveAttribute(
     "aria-current",
     "page",
@@ -67,7 +68,7 @@ test("clears aria-current while detail is open and shows unread dot only when Ch
   expect(screen.queryByLabelText("new answer")).not.toBeInTheDocument();
 });
 
-test("opens More sheet with Insights/Settings/Admin links and closes on item click", () => {
+test("opens More sheet with Insights/Activity/Settings/Admin links and closes on item click", () => {
   const { container, onNavClick } = renderNav();
   fireEvent.click(screen.getByRole("button", { name: "More sections" }));
   const dialog = container.querySelector("dialog.mobile-more-sheet") as HTMLDialogElement;
@@ -80,6 +81,10 @@ test("opens More sheet with Insights/Settings/Admin links and closes on item cli
   expect(within(dialog).getByRole("link", { name: "Insights" })).toHaveAttribute(
     "href",
     "#/insights",
+  );
+  expect(within(dialog).getByRole("link", { name: "Activity" })).toHaveAttribute(
+    "href",
+    "#/activity",
   );
   expect(within(dialog).getByRole("link", { name: "Settings" })).toHaveAttribute(
     "href",
@@ -148,4 +153,20 @@ test("More button carries active styling on secondary sections when sheet closed
   expect(screen.getByRole("button", { name: "More sections" }).className).toContain(
     "active",
   );
+});
+
+
+test("More sheet Activity link navigates and More button is active while on Activity", () => {
+  const { container, onNavClick } = renderNav({ view: "activity" });
+  const moreBtn = screen.getByRole("button", { name: "More sections" });
+  expect(moreBtn.className).toContain("active");
+  expect(screen.getByRole("button", { name: "More sections" })).toHaveAttribute("aria-expanded", "false");
+
+  fireEvent.click(moreBtn);
+  const dialog = container.querySelector("dialog.mobile-more-sheet") as HTMLDialogElement;
+  const actLink = within(dialog).getByRole("link", { name: "Activity" });
+  expect(actLink).toHaveAttribute("href", "#/activity");
+  expect(actLink.className).toContain("active");
+  fireEvent.click(actLink);
+  expect(onNavClick).toHaveBeenCalledTimes(1);
 });

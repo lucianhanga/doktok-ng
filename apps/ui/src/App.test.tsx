@@ -382,7 +382,10 @@ test("phone shell renders slim header + bottom tab bar instead of tablist and na
   mockRoutes();
   render(<App />);
 
-  await screen.findByRole("navigation", { name: "Mobile sections" });
+  const bottomNav = await screen.findByRole("navigation", { name: "Mobile sections" });
+  expect(within(bottomNav).getByRole("link", { name: "Documents" })).toHaveAttribute("href", "#/documents");
+  expect(within(bottomNav).getByRole("link", { name: "Chat" })).toHaveAttribute("href", "#/chat");
+  expect(within(bottomNav).queryByRole("link", { name: "Activity" })).toBeNull();
   expect(screen.queryByRole("tablist")).toBeNull();
   expect(screen.getByRole("button", { name: "Simple" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Advanced" })).toBeInTheDocument();

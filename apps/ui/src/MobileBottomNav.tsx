@@ -16,15 +16,17 @@ export type SectionId =
   | "settings"
   | "admin";
 
+// bottom4 shell (#1034, chosen in Epic #1032 Round 3): Overview, Documents, Chat + More.
+// Activity lives inside the More sheet together with Insights, Settings, and Admin.
 const MAIN_ITEMS: { id: SectionId; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "documents", label: "Documents" },
   { id: "chat", label: "Chat" },
-  { id: "activity", label: "Activity" },
 ];
 
 const MORE_ITEMS: { id: SectionId; label: string }[] = [
   { id: "insights", label: "Insights" },
+  { id: "activity", label: "Activity" },
   { id: "settings", label: "Settings" },
   { id: "admin", label: "Admin" },
 ];

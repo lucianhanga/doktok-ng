@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 860" width="1200" height="860" role="img" aria-label="DokTok NG backup &amp; encryption pipeline (local + Azure)" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title>DokTok NG backup &amp; encryption pipeline (local + Azure)</title>
+<defs>
+<marker id="bp-arr-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+<marker id="bp-arr-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee"/></marker>
+<marker id="bp-arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/></marker>
+<marker id="bp-arr-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="bp-arr-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="bp-arr-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/></marker>
+<marker id="bp-arr-violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<linearGradient id="bp-sheen" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#22d3ee" stop-opacity="0"/><stop offset="50%" stop-color="#22d3ee" stop-opacity="0.18"/><stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="1200" height="860" rx="16" fill="#0b1220"/>
+<text x="32" y="40" fill="#e6edf7" font-size="21" font-weight="800">End-to-end backup &amp; encryption — local first, encrypted offsite</text>
+<text x="32" y="63" fill="#a3b3cc" font-size="13">pgBackRest for consistent Postgres PITR · restic for deduplicated encrypted snapshots · Azure Blob receives ciphertext only</text>
+<rect x="24" y="84" width="248" height="420" rx="14" fill="#131c2e" stroke="#60a5fa" stroke-opacity="0.3" stroke-dasharray="6 5"/>
+<text x="38" y="106" fill="#60a5fa" font-size="12" font-weight="700">LIVE SYSTEM (.81)</text>
+<g>
+<rect x="40" y="118" width="216" height="128" rx="11" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40" y="128" width="4" height="108" rx="2" fill="#60a5fa"/>
+<text x="56" y="143" fill="#e6edf7" font-size="14" font-weight="700">PostgreSQL 17 + pgvector</text>
+<text x="56" y="165" fill="#a3b3cc" font-size="12.2">DB ~0.9 GB · pgdata volume</text>
+<text x="56" y="182" fill="#a3b3cc" font-size="12.2">Continuous WAL archiving</text>
+<text x="56" y="199" fill="#a3b3cc" font-size="12.2">archive_timeout ~60s</text>
+</g>
+<g>
+<rect x="40" y="268" width="216" height="110" rx="11" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40" y="278" width="4" height="90" rx="2" fill="#60a5fa"/>
+<text x="56" y="293" fill="#e6edf7" font-size="14" font-weight="700">Document files</text>
+<text x="56" y="315" fill="#a3b3cc" font-size="12.2">doktok-files volume</text>
+<text x="56" y="332" fill="#a3b3cc" font-size="12.2">Originals + OCR searchable PDFs</text>
+<text x="56" y="349" fill="#a3b3cc" font-size="12.2">Compact searchable overlay PDFs</text>
+</g>
+<g>
+<rect x="40" y="396" width="216" height="92" rx="11" fill="#1a263d" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40" y="406" width="4" height="72" rx="2" fill="#fbbf24"/>
+<text x="56" y="421" fill="#e6edf7" font-size="14" font-weight="700">Secrets on server</text>
+<text x="56" y="443" fill="#a3b3cc" font-size="12.2">/etc/doktok/backup.env</text>
+<text x="56" y="460" fill="#a3b3cc" font-size="12.2">Mode 0600 root · never in repo</text>
+</g>
+<rect x="306" y="84" width="348" height="420" rx="14" fill="#131c2e" stroke="#34d399" stroke-opacity="0.3" stroke-dasharray="6 5"/>
+<text x="320" y="106" fill="#34d399" font-size="12" font-weight="700">LOCAL REPOSITORIES ($DOKTOK_BACKUP_DIR)</text>
+<g>
+<rect x="322" y="118" width="316" height="136" rx="11" fill="#1a263d" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="322" y="128" width="4" height="116" rx="2" fill="#34d399"/>
+<text x="338" y="143" fill="#e6edf7" font-size="14" font-weight="700">pgBackRest repo — backups/pg</text>
+<text x="338" y="165" fill="#a3b3cc" font-size="12.2">AES-256-CBC (passphrase: CIPHER_PASS)</text>
+<text x="338" y="182" fill="#a3b3cc" font-size="12.2">Weekly full · hourly diff · WAL archive</text>
+<text x="338" y="199" fill="#a3b3cc" font-size="12.2">Fresh clean full = ~0.5 GB</text>
+<rect x="558" y="128" width="70" height="22" rx="11" fill="#34d399" fill-opacity="0.16" stroke="#34d399" stroke-width="1"/>
+<text x="593.0" y="143" text-anchor="middle" fill="#34d399" font-size="11" font-weight="700">PITR</text>
+</g>
+<g>
+<rect x="322" y="268" width="316" height="130" rx="11" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="322" y="278" width="4" height="110" rx="2" fill="#22d3ee"/>
+<text x="338" y="293" fill="#e6edf7" font-size="14" font-weight="700">restic repo — backups/files</text>
+<text x="338" y="315" fill="#a3b3cc" font-size="12.2">Client-side AES-256-CTR + Poly1305</text>
+<text x="338" y="332" fill="#a3b3cc" font-size="12.2">Master key wrapped by scrypt(password)</text>
+<text x="338" y="349" fill="#a3b3cc" font-size="12.2">Dedup snapshots · forget --prune</text>
+<rect x="558" y="278" width="70" height="22" rx="11" fill="#22d3ee" fill-opacity="0.16" stroke="#22d3ee" stroke-width="1"/>
+<text x="593.0" y="293" text-anchor="middle" fill="#22d3ee" font-size="11" font-weight="700">restic</text>
+</g>
+<g>
+<rect x="322" y="412" width="316" height="78" rx="11" fill="#1a263d" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="322" y="422" width="4" height="58" rx="2" fill="#94a3b8"/>
+<text x="338" y="437" fill="#e6edf7" font-size="14" font-weight="700">status/ sentinels + history.jsonl</text>
+<text x="338" y="459" fill="#a3b3cc" font-size="12.2">Freshness JSON for DRP panel · NOT secrets</text>
+</g>
+<rect x="730" y="84" width="446" height="420" rx="14" fill="#131c2e" stroke="#a78bfa" stroke-opacity="0.3" stroke-dasharray="6 5"/>
+<text x="744" y="106" fill="#a78bfa" font-size="12" font-weight="700">AZURE BLOB STORAGE — CIPHERTEXT ONLY</text>
+<g>
+<rect x="746" y="112" width="414" height="62" rx="11" fill="#1a263d" stroke="#a78bfa" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="746" y="122" width="4" height="42" rx="2" fill="#a78bfa"/>
+<text x="762" y="137" fill="#e6edf7" font-size="14" font-weight="700">Account: doktokng  (Hot tier)</text>
+<text x="762" y="159" fill="#a3b3cc" font-size="12.2">Container: doktok-backups</text>
+</g>
+<g>
+<rect x="746" y="180" width="414" height="118" rx="11" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="746" y="190" width="4" height="98" rx="2" fill="#22d3ee"/>
+<text x="762" y="205" fill="#e6edf7" font-size="14" font-weight="700">Prefix files/ — Azure restic repo</text>
+<text x="762" y="227" fill="#a3b3cc" font-size="12.2">azure:doktok-backups:/files</text>
+<text x="762" y="244" fill="#a3b3cc" font-size="12.2">Backs up live files tree (dedup + restic AES)</text>
+<text x="762" y="261" fill="#a3b3cc" font-size="12.2">Hourly sync timer · incremental dedup</text>
+<rect x="1074.6" y="190" width="75.4" height="22" rx="11" fill="#22d3ee" fill-opacity="0.16" stroke="#22d3ee" stroke-width="1"/>
+<text x="1112.3" y="205" text-anchor="middle" fill="#22d3ee" font-size="11" font-weight="700">Encrypted</text>
+</g>
+<g>
+<rect x="746" y="312" width="414" height="118" rx="11" fill="#1a263d" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="746" y="322" width="4" height="98" rx="2" fill="#34d399"/>
+<text x="762" y="337" fill="#e6edf7" font-size="14" font-weight="700">Prefix pg/ — Azure restic repo</text>
+<text x="762" y="359" fill="#a3b3cc" font-size="12.2">azure:doktok-backups:/pg</text>
+<text x="762" y="376" fill="#a3b3cc" font-size="12.2">Restic repo wrapping local pgBackRest repo</text>
+<text x="762" y="393" fill="#a3b3cc" font-size="12.2">Outer restic AES + inner pgBackRest AES-CBC</text>
+<rect x="1074.6" y="322" width="75.4" height="22" rx="11" fill="#34d399" fill-opacity="0.16" stroke="#34d399" stroke-width="1"/>
+<text x="1112.3" y="337" text-anchor="middle" fill="#34d399" font-size="11" font-weight="700">Encrypted</text>
+</g>
+<path id="bp-pg-base" d="M 256 160 L 318 160" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="2.6s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#bp-pg-base"/></animateMotion></circle>
+<circle r="4.2" fill="#34d399"><animateMotion dur="2.6s" repeatCount="indefinite" begin="-1.30s" rotate="auto"><mpath href="#bp-pg-base"/></animateMotion></circle>
+<path id="bp-pg-wal" d="M 256 206 L 318 206" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="3.2s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#bp-pg-wal"/></animateMotion></circle>
+<circle r="4.2" fill="#34d399"><animateMotion dur="3.2s" repeatCount="indefinite" begin="-1.60s" rotate="auto"><mpath href="#bp-pg-wal"/></animateMotion></circle>
+<rect x="250.0" y="124.0" width="76.0" height="22" rx="6" fill="#131c2e" stroke="#34d399" stroke-opacity="0.6"/>
+<text x="288" y="139.0" text-anchor="middle" fill="#e6edf7" font-size="10.5" font-weight="600">base + WAL</text>
+<path id="bp-files-local" d="M 256 320 L 318 320" fill="none" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#22d3ee"><animateMotion dur="2.5s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#bp-files-local"/></animateMotion></circle>
+<circle r="4.2" fill="#22d3ee"><animateMotion dur="2.5s" repeatCount="indefinite" begin="-1.25s" rotate="auto"><mpath href="#bp-files-local"/></animateMotion></circle>
+<path id="bp-azure-pg" d="M 638 210 C 688 210, 690 370, 742 370" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="3.4s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#bp-azure-pg"/></animateMotion></circle>
+<circle r="4.2" fill="#34d399"><animateMotion dur="3.4s" repeatCount="indefinite" begin="-1.70s" rotate="auto"><mpath href="#bp-azure-pg"/></animateMotion></circle>
+<path id="bp-azure-files" d="M 638 325 C 686 325, 692 238, 742 238" fill="none" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#22d3ee"><animateMotion dur="3.4s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#bp-azure-files"/></animateMotion></circle>
+<circle r="4.2" fill="#22d3ee"><animateMotion dur="3.4s" repeatCount="indefinite" begin="-1.70s" rotate="auto"><mpath href="#bp-azure-files"/></animateMotion></circle>
+<rect x="644.7" y="259.0" width="94.6" height="22" rx="6" fill="#131c2e" stroke="#a78bfa" stroke-opacity="0.6"/>
+<text x="692" y="274.0" text-anchor="middle" fill="#e6edf7" font-size="10.5" font-weight="600">azure-sync.sh</text>
+<g>
+<rect x="40" y="532" width="548" height="108" rx="11" fill="#1a263d" stroke="#f87171" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40" y="542" width="4" height="88" rx="2" fill="#f87171"/>
+<text x="56" y="557" fill="#e6edf7" font-size="14" font-weight="700">Two-SAS ransomware split (HTTPS only, expiring)</text>
+<text x="56" y="579" fill="#a3b3cc" font-size="12.2">Sync SAS (rwcl — NO delete): every upload; cannot erase offsite history.</text>
+<text x="56" y="596" fill="#a3b3cc" font-size="12.2">Prune SAS (rwcld — delete): forget/prune + lock cleanup only; host-only.</text>
+<rect x="463.0" y="542" width="115.0" height="22" rx="11" fill="#f87171" fill-opacity="0.16" stroke="#f87171" stroke-width="1"/>
+<text x="520.5" y="557" text-anchor="middle" fill="#f87171" font-size="11" font-weight="700">Anti-ransomware</text>
+</g>
+<g>
+<rect x="612" y="532" width="564" height="108" rx="11" fill="#1a263d" stroke="#a78bfa" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="612" y="542" width="4" height="88" rx="2" fill="#a78bfa"/>
+<text x="628" y="557" fill="#e6edf7" font-size="14" font-weight="700">Offsite retention &amp; protection</text>
+<text x="628" y="579" fill="#a3b3cc" font-size="12.2">restic forget --prune: keep-daily 7 · keep-weekly 4 · keep-monthly 12 · keep-yearly 1.</text>
+<text x="628" y="596" fill="#a3b3cc" font-size="12.2">Azure Blob versioning + soft-delete carry deletion protection (no WORM block).</text>
+</g>
+<text x="32" y="678" fill="#e6edf7" font-size="16" font-weight="700">Restore entry points (require off-box passwords — see diagram 3)</text>
+<g>
+<rect x="40" y="698" width="270" height="128" rx="11" fill="#1a263d" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40" y="708" width="4" height="108" rx="2" fill="#34d399"/>
+<text x="56" y="723" fill="#e6edf7" font-size="14" font-weight="700">Local restore</text>
+<text x="56" y="745" fill="#a3b3cc" font-size="12.2">deploy/restore.sh &lt;files_target&gt; [PITR]</text>
+<text x="56" y="762" fill="#a3b3cc" font-size="12.2">Fastest when box + local repo intact</text>
+<text x="56" y="779" fill="#a3b3cc" font-size="12.2">Needs RESTIC + CIPHER passwords</text>
+</g>
+<g>
+<rect x="330" y="698" width="290" height="128" rx="11" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="330" y="708" width="4" height="108" rx="2" fill="#22d3ee"/>
+<text x="346" y="723" fill="#e6edf7" font-size="14" font-weight="700">Offsite restore (new machine)</text>
+<text x="346" y="745" fill="#a3b3cc" font-size="12.2">deploy/azure-fetch.sh → restore.sh</text>
+<text x="346" y="762" fill="#a3b3cc" font-size="12.2">Pulls from Azure into staging dir</text>
+<text x="346" y="779" fill="#a3b3cc" font-size="12.2">Needs RESTIC pass + SAS + Portal login</text>
+</g>
+<g>
+<rect x="640" y="698" width="260" height="128" rx="11" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="640" y="708" width="4" height="108" rx="2" fill="#60a5fa"/>
+<text x="656" y="723" fill="#e6edf7" font-size="14" font-weight="700">Portable export / import</text>
+<text x="656" y="745" fill="#a3b3cc" font-size="12.2">UI one-file export (encrypted)</text>
+<text x="656" y="762" fill="#a3b3cc" font-size="12.2">Cross-instance / device-to-device</text>
+<text x="656" y="779" fill="#a3b3cc" font-size="12.2">Independent of restic/pg repos</text>
+</g>
+<g>
+<rect x="920" y="698" width="256" height="128" rx="11" fill="#1a263d" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="920" y="708" width="4" height="108" rx="2" fill="#fbbf24"/>
+<text x="936" y="723" fill="#e6edf7" font-size="14" font-weight="700">No-risk restore drill</text>
+<text x="936" y="745" fill="#a3b3cc" font-size="12.2">deploy/restore-drill.sh (weekly)</text>
+<text x="936" y="762" fill="#a3b3cc" font-size="12.2">PITR proof + row counts to temp</text>
+<text x="936" y="779" fill="#a3b3cc" font-size="12.2">Never overwrites live data</text>
+</g>
+</svg>

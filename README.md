@@ -29,7 +29,7 @@ inspired by [personal-ai](https://github.com/lucianhanga/personal-ai).
 | **Memory** | **Mem0 OSS** on PostgreSQL (no SQLite/Qdrant sidecars): separate recall vs learn toggles, `"Remember this:"` commands, version history, per-answer `Memory used` chips, user-scoped management | [ADR-0027](docs/adr/ADR-0027-mem0-long-term-memory.md) |
 | **Knowledge graph** | Clean PERSON identities, OCR-aware cascade, **Duplicates inbox** (batch Unite, Merge basket, custom names, lineage-backed Undo), **Canvas / Flow** views, A→B Trace path, Full screen & New window, KAG linking into chat | [KG entities & UI](docs/architecture/knowledge-graph-entities.md) |
 | **Interfaces** | Web UI (Overview, Documents, Insights, Chat, Activity, Settings, Admin), **Android app** (Expo), **read-only MCP** stdio server (`search_documents`, `list_documents`, `aggregate_records`) | [Mobile README](apps/mobile/README.md) · [MCP server](apps/mcp/doktok_mcp/server.py) |
-| **Tenancy, security & DR** | Tenant isolation (`tenant_id` + per-tenant folders), viewer/editor/admin RBAC, opt-in JWT login, host console tier, restic + pgBackRest PITR + Azure offsite backup, DRP drills | [RBAC ADR-0024](docs/adr/ADR-0024-tenant-user-management-and-rbac.md) · [Backup ADR-0026](docs/adr/ADR-0026-incremental-offsite-restic-transport.md) |
+| **Tenancy, security & DR** | Tenant isolation (`tenant_id` + per-tenant folders), viewer/editor/admin RBAC, opt-in JWT login, host console tier, restic + pgBackRest PITR + Azure offsite backup, DRP drills | [RBAC ADR-0024](docs/adr/ADR-0024-tenant-user-management-and-rbac.md) · [DRP runbook](docs/operations/backup-and-recovery.md) · [Interactive backup guide](docs/operations/backup-architecture.html) · [ADR-0026](docs/adr/ADR-0026-incremental-offsite-restic-transport.md) |
 
 ## Technology stack
 
@@ -148,7 +148,7 @@ docs/                Architecture, ADRs, operations runbooks, interactive guides
 | [running.md](docs/operations/running.md) | Local dev startup, Docker volumes, reboot persistence, model preflight, cron backups, login/tenant walkthrough, voice LAN/TLS notes |
 | [deploy-fresh-box-runbook.md](docs/operations/deploy-fresh-box-runbook.md) | Bootstrap a new server from scratch: SSH, packages, `.env.production`, image build, pgBackRest stanza, verification |
 | [deployment-trigkey-n95.md](docs/operations/deployment-trigkey-n95.md) | Small fanless CPU deployment and hybrid local/OpenAI model split |
-| [backup-and-recovery.md](docs/operations/backup-and-recovery.md) · [backup-restore-consistency.md](docs/operations/backup-restore-consistency.md) | Backup cadence, restic + pgBackRest legs, Azure sync, restore consistency & drills (`make verify-recovery`, `make drp-selftest`) |
+| [backup-and-recovery.md](docs/operations/backup-and-recovery.md) · [Interactive backup guide](docs/operations/backup-architecture.html) · [backup-restore-consistency.md](docs/operations/backup-restore-consistency.md) | Backup cadence, restic + pgBackRest legs, Azure sync, restore consistency & drills (`make verify-recovery`, `make drp-selftest`) |
 | [performance-and-ollama.md](docs/operations/performance-and-ollama.md) | Ollama parallelism, CPU/GPU hardware tuning and model memory budgets |
 | [security-runbook.md](docs/operations/security-runbook.md) · [SECURITY.md](SECURITY.md) | Threat model, host hardening, secrets rotation, vulnerability reporting |
 | [testing.md](docs/operations/testing.md) | Test architecture, Postgres test database, Python/UI/Chrome layout gates |

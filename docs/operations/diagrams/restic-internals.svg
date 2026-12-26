@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 820" width="1200" height="820" role="img" aria-label="Inside restic — deduplication, snapshots, and client-side encryption" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title>Inside restic — deduplication, snapshots, and client-side encryption</title>
+<defs>
+<marker id="ri-arr-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+<marker id="ri-arr-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee"/></marker>
+<marker id="ri-arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/></marker>
+<marker id="ri-arr-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="ri-arr-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="ri-arr-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/></marker>
+<marker id="ri-arr-violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<linearGradient id="ri-sheen" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#22d3ee" stop-opacity="0"/><stop offset="50%" stop-color="#22d3ee" stop-opacity="0.18"/><stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="1200" height="820" rx="16" fill="#0b1220"/>
+<text x="32" y="40" fill="#e6edf7" font-size="21" font-weight="800">Inside restic — snapshots, deduplication &amp; client-side encryption</text>
+<text x="32" y="63" fill="#a3b3cc" font-size="13">Deduplication happens BEFORE encryption · only new ciphertext packs are uploaded to Azure · password unlocks master key locally</text>
+<rect x="24" y="84" width="340" height="456" rx="14" fill="#131c2e" stroke="#60a5fa" stroke-opacity="0.3" stroke-dasharray="6 5"/>
+<text x="38" y="106" fill="#60a5fa" font-size="12" font-weight="700">1 · INPUT FILES → CHUNKS</text>
+<g>
+<rect x="40" y="118" width="308" height="84" rx="11" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40" y="128" width="4" height="64" rx="2" fill="#60a5fa"/>
+<text x="56" y="143" fill="#e6edf7" font-size="14" font-weight="700">Snapshot A · 3 documents</text>
+<text x="56" y="165" fill="#a3b3cc" font-size="12.2">report-A.pdf · report-B.pdf · scan-C.jpg</text>
+</g>
+<g>
+<rect x="40" y="214" width="308" height="84" rx="11" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40" y="224" width="4" height="64" rx="2" fill="#60a5fa"/>
+<text x="56" y="239" fill="#e6edf7" font-size="14" font-weight="700">Snapshot B (later) · B edited</text>
+<text x="56" y="261" fill="#a3b3cc" font-size="12.2">Only part of report-B.pdf changed</text>
+</g>
+<rect x="44" y="326" width="50" height="42" rx="7" fill="#22d3ee" fill-opacity="0.22" stroke="#22d3ee" stroke-width="1.6"/>
+<text x="69" y="352" text-anchor="middle" fill="#e6edf7" font-size="13" font-weight="700">c1</text>
+<text x="69" y="386" text-anchor="middle" fill="#a3b3cc" font-size="10.5">reused</text>
+<rect x="104" y="326" width="50" height="42" rx="7" fill="#34d399" fill-opacity="0.22" stroke="#34d399" stroke-width="1.6"/>
+<text x="129" y="352" text-anchor="middle" fill="#e6edf7" font-size="13" font-weight="700">c2*</text>
+<text x="129" y="386" text-anchor="middle" fill="#a3b3cc" font-size="10.5">reused</text>
+<rect x="164" y="326" width="50" height="42" rx="7" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.6"/>
+<text x="189" y="352" text-anchor="middle" fill="#e6edf7" font-size="13" font-weight="700">c3</text>
+<text x="189" y="386" text-anchor="middle" fill="#a3b3cc" font-size="10.5">changed</text>
+<rect x="224" y="326" width="50" height="42" rx="7" fill="#a78bfa" fill-opacity="0.22" stroke="#a78bfa" stroke-width="1.6"/>
+<text x="249" y="352" text-anchor="middle" fill="#e6edf7" font-size="13" font-weight="700">c4</text>
+<text x="249" y="386" text-anchor="middle" fill="#a3b3cc" font-size="10.5">reused</text>
+<rect x="284" y="326" width="50" height="42" rx="7" fill="#60a5fa" fill-opacity="0.22" stroke="#60a5fa" stroke-width="1.6"/>
+<text x="309" y="352" text-anchor="middle" fill="#e6edf7" font-size="13" font-weight="700">c5</text>
+<text x="309" y="386" text-anchor="middle" fill="#a3b3cc" font-size="10.5">reused</text>
+<text x="54" y="322" fill="#a3b3cc" font-size="11.5">Chunk IDs (hash of plaintext):</text>
+<g>
+<rect x="40" y="408" width="308" height="114" rx="11" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40" y="418" width="4" height="94" rx="2" fill="#22d3ee"/>
+<text x="56" y="433" fill="#e6edf7" font-size="14" font-weight="700">Deduplication rule</text>
+<text x="56" y="455" fill="#a3b3cc" font-size="12.2">Chunk c1,c3,c4 identical → hash matches</text>
+<text x="56" y="472" fill="#a3b3cc" font-size="12.2">existing index → stored once, skipped</text>
+<text x="56" y="489" fill="#a3b3cc" font-size="12.2">Only changed chunk is packed/uploaded</text>
+</g>
+<rect x="400" y="84" width="360" height="456" rx="14" fill="#131c2e" stroke="#34d399" stroke-opacity="0.3" stroke-dasharray="6 5"/>
+<text x="414" y="106" fill="#34d399" font-size="12" font-weight="700">2 · SNAPSHOT TREE → PACK POOL</text>
+<g>
+<rect x="416" y="118" width="148" height="74" rx="11" fill="#1a263d" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="416" y="128" width="4" height="54" rx="2" fill="#34d399"/>
+<text x="432" y="143" fill="#e6edf7" font-size="14" font-weight="700">Snapshot A tree</text>
+<text x="432" y="165" fill="#a3b3cc" font-size="12.2">points to c1..c5</text>
+</g>
+<g>
+<rect x="592" y="118" width="152" height="74" rx="11" fill="#1a263d" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="592" y="128" width="4" height="54" rx="2" fill="#34d399"/>
+<text x="608" y="143" fill="#e6edf7" font-size="14" font-weight="700">Snapshot B tree</text>
+<text x="608" y="165" fill="#a3b3cc" font-size="12.2">reuses 4/5 chunks</text>
+</g>
+<path id="ri-t1-p" d="M 490 192 L 490 306" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="3s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-t1-p"/></animateMotion></circle>
+<path id="ri-t2-p" d="M 668 192 L 668 306" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="3s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-t2-p"/></animateMotion></circle>
+<g>
+<rect x="416" y="310" width="328" height="96" rx="11" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="416" y="320" width="4" height="76" rx="2" fill="#22d3ee"/>
+<text x="432" y="335" fill="#e6edf7" font-size="14" font-weight="700">Encrypted pack pool</text>
+<text x="432" y="357" fill="#a3b3cc" font-size="12.2">Packs hold ciphertext chunks, deduplicated</text>
+<text x="432" y="374" fill="#a3b3cc" font-size="12.2">Uploaded once to Azure files/data/ prefix</text>
+<rect x="625.6" y="320" width="108.39999999999999" height="22" rx="11" fill="#22d3ee" fill-opacity="0.16" stroke="#22d3ee" stroke-width="1"/>
+<text x="679.8" y="335" text-anchor="middle" fill="#22d3ee" font-size="11" font-weight="700">Only new bytes</text>
+</g>
+<g>
+<rect x="416" y="426" width="328" height="100" rx="11" fill="#1a263d" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="416" y="436" width="4" height="80" rx="2" fill="#34d399"/>
+<text x="432" y="451" fill="#e6edf7" font-size="14" font-weight="700">Snapshot manifest (snapshots/&lt;id&gt;)</text>
+<text x="432" y="473" fill="#a3b3cc" font-size="12.2">Tiny JSON (also encrypted) → root tree hash</text>
+<text x="432" y="490" fill="#a3b3cc" font-size="12.2">Points at chunk IDs → immutable version</text>
+<text x="432" y="507" fill="#a3b3cc" font-size="12.2">Forget/prune drops tree refs, then free packs</text>
+</g>
+<path id="ri-p1" d="M 342 348 L 412 348" fill="none" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#22d3ee"><animateMotion dur="2.8s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-p1"/></animateMotion></circle>
+<circle r="4.2" fill="#22d3ee"><animateMotion dur="2.8s" repeatCount="indefinite" begin="-1.40s" rotate="auto"><mpath href="#ri-p1"/></animateMotion></circle>
+<path id="ri-t1-p" d="M 490 192 L 490 306" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="3s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-t1-p"/></animateMotion></circle>
+<path id="ri-t2-p" d="M 668 192 L 668 306" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="3s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-t2-p"/></animateMotion></circle>
+<path id="ri-p2" d="M 580 358 L 580 422" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="2.6s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-p2"/></animateMotion></circle>
+<circle r="4.2" fill="#34d399"><animateMotion dur="2.6s" repeatCount="indefinite" begin="-1.30s" rotate="auto"><mpath href="#ri-p2"/></animateMotion></circle>
+<rect x="796" y="84" width="380" height="456" rx="14" fill="#131c2e" stroke="#fbbf24" stroke-opacity="0.3" stroke-dasharray="6 5"/>
+<text x="810" y="106" fill="#fbbf24" font-size="12" font-weight="700">3 · ENCRYPTION STACK (CLIENT-SIDE)</text>
+<g>
+<rect x="812" y="114" width="348" height="92" rx="11" fill="#1a263d" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="812" y="124" width="4" height="72" rx="2" fill="#94a3b8"/>
+<text x="828" y="139" fill="#e6edf7" font-size="14" font-weight="700">Raw chunk plaintext</text>
+<text x="828" y="161" fill="#a3b3cc" font-size="12.2">Readable only inside DokTok host RAM</text>
+</g>
+<g>
+<rect x="812" y="232" width="348" height="104" rx="11" fill="#1a263d" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="812" y="242" width="4" height="84" rx="2" fill="#34d399"/>
+<text x="828" y="257" fill="#e6edf7" font-size="14" font-weight="700">AES-256-CTR + Poly1305 MAC</text>
+<text x="828" y="279" fill="#a3b3cc" font-size="12.2">Symmetric authenticated encryption per chunk</text>
+<text x="828" y="296" fill="#a3b3cc" font-size="12.2">Random nonce per encryption → fresh ciphertext</text>
+<text x="828" y="313" fill="#a3b3cc" font-size="12.2">Tamper detection on decrypt/read</text>
+</g>
+<g>
+<rect x="812" y="362" width="348" height="80" rx="11" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="812" y="372" width="4" height="60" rx="2" fill="#60a5fa"/>
+<text x="828" y="387" fill="#e6edf7" font-size="14" font-weight="700">HTTPS transport → Azure Blob</text>
+<text x="828" y="409" fill="#a3b3cc" font-size="12.2">Only ciphertext bytes cross network</text>
+</g>
+<g>
+<rect x="812" y="458" width="348" height="70" rx="11" fill="#1a263d" stroke="#a78bfa" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="812" y="468" width="4" height="50" rx="2" fill="#a78bfa"/>
+<text x="828" y="483" fill="#e6edf7" font-size="14" font-weight="700">Azure stores ciphertext only</text>
+<text x="828" y="505" fill="#a3b3cc" font-size="12.2">Storage admin sees noise without password</text>
+<rect x="1041.6" y="468" width="108.39999999999999" height="22" rx="11" fill="#a78bfa" fill-opacity="0.16" stroke="#a78bfa" stroke-width="1"/>
+<text x="1095.8" y="483" text-anchor="middle" fill="#a78bfa" font-size="11" font-weight="700">Zero knowledge</text>
+</g>
+<path id="ri-e1" d="M 986 206 L 986 228" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="2s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-e1"/></animateMotion></circle>
+<path id="ri-e2" d="M 986 336 L 986 358" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="2s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-e2"/></animateMotion></circle>
+<path id="ri-e3" d="M 986 442 L 986 456" fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#34d399"><animateMotion dur="2s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-e3"/></animateMotion></circle>
+<rect x="24" y="562" width="1152" height="238" rx="14" fill="#131c2e" stroke="#f87171" stroke-opacity="0.3" stroke-dasharray="6 5"/>
+<text x="38" y="584" fill="#f87171" font-size="12" font-weight="700">4 · WHERE THE MASTER KEY LIVES (SCRYPT PASSWORD WRAPPING)</text>
+<g>
+<rect x="40" y="598" width="320" height="178" rx="11" fill="#1a263d" stroke="#f87171" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40" y="608" width="4" height="158" rx="2" fill="#f87171"/>
+<text x="56" y="623" fill="#e6edf7" font-size="14" font-weight="700">Your password (DOKTOK_RESTIC_PASSWORD)</text>
+<text x="56" y="645" fill="#a3b3cc" font-size="12.2">Chosen secret — NEVER stored in repo/Azure</text>
+<text x="56" y="662" fill="#a3b3cc" font-size="12.2">Lives on server in /etc/doktok/backup.env (0600)</text>
+<text x="56" y="679" fill="#a3b3cc" font-size="12.2">MUST also be saved off-box (password manager)</text>
+</g>
+<g>
+<rect x="404" y="598" width="344" height="178" rx="11" fill="#1a263d" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="404" y="608" width="4" height="158" rx="2" fill="#fbbf24"/>
+<text x="420" y="623" fill="#e6edf7" font-size="14" font-weight="700">scrypt KDF (salt, N, r, p)</text>
+<text x="420" y="645" fill="#a3b3cc" font-size="12.2">Memory-hard key derivation from password</text>
+<text x="420" y="662" fill="#a3b3cc" font-size="12.2">Slows brute-force guesses deliberately</text>
+<text x="420" y="679" fill="#a3b3cc" font-size="12.2">Derives wrapping key on your machine</text>
+</g>
+<g>
+<rect x="792" y="598" width="368" height="178" rx="11" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="792" y="608" width="4" height="158" rx="2" fill="#22d3ee"/>
+<text x="808" y="623" fill="#e6edf7" font-size="14" font-weight="700">keys/&lt;keyid&gt; blob in Azure</text>
+<text x="808" y="645" fill="#a3b3cc" font-size="12.2">Holds master key encrypted by wrapping key</text>
+<text x="808" y="662" fill="#a3b3cc" font-size="12.2">Raw fields: kdf=scrypt, salt, N/r/p, data</text>
+<text x="808" y="679" fill="#a3b3cc" font-size="12.2">Wrong password → stays locked</text>
+</g>
+<path id="ri-k1" d="M 360 687 L 400 687" fill="none" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#fbbf24"><animateMotion dur="3s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-k1"/></animateMotion></circle>
+<circle r="4.2" fill="#fbbf24"><animateMotion dur="3s" repeatCount="indefinite" begin="-1.50s" rotate="auto"><mpath href="#ri-k1"/></animateMotion></circle>
+<path id="ri-k2" d="M 748 687 L 788 687" fill="none" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="2"/>
+<circle r="4.2" fill="#fbbf24"><animateMotion dur="3s" repeatCount="indefinite" begin="-0.00s" rotate="auto"><mpath href="#ri-k2"/></animateMotion></circle>
+<circle r="4.2" fill="#fbbf24"><animateMotion dur="3s" repeatCount="indefinite" begin="-1.50s" rotate="auto"><mpath href="#ri-k2"/></animateMotion></circle>
+</svg>

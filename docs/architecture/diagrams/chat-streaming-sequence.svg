@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 880" width="1200" height="880" role="img" aria-label="SSE streaming sequence, memory integration and persistence lifelines" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title>SSE streaming sequence, memory integration and persistence lifelines</title>
+<defs>
+<marker id="sq-arr-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+<marker id="sq-arr-quick" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee"/></marker>
+<marker id="sq-arr-deep" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/></marker>
+<marker id="sq-arr-agentic" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<marker id="sq-arr-mem" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="sq-arr-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="sq-arr-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/></marker>
+</defs>
+<rect x="0" y="0" width="1200" height="880" rx="16" fill="#0b1220"/>
+<text x="32" y="40" fill="#e6edf7" font-size="21" font-weight="800">Sequence: one streamed chat turn with memory &amp; persistence</text>
+<text x="32" y="63" fill="#a3b3cc" font-size="13">SSE order guarantees, Incognito bypass and post-turn learning (routers/chat.py + memory/service.py)</text>
+<rect x="60" y="84" width="200" height="42" rx="10" fill="#22d3ee" fill-opacity="0.18" stroke="#22d3ee"/>
+<text x="160.0" y="111" text-anchor="middle" fill="#22d3ee" font-size="13.5" font-weight="700">Browser (ChatPanel)</text>
+<line x1="160.0" y1="126" x2="160.0" y2="848" stroke="#2c3c5c" stroke-width="2" stroke-dasharray="4 4"/>
+<rect x="315" y="84" width="255" height="42" rx="10" fill="#94a3b8" fill-opacity="0.18" stroke="#94a3b8"/>
+<text x="442.5" y="111" text-anchor="middle" fill="#94a3b8" font-size="13.5" font-weight="700">FastAPI /chat/stream</text>
+<line x1="442.5" y1="126" x2="442.5" y2="848" stroke="#2c3c5c" stroke-width="2" stroke-dasharray="4 4"/>
+<rect x="585" y="84" width="255" height="42" rx="10" fill="#60a5fa" fill-opacity="0.18" stroke="#60a5fa"/>
+<text x="712.5" y="111" text-anchor="middle" fill="#60a5fa" font-size="13.5" font-weight="700">Level pipeline</text>
+<line x1="712.5" y1="126" x2="712.5" y2="848" stroke="#2c3c5c" stroke-width="2" stroke-dasharray="4 4"/>
+<rect x="855" y="84" width="285" height="42" rx="10" fill="#34d399" fill-opacity="0.18" stroke="#34d399"/>
+<text x="997.5" y="111" text-anchor="middle" fill="#34d399" font-size="13.5" font-weight="700">Mem0 + PostgreSQL</text>
+<line x1="997.5" y1="126" x2="997.5" y2="848" stroke="#2c3c5c" stroke-width="2" stroke-dasharray="4 4"/>
+<rect x="36" y="136" width="1128" height="24" rx="6" fill="#131c2e"/>
+<text x="48" y="152" fill="#7c8fae" font-size="11" font-weight="700">1 · Connection, thread context &amp; guards (all synchronous before stream body)</text>
+<path d="M 160 182 L 442 182" fill="none" stroke="#22d3ee" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-quick)"/>
+<text x="301.0" y="175.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">POST /chat/stream (question, memory_read/write, incognito)</text>
+<path d="M 442 222 L 997 222" fill="none" stroke="#94a3b8" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-slate)"/>
+<text x="719.5" y="215.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">Acquire semaphore (else 429) · load thread &amp; fold summary</text>
+<path d="M 442 262 L 997 262" fill="none" stroke="#34d399" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-mem)"/>
+<text x="719.5" y="255.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">If explicit &#x27;Remember this:&#x27; &amp; !incognito: add_explicit(infer=False)</text>
+<text x="719.5" y="278.0" text-anchor="middle" fill="#a3b3cc" font-size="10.5">Synchronous, no LLM extraction — result saved for saved_memories</text>
+<rect x="36" y="286" width="1128" height="24" rx="6" fill="#131c2e"/>
+<text x="48" y="302" fill="#7c8fae" font-size="11" font-weight="700">2 · Stream opens — router wraps pipeline events and injects ONE memory event</text>
+<path d="M 442 336 L 997 336" fill="none" stroke="#34d399" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-mem)"/>
+<text x="719.5" y="329.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">Parallel retrieval recalls memories via recall_fn (if read enabled)</text>
+<path d="M 997 378 L 442 378" fill="none" stroke="#34d399" stroke-width="2" stroke-opacity="0.85" stroke-dasharray="5 4" marker-end="url(#sq-arr-mem)"/>
+<text x="719.5" y="371.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">Returns recalled MemorySource[] (captured in router list)</text>
+<path d="M 442 424 L 160 424" fill="none" stroke="#60a5fa" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-deep)"/>
+<text x="301.0" y="417.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">meta + step_start/step events (pipeline stages live)</text>
+<text x="301.0" y="440.0" text-anchor="middle" fill="#a3b3cc" font-size="10.5">UI updates trace timeline and live timers</text>
+<path d="M 442 472 L 160 472" fill="none" stroke="#34d399" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-mem)"/>
+<text x="301.0" y="465.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">type=&#x27;memory&#x27; { memories, saved_memories } (once, before first token)</text>
+<text x="301.0" y="488.0" text-anchor="middle" fill="#a3b3cc" font-size="10.5">UI renders &#x27;Memory used&#x27; / &#x27;Saved to memory&#x27; chips</text>
+<path d="M 712 522 L 160 522" fill="none" stroke="#60a5fa" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-deep)"/>
+<text x="436.0" y="515.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">Quick/Deep: token deltas live · Agentic: step_progress + reasoning live</text>
+<rect x="36" y="546" width="1128" height="24" rx="6" fill="#131c2e"/>
+<text x="48" y="562" fill="#7c8fae" font-size="11" font-weight="700">3 · Finalization &amp; durable persistence (router finally releases chat semaphore)</text>
+<path d="M 712 594 L 442 594" fill="none" stroke="#60a5fa" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-deep)"/>
+<text x="577.0" y="587.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">Quick/Deep: ranking + sources + metrics + done(grounded)</text>
+<path d="M 442 634 L 160 634" fill="none" stroke="#60a5fa" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-deep)"/>
+<text x="301.0" y="627.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">Forward ranking → sources → token slices (Agentic) → metrics → done</text>
+<path d="M 442 676 L 997 676" fill="none" stroke="#34d399" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sq-arr-mem)"/>
+<text x="719.5" y="669.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">Persist assistant message (citations, steps, metrics, memories jsonb)</text>
+<rect x="36" y="702" width="1128" height="24" rx="6" fill="#131c2e"/>
+<text x="48" y="718" fill="#7c8fae" font-size="11" font-weight="700">4 · Post-answer background learning (only if Learn memories on &amp; !incognito &amp; !explicit)</text>
+<path d="M 442 750 L 997 750" fill="none" stroke="#34d399" stroke-width="2" stroke-opacity="0.85" stroke-dasharray="5 4" marker-end="url(#sq-arr-mem)"/>
+<text x="719.5" y="743.0" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="600">schedule_turn_learning (bounded pool, returns immediately)</text>
+<text x="815" y="780" text-anchor="middle" fill="#a3b3cc" font-size="11">Background worker: Mem0.add(infer=True) → filter noise → insert + history ADD</text>
+<rect x="40" y="798" width="1120" height="66" rx="10" fill="#1a263d" stroke="#f87171" stroke-opacity="0.5"/><text x="58" y="819" fill="#f87171" font-size="12" font-weight="700">Incognito &amp; disconnect rules:</text><text x="58" y="837" fill="#a3b3cc" font-size="11.5">incognito=True → skips _load_thread persistence, recall, explicit save, auto-learn and append_message.</text><text x="58" y="854" fill="#a3b3cc" font-size="11.5">Browser disconnect (or Stop) closes SSE generator via disconnect guard; chat semaphore always released in finally.</text>
+</svg>

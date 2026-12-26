@@ -1,5 +1,7 @@
 # ADR-0022: Agentic chat with tool-calling (LangGraph orchestration)
 
+> Current implementation & architecture guide (Pydantic AI runtime, tools, judge): [Chat with documents](../architecture/chat-with-documents.md) · [Interactive HTML guide](../architecture/chat-with-documents.html)
+
 ## Status
 
 Accepted - amends ADR-0018 (the "deterministic conversational-RAG workflow, **not** an agent"

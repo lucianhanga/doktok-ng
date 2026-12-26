@@ -98,6 +98,7 @@ extend-exclude = ["node_modules", ".venv"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "W", "C4", "SIM"]
+per-file-ignores = { "scripts/build_chat_docs.py" = ["E501"] }  # embedded HTML/CSS/JS templates
 
 [tool.mypy]
 python_version = "3.12"

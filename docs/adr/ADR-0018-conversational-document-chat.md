@@ -1,5 +1,7 @@
 # ADR-0018: Conversational document chat (multi-turn RAG)
 
+> Current implementation & architecture guide: [Chat with documents](../architecture/chat-with-documents.md) · [Interactive HTML guide](../architecture/chat-with-documents.html)
+
 ## Status
 
 Accepted - amended by ADR-0022 (agentic chat with tool-calling). The deterministic pipeline below

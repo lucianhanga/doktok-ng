@@ -76,6 +76,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documents are accepted by default; batch caps remain `DOKTOK_MAX_UPLOAD_FILES` (101) and
   `DOKTOK_MAX_UPLOAD_MB` (4040).
 
+- **Chat documentation, SVG diagrams & interactive HTML guide (#1000).** Added
+  `docs/architecture/chat-with-documents.md` (user guide + under-the-hood reference covering SQL
+  shortcuts, Quick/Deep/Agentic pipelines, hybrid RRF + KAG, prompt boundaries, SSE protocol, budgets,
+  concurrency and Mem0 integration), four standalone SVG diagrams under `docs/architecture/diagrams/`,
+  and a 100% self-contained interactive HTML walkthrough (`chat-with-documents.html`) with pipeline
+  player, SSE simulator, memory/privacy simulator, scenario router and searchable tables. Generated
+  deterministically by `scripts/build_chat_docs.py` with `--check` drift and self-containment tests.
+
 ### Changed
 - **Three-level chat runtime (#942, #961, #963).** `agent_mode` offers **Quick** (one multilingual
   German/English/Romanian query-understanding call with typo and name-spelling correction plus

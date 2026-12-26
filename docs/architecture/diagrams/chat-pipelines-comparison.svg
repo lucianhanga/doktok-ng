@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 976" width="1200" height="976" role="img" aria-label="Quick vs Deep vs Agentic — pipeline stages and streaming timing" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title>Quick vs Deep vs Agentic — pipeline stages and streaming timing</title>
+<defs>
+<marker id="pl-arr-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+<marker id="pl-arr-quick" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee"/></marker>
+<marker id="pl-arr-deep" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/></marker>
+<marker id="pl-arr-agentic" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/></marker>
+<marker id="pl-arr-mem" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
+<marker id="pl-arr-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+<marker id="pl-arr-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/></marker>
+</defs>
+<rect x="0" y="0" width="1200" height="976" rx="16" fill="#0b1220"/>
+<text x="32" y="40" fill="#e6edf7" font-size="21" font-weight="800">Three complexity levels — stage-by-stage &amp; when you see text</text>
+<text x="32" y="63" fill="#a3b3cc" font-size="13">Verified from quick.py, deep.py, agentic_pai.py and routers/chat.py on main (with Mem0 memory integration)</text>
+<rect x="36" y="84" width="368" height="758.0" rx="14" fill="#131c2e" stroke="#22d3ee" stroke-opacity="0.4"/>
+<rect x="36" y="84" width="368" height="42" rx="14" fill="#22d3ee" fill-opacity="0.15"/>
+<text x="52" y="111" fill="#22d3ee" font-size="15.5" font-weight="800">Quick (L1) — speed + breadth</text>
+<rect x="50" y="142.0" width="340" height="116" rx="10" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="50" y="152.0" width="4" height="96" rx="2" fill="#22d3ee"/>
+<text x="62" y="165.0" fill="#e6edf7" font-size="12.8" font-weight="700">1. Understand &amp; expand</text>
+<text x="62" y="185.0" fill="#a3b3cc" font-size="11.5">keg model · fixes typos, DE/EN/RO synonyms, filters</text>
+<text x="62" y="247.0" fill="#22d3ee" font-size="10" font-weight="600">SSE: step_start → step → meta</text>
+<rect x="50" y="272.0" width="340" height="116" rx="10" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="50" y="282.0" width="4" height="96" rx="2" fill="#22d3ee"/>
+<text x="62" y="295.0" fill="#e6edf7" font-size="12.8" font-weight="700">2. 4-way parallel search</text>
+<text x="62" y="315.0" fill="#a3b3cc" font-size="11.5">Hybrid multi-query + FTS + KAG + Mem0 recall</text>
+<text x="62" y="377.0" fill="#22d3ee" font-size="10" font-weight="600">SSE: step_start → step (hit counts)</text>
+<rect x="50" y="402.0" width="340" height="116" rx="10" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="50" y="412.0" width="4" height="96" rx="2" fill="#22d3ee"/>
+<text x="62" y="425.0" fill="#e6edf7" font-size="12.8" font-weight="700">3. Merge → top 10</text>
+<text x="62" y="445.0" fill="#a3b3cc" font-size="11.5">Weighted merge [1.0, 0.8] (+FTS 1.0) · no rerank</text>
+<text x="62" y="507.0" fill="#22d3ee" font-size="10" font-weight="600">SSE: if empty: REFUSAL + done(false)</text>
+<rect x="50" y="532.0" width="340" height="116" rx="10" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="50" y="542.0" width="4" height="96" rx="2" fill="#22d3ee"/>
+<text x="62" y="555.0" fill="#e6edf7" font-size="12.8" font-weight="700">4. Compose concise (&lt;150w)</text>
+<text x="62" y="575.0" fill="#a3b3cc" font-size="11.5">Quick model · streams tokens live</text>
+<text x="62" y="637.0" fill="#22d3ee" font-size="10" font-weight="600">SSE: reasoning? → token (live) → sources → done</text>
+<rect x="50" y="662.0" width="340" height="116" rx="10" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="50" y="672.0" width="4" height="96" rx="2" fill="#22d3ee"/>
+<text x="62" y="685.0" fill="#e6edf7" font-size="12.8" font-weight="700">5. Background learning</text>
+<text x="62" y="705.0" fill="#a3b3cc" font-size="11.5">Mem0 extraction async (after answer)</text>
+<text x="62" y="767.0" fill="#22d3ee" font-size="10" font-weight="600">SSE: no SSE (updates tracker &amp; mem0_memories)</text>
+<rect x="416" y="84" width="368" height="758.0" rx="14" fill="#131c2e" stroke="#60a5fa" stroke-opacity="0.4"/>
+<rect x="416" y="84" width="368" height="42" rx="14" fill="#60a5fa" fill-opacity="0.15"/>
+<text x="432" y="111" fill="#60a5fa" font-size="15.5" font-weight="800">Deep (L2) — deeper grounded reasoning</text>
+<rect x="430" y="142.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="430" y="152.0" width="4" height="84" rx="2" fill="#60a5fa"/>
+<text x="442" y="165.0" fill="#e6edf7" font-size="12.8" font-weight="700">1. Conditional rewrite / plan</text>
+<text x="442" y="185.0" fill="#a3b3cc" font-size="11.5">keg model · keeps self-contained query, adds terms</text>
+<text x="442" y="235.0" fill="#60a5fa" font-size="10" font-weight="600">SSE: step_start → step → meta</text>
+<rect x="430" y="260.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="430" y="270.0" width="4" height="84" rx="2" fill="#60a5fa"/>
+<text x="442" y="283.0" fill="#e6edf7" font-size="12.8" font-weight="700">2. Wide candidate pool</text>
+<text x="442" y="303.0" fill="#a3b3cc" font-size="11.5">4 lanes: hybrid(k=30), FTS, KAG, Mem0 → ~60 pool</text>
+<text x="442" y="353.0" fill="#60a5fa" font-size="10" font-weight="600">SSE: step_start → step</text>
+<rect x="430" y="378.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="430" y="388.0" width="4" height="84" rx="2" fill="#60a5fa"/>
+<text x="442" y="401.0" fill="#e6edf7" font-size="12.8" font-weight="700">3. Cross-encoder rerank → 10</text>
+<text x="442" y="421.0" fill="#a3b3cc" font-size="11.5">Qwen3 reranker scores query+passage jointly</text>
+<text x="442" y="471.0" fill="#60a5fa" font-size="10" font-weight="600">SSE: step_start → step (rerank)</text>
+<rect x="430" y="496.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="430" y="506.0" width="4" height="84" rx="2" fill="#60a5fa"/>
+<text x="442" y="519.0" fill="#e6edf7" font-size="12.8" font-weight="700">4. CRAG-lite weak-evidence retry</text>
+<text x="442" y="539.0" fill="#a3b3cc" font-size="11.5">Weak (cr_min 0.25) &amp; no triples: wider unfiltered</text>
+<text x="442" y="555.0" fill="#a3b3cc" font-size="11.5">search + graph, re-rerank</text>
+<text x="442" y="589.0" fill="#60a5fa" font-size="10" font-weight="600">SSE: optional step_start → step (broadening)</text>
+<rect x="430" y="614.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="430" y="624.0" width="4" height="84" rx="2" fill="#60a5fa"/>
+<text x="442" y="637.0" fill="#e6edf7" font-size="12.8" font-weight="700">5. Reasoned compose</text>
+<text x="442" y="657.0" fill="#a3b3cc" font-size="11.5">rag model · structure-aware prompt · streams live</text>
+<text x="442" y="707.0" fill="#60a5fa" font-size="10" font-weight="600">SSE: memory (router) → token (live) → sources → done</text>
+<rect x="430" y="732.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="430" y="742.0" width="4" height="84" rx="2" fill="#60a5fa"/>
+<text x="442" y="755.0" fill="#e6edf7" font-size="12.8" font-weight="700">6. Background learning</text>
+<text x="442" y="775.0" fill="#a3b3cc" font-size="11.5">Mem0 extraction async</text>
+<text x="442" y="825.0" fill="#60a5fa" font-size="10" font-weight="600">SSE: no SSE</text>
+<rect x="796" y="84" width="368" height="758.0" rx="14" fill="#131c2e" stroke="#a78bfa" stroke-opacity="0.4"/>
+<rect x="796" y="84" width="368" height="42" rx="14" fill="#a78bfa" fill-opacity="0.15"/>
+<text x="812" y="111" fill="#a78bfa" font-size="15.5" font-weight="800">Agentic (L3) — tools + judge</text>
+<rect x="810" y="142.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#a78bfa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="810" y="152.0" width="4" height="84" rx="2" fill="#a78bfa"/>
+<text x="822" y="165.0" fill="#e6edf7" font-size="12.8" font-weight="700">1. Bundle, tools &amp; memory</text>
+<text x="822" y="185.0" fill="#a3b3cc" font-size="11.5">Pydantic AI model bundle; else fallback to Deep</text>
+<text x="822" y="235.0" fill="#a78bfa" font-size="10" font-weight="600">SSE: recall memories up front</text>
+<rect x="810" y="260.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#a78bfa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="810" y="270.0" width="4" height="84" rx="2" fill="#a78bfa"/>
+<text x="822" y="283.0" fill="#e6edf7" font-size="12.8" font-weight="700">2. Tool loop (Pydantic AI)</text>
+<text x="822" y="303.0" fill="#a3b3cc" font-size="11.5">Typed tools via ToolGateway · UsageLimits · timeout</text>
+<text x="822" y="353.0" fill="#a78bfa" font-size="10" font-weight="600">SSE: reasoning live + step_start/step + step_progress</text>
+<rect x="810" y="378.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#a78bfa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="810" y="388.0" width="4" height="84" rx="2" fill="#a78bfa"/>
+<text x="822" y="401.0" fill="#e6edf7" font-size="12.8" font-weight="700">3. Global citations</text>
+<text x="822" y="421.0" fill="#a3b3cc" font-size="11.5">Tool hits deduplicated into global 1..N namespace</text>
+<text x="822" y="471.0" fill="#a78bfa" font-size="10" font-weight="600">SSE: inline [N] remap in tool summaries</text>
+<rect x="810" y="496.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#a78bfa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="810" y="506.0" width="4" height="84" rx="2" fill="#a78bfa"/>
+<text x="822" y="519.0" fill="#e6edf7" font-size="12.8" font-weight="700">4. Quote-grounded judge</text>
+<text x="822" y="539.0" fill="#a3b3cc" font-size="11.5">rag model · numeric claims need verbatim</text>
+<text x="822" y="555.0" fill="#a3b3cc" font-size="11.5">evidence_quote</text>
+<text x="822" y="589.0" fill="#a78bfa" font-size="10" font-weight="600">SSE: step_start → step (verdict pass/revise)</text>
+<rect x="810" y="614.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#a78bfa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="810" y="624.0" width="4" height="84" rx="2" fill="#a78bfa"/>
+<text x="822" y="637.0" fill="#e6edf7" font-size="12.8" font-weight="700">5. Optional revise (≤1)</text>
+<text x="822" y="657.0" fill="#a3b3cc" font-size="11.5">verdict=revise &amp; budget/time &lt;80% → another loop</text>
+<text x="822" y="707.0" fill="#a78bfa" font-size="10" font-weight="600">SSE: loop back to tool stage if revising</text>
+<rect x="810" y="732.0" width="340" height="104" rx="10" fill="#1a263d" stroke="#a78bfa" stroke-opacity="0.5" stroke-width="1.3"/>
+<rect x="810" y="742.0" width="4" height="84" rx="2" fill="#a78bfa"/>
+<text x="822" y="755.0" fill="#e6edf7" font-size="12.8" font-weight="700">6. Emit verified answer ONCE</text>
+<text x="822" y="775.0" fill="#a3b3cc" font-size="11.5">Final text in 30-char chunks AFTER judge</text>
+<text x="822" y="825.0" fill="#a78bfa" font-size="10" font-weight="600">SSE: ranking → sources → token slices → done</text>
+<text x="36" y="858.0" fill="#e6edf7" font-size="13.5" font-weight="800">When you see output on screen</text>
+<rect x="36.0" y="868.0" width="150" height="24" rx="6" fill="#7c8fae" fill-opacity="0.25" stroke="#7c8fae"/>
+<rect x="194.0" y="868.0" width="195" height="24" rx="6" fill="#22d3ee" fill-opacity="0.25" stroke="#22d3ee"/>
+<text x="36" y="913.0" fill="#a3b3cc" font-size="11.5">Answer starts flowing during compose; 1 understand LLM</text>
+<text x="36" y="928.0" fill="#a3b3cc" font-size="11.5">call upfront.</text>
+<rect x="416.0" y="868.0" width="205" height="24" rx="6" fill="#7c8fae" fill-opacity="0.25" stroke="#7c8fae"/>
+<rect x="629.0" y="868.0" width="140" height="24" rx="6" fill="#60a5fa" fill-opacity="0.25" stroke="#60a5fa"/>
+<text x="416" y="913.0" fill="#a3b3cc" font-size="11.5">More prep latency, but best passage precision with live</text>
+<text x="416" y="928.0" fill="#a3b3cc" font-size="11.5">streaming.</text>
+<rect x="796.0" y="868.0" width="210" height="24" rx="6" fill="#a78bfa" fill-opacity="0.25" stroke="#a78bfa"/>
+<rect x="1014.0" y="868.0" width="135" height="24" rx="6" fill="#fbbf24" fill-opacity="0.25" stroke="#fbbf24"/>
+<text x="796" y="913.0" fill="#a3b3cc" font-size="11.5">Steps/reasoning are live; final judged answer arrives</text>
+<text x="796" y="928.0" fill="#a3b3cc" font-size="11.5">post-judge.</text>
+</svg>

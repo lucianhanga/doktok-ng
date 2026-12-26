@@ -12251,3 +12251,10 @@ tr.row-selected {
     display: none; /* avoids consuming phone keyboard-safe space; text still in DOM for SR/tests */
   }
 }
+
+/* Native PDF iframe preview (selectable text layer) fills modal body without outer scrollbar. */
+.preview-body.preview-body-pdf {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}

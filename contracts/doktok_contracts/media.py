@@ -10,9 +10,9 @@ from doktok_contracts.schemas import EntityType
 
 @dataclass
 class OcrTextLine:
-    """One recognized line + its axis-aligned bbox in rendered-image pixels. The searchable PDF
-    page is created at the image's pixel size, so these coordinates are also its PDF points - which
-    makes the positioned text layer DPI-independent by construction."""
+    """One recognized line + its axis-aligned bbox in rendered-image pixels (in the rotated OCR
+    frame). The searchable PDF builder maps these boxes onto the PDF page's point dimensions via
+    ``width_px``/``height_px`` so the positioned text layer stays aligned at any DPI/page size."""
 
     text: str
     x0: float
@@ -46,6 +46,20 @@ class RenderedPage:
     lines: list[OcrTextLine] = field(default_factory=list)
     # Clockwise rotation to apply to image_png so it matches the (already-rotated) line boxes.
     rotation: int = 0
+
+
+@dataclass
+class SearchablePageSpec:
+    """Per-page OCR overlay instructions for assembling a sandwich searchable PDF over source
+    PDF pages. ``width_px``/``height_px`` are the dimensions of the post-rotation OCR image frame
+    that ``lines`` and ``rotation`` refer to (0 when unknown)."""
+
+    page_index: int
+    text: str
+    lines: list[OcrTextLine] = field(default_factory=list)
+    rotation: int = 0
+    width_px: int = 0
+    height_px: int = 0
 
 
 @dataclass

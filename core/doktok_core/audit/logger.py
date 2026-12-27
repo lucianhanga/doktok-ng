@@ -57,6 +57,11 @@ _EVENT_DEFAULTS: dict[str, tuple[str, str, str]] = {
     AuditEventType.RESTORE_COMPLETED.value: ("system", "info", "Portable restore completed"),
     AuditEventType.RESTORE_FAILED.value: ("system", "error", "Portable restore failed"),
     AuditEventType.ENTITY_MERGED.value: ("user", "info", "Entity merged"),
+    AuditEventType.ENTITY_AUTO_MERGED.value: (
+        "user",
+        "info",
+        "Entity auto-united from duplicate group",
+    ),
     AuditEventType.ENTITY_SPLIT.value: ("user", "info", "Entity split"),
     AuditEventType.TENANT_CREATED.value: ("admin", "info", "Tenant created"),
     AuditEventType.USER_CREATED.value: ("admin", "info", "User created"),

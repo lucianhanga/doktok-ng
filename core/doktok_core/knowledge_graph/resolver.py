@@ -37,6 +37,11 @@ from doktok_core.knowledge_graph.person_name import clean_person_name
 
 TIER_B_MIN_CONFIDENCE = 0.90
 
+# Auto-unite of high-confidence duplicate groups (#1056): strictly >5 group docs and strictly >75%
+# of document support on the suggested survivor.
+AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE = 5
+AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE = 0.75
+
 
 @dataclass(frozen=True)
 class PlanMerge:
@@ -284,6 +289,24 @@ def plan_person_merges(
         person_node_count=len(nodes),
         root_labels=root_labels,
     )
+
+
+def cluster_group_docs(cl: ResolutionCluster) -> int:
+    """Total document support across group variants (same figure shown in Duplicates inbox)."""
+    return cl.canonical_docs + sum(cl.alias_docs)
+
+
+def qualifies_for_auto_unite(
+    cl: ResolutionCluster,
+    *,
+    min_docs_exclusive: int = AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE,
+    min_share_exclusive: float = AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE,
+) -> bool:
+    """Group docs > min_docs_exclusive and suggested survivor share > min_share_exclusive."""
+    total_docs = cluster_group_docs(cl)
+    if total_docs <= min_docs_exclusive or total_docs <= 0 or not cl.alias_ids:
+        return False
+    return (cl.canonical_docs / total_docs) > min_share_exclusive
 
 
 def _support_for(kg: KnowledgeGraphRepository, tenant_id: str) -> dict[str, tuple[int, int]]:

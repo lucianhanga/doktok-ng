@@ -206,18 +206,29 @@ score = ts_rank_cd(c.tsv, or_tsquery, 34)
   similarity (sorted by similarity desc). Selected tokens narrow scope on folded values and exclude
   themselves via folded comparison. This catches OCR typos like `fuhreschein` and umlaut differences.
 
-### 2.7 Cross-lingual document-term alias bridge
+### 2.7 Cross-lingual recall & KG entity-mention bridge (#1087)
 
-`DOC_TERM_GROUPS` in `search_fold.py` maps common document nouns across languages (driver license /
-Führerschein / Fuehrerschein / Fahrerlaubnis, passport / Reisepass / Pașaport, ID card / Personalausweis,
-naturalisation / Einbürgerung, birth & marriage certificates, registration, residence permit):
+Cross-lingual retrieval does **not** rely on a hardcoded synonym table for ranking:
 
-- In `build_fts_tsquery` they append a synonym OR-group (`Führerschein`/`Fuehrerschein`/`Fahrerlaubnis`
-  variants) to recall and participate in `and_tsquery` concept matching.
-- In `suggest_tokens` (`alias_token_folds`) they supply folded single-word alias tokens so typing
-  `driver license` in indexed-entity autocomplete offers the stored token `fuhrerschein`.
-- In chat query understanding, `SEARCH_PLAN_PROMPT` additionally instructs the model to include `ue`
-  variants (`Fuehrerschein`) alongside umlaut forms in `terms_de` / `search_queries`.
+- **LLM search-plan translation (`SEARCH_PLAN_PROMPT`)** produces corrected standalone queries and
+  DE / EN / RO keyword phrases (`search_queries`, `terms_de` with `ue` variants such as `Fuehrerschein`),
+  which flow into both `multi_query_search` (`retriever.search`) and `fts_or_search`.
+- **Graph → text alias feedback**: `HybridPostgresRetriever` extracts content tokens from the query
+  (`bridge_query_token_info`), looks up matching canonical `kg_entities` (allowlist
+  `PERSON`/`ORG`/`GPE`/`LOCATION`, PERSON/ORG first, shortest clean surfaces first) plus
+  `kg_entity_aliases` prefixes, and ranks a small capped set of
+  canonical seed entities (`rank_entity_seeds` in `knowledge_graph/entity_bridge.py`). Clean canonical
+  display surfaces and a few 2–4-word alias surfaces of those seeds that add new words are injected as
+  high-precision OR groups in `build_fts_tsquery` (`and_ts` stays built from the original query only).
+- **Entity → document mention bridge**: for those seed entities (including mentions attached to child
+  nodes via `canonical_id`), `kg_entity_mentions` rows are grouped by document, weighted by seed score
+  with a per-document mention cap (`sqrt(min(cnt, 5))`), and the best lexical chunk (or page 1 fallback)
+  of the top ~18 documents is added as a third RRF channel (`mention_weight ≈ 1.35` in `search`, `0.9` in
+  `fts_or_search`). This is a **soft ranking boost, never a hard filter**: unlinked documents still rank
+  normally. Seed lookups are cached in-process for 20 s and degrade gracefully on any error.
+- **Token autocomplete only**: `DOC_TERM_GROUPS` / `alias_token_folds` remain used **only** in
+  `suggest_tokens` so typing `driver license` offers the stored token `fuhrerschein`. They are no longer
+  used in `build_fts_tsquery` / `build_and_tsquery` retrieval.
 
 ### 2.8 Vector + lexical hybrid fusion and reranking
 
@@ -228,9 +239,11 @@ naturalisation / Einbürgerung, birth & marriage certificates, registration, res
 2. **Lexical search**: folded prefix/umlaut `tsquery` on `c.tsv` with title weighting and AND boost
    (`_fts_rank_select`) — replacing raw `plainto_tsquery('simple', query)` which previously AND-ed all
    English query words and returned **zero German hits** for English questions.
-3. **Reciprocal Rank Fusion (RRF, `k = 60`)**: each channel contributes `1 / (60 + rank)` (merged across
-   multiple `multi_query_search` language variants equally weighted), returning `SearchHit`s with
-   `vector_score` and `text_score` provenance.
+3. **Entity-mention bridge channel**: top documents mentioning linked KG entities contribute a page-1
+   or best-matching chunk (`_mention_chunk_rows`).
+4. **Reciprocal Rank Fusion (RRF, `k = 60`)**: vector, lexical and mention channels contribute
+   `weight / (60 + rank)` (merged across multiple `multi_query_search` language variants equally
+   weighted), returning `SearchHit`s with `vector_score` and `text_score` provenance.
 
 Deep RAG additionally reranks candidates with the configured cross-encoder reranker (local Qwen3
 reranker, or Cohere/LLM reranker when configured) and applies CRAG-lite retry on weak evidence.
@@ -302,7 +315,7 @@ Postgres integration test `storage/postgres/tests/test_umlaut_fold_phase1_integr
 | Document identity | Title `Deutscher Führerschein`, body OCR `FUHRERSCHEIN … Hanga … Lucian.Cosmin` | Same — no re-OCR or re-ingestion needed |
 | Vector cosine rank for `Führerschein Lucian` | Best cosine `0.47`, **1,064 chunks rank higher** (top-10 retrieval misses it) | Vector channel unchanged — lexical/title/alias channels now carry it |
 | Vector cosine rank for `Lucian driver license` | Cosine `0.444`, **2,373 chunks higher** | Lexical + title + alias channels surface it |
-| `fts_or_search(['driver license'])` | Top 20 filled with English car-rental/insurance text chunks; target **absent** | Target license **#1** (alias group + title weight + length-normalized `ts_rank_cd`) |
+| `fts_or_search(['driver license'])` | Top 20 filled with English car-rental/insurance text chunks; target **absent** | German `Führerschein`/`Fuehrerschein` phrases come from LLM search-plan translation; KG entity bridge adds mention/alias signals |
 | Query `Fuehrerschein` via `build_fts_tsquery` | Never emitted `fuehrerschein`; target **missed** (`tsv` unfolded `'simple'`) | `ue` + `u` variants emitted; index `doktok_fold` folds `ü→u`; target found |
 | `search('Führerschein Lucian')` lexical arm | `plainto_tsquery('simple', raw)` AND-ed raw query words | Folded `tsquery` with OR variants + `title_tsv` bonus + AND co-occurrence boost; target in top hits |
 | Entity autocomplete typing `driver license` | 0 suggestions (token stored as `fuhrerschein`) | Suggests stored token `fuhrerschein` via cross-lingual alias map |
@@ -338,7 +351,8 @@ bridging**. Remaining structural items are tracked in [issue #1087](https://gith
 - Query builders: `core/doktok_core/chat/query_expansion.py` (`_lex_expr`, `build_fts_tsquery`,
   `build_and_tsquery`, `SEARCH_PLAN_PROMPT`).
 - Retriever: `retrieval/hybrid/doktok_retrieval_hybrid/retriever.py` (`HybridPostgresRetriever.search`,
-  `fts_or_search`, `_fts_rank_select`, `_fuse`).
+  `fts_or_search`, `_fts_rank_select`, `_fuse`, `_bridge_context`, `_mention_chunk_rows`); entity bridge
+  pure helpers in `core/doktok_core/knowledge_graph/entity_bridge.py`.
 - Migration: `storage/postgres/migrations/0065_umlaut_fold_fts_and_trigram.sql` (note: adding stored
   generated `tsv`/`title_tsv` and trigram indexes rewrites `document_chunks`/`documents` once on deploy;
   schedule a few minutes of migration at backend startup).

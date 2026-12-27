@@ -32,6 +32,7 @@ from doktok_contracts.schemas import (
 )
 
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
+from doktok_core.aggregation.query_plan import passes_aggregate_gate
 from doktok_core.chat.language import is_refusal_text, refusal_for_language
 from doktok_core.chat.pipeline_common import (
     build_answer_prompt,
@@ -56,6 +57,8 @@ _MEM_PROMPT = (
     "Answer in {lang} (or the question's language). If memory contains a direct, confident answer, "
     "write ONLY the answer itself followed by a final line [[MEMORY_ANSWER:yes]]. Otherwise write "
     "ONLY [[MEMORY_ANSWER:no]].\n\n"
+    "NEVER answer corpus document counts, list-all, group-count or first/last-document "
+    "questions from memory: those are dynamic and must use SQL/tools (reply marker no).\n"
     "Memories:\n{memories}\n\nQuestion: {question}\n"
 )
 
@@ -228,7 +231,8 @@ def run_auto_cascade_stream(
     mem_answer = ""
     mem_sufficient = False
     mem_usage = None
-    if mem_texts:
+    is_dynamic_aggregate = passes_aggregate_gate(question)
+    if mem_texts and not is_dynamic_aggregate:
         mem_prompt = _MEM_PROMPT.format(
             lang=answer_language or "the question's language",
             memories="\n".join(f"- {m}" for m in mem_texts[:8]),
@@ -252,11 +256,17 @@ def run_auto_cascade_stream(
             mem_sufficient = False
 
     s2_lines = _mem_lines(mem_texts, "Memory text") or ["No matching memories recalled."]
-    s2_lines.append(
-        "LLM memory-check: direct answer found in memory → answering immediately."
-        if mem_sufficient
-        else "LLM memory-check: memory alone not sufficient → continuing."
-    )
+    if is_dynamic_aggregate:
+        s2_lines.append(
+            "Dynamic aggregate question → skipped stale-memory direct answer; "
+            "exact SQL/tools path required."
+        )
+    else:
+        s2_lines.append(
+            "LLM memory-check: direct answer found in memory → answering immediately."
+            if mem_sufficient
+            else "LLM memory-check: memory alone not sufficient → continuing."
+        )
     yield step_event(
         tr.end(m2, detail="\n".join(s2_lines), usage=mem_usage, hit_count=len(mem_texts))
     )

@@ -71,6 +71,7 @@ def test_tier_a_count_person_kg_and_fold_sql() -> None:
     res = execute_aggregate(plan, runner)
     assert res.total_count == 2
     assert set(res.sample_doc_ids) == {"d1", "d2"}
+    assert "title/filename" in res.scope_label and "mention" in res.scope_label
     joined_sql = "\n".join(sql for sql, _ in runner.calls)
     assert "doktok_fold" in joined_sql
     assert "unaccent(" not in joined_sql.lower()

@@ -199,6 +199,29 @@ history loading and before `_level_events`:
      `chunk_id`/`page_start` from the best snippet chunk, so Simple renders the T1 Document Bucket and
      Favorites work). **`grounded=True` even when count is 0** (exact SQL 0 is an answer, not a refusal).
      Concise localized `Assumptions` / `Annahmen` / `Presupuneri` append `plan.assumptions` and notes.
+   - **Tier B semantic verification (`aggregation/semantic_executor.py`):** runs when the planner sets
+     `semantic_criteria` (content meaning such as *"already paid by bank transfer"* or *"contains a
+     handwritten cancellation clause"*). The executor builds a **wide candidate snapshot** from SQL
+     matching all non-semantic filters (plus folded FTS kind terms), capped by
+     `DOKTOK_CHAT_AGGREGATE_CANDIDATE_CAP` (default **400**). Deterministic narrowing snapshots are
+     kept in memory (`snapshots: list[list[str]]`, `labels`, `filter_steps` with snapshot sizes); if a
+     narrowing step collapses a non-empty candidate set to **0** it **rolls back** to the prior snapshot
+     instead of declaring 0 matches (and records the rollback in `rolled_back_steps` and the localized
+     assumptions note).
+   - **Budgeted batched judge:** candidates are judged in batches of
+     `DOKTOK_CHAT_AGGREGATE_JUDGE_BATCH_SIZE` (default **20**: title, filename, `document_date`, best
+     snippet) with at most `DOKTOK_CHAT_AGGREGATE_JUDGE_MAX_CALLS` calls (default **12**) using the
+     quick model. The strict prompt asks for `{"keep_ids": [...]}` judged against `semantic_criteria`
+     with compact question context. Returned IDs are intersected with the batch's candidate IDs
+     (**hallucinated IDs dropped**), and Python deduplicates by `document_id` in a `set` — the LLM never
+     counts. A malformed JSON payload or provider exception marks that batch **unverified** (never
+     counted as rejected). Candidates beyond the judge call budget are also left unverified, and
+     `candidates_checked = M`, `candidates_unverified = T - M`, `candidates_total = T` always sum
+     exactly. Full-checked answers say *"Found K matching documents across all T candidate documents
+     (all verified)"* (localized DE/EN/RO); partial-budget answers say *"Verified K matching documents
+     out of M checked candidates (N of T candidate documents not checked due to budget)"*. Verified
+     items are ordered by `time_field`/`order` (`NULLS LAST`, `id ASC`) from pre-fetched metadata and
+     paginated with `next_cursor` over the verified set without duplicates.
 2. **Money / record aggregation (`_try_aggregation`):** runs only if the document aggregate did not
    match and `looks_like_aggregation` is true (`route_to_intent` → `PostgresRecordRepository.aggregate`).
    Money sums are explicitly rejected by the `AggregatePlan` guards so *"How much did I spend at Rewe?"*
@@ -211,6 +234,17 @@ history loading and before `_level_events`:
    (≤ 12 words) questions matching the strict `current_time` regex answer in Python with zero LLM calls.
 5. **Best-effort fallback:** all shortcuts catch routing/model/SQL exceptions and return `None` to
    fall through to `_level_events`, so a shortcut failure can never break chat.
+
+### AGGBench-inspired aggregate evaluation metrics
+
+`core/doktok_core/aggregation/eval_metrics.py` provides pure helpers:
+- **ACE** (Absolute Count Error) = mean `|ŷ - y|` over golden cases (and **NACE**, normalized count error,
+  = mean `|ŷ - y| / max(y, 1)`). Exact Tier A and fully verified golden Tier B sets target **ACE = 0**
+  and **NACE = 0.0**.
+- **List set precision / recall / F1** over document-id sets (`set_scores`). Golden PostgreSQL tests
+  assert Tier A count **ACE = 0 / NACE = 0.0**, list **P = R = F1 = 1.0**, exact first/last/top-N IDs and
+  exact group counts, plus a body-only-match case where naive title narrowing would give a wrong 0 count
+  (ACE > 0) and snapshot rollback restores **ACE = 0**.
 
 ## 4. Quick (Level 1) under the hood — `core/doktok_core/chat/quick.py`
 
@@ -330,15 +364,39 @@ events to synchronous `ChatEvent`s via a worker thread and thread-safe queue.
   (if `no_egress` off and provider not `off`). `web_search` provider order `auto` = Tavily → Brave →
   DuckDuckGo HTML (see `apps/backend/doktok_api/web_search.py`).
 
+### `query_documents` Agentic tool (and `count_documents`)
+
+`QueryDocumentsTool` (`name="query_documents"`, `core/doktok_core/tools/library.py`) is registered in
+`dependencies.get_tool_registry` whenever the aggregate runner is wired and always runs through
+`ToolGateway` (Pydantic `QueryDocumentsArgs` validation: `limit` 1..200, `YYYY-MM-DD` dates, `tenant_id`
+scoping via the executor's `QueryRunner` and `tenant_id` parameter). Its typed args mirror
+`AggregatePlan` (`operation`, `doc_type`, `type_terms`, `exclude_terms`, `entity`, `entity_role`,
+`date_from`/`date_to`, `category`, `tags`, `time_field`, `order`, `limit`, `group_by`, `cursor`, `offset`,
+`semantic_criteria`). Setting `semantic_criteria` automatically runs Tier B through the injected
+quick-model judge.
+
+- Returns `ToolResult` with an English model-facing `summary` (deterministic exact text plus explicit
+  pagination instruction when `has_more=True` with `next_cursor`), structured `data` (`total_count`,
+  `returned_count`, `next_cursor`, `has_more`, `items`, `group_counts`, `assumptions`, `scope_note`,
+  `is_tier_b`, `candidates_checked`/`candidates_total`/`candidates_unverified`, `rolled_back_steps`)
+  and `Citation` objects (`source_kind="document"`) so `GlobalCitations` and source cards work.
+- `_BASE_INSTRUCTIONS` in `core/doktok_core/chat/agentic_pai.py` tells Agentic to call `query_documents`
+  for **every** corpus how-many, list-all, first/last, top-N or group-count question, paginate with
+  `next_cursor` until `has_more` is false, and never estimate counts from passages. `query_documents` is
+  included in `_NUMERIC_TOOLS` so its result text is retained as a verified numeric fact.
+- `count_documents` remains available for backward-compatible entity/title counts and points list,
+  first/last, top-N and group-count questions to `query_documents`.
+
 ### Global citations & prompt rules
 
 `GlobalCitations` deduplicates citations across all tool calls into one global `1..N` namespace and
 rewrites tool output summaries so `[N]` in model text always refers to the global source index.
 
 System instructions enforce:
-- Never estimate counts/totals from sample passages — use exact SQL tools (`count_documents` /
-  `aggregate_transactions` / `corpus_stats`, and `query_documents` for corpus list/first-last/group
-  operations) rather than counting retrieved passages.
+- Never estimate counts/totals from sample passages — call `query_documents` for every corpus
+  how-many / list-all / first-last / top-N / group-count question (and paginate with `cursor=next_cursor`
+  until `has_more` is false), `count_documents` / `aggregate_transactions` / `corpus_stats` for the
+  other exact SQL numbers.
 - Multi-part reasoning (insurance policies/bills composed of parts such as `Krankenversicherung` +
   `Pflegepflichtversicherung`): sum matching parts with breakdown, never add a summary total together
   with its own parts; distinguish actually paid annual totals from monthly rates/estimates; present
@@ -384,6 +442,10 @@ and `stream_with_disconnect_guard`. Introduced in **#1081** (plus language & voi
 
 ### Pre-stage guards & answer language
 
+- **Router structured shortcut before cascade:** `_try_structured` runs in `routers/chat.py` before
+  `_level_events` and therefore before `run_auto_cascade_stream`, so Simple `auto` count/list/extremum/
+  group-count questions get exact `AggregatePlan` SQL answers (and money sums get `_try_aggregation`)
+  and never hit stage-2 memory or stage 4–7 retrieval drafts. Only unmatched questions enter cascade.
 - **`match_capability(question)`** — pure-Python time/date capability shortcut runs **before stage 1**
   and returns immediately with zero LLM or retrieval calls.
 - **Answer language (`_auto_answer_language` in `routers/chat.py`, #1083):**
@@ -404,7 +466,7 @@ The UI spine ladder (`ChatSpineLadder`) prefixes each exact backend `TraceStep.l
 | # | `TraceStep.label` (`kind`) | LLM calls & retrieval | SSE events emitted | `detail` / flow content & early-exit condition |
 | --- | --- | --- | --- | --- |
 | 1 | `Understand, correct & translate` (`kind="understand"`) | `understand_model` = `get_quick_model` (`keg` purpose) runs `SEARCH_PLAN_PROMPT`: spelling/name correction, ambiguity/coreference, DE/EN/RO `terms_en/de/ro` + `search_queries` + entities + filters, including the German `ue` umlaut variant rule (#1086) | `step_start`, `step` (with `usage`), `meta` (`rewritten_query`, `filters`) | Search plan terms/queries summary; completed stage persists with token usage. Always runs unless capability shortcut matched. |
-| 2 | `Check memory for a direct answer` (`kind="recall"`) | Calls `recall_fn` once (router `_recall_fn_for` → Mem0 recall; respects `memory_read`/`remember` and `incognito`). When disabled (`recall_memories is None` → returns `[]`) the LLM memory check is **skipped** and cascade continues. Otherwise `answer_model.complete` with `_MEM_PROMPT` | `step_start`, `step`; on hit: `token` (clean answer in **24-char slices**), `sources` (`[]`), `metrics`, `done(grounded=True)` | `detail` includes actual memory texts (`Memory text: „…“`) + the LLM verdict line (`[[MEMORY_ANSWER:yes]]` / `:no`). **Early exit on memory direct answer: stages 3–7 skipped.** UI shows a small *Answered from memory* note instead of the bucket. |
+| 2 | `Check memory for a direct answer` (`kind="recall"`) | Calls `recall_fn` once (router `_recall_fn_for` → Mem0 recall; respects `memory_read`/`remember` and `incognito`). When disabled (`recall_memories is None` → returns `[]`) or when `passes_aggregate_gate(question)` is true (**dynamic corpus aggregate guard**), the LLM memory check is **skipped** and cascade continues. Otherwise `answer_model.complete` with `_MEM_PROMPT` (whose prompt also forbids answering corpus counts/lists/first-last from memory) | `step_start`, `step`; on hit: `token` (clean answer in **24-char slices**), `sources` (`[]`), `metrics`, `done(grounded=True)` | `detail` includes actual memory texts (`Memory text: „…“`) + the LLM verdict line (`[[MEMORY_ANSWER:yes]]` / `:no`). **Early exit on memory direct answer: stages 3–7 skipped.** UI shows a small *Answered from memory* note instead of the bucket. |
 | 3 | `Build context from memory` (`kind="recall"`) | **No LLM call** — packages recalled memories into prompt context | `step_start`, `step` | `Context memory: …` lines (or a memory-empty note). |
 | 4 | `Gather Fast sources (index + KAG)` (`kind="retrieve"`) | **No LLM.** `ThreadPoolExecutor` **3-way parallel**: `multi_query_search` (hybrid vector + folded FTS with RRF) + `fts_search` (`fts_or_search`) + `_safe_graph` (KAG `GraphTriple`s) | `step_start`, `step` | `detail` has `Index terms: …`, `KAG: subject —[predicate]→ object` triple lines and top 2 `Index hit: <filename> — snippet` lines. |
 | 5 | `Try answer & self-check` (`kind="draft"`) | `answer_model` (`get_chat_model`, `rag` purpose) with `build_answer_prompt(..., concise=True)` + `_SUFFIX_RULE` (`[[SUFFICIENT:yes]]` / `[[SUFFICIENT:no]]`); reuses memory context + Fast sources | Draft chunks via **`step_progress`** (`step_id` = step 5 id); `step` (`verdict="pass"` or `"revise"`, `usage`); on pass: `token`, `ranking`, `sources` (`citations_for_answer` with `include_consulted=True`), `metrics`, `done(grounded=True)` | `detail`: `Draft: „…“` excerpt + self-check verdict. Sufficiency also checks `is_refusal_text(clean, answer_language)`. **Early exit if sufficient: stages 6–7 skipped.** |

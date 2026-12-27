@@ -759,6 +759,8 @@ def get_tool_registry(
     """The agentic-chat tool set (ADR-0022 Phase 2b), wired to this tenant's repositories. Rebuilt
     per request (cheap) so it always reflects the current providers/settings."""
     from doktok_core.aggregation.enumeration import run_tool_type_enumeration
+    from doktok_core.aggregation.query_executor import AggregateResult, execute_aggregate
+    from doktok_core.aggregation.query_plan import AggregatePlan
     from doktok_core.tools.library import build_default_registry
 
     settings = request.app.state.settings
@@ -783,6 +785,18 @@ def get_tool_registry(
         )
         return [m.text for m in found]
 
+    def _aggregate_tool_runner(tid: str, plan: AggregatePlan) -> AggregateResult:
+        quick = get_quick_model(request)
+        return execute_aggregate(
+            plan,
+            get_aggregate_query_runner(request),
+            judge=quick.complete,
+            candidate_cap=settings.chat_aggregate_candidate_cap,
+            judge_batch_size=settings.chat_aggregate_judge_batch_size,
+            judge_max_calls=settings.chat_aggregate_judge_max_calls,
+            tenant_id=tid,
+        )
+
     return build_default_registry(
         documents=get_document_repository(request),
         entities=get_entity_repository(request),
@@ -801,6 +815,7 @@ def get_tool_registry(
             documents=get_document_repository(request),
             entities=get_entity_repository(request),
         ),
+        aggregate_query_runner=_aggregate_tool_runner,
     )
 
 

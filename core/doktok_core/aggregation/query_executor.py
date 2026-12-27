@@ -85,6 +85,7 @@ class AggregateResult:
     all_candidates_checked: bool = True
     rolled_back_steps: list[str] = field(default_factory=list)
     unverified_failed_batches: int = 0
+    snapshots: list[list[str]] = field(default_factory=list)
 
 
 def encode_cursor(key: str | None, last_id: str) -> str:
@@ -402,14 +403,12 @@ def _sort_iso(item: AggregateDocItem, time_field: str) -> str | None:
     return val.isoformat() if val is not None else None
 
 
-def _row_select_sql(w: _Where, for_group: bool = False) -> str:
+def _row_select_sql(w: _Where) -> str:
     cat_col = (
         ", (SELECT COALESCE(array_agg(DISTINCT c.name), '{}'::text[]) "
         "FROM document_category_links l JOIN categories c ON c.id = l.category_id "
         "AND c.tenant_id = l.tenant_id WHERE l.tenant_id = d.tenant_id AND l.document_id = d.id) "
         "AS category_names"
-        if for_group
-        else ""
     )
     return (
         "SELECT d.id AS document_id, d.title, d.original_filename, d.document_date, d.created_at, "
@@ -463,7 +462,7 @@ def _fetch_page(
     if not no_limit:
         all_params.append(limit)
     sql = (
-        _row_select_sql(w, for_group=no_limit)
+        _row_select_sql(w)
         + f" WHERE {w.sql}"
         + ("".join(f" AND {c}" for c in clauses[1:]))
         + f" ORDER BY {sort_col} {order_dir} NULLS LAST, d.id ASC"
@@ -518,6 +517,19 @@ def execute_aggregate(
     tenant_id: str = "",
 ) -> AggregateResult:
     """Execute an ``AggregatePlan`` exactly in SQL (Tier A); Tier B hook for semantic criteria."""
+    if plan.semantic_criteria and judge is not None:
+        from doktok_core.aggregation.semantic_executor import execute_semantic_aggregate
+
+        return execute_semantic_aggregate(
+            plan,
+            query_runner,
+            judge=judge,
+            candidate_cap=candidate_cap,
+            judge_batch_size=judge_batch_size,
+            judge_max_calls=judge_max_calls,
+            tenant_id=tenant_id,
+        )
+
     extra_assumptions: list[str] = []
     note_codes: list[str] = []
     if plan.semantic_criteria and judge is None:

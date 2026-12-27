@@ -526,7 +526,7 @@ function mockPhoneMatch(phone: boolean) {
 }
 
 describe("Duplicates auto-unite integration & #1057 Simple / phone B4 UX", () => {
-  it("calls backend auto-merge with 5 / 0.75 rule, shows info banner and only remaining groups", async () => {
+  it("calls backend auto-merge with 5 / 0.7 rule, shows info banner and only remaining groups", async () => {
     const remaining = makeReport().clusters.slice(0, 1);
     const calls = stubCustomFetch((url, method) => {
       if (url.includes("/resolution/auto-merge") && method === "POST") {
@@ -540,7 +540,7 @@ describe("Duplicates auto-unite integration & #1057 Simple / phone B4 UX", () =>
     expect(await screen.findByText(/Automatically united 2 high-confidence groups/)).toBeInTheDocument();
     const autoCalls = calls.filter((c) => c.url.includes("/resolution/auto-merge"));
     expect(autoCalls).toHaveLength(1);
-    expect(autoCalls[0].body).toEqual({ min_docs_exclusive: 5, min_survivor_share_exclusive: 0.75 });
+    expect(autoCalls[0].body).toEqual({ min_docs_exclusive: 5, min_survivor_share_exclusive: 0.7 });
     expect(document.querySelectorAll(".kgd-group")).toHaveLength(1);
     expect(document.querySelectorAll(".kgd-group-check")).toHaveLength(1);
     // Frontend did not re-merge manually (backend already did it)

@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
   buildDuplicatesProgressProps,
-  DUPLICATES_BURNDOWN_COLOR,
+  BURNDOWN_DIM_COLOR,
   EMPTY_SCHEDULE_STATE,
   _resetResolutionScheduleForTests,
   subscribeResolutionSchedule,
@@ -47,7 +47,7 @@ test("duplicates burndown is one dim amber line from full to empty (right-to-lef
     now,
   );
   expect(halfLeft.frac).toBeCloseTo(0.5, 2);
-  expect(halfLeft.color).toBe(DUPLICATES_BURNDOWN_COLOR);
+  expect(halfLeft.color).toBe(BURNDOWN_DIM_COLOR);
   expect(halfLeft.color).toContain("color-mix");
   expect(halfLeft.tooltip).toMatch(/Next auto-merge in 30s/);
 
@@ -73,7 +73,7 @@ test("duplicates burndown is one dim amber line from full to empty (right-to-lef
     now,
   );
   expect(running.frac).toBe(0);
-  expect(running.color).toBe(DUPLICATES_BURNDOWN_COLOR);
+  expect(running.color).toBe(BURNDOWN_DIM_COLOR);
   expect(running.dashed).toBeUndefined();
   expect(running.breathe).toBeUndefined();
 });
@@ -93,7 +93,7 @@ test("duplicates burndown never switches to dashed guard or green done state", (
   );
   expect(props.dashed).toBeUndefined();
   expect(props.breathe).toBeUndefined();
-  expect(props.color).toBe(DUPLICATES_BURNDOWN_COLOR);
+  expect(props.color).toBe(BURNDOWN_DIM_COLOR);
   expect(props.frac).toBeCloseTo(0.75, 2);
 });
 

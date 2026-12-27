@@ -35,6 +35,7 @@ import { aggregateCitations } from "./DocumentsUsedBar";
 import { ChatNarrationStream } from "./ChatNarrationStream";
 import { ChatSpineLadder } from "./ChatSpineLadder";
 import { DocumentBucket } from "./DocumentBucket";
+import { AdvancedChatFavorite } from "./FavoriteInlineSelector";
 import {
   narrationWithReasoning,
   narrationWithStep,
@@ -721,6 +722,8 @@ function AnswerBlock({
                 <DocumentBucket
                   citations={turn.citations}
                   title={bucketTitleForQuestion(turn.question)}
+                  question={turn.question}
+                  answer={turn.answer}
                   onOpenDocument={onOpenDocument}
                 />
               )}
@@ -732,6 +735,13 @@ function AnswerBlock({
             <>
               <MemorySourcesStrip memories={turn.memories} savedMemories={turn.savedMemories} />
               {!turn.streaming && <InlineSourcesS1 citations={turn.citations} onOpenDocument={onOpenDocument} />}
+              {!turn.streaming && turn.citations.length > 0 && (
+                <AdvancedChatFavorite
+                  citations={turn.citations}
+                  question={turn.question}
+                  answer={turn.answer}
+                />
+              )}
             </>
           )}
           {mode === "advanced" && !turn.streaming && turn.metrics && metricsTotalTokens(turn.metrics) > 0 && (

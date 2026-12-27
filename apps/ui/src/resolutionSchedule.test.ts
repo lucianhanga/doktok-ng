@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
   buildDuplicatesProgressProps,
+  DUPLICATES_BURNDOWN_COLOR,
   EMPTY_SCHEDULE_STATE,
   _resetResolutionScheduleForTests,
   subscribeResolutionSchedule,
@@ -35,35 +36,65 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("duplicates progress phases: running > done flash > amber countdown", () => {
-  const base = { ...EMPTY_SCHEDULE_STATE, status: status() };
-  const cd = buildDuplicatesProgressProps(base, Date.now());
-  expect(cd.color).toBe("var(--warning)");
-  expect(cd.tooltip).toMatch(/Next auto-merge in/);
+test("duplicates burndown is one dim amber line from full to empty (right-to-left)", () => {
+  const now = Date.now();
+  const halfLeft = buildDuplicatesProgressProps(
+    {
+      ...EMPTY_SCHEDULE_STATE,
+      serverOffsetMs: 0,
+      status: status({ next_run_at: new Date(now + 30_000).toISOString(), interval_seconds: 60 }),
+    },
+    now,
+  );
+  expect(halfLeft.frac).toBeCloseTo(0.5, 2);
+  expect(halfLeft.color).toBe(DUPLICATES_BURNDOWN_COLOR);
+  expect(halfLeft.color).toContain("color-mix");
+  expect(halfLeft.tooltip).toMatch(/Next auto-merge in 30s/);
 
+  // Burns down further as remaining time shrinks (never increases except when next_run_at resets).
+  const tenLeft = buildDuplicatesProgressProps(
+    {
+      ...EMPTY_SCHEDULE_STATE,
+      serverOffsetMs: 0,
+      status: status({ next_run_at: new Date(now + 10_000).toISOString(), interval_seconds: 60 }),
+    },
+    now,
+  );
+  expect(tenLeft.frac).toBeLessThan(halfLeft.frac);
+  expect(tenLeft.frac).toBeCloseTo(1 / 6, 3);
+
+  // During an active call it stays dim (no blue run bar) and rests at empty until next_run_at resets.
   const running = buildDuplicatesProgressProps(
-    { ...base, status: status({ running: true, run_phase: "folding", run_progress: 0.5 }) },
-    Date.now(),
+    {
+      ...EMPTY_SCHEDULE_STATE,
+      serverOffsetMs: 0,
+      status: status({ running: true, run_progress: 0.6, next_run_at: new Date(now - 1000).toISOString() }),
+    },
+    now,
   );
-  expect(running.color).toBe("var(--accent)");
-  expect(running.frac).toBe(0.5);
-  expect(running.tooltip).toContain("50%");
-
-  const done = buildDuplicatesProgressProps(
-    { ...base, doneClientAtMs: 10_000 },
-    12_000,
-  );
-  expect(done.color).toBe("var(--success)");
-  expect(done.frac).toBe(1);
+  expect(running.frac).toBe(0);
+  expect(running.color).toBe(DUPLICATES_BURNDOWN_COLOR);
+  expect(running.dashed).toBeUndefined();
+  expect(running.breathe).toBeUndefined();
 });
 
-test("guard_active renders dashed amber hairline", () => {
+test("duplicates burndown never switches to dashed guard or green done state", () => {
+  const now = Date.now();
   const props = buildDuplicatesProgressProps(
-    { ...EMPTY_SCHEDULE_STATE, status: status({ guard_active: true }) },
-    Date.now(),
+    {
+      ...EMPTY_SCHEDULE_STATE,
+      status: status({
+        guard_active: true,
+        last_finished_at: new Date(now).toISOString(),
+        next_run_at: new Date(now + 45_000).toISOString(),
+      }),
+    },
+    now,
   );
-  expect(props.dashed).toBe(true);
-  expect(props.tooltip).toMatch(/guard active/);
+  expect(props.dashed).toBeUndefined();
+  expect(props.breathe).toBeUndefined();
+  expect(props.color).toBe(DUPLICATES_BURNDOWN_COLOR);
+  expect(props.frac).toBeCloseTo(0.75, 2);
 });
 
 test("shared poller notifies scheduled-finish listeners once and stops when unsubscribed", async () => {

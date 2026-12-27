@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type JSX,
   type MouseEvent,
   type RefObject,
 } from "react";
@@ -10,6 +11,8 @@ import {
 export type SectionId =
   | "overview"
   | "documents"
+  | "graph"
+  | "memory"
   | "insights"
   | "chat"
   | "activity"
@@ -25,6 +28,8 @@ const MAIN_ITEMS: { id: SectionId; label: string }[] = [
 ];
 
 const MORE_ITEMS: { id: SectionId; label: string }[] = [
+  { id: "graph", label: "Knowledge Graph" },
+  { id: "memory", label: "Memory" },
   { id: "insights", label: "Insights" },
   { id: "activity", label: "Activity" },
   { id: "settings", label: "Settings" },
@@ -59,6 +64,22 @@ function NavIcon({ id }: { id: SectionId | "more" }) {
       return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
           <path d="M3 12h4l3-7 4 14 3-7h4" />
+        </svg>
+      );
+    case "graph":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <circle cx="12" cy="5" r="2.5" />
+          <circle cx="5" cy="18" r="2.5" />
+          <circle cx="19" cy="18" r="2.5" />
+          <path d="M10.5 7.3 6.5 15.8M13.5 7.3l4 8.5M7.5 18h9" />
+        </svg>
+      );
+    case "memory":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <path d="M4 6h16M4 12h16M4 18h10" />
+          <circle cx="19" cy="18" r="2" />
         </svg>
       );
     case "insights":
@@ -271,5 +292,74 @@ export function MobileBottomNav({
         />
       )}
     </>
+  );
+}
+
+/** Option E (#1054): inside the main-menu Knowledge Graph on phone, a contextual bottom bar
+ * replaces the global bottom nav (Back · Graph · Duplicates · Family) with real hash links. */
+export function KnowledgeGraphBottomNav({
+  inner,
+  backHref,
+}: {
+  inner: "graph" | "duplicates" | "family";
+  backHref: string;
+}) {
+  const items: { key: "graph" | "duplicates" | "family"; label: string; href: string; icon: JSX.Element }[] = [
+    {
+      key: "graph",
+      label: "Graph",
+      href: "#/graph",
+      icon: (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <circle cx="12" cy="5" r="2.5" />
+          <circle cx="5" cy="18" r="2.5" />
+          <circle cx="19" cy="18" r="2.5" />
+          <path d="M10.5 7.3 6.5 15.8M13.5 7.3l4 8.5M7.5 18h9" />
+        </svg>
+      ),
+    },
+    {
+      key: "duplicates",
+      label: "Duplicates",
+      href: "#/graph/duplicates",
+      icon: (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <rect x="8" y="8" width="12" height="12" rx="2" />
+          <path d="M16 4H6a2 2 0 0 0-2 2v10" />
+        </svg>
+      ),
+    },
+    {
+      key: "family",
+      label: "Family",
+      href: "#/graph/family",
+      icon: (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <circle cx="9" cy="8" r="3" />
+          <circle cx="16.5" cy="10" r="2.2" />
+          <path d="M3.5 19c.5-3 2.5-4.5 5.5-4.5s5 1.5 5.5 4.5M15 15c2.3.2 4 1.5 4.5 4" />
+        </svg>
+      ),
+    },
+  ];
+
+  return (
+    <nav className="app-bottom-nav kg-context-bottom-nav" aria-label="Knowledge graph navigation">
+      <a href={backHref} aria-label="Back to previous section">
+        <span className="kg-ctx-back-glyph" aria-hidden="true">‹</span>
+        <span>Back</span>
+      </a>
+      {items.map((it) => (
+        <a
+          key={it.key}
+          href={it.href}
+          className={inner === it.key ? "active" : ""}
+          aria-current={inner === it.key ? "page" : undefined}
+        >
+          {it.icon}
+          <span>{it.label}</span>
+        </a>
+      ))}
+    </nav>
   );
 }

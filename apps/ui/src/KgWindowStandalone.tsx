@@ -22,7 +22,7 @@ export function KgWindowStandalone(): JSX.Element {
           <span className="kg-window-sub">New window · move to another monitor or go full screen</span>
         </div>
         <div className="kg-window-actions">
-          <a className="kg-ctrl-btn kg-window-link" href="#/insights/graph">
+          <a className="kg-ctrl-btn kg-window-link" href="#/graph">
             Open in app
           </a>
           <button type="button" className="kg-ctrl-btn" onClick={() => window.close()}>

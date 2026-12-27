@@ -62,6 +62,8 @@ test("main-menu sections are real links so the browser can open them in a new ta
   for (const [name, hash] of [
     ["Overview", "#/overview"],
     ["Documents", "#/documents"],
+    ["Knowledge Graph", "#/graph"],
+    ["Memory", "#/memory"],
     ["Insights", "#/insights"],
     ["Chat", "#/chat"],
     ["Activity", "#/activity"],
@@ -530,4 +532,57 @@ test("Overview stays mounted (hidden) across tab switches with values preserved 
   fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
   await waitFor(() => expect(mount).not.toHaveAttribute("hidden"));
   expect(mount.querySelector(".ov-big-num")).toHaveTextContent("42");
+});
+
+test("Knowledge Graph and Memory open as main-menu tabs and legacy insights hashes redirect (#1054)", async () => {
+  mockRoutes();
+  window.location.hash = "#/graph";
+  render(<App />);
+  expect(await screen.findByRole("tab", { name: "Knowledge Graph" })).toHaveAttribute("aria-selected", "true");
+  expect(await screen.findByRole("tab", { name: "Graph view" })).toHaveAttribute("aria-selected", "true");
+
+  window.location.hash = "#/memory";
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(await screen.findByRole("tab", { name: "Memory" })).toHaveAttribute("aria-selected", "true");
+  expect(await screen.findByRole("region", { name: "Long-term memory" })).toBeInTheDocument();
+});
+
+test("legacy #/insights/* deep links redirect via replaceState to new top-level routes", () => {
+  mockRoutes();
+  for (const [legacy, target] of [
+    ["#/insights/graph", "#/graph"],
+    ["#/insights/memory", "#/memory"],
+    ["#/insights/duplicates", "#/graph/duplicates"],
+    ["#/insights/family", "#/graph/family"],
+  ]) {
+    window.location.hash = legacy;
+    const view = render(<App />);
+    expect(window.location.hash).toBe(target);
+    view.unmount();
+  }
+});
+
+test("phone Knowledge Graph replaces global bottom nav with Option E contextual bottom bar", async () => {
+  mockPhoneViewport(true);
+  mockRoutes();
+  window.location.hash = "#/overview";
+  render(<App />);
+  await screen.findByRole("navigation", { name: "Mobile sections" });
+
+  window.location.hash = "#/graph";
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  const kgNav = await screen.findByRole("navigation", { name: "Knowledge graph navigation" });
+  expect(screen.queryByRole("navigation", { name: "Mobile sections" })).toBeNull();
+
+  const dupLink = within(kgNav).getByRole("link", { name: "Duplicates" });
+  expect(dupLink).toHaveAttribute("href", "#/graph/duplicates");
+  fireEvent.click(dupLink);
+  await waitFor(() => expect(window.location.hash).toBe("#/graph/duplicates"));
+  await waitFor(() => expect(within(kgNav).getByRole("link", { name: "Duplicates" })).toHaveAttribute("aria-current", "page"));
+  expect(await screen.findByRole("region", { name: "Duplicate entities and merging" })).toBeInTheDocument();
+
+  // Back returns to last non-KG view (Overview) and restores global bottom nav
+  fireEvent.click(within(kgNav).getByRole("link", { name: "Back to previous section" }));
+  await waitFor(() => expect(window.location.hash).toBe("#/overview"));
+  expect(await screen.findByRole("navigation", { name: "Mobile sections" })).toBeInTheDocument();
 });

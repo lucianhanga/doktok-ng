@@ -1,4 +1,4 @@
-import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useState } from "react";
+import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { ActivityPanel } from "./ActivityPanel";
 import { AdminPanel } from "./AdminPanel";
@@ -7,8 +7,11 @@ import { DocumentDetail } from "./DocumentDetail";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { GlobalDropOverlay } from "./GlobalDropOverlay";
 import { InsightsPanel } from "./InsightsPanel";
+import { KnowledgeGraphSection } from "./KnowledgeGraphSection";
+import { MemoryPanel } from "./MemoryPanel";
 import { KgWindowStandalone } from "./KgWindowStandalone";
-import { MobileBottomNav } from "./MobileBottomNav";
+import { KnowledgeGraphBottomNav, MobileBottomNav } from "./MobileBottomNav";
+import { kgInnerFromHash } from "./KnowledgeGraphSection";
 import { OverviewPanel } from "./OverviewPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { StatusBar } from "./StatusBar";
@@ -53,13 +56,15 @@ function BackendDot() {
   );
 }
 
-type View = "overview" | "documents" | "insights" | "chat" | "activity" | "settings" | "admin";
+type View = "overview" | "documents" | "chat" | "graph" | "memory" | "insights" | "activity" | "settings" | "admin";
 
 const TABS: { id: View; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "documents", label: "Documents" },
-  { id: "insights", label: "Insights" },
   { id: "chat", label: "Chat" },
+  { id: "graph", label: "Knowledge Graph" },
+  { id: "memory", label: "Memory" },
+  { id: "insights", label: "Insights" },
   { id: "activity", label: "Activity" },
   { id: "settings", label: "Settings" },
   { id: "admin", label: "Admin" },
@@ -77,6 +82,24 @@ function viewFromHash(): View {
   return TAB_IDS.has(first) ? (first as View) : "overview";
 }
 
+/** Redirect pre-#1054 hashes (#/insights/graph, /memory, /duplicates, /family) to top-level routes. */
+const LEGACY_HASH_REDIRECTS: Record<string, string> = {
+  "#/insights/graph": "#/graph",
+  "#/insights/duplicates": "#/graph/duplicates",
+  "#/insights/family": "#/graph/family",
+  "#/insights/memory": "#/memory",
+};
+
+function normalizeLegacyHash(): void {
+  const hash = window.location.hash || "";
+  const base = hash.split("?")[0];
+  const target = LEGACY_HASH_REDIRECTS[base];
+  if (!target) return;
+  const qIdx = hash.indexOf("?");
+  const query = qIdx >= 0 ? hash.slice(qIdx) : "";
+  window.history.replaceState(null, "", window.location.pathname + window.location.search + target + query);
+}
+
 function isKgWindowHash(): boolean {
   const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0] ?? "";
   return raw === "kg-window";
@@ -87,7 +110,12 @@ function hrefFor(view: View): string {
 }
 
 export default function App() {
-  const [view, setView] = useState<View>(viewFromHash);
+  const [view, setView] = useState<View>(() => {
+    normalizeLegacyHash();
+    return viewFromHash();
+  });
+  const [, setHashTick] = useState(0);
+  const lastNonGraphViewRef = useRef<View>(view === "graph" ? "overview" : view);
   const [kgWindow, setKgWindow] = useState<boolean>(isKgWindowHash);
   // Simple/advanced UI detail level (#848): persisted, simple is the default.
   const [uiMode, setUiMode] = useState<UiMode>(loadUiMode);
@@ -107,13 +135,16 @@ export default function App() {
   // do inline live here so every entry point (link, programmatic, new tab) behaves identically.
   useEffect(() => {
     function sync() {
+      normalizeLegacyHash();
       setKgWindow(isKgWindowHash());
       const next = viewFromHash();
       setOpenDoc(null);
       if (next !== "documents") setDocsFilterLink(null);
       if (next !== "activity") setActivityFocusId(null);
       if (next === "chat") setChatUnread(false);
+      if (next !== "graph") lastNonGraphViewRef.current = next;
       setView(next);
+      setHashTick(t => t + 1);
     }
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
@@ -228,12 +259,16 @@ export default function App() {
                 initialFilterPreset={docsFilterLink?.preset}
               />
             )}
+            {view === "graph" && (
+              <KnowledgeGraphSection mode={uiMode} onOpenDocument={setOpenDoc} />
+            )}
+            {view === "memory" && (
+              <div className="panel insights-page">
+                <MemoryPanel mode={uiMode} />
+              </div>
+            )}
             {view === "insights" && (
-              <InsightsPanel
-                onFilterByCategory={showCategoryFilter}
-                onOpenDocument={setOpenDoc}
-                mode={uiMode}
-              />
+              <InsightsPanel onFilterByCategory={showCategoryFilter} />
             )}
             {/* Chat stays MOUNTED across tab switches (hidden when inactive) so a streamed answer
                 keeps running in the background and the transcript survives; an answer that finishes
@@ -256,14 +291,19 @@ export default function App() {
       </main>
 
       <StatusBar compact={isPhone} />
-      {isPhone && (
+      {isPhone && view === "graph" && openDoc === null ? (
+        <KnowledgeGraphBottomNav
+          inner={kgInnerFromHash()}
+          backHref={hrefFor(lastNonGraphViewRef.current)}
+        />
+      ) : isPhone ? (
         <MobileBottomNav
           view={view}
           openDocOpen={openDoc !== null}
           chatUnread={chatUnread}
           onNavClick={onNavClick}
         />
-      )}
+      ) : null}
       <GlobalDropOverlay />
     </div>
   );

@@ -770,7 +770,7 @@ function MemorySourcesStrip({
               </ul>
             </div>
           )}
-          <a className="chat-mem-manage-link" href="#/insights/memory">
+          <a className="chat-mem-manage-link" href="#/memory">
             Manage memories
           </a>
         </div>

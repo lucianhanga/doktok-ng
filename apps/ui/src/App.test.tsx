@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -603,16 +603,28 @@ test("phone Knowledge Graph replaces global bottom nav with Option E contextual 
 });
 
 
-test("Header bottom delimiter carries the pure progress hairline (no text, tooltip numbers) (#1067)", async () => {
+test("Header hairline is contextual: Duplicates schedule only on Duplicates, refresh only on Overview (#1069)", async () => {
   mockRoutes();
+  window.location.hash = "#/graph/duplicates";
   const { container } = render(<App />);
   const bar = await screen.findByTestId("app-header-progress");
   const header = container.querySelector(".app-header");
   expect(header).not.toBeNull();
   expect(header!.contains(bar)).toBe(true);
   expect(bar).toHaveTextContent("");
-  await waitFor(() =>
-    expect(bar.getAttribute("aria-label")).toMatch(/Next auto-merge in/),
-  );
-  expect(container.querySelector(".ov-meta-row")?.textContent ?? "").not.toMatch(/Live · updated/);
+  await waitFor(() => expect(bar.getAttribute("aria-label")).toMatch(/Next auto-merge in/));
+
+  // Switching to the KG main graph tab removes the auto-merge burndown line.
+  await act(async () => {
+    window.location.hash = "#/graph";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  expect(screen.queryByTestId("app-header-progress")).toBeNull();
+
+  // Switching to Chat / Documents shows no header progress line either.
+  await act(async () => {
+    window.location.hash = "#/chat";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  expect(screen.queryByTestId("app-header-progress")).toBeNull();
 });

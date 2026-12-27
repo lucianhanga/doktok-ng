@@ -6,6 +6,7 @@ import type { UiMode } from "./mode";
 import { bestPlainDisplayLabel, plainLabel, summarizeFamilyHints, type FamilyHintSummary } from "./duplicatesStats";
 
 import { UniteEntitiesModal, manualUniteWarning } from "./UniteEntitiesModal";
+import { ActionToast } from "./ActionToast";
 import type { UniteCandidate, UniteCompletedInfo } from "./UniteEntitiesModal";
 
 import {
@@ -225,14 +226,12 @@ export function KgDuplicatesPanel({
   }, []);
   const [splittingUndo, setSplittingUndo] = useState(false);
 
-  const toastTimer = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
     };
   }, []);
 
@@ -241,11 +240,6 @@ export function KgDuplicatesPanel({
     setUndoExtraNote(note ?? null);
     setUndoToastVisible(true);
     setStatusNote(null);
-    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
-    // Generous auto-hide window (45s) so Undo never disappears before a user can click it.
-    toastTimer.current = window.setTimeout(() => {
-      setUndoToastVisible(false);
-    }, 45_000);
   }, []);
 
   const loadPreview = useCallback(
@@ -694,6 +688,25 @@ export function KgDuplicatesPanel({
     }
   }
 
+  const mergeUndoToast = (
+    <ActionToast
+      open={undoToastVisible && undoRecord !== null}
+      message={undoRecord?.message ?? ""}
+      detail={undoExtraNote}
+      actionLabel="Undo"
+      busyLabel="Undoing…"
+      onAction={undoRecord ? handleUndo : null}
+      actionBusy={splittingUndo}
+      onClose={() => setUndoToastVisible(false)}
+      durationMs={5000}
+      pauseOnHover
+      showDrain
+      showClose
+      ariaLabel="Merge result"
+      closeLabel="Dismiss merge result"
+    />
+  );
+
   const clusters = useMemo(() => report?.clusters ?? [], [report]);
   const sortedClusters = useMemo(
     () => sortClusters(clusters, groupSort),
@@ -1099,20 +1112,7 @@ export function KgDuplicatesPanel({
           </>
         )}
 
-        {undoToastVisible && undoRecord && (
-          <div className="kgd-toast" role="status" aria-label="Merge result">
-            <div className="kgd-toast-content">
-              <div>{undoRecord.message}</div>
-              {undoExtraNote && <div className="kgd-toast-warn">{undoExtraNote}</div>}
-            </div>
-            <button type="button" className="kgd-undo-btn" disabled={splittingUndo} onClick={() => void handleUndo()}>
-              {splittingUndo ? "Undoing…" : "Undo"}
-            </button>
-            <button type="button" className="kgd-icon-btn" aria-label="Dismiss merge result" onClick={() => setUndoToastVisible(false)}>
-              ✕
-            </button>
-          </div>
-        )}
+        {mergeUndoToast}
         {openPhoneModal}
       </section>
     );
@@ -1704,30 +1704,7 @@ export function KgDuplicatesPanel({
         />
       )}
 
-      {undoToastVisible && undoRecord && (
-        <div className="kgd-toast" role="status" aria-label="Merge result">
-          <div className="kgd-toast-content">
-            <div>{undoRecord.message}</div>
-            {undoExtraNote && <div className="kgd-toast-warn">{undoExtraNote}</div>}
-          </div>
-          <button
-            type="button"
-            className="kgd-undo-btn"
-            disabled={splittingUndo}
-            onClick={() => void handleUndo()}
-          >
-            {splittingUndo ? "Undoing…" : "Undo"}
-          </button>
-          <button
-            type="button"
-            className="kgd-icon-btn"
-            aria-label="Dismiss merge result"
-            onClick={() => setUndoToastVisible(false)}
-          >
-            ✕
-          </button>
-        </div>
-      )}
+      {mergeUndoToast}
     </section>
   );
 }

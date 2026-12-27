@@ -935,7 +935,11 @@ function DocumentCard({
   tags: { id: string; name: string; color: string }[];
   onClickTag?: (tagId: string) => void;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const thumbFeatureStatus = features.find((f) => f.feature === "thumbnail")?.status ?? "";
+  const thumbCacheKey = `${doc.ingested_at ?? doc.created_at}:${doc.status}${thumbFeatureStatus ? `:${thumbFeatureStatus}` : ""}`;
+  const thumbIdentity = `${doc.id}|${thumbCacheKey}`;
+  const [failedThumbIdentity, setFailedThumbIdentity] = useState<string | null>(null);
+  const imgFailed = failedThumbIdentity !== null && failedThumbIdentity === thumbIdentity;
   const title = doc.title ?? doc.original_filename;
   const titleId = `doc-card-title-${doc.id}`;
   const unidentifiableDescriptionId = `doc-card-unidentifiable-${doc.id}`;
@@ -996,12 +1000,12 @@ function DocumentCard({
           ) : (
             <AuthImg
               lazy
-              cacheKey={`${doc.ingested_at ?? doc.created_at}:${doc.status}`}
+              cacheKey={thumbCacheKey}
               className="doc-card-thumb"
               src={documentThumbnailUrl(doc.id)}
               alt={`Preview of ${title}`}
               loading="lazy"
-              onError={() => setImgFailed(true)}
+              onError={() => setFailedThumbIdentity(thumbIdentity)}
             />
           )}
         </button>

@@ -265,6 +265,7 @@ function SourceCard({
             </span>
           ) : (
             <AuthImg
+              cached
               className="chat-source-thumb"
               src={documentThumbnailUrl(citation.document_id)}
               alt=""

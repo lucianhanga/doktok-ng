@@ -82,7 +82,7 @@ export function FavoritesListModal({
                         }
                       }}
                     >
-                      <AuthImg src={documentThumbnailUrl(id)} className="flm-thumb-img" alt="" />
+                      <AuthImg cached src={documentThumbnailUrl(id)} className="flm-thumb-img" alt="" />
                     </button>
                   ))}
                 </div>

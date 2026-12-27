@@ -50,7 +50,7 @@ export type CvFactory = {
   isContourConvex: (contour: CvMat) => boolean;
   contourArea: (contour: CvMat) => number;
   arcLength: (contour: CvMat, closed: boolean) => number;
-  minAreaRect: (contour: CvMat) => { center: CvScalarLike; size: { width: number; height: number } };
+  minAreaRect: (contour: CvMat) => { center: CvScalarLike; size: { width: number; height: number }; angle: number };
   getPerspectiveTransform: (src: CvMat, dst: CvMat) => CvMat;
   warpPerspective: (src: CvMat, dst: CvMat, M: CvMat, size: { width: number; height: number }, flags: number, borderMode: number, borderVal: { r: number; g: number; b: number; a: number } | unknown) => void;
   matFromArray: (rows: number, cols: number, type: number, data: number[]) => CvMat;
@@ -175,14 +175,166 @@ function defaultCorners(w: number, h: number, inset = 0.04): Corners {
 
 export { defaultCorners };
 
-/** Detect the 4 corners of the paper in FULL source pixel coordinates; null when not found. */
+function shoelaceArea(pts: Point[]): number {
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) / 2;
+}
+
+/** Validate a candidate quad: non-sliver convex shape with sane corners and enough frame coverage. */
+export function isReasonableQuad(
+  points: Point[],
+  frameWidth: number,
+  frameHeight: number,
+  minAreaFrac = 0.1,
+): boolean {
+  if (points.length !== 4) return false;
+  const area = shoelaceArea(points);
+  if (area < minAreaFrac * frameWidth * frameHeight) return false;
+  const minEdge = Math.min(frameWidth, frameHeight) * 0.12;
+  let posCount = 0;
+  let negCount = 0;
+  for (let i = 0; i < 4; i++) {
+    const prev = points[(i + 3) % 4];
+    const cur = points[i];
+    const next = points[(i + 1) % 4];
+    const ax = cur.x - prev.x;
+    const ay = cur.y - prev.y;
+    const bx = next.x - cur.x;
+    const by = next.y - cur.y;
+    if (hypot(0, 0, ax, ay) < minEdge) return false;
+    const cross = ax * by - ay * bx;
+    if (cross > 0) posCount++;
+    else if (cross < 0) negCount++;
+    const la = Math.hypot(ax, ay);
+    const lb = Math.hypot(bx, by);
+    const cosAngle = -(ax * bx + ay * by) / Math.max(1, la * lb);
+    // Reject corners sharper than 22 deg or flatter than 158 deg.
+    if (Math.abs(cosAngle) > 0.927) return false;
+  }
+  return posCount === 0 || negCount === 0;
+}
+
+export function lerpCorners(prev: Corners, next: Corners, alpha: number): Corners {
+  const mix = (a: Point, b: Point): Point => ({
+    x: a.x + (b.x - a.x) * alpha,
+    y: a.y + (b.y - a.y) * alpha,
+  });
+  return {
+    topLeft: mix(prev.topLeft, next.topLeft),
+    topRight: mix(prev.topRight, next.topRight),
+    bottomLeft: mix(prev.bottomLeft, next.bottomLeft),
+    bottomRight: mix(prev.bottomRight, next.bottomRight),
+  };
+}
+
+/** Mean corner drift normalized by quad diagonal (0 = identical). */
+export function cornerDriftRatio(a: Corners, b: Corners): number {
+  const pairs: [Point, Point][] = [
+    [a.topLeft, b.topLeft],
+    [a.topRight, b.topRight],
+    [a.bottomLeft, b.bottomLeft],
+    [a.bottomRight, b.bottomRight],
+  ];
+  const meanDist = pairs.reduce((s, [p, q]) => s + hypot(p.x, p.y, q.x, q.y), 0) / 4;
+  const diag = Math.hypot(
+    Math.max(a.topRight.x, b.topRight.x) - Math.min(a.topLeft.x, b.topLeft.x),
+    Math.max(a.bottomLeft.y, b.bottomLeft.y) - Math.min(a.topRight.y, b.topRight.y),
+  );
+  return meanDist / Math.max(1, diag);
+}
+
+export function scaleCorners(c: Corners, sx: number, sy: number): Corners {
+  const s = (p: Point): Point => ({ x: p.x * sx, y: p.y * sy });
+  return {
+    topLeft: s(c.topLeft),
+    topRight: s(c.topRight),
+    bottomLeft: s(c.bottomLeft),
+    bottomRight: s(c.bottomRight),
+  };
+}
+
+/**
+ * Pure auto-capture stability state machine: corners must remain still (normalized drift <= 3.5%)
+ * for `holdMs` outside the post-shot cooldown window before `capture` fires.
+ */
+export function nextStability(
+  rawCorners: Corners | null,
+  prevRaw: Corners | null,
+  prevStableSince: number | null,
+  nowMs: number,
+  cooldownUntilMs: number,
+  holdMs = 900,
+): { stableSince: number | null; progress: number; capture: boolean } {
+  const drift = rawCorners && prevRaw ? cornerDriftRatio(prevRaw, rawCorners) : 0;
+  if (!rawCorners) return { stableSince: null, progress: 0, capture: false };
+  if (!prevRaw || drift > 0.035) {
+    return { stableSince: nowMs, progress: nowMs >= cooldownUntilMs ? 0.05 : 0, capture: false };
+  }
+  const since = prevStableSince ?? nowMs;
+  if (nowMs < cooldownUntilMs) {
+    return { stableSince: since, progress: 0, capture: false };
+  }
+  const progress = Math.min(1, Math.max(0.05, (nowMs - since) / holdMs));
+  return { stableSince: since, progress, capture: progress >= 1 };
+}
+
+function minAreaRectPoints(rect: { center: CvScalarLike; size: { width: number; height: number }; angle: number }): Point[] {
+  const { center, size } = rect;
+  const w = size.width / 2;
+  const h = size.height / 2;
+  const rad = (rect.angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  // OpenCV RotatedRect angle rotates width axis relative to horizontal.
+  const dx1 = w * cos;
+  const dy1 = w * sin;
+  const dx2 = -h * sin;
+  const dy2 = h * cos;
+  return [
+    { x: center.x - dx1 - dx2, y: center.y - dy1 - dy2 },
+    { x: center.x + dx1 - dx2, y: center.y + dy1 - dy2 },
+    { x: center.x + dx1 + dx2, y: center.y + dy1 + dy2 },
+    { x: center.x - dx1 + dx2, y: center.y - dy1 + dy2 },
+  ];
+}
+
+function medianLuminance(mat: CvMat): number {
+  const data = mat.data;
+  if (!data || data.length === 0) return 128;
+  const hist = new Uint32Array(256);
+  let total = 0;
+  for (let i = 0; i < data.length; i += 3) {
+    hist[data[i]]++;
+    total++;
+  }
+  if (total === 0) return 128;
+  let acc = 0;
+  const half = total / 2;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= half) return v;
+  }
+  return 128;
+}
+
+/**
+ * Detect the 4 corners of paper in FULL source pixel coordinates (works for video frames too);
+ * returns null when no credible quad is found. `maxDim` bounds the internal detection resolution.
+ */
 export function detectCorners(
   cv: CvFactory,
-  source: HTMLCanvasElement | HTMLImageElement,
+  source: CanvasImageSource,
   fullWidth: number,
   fullHeight: number,
+  maxDim = 720,
 ): Corners | null {
-  const scale = Math.min(1, 720 / Math.max(fullWidth, fullHeight));
+  if (!fullWidth || !fullHeight) return null;
+  const scale = Math.min(1, maxDim / Math.max(fullWidth, fullHeight));
   const dw = Math.max(64, Math.round(fullWidth * scale));
   const dh = Math.max(64, Math.round(fullHeight * scale));
 
@@ -202,47 +354,72 @@ export function detectCorners(
     const img = track(cv.imread(small));
     const gray = track(new cv.Mat());
     cv.cvtColor(img, gray, cv.COLOR_RGBA2GRAY);
+    // Light 3x3 blur preserves crisp page corners while damping sensor noise.
     const blur = track(new cv.Mat());
-    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
+    cv.GaussianBlur(gray, blur, new cv.Size(3, 3), 0, 0, cv.BORDER_DEFAULT);
+
+    const med = medianLuminance(blur);
+    const tLow = Math.max(20, Math.round(0.66 * med));
+    const tHigh = Math.min(240, Math.max(tLow + 35, Math.round(1.33 * med)));
 
     const edges = track(new cv.Mat());
-    cv.Canny(blur, edges, 50, 150);
+    cv.Canny(blur, edges, tLow, tHigh);
+    const lowEdges = track(new cv.Mat());
+    cv.Canny(blur, lowEdges, Math.max(15, Math.round(tLow * 0.55)), Math.max(40, Math.round(tHigh * 0.6)));
+
     const kernel = track(cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5)));
     const closedEdges = track(new cv.Mat());
     cv.morphologyEx(edges, closedEdges, cv.MORPH_CLOSE, kernel);
+    const closedLow = track(new cv.Mat());
+    cv.morphologyEx(lowEdges, closedLow, cv.MORPH_CLOSE, kernel);
 
     const otsu = track(new cv.Mat());
     cv.threshold(blur, otsu, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
     const closedOtsu = track(new cv.Mat());
     cv.morphologyEx(otsu, closedOtsu, cv.MORPH_CLOSE, kernel);
 
-    let bestArea = 0.1 * dw * dh;
+    let bestArea = 0.12 * dw * dh;
     let bestPts: Point[] | null = null;
-    const minRectArea = dw * dh;
 
-    for (const bin of [closedEdges, closedOtsu]) {
+    for (const bin of [closedEdges, closedOtsu, closedLow]) {
       const contours = track(new cv.MatVector());
       const hier = track(new cv.Mat());
       cv.findContours(bin, contours, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
       for (let i = 0; i < contours.size(); i++) {
         const c = track(contours.get(i));
         const area = cv.contourArea(c);
-        if (area < bestArea) continue;
+        if (area <= bestArea) continue;
         const perim = cv.arcLength(c, true);
         if (perim < 40) continue;
-        for (const epsFactor of [0.02, 0.035]) {
+
+        let candidate: Point[] | null = null;
+        for (const epsFactor of [0.018, 0.028, 0.042]) {
           const approx = track(new cv.Mat());
           cv.approxPolyDP(c, approx, epsFactor * perim, true);
-          if (approx.rows === 4 && (!cv.isContourConvex || cv.isContourConvex(approx))) {
-            if (area > bestArea) {
-              const quadFill = area / minRectArea;
-              if (quadFill >= 0.05) {
-                bestArea = area;
-                bestPts = matPoints(approx);
+          if (approx.rows === 4) {
+            if (!cv.isContourConvex || cv.isContourConvex(approx)) {
+              const pts = matPoints(approx);
+              if (isReasonableQuad(pts, dw, dh)) {
+                candidate = pts;
+                break;
               }
             }
-            break;
           }
+        }
+
+        // Fallback for rounded/slightly occluded corners: rotated bounding rect of paper-like contour.
+        if (!candidate) {
+          const rr = cv.minAreaRect(c);
+          const rrArea = Math.max(1, rr.size.width * rr.size.height);
+          if (area / rrArea >= 0.82) {
+            const pts = minAreaRectPoints(rr);
+            if (isReasonableQuad(pts, dw, dh)) candidate = pts;
+          }
+        }
+
+        if (candidate && area > bestArea) {
+          bestArea = area;
+          bestPts = candidate;
         }
       }
     }

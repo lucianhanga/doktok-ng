@@ -134,6 +134,7 @@ function DocumentRankChip({
         </span>
       ) : (
         <AuthImg
+          cached
           className="doc-rank-thumb"
           src={documentThumbnailUrl(row.document_id)}
           alt=""

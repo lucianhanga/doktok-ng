@@ -243,3 +243,82 @@ test("bounded cache evicts only unreferenced entries and revokes each URL at mos
   expect(new Set(afterClear).size).toBe(afterClear.length);
   expect(afterClear).toContain(pinnedUrl);
 });
+
+test("cached AuthImg loads immediately without IntersectionObserver and shares cache with lazy mode (#1085)", async () => {
+  const src = "/api/v1/documents/cached-prop/thumbnail";
+  const first = render(<AuthImg cached src={src} cacheKey="v1" alt="Immediate thumb" />);
+  const firstImg = await screen.findByAltText("Immediate thumb");
+  const firstUrl = firstImg.getAttribute("src")!;
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(observers).toHaveLength(0); // no IntersectionObserver created for cached mode
+
+  first.unmount();
+  render(<AuthImg lazy src={src} cacheKey="v1" alt="Lazy thumb" />);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  await act(async () => { observers[0].trigger(true); });
+  expect(screen.getByAltText("Lazy thumb").getAttribute("src")).toBe(firstUrl);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test("still-mounted consumer re-attaches after a shared abort instead of staying blank (#1085)", async () => {
+  let firstCall = true;
+  fetchMock.mockImplementation(() => {
+    if (firstCall) {
+      firstCall = false;
+      return new Promise<Response>(() => {}); // hung in-flight request cleared by cache purge
+    }
+    return Promise.resolve(new Response(PNG, { status: 200 }));
+  });
+
+  render(<AuthImg cached src="/api/v1/documents/abort-survivor/thumbnail" alt="Survivor" />);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+  act(() => { clearThumbnailBlobCache(); });
+
+  const img = await screen.findByAltText("Survivor");
+  expect(img.getAttribute("src")).toMatch(/^blob:lazy-/);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test("transient failure retries inside the loader and updates the component without latching onError (#1085)", async () => {
+  vi.useFakeTimers();
+  fetchMock
+    .mockResolvedValueOnce(new Response("busy", { status: 500 }))
+    .mockResolvedValueOnce(new Response("busy", { status: 502 }))
+    .mockResolvedValue(new Response(PNG, { status: 200 }));
+  const onError = vi.fn();
+
+  render(<AuthImg cached src="/api/v1/documents/flaky/thumbnail" alt="Flaky" onError={onError} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(onError).not.toHaveBeenCalled();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(onError).not.toHaveBeenCalled();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(onError).not.toHaveBeenCalled();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(screen.getByAltText("Flaky").getAttribute("src")).toMatch(/^blob:lazy-/);
+});
+
+test("404 retries recover and render the thumbnail once generated on the server (#1085)", async () => {
+  vi.useFakeTimers();
+  let generated = false;
+  fetchMock.mockImplementation(async () =>
+    generated ? new Response(PNG, { status: 200 }) : new Response(null, { status: 404 }),
+  );
+
+  render(<AuthImg cached src="/api/v1/documents/eventually/thumbnail" alt="Eventually" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  generated = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(screen.getByAltText("Eventually").getAttribute("src")).toMatch(/^blob:lazy-/);
+});

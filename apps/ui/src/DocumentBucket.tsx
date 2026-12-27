@@ -185,6 +185,7 @@ export function DocumentBucket({
                     <span className="cdb-thumb-fallback">{IC_DOC}<small>No preview</small></span>
                   ) : (
                     <AuthImg
+                      cached
                       src={documentThumbnailUrl(r.document_id)}
                       className="cdb-thumb-img"
                       loading="lazy"
@@ -233,6 +234,7 @@ export function DocumentBucket({
                 <div className="cdb-thumb-fallback big">{IC_DOC}<small>No thumbnail available</small></div>
               ) : (
                 <AuthImg
+                  cached
                   src={documentThumbnailUrl(zoomRow.document_id)}
                   alt={zoomRow.displayTitle}
                   className="cdb-lightbox-img"

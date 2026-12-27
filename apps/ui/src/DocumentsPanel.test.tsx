@@ -1736,26 +1736,144 @@ test("Simple thumbnail articles keep only essential fields and native open contr
   expect(onOpen).toHaveBeenCalledWith("a");
 });
 
-test("Simple thumbnail image failure falls back to a native MIME button", async () => {
-  const onOpen = vi.fn();
-  const baseFetch = mockDocs([
-    doc({ id: "a", original_filename: "report.pdf", detected_mime: "application/pdf" }),
-  ]);
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).includes("/thumbnail")) return new Response(null, { status: 404 });
-      return baseFetch(input);
-    }),
-  );
-  render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+test("Simple thumbnail image failure falls back to a native MIME button after 404 retries", async () => {
+  vi.useFakeTimers();
+  try {
+    const onOpen = vi.fn();
+    const baseFetch = mockDocs([
+      doc({ id: "a", original_filename: "report.pdf", detected_mime: "application/pdf" }),
+    ]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/thumbnail")) return new Response(null, { status: 404 });
+        return baseFetch(input);
+      }),
+    );
+    render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
+    for (let i = 0; i < 10 && !screen.queryByRole("button", { name: "Thumbnails" }); i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
 
-  const fallback = await screen.findByRole("button", { name: "Open report.pdf preview" });
-  expect(fallback.tagName).toBe("BUTTON");
-  expect(fallback).toHaveTextContent("PDF");
-  fireEvent.click(fallback);
-  expect(onOpen).toHaveBeenCalledWith("a");
+    // 404 retries at 2s/6s/15s (~23s total) before onError latches the fallback glyph.
+    for (let i = 0; i < 50; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      if (screen.getByRole("button", { name: "Open report.pdf preview" }).textContent?.includes("PDF")) break;
+    }
+
+    const fallback = screen.getByRole("button", { name: "Open report.pdf preview" });
+    expect(fallback.tagName).toBe("BUTTON");
+    expect(fallback).toHaveTextContent("PDF");
+    fireEvent.click(fallback);
+    expect(onOpen).toHaveBeenCalledWith("a");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("thumbnail fallback recovers automatically once doc status changes and thumbnail becomes available (#1085)", async () => {
+  vi.useFakeTimers();
+  try {
+    let docStatus = "processing";
+    let thumbGenerated = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/thumbnail")) {
+        return thumbGenerated
+          ? new Response(new Blob(["img"], { type: "image/webp" }), { status: 200 })
+          : new Response(null, { status: 404 });
+      }
+      if (url.includes("/api/v1/features")) return new Response("[]", { status: 200 });
+      if (url.includes("/api/v1/categories") || url.includes("/api/v1/tags")) return new Response("[]", { status: 200 });
+      return new Response(
+        JSON.stringify({
+          items: [
+            doc({
+              id: "a",
+              original_filename: "report.pdf",
+              detected_mime: "application/pdf",
+              status: docStatus,
+            }),
+          ],
+          total: 1,
+          next_cursor: null,
+        }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<DocumentsPanel mode="simple" />);
+    for (let i = 0; i < 10 && !screen.queryByRole("button", { name: "Thumbnails" }); i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
+
+    for (let i = 0; i < 50; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      if (document.querySelector(".doc-thumb-fallback")?.textContent?.includes("PDF")) break;
+    }
+    expect(document.querySelector(".doc-thumb-fallback")).toHaveTextContent("PDF");
+    expect(document.querySelector('img[alt="Preview of report.pdf"]')).toBeNull();
+
+    docStatus = "active";
+    thumbGenerated = true;
+    // Next 4s background poll picks up the new status -> new cacheKey resets imgFailed and reloads.
+    for (let i = 0; i < 30; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      if (document.querySelector('img[alt="Preview of report.pdf"]')) break;
+    }
+    const img = document.querySelector('img[alt="Preview of report.pdf"]') as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute("src")).toMatch(/^blob:/);
+    expect(document.querySelector(".doc-thumb-fallback")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("Load more reuses already loaded thumbnails from cache without re-downloading them (#1085)", async () => {
+  const all = Array.from({ length: 60 }, (_, i) => doc({ id: `d${i}`, original_filename: `d${i}.pdf` }));
+  const fetchedThumbs: string[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/thumbnail")) {
+      fetchedThumbs.push(url);
+      return new Response(new Blob(["img"], { type: "image/webp" }), { status: 200 });
+    }
+    if (url.includes("/api/v1/features")) return new Response("[]", { status: 200 });
+    if (url.includes("/api/v1/categories") || url.includes("/api/v1/tags")) return new Response("[]", { status: 200 });
+    const start = Number(new URL(url, "http://x").searchParams.get("cursor") ?? "0");
+    return new Response(
+      JSON.stringify({
+        items: all.slice(start, start + 50),
+        total: all.length,
+        next_cursor: start + 50 < all.length ? String(start + 50) : null,
+      }),
+      { status: 200 },
+    );
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  render(<DocumentsPanel />);
+  await screen.findByText("d0.pdf");
+  fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
+  await waitFor(() => {
+    const unique = new Set(fetchedThumbs);
+    expect(unique.size).toBe(50);
+  });
+
+  fetchedThumbs.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  await screen.findByText(/Showing 60 of 60/);
+  await waitFor(() => {
+    const unique = new Set(fetchedThumbs);
+    expect(unique.size).toBe(10);
+  });
+  for (const u of fetchedThumbs) {
+    expect(u).toMatch(/\/api\/v1\/documents\/d(5[0-9])\/thumbnail/);
+  }
 });
 
 test("Simple S/M/L selection persists without exposing Advanced field choices", async () => {

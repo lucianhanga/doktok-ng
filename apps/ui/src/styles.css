@@ -9223,6 +9223,23 @@ tr.row-selected {
   height: 100%;
   background: var(--track-fill, rgba(127, 127, 127, 0.14));
 }
+.chat-source-main > .auth-img-box {
+  width: 56px;
+  height: 72px;
+  flex: 0 0 auto;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.doc-rank-chip > .auth-img-box {
+  width: 22px;
+  height: 28px;
+  flex: none;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.cdb-lightbox-page > .auth-img-box {
+  height: auto;
+}
 
 /* #905 failed document size and already-obtained metadata */
 .failed-doc-info {

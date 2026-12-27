@@ -27,7 +27,7 @@ def test_canonical_middle_name_display_format() -> None:
     clean = clean_person_name("cotirlea, viviana-cornelia", "Cotirlea, Viviana-Cornelia")
     assert clean.sort_key == "cornelia cotirlea viviana"
     assert clean.node_value == "Viviana Cornelia Cotirlea"
-    assert clean.display_name == "Viviana (Cornelia) Cotirlea"
+    assert clean.display_name == "Viviana Cornelia Cotirlea"
     assert clean.given_name == "Viviana-Cornelia"
     assert clean.family_name == "Cotirlea"
 
@@ -36,7 +36,7 @@ def test_hyphen_and_space_produce_same_sort_key() -> None:
     a = clean_person_name("viviana-cornelia cotirlea")
     b = clean_person_name("viviana cornelia cotirlea")
     assert a.sort_key == b.sort_key == "cornelia cotirlea viviana"
-    assert a.display_name == b.display_name == "Viviana (Cornelia) Cotirlea"
+    assert a.display_name == b.display_name == "Viviana Cornelia Cotirlea"
 
 
 def test_ocr_digit_kept_in_kag1_key_for_kag2_fuzzy() -> None:
@@ -55,7 +55,7 @@ def test_particle_family_name() -> None:
     assert clean.family_name == "von Goethe"
     assert clean.given_name == "Johann"
     assert clean.middle_names == ("Wolfgang",)
-    assert clean.display_name == "Johann (Wolfgang) von Goethe"
+    assert clean.display_name == "Johann Wolfgang von Goethe"
 
 
 def test_joint_blobs_flagged_and_skipped() -> None:

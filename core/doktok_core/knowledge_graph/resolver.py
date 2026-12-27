@@ -38,7 +38,11 @@ from doktok_core.knowledge_graph.entity_resolution import (
     merge_adjudication_pair_key,
 )
 from doktok_core.knowledge_graph.person_match import METHOD_OCR_TYPO, PersonOcrCascade
-from doktok_core.knowledge_graph.person_name import clean_person_name
+from doktok_core.knowledge_graph.person_name import (
+    best_person_display_label,
+    clean_person_name,
+    entity_display_label,
+)
 
 TIER_B_MIN_CONFIDENCE = 0.90
 
@@ -283,6 +287,20 @@ def plan_person_merges(
         rb = final_roots.get(s.canonical_id, s.canonical_id)
         if ra == rb:
             continue  # both endpoints already unite into one canonical in this plan
+        # Orient review pair with the SAME readability-first survivor rule as groups (#1061).
+        e_a = by_id.get(s.alias_id)
+        e_b = by_id.get(s.canonical_id)
+        if e_a is not None and e_b is not None and e_a.id != e_b.id:
+            best = pick_canonical_person([e_a, e_b], support)
+            if best.id == s.alias_id:
+                s = s.model_copy(
+                    update={
+                        "canonical_id": s.alias_id,
+                        "alias_id": s.canonical_id,
+                        "canonical_value": s.alias_value,
+                        "alias_value": s.canonical_value,
+                    }
+                )
         review.append(s)
     # (Review list already excludes absorbed pairs via final_roots above.)
     review.sort(key=lambda s: (-s.score, s.canonical_id, s.alias_id))
@@ -326,6 +344,7 @@ def _fold_auto_unite_cluster(
     canonical_id: str,
     alias_ids: list[str],
     actor: str,
+    display_name: str | None = None,
 ) -> int:
     """Fold alias roots via the transactional unite path (undoable, alias table preserved)."""
     unite_fn = getattr(kg, "unite_entities", None)
@@ -338,7 +357,7 @@ def _fold_auto_unite_cluster(
                     tenant_id,
                     canonical_id,
                     chunk,
-                    display_name=None,
+                    display_name=display_name,
                     actor=actor,
                     method="auto_unite",
                 )
@@ -386,7 +405,14 @@ def run_auto_unite_pass(
     for cl in candidates:
         total_docs = cluster_group_docs(cl)
         share = cl.canonical_docs / total_docs if total_docs else 0.0
-        merged = _fold_auto_unite_cluster(kg, tenant_id, cl.canonical_id, list(cl.alias_ids), actor)
+        member_entities = kg.get_entities(tenant_id, [cl.canonical_id, *cl.alias_ids])
+        best_label = (
+            best_person_display_label([entity_display_label(e) for e in member_entities])
+            or cl.canonical_label
+        )
+        merged = _fold_auto_unite_cluster(
+            kg, tenant_id, cl.canonical_id, list(cl.alias_ids), actor, best_label or None
+        )
         if merged <= 0:
             continue
         auto_groups += 1
@@ -411,6 +437,7 @@ def run_auto_unite_pass(
                 ),
                 details={
                     "method": "auto_unite",
+                    "display_name": result_label,
                     "trigger": trigger,
                     "canonical_id": result.id if result else cl.canonical_id,
                     "canonical_label": result_label,

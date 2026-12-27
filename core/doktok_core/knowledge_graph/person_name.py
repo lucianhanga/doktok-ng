@@ -4,7 +4,7 @@ Pure domain logic — no LLM, no DB. Used by ``canonical_entity_id`` (PERSON), `
 and ``RelationExtractFeature`` so title/honorific variants ('frau viviana cotirlea', 'cotirlea,
 viviana mrs', 'cotirlea/vivianamrs') mint the SAME clean node id directly at write time, and every
 node gets a clean human-readable ``display_name`` (middle name(s) in parentheses, e.g.
-``Viviana (Cornelia) Cotirlea``).
+``Viviana Cornelia Cotirlea`` — plain spaces, no parentheses, #1061).
 
 Joint two-person blobs ("X und Y", "X u. Y", "X & Y") are flagged ``is_joint=True`` so the graph
 processors skip minting a fake single-person node for them (individual clean person mention rows in
@@ -22,6 +22,11 @@ from doktok_core.entities.ner import normalize_entity_name
 _SUBTOKEN_RE = re.compile(r"\w+")
 _CONJUNCTION_RE = re.compile(r"\s+(?:und|u\.|si|și)\s+|\s*&\s*", re.IGNORECASE)
 _SEPARATORS_RE = re.compile(r"[/,;:()\[\]{}@=+_\\|]")
+# Split title dots ("dr.med." -> "dr med") without breaking initials ("J. R.").
+_TITLE_DOT_RE = re.compile(
+    r"\b(dr|prof|med|mag|dipl|jur|dent|phil|rer|univ|frau|herr)\.\s*(?=[a-zA-ZÄÖÜäöü])",
+    re.IGNORECASE,
+)
 _TITLE_TOKENS: frozenset[str] = frozenset(
     {
         "frau",
@@ -71,7 +76,7 @@ class CleanPersonName:
     words: tuple[str, ...]  # clean cased words, hyphenated words kept intact
     node_value: str  # natural-order clean words joined by spaces (casing preserved, hyphens split)
     sort_key: str  # sorted unique sub-token key (hyphens split, matching normalize_entity_name)
-    display_name: str  # e.g. "Viviana (Cornelia) Cotirlea"
+    display_name: str  # e.g. "Viviana Cornelia Cotirlea" (plain spaces)
     given_name: str | None
     middle_names: tuple[str, ...]
     family_name: str | None
@@ -103,6 +108,11 @@ def _clean_words(text: str) -> tuple[list[str], bool]:
                 src = f"{right} {left}"
                 break
 
+    for _ in range(3):
+        nxt = _TITLE_DOT_RE.sub(lambda m: m.group(1) + " ", src)
+        if nxt == src:
+            break
+        src = nxt
     src = _SEPARATORS_RE.sub(" ", src)
     raw_words = [w.strip(".-'’") for w in src.split() if w.strip(".-'’")]
 
@@ -118,8 +128,9 @@ def _clean_words(text: str) -> tuple[list[str], bool]:
             continue
         words.append(w)
 
-    if len(words) >= 3:
-        words = [w for w in words if w.casefold() not in _DEGREE_TOKENS]
+    non_degree = [w for w in words if w.casefold() not in _DEGREE_TOKENS]
+    if non_degree:
+        words = non_degree
     return words, False
 
 
@@ -158,12 +169,9 @@ def clean_person_name(text: str, raw_text: str | None = None) -> CleanPersonName
         )
 
     if given and family:
-        # 'Viviana-Cornelia' + middle-less display -> 'Viviana (Cornelia) ...'.
-        given_parts = [p for p in given.split("-") if p]
-        given_disp = given_parts[0]
-        middles_disp = given_parts[1:] + middles
-        mid_str = f" ({', '.join(middles_disp)})" if middles_disp else ""
-        display = f"{given_disp}{mid_str} {family}"
+        # Plain spaces everywhere in display (user preference #1061), incl. hyphenated given parts.
+        disp_words = [sub for part in [given, *middles] for sub in part.split("-") if sub]
+        display = " ".join([*disp_words, family])
     elif words:
         display = " ".join(_cap_word(w) for w in words)
     else:
@@ -192,3 +200,70 @@ def person_name_metadata(clean: CleanPersonName) -> dict[str, object]:
     if clean.middle_names:
         meta["middle_names"] = list(clean.middle_names)
     return meta
+
+
+_RAW_HONORIFIC_RE = re.compile(
+    r"^(?:dr|prof|frau|herr|mrs|mr|ms|mag|dipl)\b|^dr\.|^prof\.", re.IGNORECASE
+)
+_LABEL_TITLE_SET = frozenset(set(_TITLE_TOKENS) | set(_DEGREE_TOKENS) | {"hon", "med"})
+
+
+def plain_label(text: str) -> str:
+    """Normalize a display label to plain spaces (no parentheses or middle-name commas)."""
+    out = (text or "").replace("(", " ").replace(")", " ").replace(",", " ")
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def person_junk_penalty(n: object) -> int:
+    """Readability penalty: honorific residue, digits, long glued tokens."""
+    nv = str(getattr(n, "normalized_value", "") or "")
+    clean = clean_person_name(nv)
+    penalty = 0
+    for t in clean.sort_key.split():
+        if any(ch.isdigit() for ch in t):
+            penalty += 3
+        elif not t.isalpha() and len(t) > 1:
+            penalty += 1
+    for w in clean.words:
+        if len(w) >= 14 and "-" not in w:
+            penalty += 2  # unsegmented concatenation
+    if "@" in nv:
+        penalty += 3
+    if _RAW_HONORIFIC_RE.match(nv.strip()):
+        penalty += 3  # raw value still carries title prefix (e.g. 'dr.med....')
+    return penalty
+
+
+def label_cleanliness_key(label: str) -> tuple[int, int, str]:
+    """Lower is a more human-readable display label (no titles/glued blobs/digits)."""
+    words = [w for w in plain_label(label).split() if w]
+    pen = 0
+    for w in words:
+        low = w.strip(".-'’").casefold()
+        if low in _LABEL_TITLE_SET:
+            pen += 5
+        if "." in w.strip("."):
+            pen += 4  # glued dotted tokens like 'dr.med.grigore...'
+        if any(ch.isdigit() for ch in w):
+            pen += 3
+        if len(w) >= 14 and "-" not in w:
+            pen += 4
+    return (pen, -len(words), plain_label(label).casefold())
+
+
+def best_person_display_label(labels: list[str]) -> str:
+    """Pick the most human-readable label from candidate surfaces in plain spaces."""
+    cands = [plain_label(x) for x in labels if x and plain_label(x)]
+    if not cands:
+        return ""
+    best = min(cands, key=label_cleanliness_key)
+    return plain_label(best)
+
+
+def entity_display_label(e: object) -> str:
+    nv = str(getattr(e, "normalized_value", "") or "")
+    disp = getattr(e, "display_name", None)
+    clean = clean_person_name(nv)
+    if clean.display_name and len(clean.words) >= 2:
+        return plain_label(clean.display_name)
+    return plain_label(str(disp or clean.display_name or nv))

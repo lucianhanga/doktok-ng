@@ -657,6 +657,19 @@ def unite_entities(
     warnings = unite_warnings(all_nodes)
     actor = actor_identity(tenant)
 
+    from doktok_core.knowledge_graph.person_name import (
+        best_person_display_label,
+        entity_display_label,
+    )
+
+    explicit_name = (body.display_name or "").strip()
+    # Custom name respected verbatim; else pick cleanest plain-space label (#1061).
+    final_name = (
+        explicit_name
+        if explicit_name
+        else best_person_display_label([entity_display_label(e) for e in all_nodes]) or None
+    )
+
     unite_fn = getattr(kg, "unite_entities", None)
     if callable(unite_fn):
         merged_count = int(
@@ -664,7 +677,7 @@ def unite_entities(
                 tid,
                 can_root.id,
                 [n.id for n in resolved_others],
-                display_name=body.display_name,
+                display_name=final_name,
                 actor=actor,
             )
         )
@@ -674,6 +687,9 @@ def unite_entities(
             for n in resolved_others
             if kg.merge_entities(tid, can_root.id, n.id, method="manual_unite", actor=actor)
         )
+        rename_fn = getattr(kg, "rename_entity", None)
+        if final_name and callable(rename_fn):
+            rename_fn(tid, can_root.id, final_name)
 
     result = kg.get_entity(tid, can_root.id) or can_root
     record_activity(
@@ -689,6 +705,7 @@ def unite_entities(
             "canonical_id": result.id,
             "alias_ids": [n.id for n in resolved_others],
             "method": "manual_unite",
+            "display_name": result.display_name,
             "merged_count": merged_count,
         },
     )

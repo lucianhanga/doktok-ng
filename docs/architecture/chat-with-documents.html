@@ -480,7 +480,7 @@ tr.fallback-no { opacity: .9; }
 </section>
 
 <section class="doc-sec" id="simple-mode">
-  <h2>Simple mode under the hood — auto-cascade, Option B spine &amp; T1 bucket</h2>
+  <h2>Simple mode under the hood — auto-cascade, step ladder &amp; R2 bucket</h2>
   <p class="lead">In <strong>Simple mode</strong> (<code>mode="simple"</code>) the user never picks Quick, Deep or Agentic. <code>ChatPanel.tsx</code> sends <code>chatStream</code> with <code>agent_mode="auto"</code> (and <code>reasoning=undefined</code> so server settings apply). In <code>routers/chat.py</code>, <code>normalize_chat_mode("auto") == "auto"</code>, so the <code>level == "auto"</code> branch of <code>_level_events</code> runs <strong><code>run_auto_cascade_stream</code></strong> from <code>core/doktok_core/chat/auto_cascade.py</code>. Non-streaming <code>POST /chat</code> drains the exact same generator via <code>drain_answer</code>. Every turn is guarded by <code>_acquire_chat_slot</code> (HTTP 429 on overflow) and <code>stream_with_disconnect_guard</code>.</p>
   <p><a class="btn primary" href="#pipelines" id="open-auto-pipe-link">Open Simple auto-cascade in the interactive pipeline player ↑</a> <a class="btn" href="search-and-extraction.html">Retrieval &amp; umlaut folding guide (HTML)</a></p>
   <div class="diagram-frame" data-zoomable>
@@ -586,10 +586,9 @@ tr.fallback-no { opacity: .9; }
 <rect x="832.0" y="420.0" width="372.0" height="114.0" rx="11" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.4"/>
 <rect x="832.0" y="430.0" width="4" height="94.0" rx="2" fill="#22d3ee"/>
 <text x="847.0" y="445.0" fill="#e6edf7" font-size="14" font-weight="700">Option B spine ladder (UI)</text>
-<text x="847.0" y="467.0" fill="#a3b3cc" font-size="11.8">Numbered 1..N hairline + status dots</text>
-<text x="847.0" y="483.8" fill="#a3b3cc" font-size="11.8">Expanded during AND after run finishes</text>
-<text x="847.0" y="500.6" fill="#a3b3cc" font-size="11.8">(afterFinish=&#x27;keep&#x27;; closedKeys manual</text>
-<text x="847.0" y="517.4" fill="#a3b3cc" font-size="11.8">collapses reset on each new run)</text>
+<text x="847.0" y="467.0" fill="#a3b3cc" font-size="11.8">Collapsed by default (also while running)</text>
+<text x="847.0" y="483.8" fill="#a3b3cc" font-size="11.8">Manual expand per row; S2 outline badges</text>
+<text x="847.0" y="500.6" fill="#a3b3cc" font-size="11.8">on rows: Memory/Index/KAG/RAG/Tools/Web</text>
 </g>
 <g >
 <rect x="832.0" y="554.0" width="372.0" height="114.0" rx="11" fill="#1a263d" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="1.4"/>
@@ -632,7 +631,7 @@ tr.fallback-no { opacity: .9; }
 <path d="M 800 879.0 L 828 879.0" fill="none" stroke="#34d399" stroke-width="2" stroke-opacity="0.85" stroke-dasharray="5 4" marker-end="url(#sa-arr-mem)"/>
 <path d="M 800 1013.0 L 828 1013.0" fill="none" stroke="#a78bfa" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sa-arr-agentic)"/>
 <rect x="36" y="1090" width="1168" height="56" rx="11" fill="#131c2e" stroke="#2c3c5c"/>
-<text x="52" y="1113" fill="#e6edf7" font-size="12.5" font-weight="700">Simple answer UI: T1 Document Bucket (List | Thumbnails, lightbox, local Good/Favorites) replaces S1 when citations non-empty</text>
+<text x="52" y="1113" fill="#e6edf7" font-size="12.5" font-weight="700">Simple answer UI: R2 Bucket (Relevant | All sources tabs, one named save) replaces S1 when citations non-empty</text>
 <text x="52" y="1133" fill="#a3b3cc" font-size="12">Typical LLM calls: memory path 2 (understand + memory check) · fast path 3 (+ fast draft) · deep/RAG path 4 (+ RAG draft) · full path 5+ (+ agent loop &amp; judge calls)</text>
 </svg>
 </div>
@@ -667,38 +666,38 @@ tr.fallback-no { opacity: .9; }
     </div>
   </div>
 
-  <h3 style="margin-top:18px">Simple Chat UI — Option B spine ladder, T1 Document Bucket &amp; composer</h3>
+  <h3 style="margin-top:18px">Simple Chat UI — collapsed step ladder, R2 Document Bucket &amp; composer</h3>
   <div class="grid-2">
     <div class="panel">
-      <h3>Option B spine ladder (<code>ChatSpineLadder.tsx</code>)</h3>
+      <h3>Step ladder (<code>ChatSpineLadder.tsx</code>) — B1 + S2 (#1118)</h3>
       <ul style="color:var(--muted);font-size:14px">
-        <li>Vertical hairline with numbered stages <code>1.</code>..<code>N.</code> and status dots (green done, pulsing blue running).</li>
-        <li><strong>Expanded during the run AND kept expanded after finish</strong> (<code>afterFinish: "keep"</code>). Only a manual click collapses a stage (tracked in <code>closedKeys</code>, reset on each new run).</li>
-        <li>Running stage shows live draft/tool text from <code>liveTextById[step.id]</code> (<code>stepLiveText</code>) with markers stripped client-side; finished stage shows <code>step.detail</code> lines plus <code>duration_ms</code> (<code>formatStepMs</code>) and a combined input+output token chip.</li>
-        <li><code>ChatPanel</code> auto-scrolls the transcript during Simple runs on answer tokens, <code>steps.length</code> and <code>stepLiveText</code> character changes.</li>
-        <li>Question row uses <code>.cs-simple-turn</code> — a thin left-border hairline without bubble box or <code>D</code> avatar header. Inline <code>[n]</code> Markdown citations remain clickable and open the document.</li>
+        <li>Hairline rows numbered <code>1.</code>..<code>N.</code> with chevron and full label (no left node rail). <strong>Every step is collapsed by default</strong> — both during streaming and after completion (<code>openKeys</code> never force-opened). Manual click expands/collapses a row.</li>
+        <li><strong>S2 thin outline badges</strong> sit on each collapsed row next to the expand button (transparent background, 1px colored border): <code>Memory</code> (purple), <code>Index</code> (cyan), <code>KAG</code> (indigo), <code>RAG</code> (green), plus <code>Tools</code> (amber) and <code>Web</code> (pink) on agentic steps. Derived by pure <code>stepSourceBadges(step)</code>.</li>
+        <li>Collapsed running rows still show the accent title and live elapsed timer; expanded rows show <code>step.detail</code> lines or live <code>liveTextById[step.id]</code> text, plus duration and token meta.</li>
+        <li>Question rows use <code>.cs-simple-turn</code> (thin left hairline, no bubble or <code>D</code> avatar). Inline <code>[n]</code> citations stay clickable.</li>
       </ul>
     </div>
     <div class="panel">
-      <h3>T1 Document Bucket (<code>DocumentBucket.tsx</code>) &amp; Favorites</h3>
+      <h3>R2 Document Bucket (<code>DocumentBucket.tsx</code>) &amp; Favorites</h3>
       <ul style="color:var(--muted);font-size:14px">
-        <li>Replaces Simple's old <code>InlineSourcesS1</code> + <code>MemorySourcesStrip</code> when citations are non-empty (empty citations from memory hits show <em>Answered from memory</em>). Title comes from the question (trailing <code>?</code> stripped, ≤ 64 chars).</li>
-        <li>Header <strong>List | Thumbnails</strong> toggle (<code>aria-pressed</code>), default <code>"big"</code> thumbnails saved globally in localStorage <code>doktok.chat.bucketViewMode</code>. 2-column big thumbnails use <code>&lt;AuthImg cached&gt;</code> (shared bounded concurrency + two-tier memory/Cache Storage cache, #1088) via <code>documentThumbnailUrl(docId)</code> with fallback icon, filename and <code>p.X · match%</code>.</li>
-        <li>Thumbnail click opens full-size lightbox modal (<code>role="dialog"</code>, backdrop / ✕ / Escape closes) with large thumbnail, best snippet, Good/Favorite and <strong>Open document</strong>. List rows open document preview rail via <code>onOpenDocument</code> (<code>openInRail</code>).</li>
-        <li><strong>Good</strong> and <strong>Favorite</strong> (<code>aria-pressed</code>) use <code>chatBucketPrefs.ts</code>: per-tenant localStorage key <code>doktok.chat.buckets.v1.&lt;tenant_id&gt;</code>, bucket key = sorted <code>docIds</code> joined by <code>|</code>. Good toggles a flag (also synced onto a favorite entry). <strong>Favorite adds/removes the whole bucket from the Favorites list</strong> (<code>getFavoriteBuckets()</code>, newest first) and broadcasts a window event for live sync.</li>
+        <li>Renders for non-empty citations (empty citations from memory show <em>Answered from memory</em>). Keeps the <strong>List | Thumbnails</strong> toggle (<code>aria-pressed</code>, default <code>"big"</code> in <code>doktok.chat.bucketViewMode</code>) and cached <code>&lt;AuthImg cached&gt;</code> thumbnails (#1088).</li>
+        <li><strong>Underline tabs:</strong> <code>Relevant (N)</code> (default: cited docs via <code>defaultKeepDocIds</code>, or top-3 by relevance if none cited) and <code>All sources (M)</code> (all sources with checkboxes — cited pre-ticked, others unticked, with <code>Relevant</code> tag and <code>Reset to relevant</code>). Ticks persist across tab switches.</li>
+        <li><strong>Exactly ONE favorite save action:</strong> an always-visible editable <code>Favorite name</code> input beside one button (<code>Save favorite (N)</code> → <code>Update favorite (N)</code>). No second header Favorite button; lightbox keeps only <strong>Good</strong> and <strong>Open document</strong>. Optional <code>Description</code> toggle, <code>Unstar</code>, and standard <code>ActionToast</code> with <strong>5s Undo</strong>.</li>
+        <li>Relevant tab thumbnails open the lightbox (<code>Inspect …</code>); relevant list rows open document preview via <code>onOpenDocument</code> (<code>openInRail</code>). Good flag &amp; buckets persist in per-tenant localStorage <code>doktok.chat.buckets.v1.&lt;tenant_id&gt;</code>.</li>
       </ul>
       <div class="note-box warn"><strong>Local-only caveat:</strong> Good flags and Favorite buckets are stored in <strong>browser localStorage</strong> — they do not sync across browsers or devices yet. Thread steps, answers, citations and metrics <em>are</em> persisted server-side in Postgres.</div>
     </div>
   </div>
 
   <details class="fold">
-    <summary>Simple vs Advanced chrome, Favorites modal, Overview quick tiles &amp; localStorage keys</summary>
+    <summary>Simple vs Advanced chrome, phone Conversations, Overview quick tiles &amp; localStorage keys</summary>
     <ul style="color:var(--muted);font-size:14px">
-      <li><strong>Hidden in Simple mode:</strong> <code>.chat-level-group</code> (<code>role="group"</code> <code>"Chat level"</code> Quick/Deep/Agentic), <code>.chat-mode-hint</code> and level <code>InfoHint</code>, topbar <strong>Sources</strong> button (right-pane Sources rail), Write/Speak switch row and DE/EN/RO voice language chips row, and <code>.chat-local-footer</code>. On phones (<code>@media (max-width: 640px)</code>) CSS also hides <code>.chat-col-topbar-simple</code> so only the slim <code>☰ Conversations</code> bar shows. Advanced keeps every control (level buttons, Write/Speak + language chips, Sources button, Activity panel, Show reasoning).</li>
-      <li><strong>One slim composer row:</strong> <code>+</code> (<code>aria-label="Composer options"</code> → <code>Use memories</code>, <code>Learn memories</code>, <code>Incognito</code>, voice settings…), <strong>mic button</strong> (<code>aria-label</code> idle <code>"Speak question (choose language)"</code>, listening <code>"Stop voice dictation"</code> in red), <code>&lt;textarea aria-label="Question"&gt;</code> (placeholder <code>Ask or speak…</code>, Enter sends / Shift+Enter newline, disabled while streaming), Stop button while streaming else <code>↑</code> submit (<code>aria-label="Ask"</code>).</li>
-      <li><strong>Favorites list modal (<code>FavoritesListModal.tsx</code>):</strong> <code>role="dialog" aria-label="Favorites"</code> lists favorited buckets (title, doc count, Good badge, date, thumbnail strip, <code>Unstar</code> remove). Opened from Overview's Simple <strong>Favorites</strong> quick tile; clicking a thumbnail calls App's <code>setOpenDoc</code> to open DocumentDetail directly and closes the modal.</li>
-      <li><strong>Overview quick tiles (#1079):</strong> Simple <strong>Chat</strong> tile runs <code>changeUiMode("simple")</code> + <code>navigate("chat")</code> (Simple Favorites tile opens Favorites modal; Search and History tiles remain placeholders).</li>
-      <li><strong>localStorage keys at a glance:</strong> <code>doktok.voice.lang</code> (spoken language), <code>doktok.chat.bucketViewMode</code> (global bucket view mode), <code>doktok.chat.buckets.v1.&lt;tenant_id&gt;</code> (per-tenant Good/Favorite buckets).</li>
+      <li><strong>Hidden in Simple mode:</strong> <code>.chat-level-group</code>, <code>.chat-mode-hint</code> and level <code>InfoHint</code>, topbar <strong>Sources</strong>, Write/Speak switch row and DE/EN/RO chips row, and <code>.chat-local-footer</code>. On phones (<code>@media (max-width: 820px)</code>) both <code>.chat-mobile-topbar</code> and <code>.chat-col-topbar-simple</code> are replaced by one thin 28px title line (<code>chat-simple-titleline</code>: truncated thread title + <code>+ New</code> link). Advanced keeps every control including the <code>+</code> options button.</li>
+      <li><strong>One slim composer row:</strong> on phone an unbordered <code>☰</code> (<code>aria-label="Open conversations"</code>) outside-left of the bar (zero extra vertical height; CSS-hidden on laptop), <strong>mic button</strong> (<code>aria-label</code> idle <code>"Speak question (choose language)"</code>, listening <code>"Stop voice dictation"</code>), <code>&lt;textarea aria-label="Question"&gt;</code> (<code>Ask or speak…</code>), Stop while streaming else <code>↑</code> (<code>aria-label="Ask"</code>). <strong>No <code>+</code> Composer options button in Simple</strong> (menu guarded by <code>optionsOpen &amp;&amp; mode === "advanced"</code>).</li>
+      <li><strong>Full-mode phone Conversations (<code>PhoneConversationsFull.tsx</code>, L2):</strong> <code>role="dialog" aria-label="Conversations full view"</code> with date groups (<code>Today</code> / <code>Yesterday</code> / <code>Last 7 days</code> / <code>Earlier</code>), search over title and question preview, and rows showing title + time, 2-line first-question preview (<code>ChatThread.preview</code> — computed server-side in <code>PostgresChatThreadRepository.list_threads</code> and in-memory repo as first <code>role='user'</code> message, truncated to 500 chars, no extra per-thread fetch), message count + running/unread status, plus inline <code>Rename</code> and <code>Delete</code>, <code>+ New</code> and Back (<code>‹</code>). Advanced keeps the slide-in drawer.</li>
+      <li><strong>Favorites view:</strong> Simple Overview <strong>Favorites</strong> quick tile navigates to the top-level Favorites view (<code>onOpenFavorites</code> → <code>#/favorites</code>).</li>
+      <li><strong>Overview quick tiles (#1079, #1118):</strong> Simple <strong>Chat</strong> tile runs <code>changeUiMode("simple")</code>, increments <code>chatNewNonce</code> and navigates to Chat. The kept-mounted <code>ChatPanel</code> reacts to a changed <code>newConversationNonce</code> prop by calling <code>reset()</code>, so every Overview Chat tile tap starts a <strong>new conversation</strong> while manual tab switches keep the open thread.</li>
+      <li><strong>localStorage keys at a glance:</strong> <code>doktok.voice.lang</code>, <code>doktok.chat.bucketViewMode</code>, <code>doktok.chat.buckets.v1.&lt;tenant_id&gt;</code>.</li>
     </ul>
   </details>
 </section>
@@ -1090,7 +1089,7 @@ curl -sS "http://192.168.1.90/api/v1/chat/memories/status" \
         <tr><td>Tools &amp; web</td><td><code>core/doktok_core/tools/library.py</code>, <code>base.py</code>, <code>web_search.py</code>, <code>apps/backend/doktok_api/web_search.py</code></td><td>Tool classes, Pydantic argument validation &amp; <code>ToolGateway</code>, web search providers gated by no-egress.</td></tr>
         <tr><td>Simple auto-cascade &amp; language</td><td><code>core/doktok_core/chat/auto_cascade.py</code>, <code>language.py</code></td><td><code>run_auto_cascade_stream</code> 7-stage ladder, <code>_MEM_PROMPT</code> / <code>_SUFFIX_RULE</code> markers, <code>step_progress</code> draft streaming, stage 7 inner-SSE dedup; <code>resolve_answer_language</code>, <code>detect_question_language</code> (seeded langdetect ≥ 0.45).</td></tr>
         <tr><td>Frontend Chat UI</td><td><code>apps/ui/src/ChatPanel.tsx</code>, <code>api.ts</code> (SSE parser &amp; <code>chatStream</code>), <code>MemoryPanel.tsx</code>, <code>memoryPrefs.ts</code></td><td>SSE parsing &amp; handlers, multi-thread live streaming, Simple mode chrome hiding &amp; slim composer + voice flag popover, Advanced S1 sources, Memory chips, composer memory toggles.</td></tr>
-        <tr><td>Simple spine &amp; T1 bucket UI</td><td><code>apps/ui/src/ChatSpineLadder.tsx</code>, <code>DocumentBucket.tsx</code>, <code>chatBucketPrefs.ts</code>, <code>FavoritesListModal.tsx</code>, <code>OverviewPanel.tsx</code></td><td>Option B spine ladder (<code>afterFinish: "keep"</code>, live <code>stepLiveText</code>, duration/token chips), T1 Document Bucket (List/Thumbnails, <code>AuthImg</code> cache, lightbox, Good/Favorite), localStorage bucket prefs, Favorites modal &amp; Overview quick tiles.</td></tr>
+        <tr><td>Simple step ladder &amp; R2 bucket UI</td><td><code>apps/ui/src/ChatSpineLadder.tsx</code>, <code>DocumentBucket.tsx</code>, <code>PhoneConversationsFull.tsx</code>, <code>chatBucketPrefs.ts</code>, <code>OverviewPanel.tsx</code></td><td>Collapsed-by-default step ladder with S2 outline badges, R2 Document Bucket (Relevant | All sources tabs, one named save/update, 5s Undo), L2 full-mode phone Conversations (<code>ChatThread.preview</code>), Overview Chat tile new-conversation nonce.</td></tr>
       </tbody>
     </table>
   </div>

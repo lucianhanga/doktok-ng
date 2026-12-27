@@ -1,9 +1,61 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { TraceStep } from "./api";
 import { useInterval } from "./hooks";
 import { formatStepMs } from "./ChatNarrationStream";
 
 const MARKER_RE = /\[\[(?:SUFFICIENT|MEMORY_ANSWER):[^\]]*\]\]/g;
+
+export type StepBadgeKind = "memory" | "index" | "kag" | "rag" | "tools" | "web";
+
+export const STEP_BADGE_META: Record<
+  StepBadgeKind,
+  { label: string; cls: string; hint: string }
+> = {
+  memory: { label: "Memory", cls: "mem", hint: "Long-term memory used in this step" },
+  index: { label: "Index", cls: "idx", hint: "Keyword / full-text index used in this step" },
+  kag: { label: "KAG", cls: "kag", hint: "Knowledge graph relations used in this step" },
+  rag: { label: "RAG", cls: "rag", hint: "Semantic / vector retrieval used in this step" },
+  tools: { label: "Tools", cls: "tool", hint: "Tools (SQL query, count, list) used in this step" },
+  web: { label: "Web", cls: "web", hint: "Internet search used in this step" },
+};
+
+const BADGE_ORDER: StepBadgeKind[] = ["memory", "index", "kag", "rag", "tools", "web"];
+
+/** Derive the source badges used by one trace step from its kind, label and detail lines. */
+export function stepSourceBadges(step: TraceStep): StepBadgeKind[] {
+  const detail = step.detail ?? "";
+  const outSummary = step.output_summary ?? "";
+  const label = step.label ?? "";
+  const hay = `${label}\n${detail}\n${outSummary}`;
+
+  const found = new Set<StepBadgeKind>();
+  if (step.kind === "recall" || /^memory(?:\s+\w+)?\s*:/im.test(detail)) found.add("memory");
+  if (/\bindex\b/i.test(label) || /\bindex\s+(?:terms|hit|search)\b/i.test(hay)) found.add("index");
+  if (
+    /\bkag\b/i.test(hay) ||
+    /knowledge graph|\bgraph\b/i.test(label) ||
+    step.kind === "graph" ||
+    /—\[.+?\]/.test(detail)
+  ) {
+    found.add("kag");
+  }
+  if (
+    /\brag\b/i.test(hay) ||
+    /semantic search|vector search/i.test(hay) ||
+    (step.kind === "retrieve" && /^searching documents/i.test(label.trim()))
+  ) {
+    found.add("rag");
+  }
+  if (
+    ["tool", "count", "aggregate", "stats"].includes(step.kind) ||
+    /\bagentic\b|\btools\b|exact document query/i.test(label)
+  ) {
+    found.add("tools");
+  }
+  if (/\bweb\b|internet search|web_search/i.test(hay)) found.add("web");
+
+  return BADGE_ORDER.filter((k) => found.has(k));
+}
 
 function stripMarkers(text: string): string {
   return text.replace(MARKER_RE, "").trim();
@@ -25,9 +77,8 @@ function fmtTokensCount(step: TraceStep): string | null {
 }
 
 /**
- * Option B auto-cascade spine ladder for Chat Simple (#1081): numbered stage nodes on a left
- * hairline, all sections expanded by default during and after the run, with rich flow content
- * (memory texts, KAG relations, index terms, RAG doc names/snippets) and live step progress.
+ * Simple-mode step ladder (#1118, B1 + S2): every step is its own row collapsed by default
+ * (including while streaming — never force-opened), with thin outline source badges on the row.
  */
 export function ChatSpineLadder({
   steps,
@@ -38,16 +89,12 @@ export function ChatSpineLadder({
   liveTextById?: Record<string, string>;
   streaming?: boolean;
 }) {
-  const [closedKeys, setClosedKeys] = useState<Set<string>>(new Set());
-  // A brand-new run should reopen any manually collapsed steps.
-  useEffect(() => {
-    if (streaming) setClosedKeys(new Set());
-  }, [streaming]);
+  const [openKeys, setOpenKeys] = useState<Set<string>>(new Set());
 
   if (!steps.length) return null;
 
   function toggle(key: string) {
-    setClosedKeys((prev) => {
+    setOpenKeys((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -60,7 +107,7 @@ export function ChatSpineLadder({
       {steps.map((step, idx) => {
         const key = step.id || `step-${idx}`;
         const isRunning = streaming && step.status === "running";
-        const isOpen = !closedKeys.has(key);
+        const isOpen = openKeys.has(key);
         const detailLines = (step.detail || "")
           .split("\n")
           .map((l) => l.trim())
@@ -69,17 +116,36 @@ export function ChatSpineLadder({
         const liveClean = liveRaw ? stripMarkers(liveRaw) : "";
         const dur = step.duration_ms != null ? formatStepMs(step.duration_ms) : null;
         const tok = fmtTokensCount(step);
+        const badges = stepSourceBadges(step);
 
         return (
           <div key={key} className={`csl-step${isRunning ? " is-running" : ""}`} data-step-id={step.id || undefined}>
-            <span className={`csl-node ${isRunning ? "is-run" : "is-done"}`} aria-hidden="true" />
-            <button
-              type="button"
-              className="csl-head"
-              aria-expanded={isOpen}
-              onClick={() => toggle(key)}
-            >
-              <span className="csl-title">{`${idx + 1}. ${step.label}`}</span>
+            <div className="csl-head">
+              <button
+                type="button"
+                className="csl-toggle"
+                aria-expanded={isOpen}
+                onClick={() => toggle(key)}
+              >
+                <span className="csl-chev" aria-hidden="true">{isOpen ? "▾" : "▸"}</span>
+                <span className="csl-title">{`${idx + 1}. ${step.label}`}</span>
+              </button>
+              {badges.length > 0 && (
+                <span className="csl-badges" aria-label="Sources used in step">
+                  {badges.map((kind) => {
+                    const meta = STEP_BADGE_META[kind];
+                    return (
+                      <span
+                        key={kind}
+                        className={`src-badge csl-badge csl-badge-${meta.cls}`}
+                        title={meta.hint}
+                      >
+                        {meta.label}
+                      </span>
+                    );
+                  })}
+                </span>
+              )}
               <span className="csl-meta muted">
                 {isRunning ? (
                   <LiveElapsed at={step.at} />
@@ -87,7 +153,7 @@ export function ChatSpineLadder({
                   [dur, tok].filter(Boolean).join(" · ")
                 )}
               </span>
-            </button>
+            </div>
             {isOpen && (detailLines.length > 0 || liveClean || isRunning) && (
               <div className="csl-body">
                 {isRunning ? (

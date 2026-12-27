@@ -1245,6 +1245,8 @@ class ChatThread(BaseModel):
     # Per-chat aggregates across all assistant turns (M8 #11), computed on read.
     total_tokens: int = 0
     total_inference_ms: int = 0
+    # First user question (truncated) for conversation-list previews (#1118); computed on read.
+    preview: str | None = None
 
 
 class ChatThreadUpdate(BaseModel):

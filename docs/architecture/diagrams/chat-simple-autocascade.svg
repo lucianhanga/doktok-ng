@@ -99,10 +99,9 @@
 <rect x="832.0" y="420.0" width="372.0" height="114.0" rx="11" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.4"/>
 <rect x="832.0" y="430.0" width="4" height="94.0" rx="2" fill="#22d3ee"/>
 <text x="847.0" y="445.0" fill="#e6edf7" font-size="14" font-weight="700">Option B spine ladder (UI)</text>
-<text x="847.0" y="467.0" fill="#a3b3cc" font-size="11.8">Numbered 1..N hairline + status dots</text>
-<text x="847.0" y="483.8" fill="#a3b3cc" font-size="11.8">Expanded during AND after run finishes</text>
-<text x="847.0" y="500.6" fill="#a3b3cc" font-size="11.8">(afterFinish=&#x27;keep&#x27;; closedKeys manual</text>
-<text x="847.0" y="517.4" fill="#a3b3cc" font-size="11.8">collapses reset on each new run)</text>
+<text x="847.0" y="467.0" fill="#a3b3cc" font-size="11.8">Collapsed by default (also while running)</text>
+<text x="847.0" y="483.8" fill="#a3b3cc" font-size="11.8">Manual expand per row; S2 outline badges</text>
+<text x="847.0" y="500.6" fill="#a3b3cc" font-size="11.8">on rows: Memory/Index/KAG/RAG/Tools/Web</text>
 </g>
 <g >
 <rect x="832.0" y="554.0" width="372.0" height="114.0" rx="11" fill="#1a263d" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="1.4"/>
@@ -145,6 +144,6 @@
 <path d="M 800 879.0 L 828 879.0" fill="none" stroke="#34d399" stroke-width="2" stroke-opacity="0.85" stroke-dasharray="5 4" marker-end="url(#sa-arr-mem)"/>
 <path d="M 800 1013.0 L 828 1013.0" fill="none" stroke="#a78bfa" stroke-width="2" stroke-opacity="0.85" marker-end="url(#sa-arr-agentic)"/>
 <rect x="36" y="1090" width="1168" height="56" rx="11" fill="#131c2e" stroke="#2c3c5c"/>
-<text x="52" y="1113" fill="#e6edf7" font-size="12.5" font-weight="700">Simple answer UI: T1 Document Bucket (List | Thumbnails, lightbox, local Good/Favorites) replaces S1 when citations non-empty</text>
+<text x="52" y="1113" fill="#e6edf7" font-size="12.5" font-weight="700">Simple answer UI: R2 Bucket (Relevant | All sources tabs, one named save) replaces S1 when citations non-empty</text>
 <text x="52" y="1133" fill="#a3b3cc" font-size="12">Typical LLM calls: memory path 2 (understand + memory check) · fast path 3 (+ fast draft) · deep/RAG path 4 (+ RAG draft) · full path 5+ (+ agent loop &amp; judge calls)</text>
 </svg>

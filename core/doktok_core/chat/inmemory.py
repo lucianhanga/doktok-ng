@@ -104,12 +104,14 @@ class InMemoryChatThreadRepository:
             msgs = self._messages.get((tid, t.id), [])
             tokens = sum(m.metrics.total_tokens for m in msgs if m.metrics is not None)
             ms = sum(m.metrics.total_ms for m in msgs if m.metrics is not None)
+            first_q = next((m.content for m in msgs if m.role == "user"), "")
             threads.append(
                 t.model_copy(
                     update={
                         "message_count": len(msgs),
                         "total_tokens": tokens,
                         "total_inference_ms": ms,
+                        "preview": first_q[:500] if first_q else None,
                     }
                 )
             )

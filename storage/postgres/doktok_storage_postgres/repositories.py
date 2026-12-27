@@ -4374,7 +4374,9 @@ class PostgresChatThreadRepository:
                 f"(SELECT {self._TOKENS_SUM} FROM chat_messages m WHERE m.thread_id = t.id) "
                 "AS total_tokens, "
                 f"(SELECT {self._MS_SUM} FROM chat_messages m WHERE m.thread_id = t.id) "
-                "AS total_inference_ms "
+                "AS total_inference_ms, "
+                "(SELECT m.content FROM chat_messages m WHERE m.thread_id = t.id "
+                "AND m.role = 'user' ORDER BY m.created_at ASC, m.id ASC LIMIT 1) AS preview "
                 "FROM chat_threads t WHERE t.tenant_id=%s ORDER BY t.updated_at DESC LIMIT %s",
                 (tenant_id, limit),
             ).fetchall()
@@ -4388,6 +4390,7 @@ class PostgresChatThreadRepository:
                 message_count=r["message_count"],
                 total_tokens=r["total_tokens"],
                 total_inference_ms=r["total_inference_ms"],
+                preview=(r["preview"] or "")[:500] or None,
             )
             for r in rows
         ]

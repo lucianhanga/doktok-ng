@@ -35,6 +35,7 @@ import { aggregateCitations } from "./DocumentsUsedBar";
 import { ChatNarrationStream } from "./ChatNarrationStream";
 import { ChatSpineLadder } from "./ChatSpineLadder";
 import { DocumentBucket } from "./DocumentBucket";
+import { PhoneConversationsFull } from "./PhoneConversationsFull";
 import { AdvancedChatFavorite } from "./FavoriteInlineSelector";
 import {
   narrationWithReasoning,
@@ -1028,11 +1029,13 @@ export function ChatPanel({
   active = true,
   onBackgroundDone,
   mode = "advanced",
+  newConversationNonce = 0,
 }: {
   onOpenDocument?: (id: string) => void;
   active?: boolean; // false when the Chat tab is not the visible one
   onBackgroundDone?: () => void; // called when a streamed answer finishes while inactive (off-tab)
   mode?: UiMode;
+  newConversationNonce?: number; // increments to request a fresh conversation (#1118)
 }) {
   const [question, setQuestion] = useState(() => loadDraft());
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
@@ -1640,6 +1643,19 @@ export function ChatPanel({
     setThreadId(null);
   }
 
+  useEffect(() => {
+    if (mode === "simple") setOptionsOpen(false);
+  }, [mode]);
+
+  const lastNewNonceRef = useRef(newConversationNonce);
+  useEffect(() => {
+    if (newConversationNonce !== lastNewNonceRef.current) {
+      lastNewNonceRef.current = newConversationNonce;
+      reset();
+      setMobileThreadsOpen(false);
+    }
+  }, [newConversationNonce]);
+
   // Delete a turn (and everything after it) from the UI + the persisted thread. Maps the turn index
   // to its user message by reloading the thread, so it works after resume without tracking ids.
   async function truncateFrom(turnIndex: number) {
@@ -1855,6 +1871,16 @@ export function ChatPanel({
           onNew={reset}
         />
         <div className="chat-main">
+          {mode === "simple" ? (
+            <div className="chat-simple-titleline">
+              <span className="chat-simple-titleline-text ellip" title={hasTitle ? columnTitle : undefined}>
+                {hasTitle ? columnTitle : "New conversation"}
+              </span>
+              <button type="button" className="link-button" onClick={reset}>
+                + New
+              </button>
+            </div>
+          ) : (
           <div className="chat-mobile-topbar">
             <button
               type="button"
@@ -1866,6 +1892,7 @@ export function ChatPanel({
             </button>
             {hasTitle && <span className="chat-mobile-title ellip">{columnTitle}</span>}
           </div>
+          )}
           <div className={mode === "simple" ? "chat-col-topbar chat-col-topbar-simple" : "chat-col-topbar"}>
             <span className="chat-topbar-title ellip" title={hasTitle ? columnTitle : undefined}>
               {hasTitle ? columnTitle : "New conversation"}
@@ -1971,7 +1998,7 @@ export function ChatPanel({
             onSubmit={ask}
             className="search-form chat-ask-form chat-b-form chat-composer-v1"
           >
-            {optionsOpen && (
+            {optionsOpen && mode === "advanced" && (
               <div className="chat-composer-menu" role="region" aria-label="Composer options menu">
                 {mode === "advanced" && (
                   <span className="chat-menu-item">
@@ -2158,13 +2185,12 @@ export function ChatPanel({
                 <div className="chat-simple-row">
                   <button
                     type="button"
-                    className="chat-options-btn"
-                    aria-label="Composer options"
-                    aria-expanded={optionsOpen}
-                    title="Memory, incognito &amp; voice options"
-                    onClick={() => setOptionsOpen((o) => !o)}
+                    className="chat-simple-conv-btn"
+                    aria-label="Open conversations"
+                    title="Conversations"
+                    onClick={() => setMobileThreadsOpen(true)}
                   >
-                    +
+                    ☰
                   </button>
                   {voicePickerOpen && !listening && (
                     <div className="voice-lang-pop" role="menu" aria-label="Voice language">
@@ -2447,7 +2473,20 @@ export function ChatPanel({
             </p>
           )}
         </div>
-        {mobileThreadsOpen && (
+        {mobileThreadsOpen && mode === "simple" && (
+          <PhoneConversationsFull
+            threads={threads}
+            activeId={threadId}
+            streamingIds={streamingThreads}
+            unreadIds={unreadThreads}
+            onResume={resume}
+            onDelete={removeThread}
+            onRename={renameThread}
+            onNew={reset}
+            onClose={() => setMobileThreadsOpen(false)}
+          />
+        )}
+        {mobileThreadsOpen && mode !== "simple" && (
           <div className="chat-mobile-drawer-wrap">
             <div className="chat-drawer-backdrop" onClick={() => setMobileThreadsOpen(false)} />
             <div className="chat-mobile-drawer" role="dialog" aria-modal="true" aria-label="Conversations drawer">

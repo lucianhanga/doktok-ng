@@ -1511,15 +1511,12 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   );
 
   render(<ChatPanel mode="simple" />);
-  openOptionsMenu();
-  expect(screen.getByRole("region", { name: "Composer options menu" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Composer options" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Composer options menu" })).toBeNull();
   expect(screen.queryByRole("group", { name: "Chat level" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Speak" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Write" })).toBeNull();
   expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
-  expect(screen.getByRole("checkbox", { name: "Use memories" })).toBeInTheDocument();
-  expect(screen.getByRole("checkbox", { name: "Learn memories" })).toBeInTheDocument();
-  expect(screen.getByRole("checkbox", { name: "Incognito" })).toBeInTheDocument();
 
   await userEvent.type(screen.getByLabelText("Question"), "what is the total?");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
@@ -1564,17 +1561,19 @@ test("switching UI mode preserves the composer draft and changes the visible con
   vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
   const { rerender } = render(<ChatPanel mode="simple" />);
   await userEvent.type(screen.getByLabelText("Question"), "Draft worth keeping");
-  openOptionsMenu();
+  expect(screen.queryByRole("button", { name: "Composer options" })).toBeNull();
   expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
   expect(screen.queryByRole("group", { name: "Chat level" })).toBeNull();
 
   rerender(<ChatPanel mode="advanced" />);
+  openOptionsMenu();
   expect(screen.getByLabelText("Question")).toHaveValue("Draft worth keeping");
   expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Show reasoning" })).toBeInTheDocument();
 
   rerender(<ChatPanel mode="simple" />);
   expect(screen.getByLabelText("Question")).toHaveValue("Draft worth keeping");
+  expect(screen.queryByRole("button", { name: "Composer options" })).toBeNull();
   expect(screen.queryByRole("group", { name: "Chat level" })).toBeNull();
   expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
 });
@@ -2044,36 +2043,53 @@ test("Simple spine ladder renders expanded numbered stages with rich detail (#10
   const ladder = screen.getByTestId("chat-spine-ladder");
   expect(within(ladder).getByText("1. Understand, correct & translate")).toBeInTheDocument();
   expect(within(ladder).getByText("2. Try answer & self-check")).toBeInTheDocument();
-  // Rich flow detail is visible WITHOUT clicking expand drawers (kept expanded).
+  // Collapsed by default (#1118); source badges on rows, detail only after manual expand.
+  expect(within(ladder).queryByText(/KAG: Viviana Cotirlea/)).toBeNull();
+  expect(within(ladder).getByText("KAG")).toBeInTheDocument();
+  const head1 = within(ladder).getByRole("button", { name: /1\. Understand, correct & translate/ });
+  expect(head1).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(head1);
   expect(within(ladder).getByText(/KAG: Viviana Cotirlea/)).toBeInTheDocument();
+  const head2 = within(ladder).getByRole("button", { name: /2\. Try answer & self-check/ });
+  expect(head2).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(head2);
   expect(within(ladder).getByText("Self-check: complete")).toBeInTheDocument();
-  const heads = within(ladder).getAllByRole("button", { expanded: true });
-  expect(heads.length).toBeGreaterThanOrEqual(2);
 });
 
-test("Bucket Good and T1 inline Favorite actions update shared favorites list with description (#1081, #1109)", async () => {
+test("Bucket Good and R2 bucket tabs save one named favorite with Update (#1118)", async () => {
   stubOneSourceAnswer();
   render(<ChatPanel mode="simple" />);
   await askForOneSourceAnswer();
-  const goodBtn = screen.getByRole("button", { name: "Good" });
-  const favBtn = screen.getByRole("button", { name: "Favorite" });
+  const bucket = screen.getByRole("group", { name: /Document bucket:/ });
+  const goodBtn = within(bucket).getByRole("button", { name: "Good" });
   expect(goodBtn).toHaveAttribute("aria-pressed", "false");
-  expect(favBtn).toHaveAttribute("aria-pressed", "false");
+  expect(within(bucket).queryByRole("button", { name: "Favorite" })).toBeNull();
   await userEvent.click(goodBtn);
-  expect(screen.getByRole("button", { name: "Good" })).toHaveAttribute("aria-pressed", "true");
+  expect(within(bucket).getByRole("button", { name: "Good" })).toHaveAttribute("aria-pressed", "true");
 
-  // Clicking Favorite opens inline tick selector (no modal) rather than saving immediately.
-  await userEvent.click(favBtn);
-  expect(screen.getByRole("textbox", { name: "Favorite bucket name" })).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: /Save favorite \(1\)/ }));
+  const nameIn = within(bucket).getByRole("textbox", { name: "Favorite name" });
+  await userEvent.clear(nameIn);
+  await userEvent.type(nameIn, "Invoice proof");
+  await userEvent.click(within(bucket).getByRole("button", { name: "Save favorite (1)" }));
 
   const { getFavoriteBuckets } = await import("./chatBucketPrefs");
   const favs = getFavoriteBuckets();
   expect(favs).toHaveLength(1);
   expect(favs[0].good).toBe(true);
   expect(favs[0].docIds).toEqual(["d1"]);
+  expect(favs[0].title).toBe("Invoice proof");
   expect(favs[0].description).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
+  expect(within(bucket).getByRole("button", { name: "Update favorite (1)" })).toBeInTheDocument();
+  expect(within(bucket).getAllByRole("button", { name: /^(Save|Update) favorite/ })).toHaveLength(1);
+});
+
+test("newConversationNonce resets the active conversation without remounting (#1118)", async () => {
+  stubOneSourceAnswer();
+  const { rerender } = render(<ChatPanel mode="simple" newConversationNonce={0} />);
+  await askForOneSourceAnswer();
+  expect(screen.getByText(/See the invoice/)).toBeInTheDocument();
+  rerender(<ChatPanel mode="simple" newConversationNonce={1} />);
+  await waitFor(() => expect(screen.queryByText(/See the invoice/)).toBeNull());
 });
 
 test("topbar Sources button opens the evidence dock in Advanced", async () => {

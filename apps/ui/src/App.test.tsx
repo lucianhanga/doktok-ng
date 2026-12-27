@@ -675,3 +675,53 @@ test("Favorites star link in laptop header and hash route open Favorites view (#
     expect(screen.getByRole("region", { name: "Favorites" })).toBeInTheDocument(),
   );
 });
+
+test("Simple Overview Chat tile starts a new conversation even with Chat kept mounted (#1118)", async () => {
+  localStorage.clear();
+  window.location.hash = "#/chat";
+  localStorage.setItem("doktok-ui-mode", '"simple"');
+  mockRoutes();
+  const baseFetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  const enc = new TextEncoder();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/chat/stream")) {
+        const body = [
+          'data: {"type":"meta"}\n\n',
+          'data: {"type":"token","delta":"Answer from previous thread."}\n\n',
+          'data: {"type":"sources","citations":[]}\n\n',
+          'data: {"type":"done","grounded":true}\n\n',
+        ].join("");
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(enc.encode(body));
+            controller.close();
+          },
+        }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (url.includes("/api/v1/chat/threads") && init?.method === "POST") {
+        return new Response(JSON.stringify({
+          id: "thr-1118", title: "", created_at: "2026-12-27T10:00:00Z",
+          updated_at: "2026-12-27T10:00:00Z", message_count: 0,
+        }), { status: 200 });
+      }
+      return baseFetch(input, init);
+    }),
+  );
+
+  render(<App />);
+  const qInput = await screen.findByLabelText("Question");
+  fireEvent.change(qInput, { target: { value: "Old question" } });
+  fireEvent.keyDown(qInput, { key: "Enter", code: "Enter", charCode: 13 });
+  await screen.findByText("Answer from previous thread.");
+
+  fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+  const tiles = await screen.findByRole("group", { name: "Quick tiles" });
+  fireEvent.click(within(tiles).getByRole("button", { name: "Chat" }));
+
+  await waitFor(() => expect(screen.queryByText("Answer from previous thread.")).toBeNull());
+  expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.queryByRole("group", { name: "Chat level" })).toBeNull();
+});

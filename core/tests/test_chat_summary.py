@@ -95,3 +95,15 @@ def test_prepare_context_only_folds_new_overflow() -> None:
     )
     # only messages 12..16 (the new overflow) are folded, not all 16
     assert "q6" in model.prompts[0] and "q0" not in model.prompts[0]
+
+
+def test_inmemory_list_threads_preview_is_first_user_question() -> None:
+    repo = InMemoryChatThreadRepository()
+    t = repo.create_thread("t")
+    empty = repo.create_thread("t")
+    repo.append_message("t", t.id, "user", "First question")
+    repo.append_message("t", t.id, "assistant", "Answer one")
+    repo.append_message("t", t.id, "user", "Second question")
+    by_id = {x.id: x for x in repo.list_threads("t")}
+    assert by_id[t.id].preview == "First question"
+    assert by_id[empty.id].preview is None

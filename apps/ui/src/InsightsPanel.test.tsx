@@ -25,7 +25,7 @@ vi.mock("@visx/wordcloud", () => ({
 }));
 vi.mock("TagCloud", () => ({ default: vi.fn(() => ({ destroy: vi.fn() })) }));
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -180,72 +180,48 @@ test("an unknown sub in the hash falls back to Knowledge Graph", async () => {
   );
 });
 
-test("collapse toggle collapses the sub-nav rail and updates aria-expanded", async () => {
+test("topInner navigation renders a single horizontal tablist without left collapse rail (#1036)", async () => {
   mockFetch();
-  const user = userEvent.setup();
   render(<InsightsPanel onFilterByCategory={vi.fn()} />);
 
-  const toggle = screen.getByRole("button", { name: /Collapse Insights sections/ });
-  expect(toggle).toHaveAttribute("aria-expanded", "true");
-
-  const rail = document.querySelector(".settings-submenu");
-  expect(rail).not.toHaveClass("collapsed");
-
-  await user.click(toggle);
-
-  // Rail is now collapsed and the toggle flips label + aria-expanded.
-  expect(document.querySelector(".settings-submenu")).toHaveClass("collapsed");
+  const tablist = screen.getByRole("tablist", { name: "Insights sections" });
+  expect(tablist.tagName.toLowerCase()).toBe("nav");
+  expect(tablist.classList.contains("insights-top-nav")).toBe(true);
+  const tabs = within(tablist).getAllByRole("tab");
+  expect(tabs.map((t) => t.textContent)).toEqual([
+    "Memory",
+    "Knowledge Graph",
+    "Embedding Map",
+    "Word Cloud",
+    "Categories",
+    "Tags",
+  ]);
   expect(
-    screen.getByRole("button", { name: /Expand Insights sections/ }),
-  ).toHaveAttribute("aria-expanded", "false");
+    screen.queryByRole("button", { name: /Collapse Insights sections|Expand Insights sections/ }),
+  ).not.toBeInTheDocument();
+  expect(document.querySelector(".settings-submenu")).toBeNull();
 });
 
-test("collapsed state persists to localStorage and is restored on remount (rail stays narrow)", async () => {
+test("InsightsPanel forwards Simple vs Advanced mode to Knowledge Graph and Memory (#1036)", async () => {
   mockFetch();
-  const user = userEvent.setup();
-  const { unmount } = render(<InsightsPanel onFilterByCategory={vi.fn()} />);
+  const { unmount } = render(<InsightsPanel onFilterByCategory={vi.fn()} mode="simple" />);
+  // Simple KG hides Spread slider and Flow mode toggle, keeps Reset graph.
+  await waitFor(() => expect(document.querySelector(".kg-panel")).not.toBeNull());
+  expect(screen.queryByRole("slider")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Flow view" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
 
-  await user.click(screen.getByRole("button", { name: /Collapse Insights sections/ }));
-  expect(localStorage.getItem("insights-subnav-collapsed")).toBe("true");
+  // Switch to Memory in Simple mode: no confidence chip, no History button, Forget present.
+  fireEvent.click(screen.getByRole("tab", { name: "Memory" }));
+  await screen.findByLabelText("Reference saved memories");
+  expect(screen.queryByRole("button", { name: /History for memory:/ })).not.toBeInTheDocument();
   unmount();
 
-  // Re-mount: the collapsed rail is restored, which is what widens the canvas via the CSS
-  // .collapsed variant (36px vs 150px).
-  render(<InsightsPanel onFilterByCategory={vi.fn()} />);
-  expect(document.querySelector(".settings-submenu")).toHaveClass("collapsed");
-  expect(
-    screen.getByRole("button", { name: /Expand Insights sections/ }),
-  ).toHaveAttribute("aria-expanded", "false");
+  window.location.hash = "#/insights/graph";
+  render(<InsightsPanel onFilterByCategory={vi.fn()} mode="advanced" />);
+  await screen.findByRole("button", { name: "Flow view" });
 });
 
-test("clicking a tab while collapsed navigates without expanding the rail", async () => {
-  mockFetch();
-  const user = userEvent.setup();
-  render(<InsightsPanel onFilterByCategory={vi.fn()} />);
-
-  await user.click(screen.getByRole("button", { name: /Collapse Insights sections/ }));
-  expect(document.querySelector(".settings-submenu")).toHaveClass("collapsed");
-
-  // Navigate to Categories; the rail must remain collapsed.
-  await user.click(screen.getByRole("tab", { name: "Categories" }));
-  expect(screen.getByRole("tab", { name: "Categories" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  expect(document.querySelector(".settings-submenu")).toHaveClass("collapsed");
-});
-
-test("collapsed tabs expose full names via accessible name for screen readers", async () => {
-  mockFetch();
-  const user = userEvent.setup();
-  render(<InsightsPanel onFilterByCategory={vi.fn()} />);
-
-  await user.click(screen.getByRole("button", { name: /Collapse Insights sections/ }));
-
-  // Even though only initials are visible, the accessible name is the full label.
-  expect(screen.getByRole("tab", { name: "Knowledge Graph" })).toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Embedding Map" })).toBeInTheDocument();
-});
 
 test("sub-tab choice is persisted to localStorage and restored on next render", async () => {
   mockFetch();
@@ -311,4 +287,18 @@ test("Knowledge Graph tab contains inner tabs to open Duplicates inbox where use
   await waitFor(() => expect(document.querySelector(".kg-panel")).not.toBeNull());
   expect(screen.queryByRole("button", { name: "Merge into..." })).toBeNull();
   expect(document.querySelector('[aria-label="Suggested entity merges"]')).toBeNull();
+});
+
+test("Knowledge Graph inner tabs include Family hints alongside Graph view and Duplicates inbox (#1036)", async () => {
+  mockFetch();
+  window.location.hash = "#/insights/family";
+  render(<InsightsPanel onFilterByCategory={vi.fn()} />);
+
+  expect(screen.getByRole("tab", { name: "Family hints" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("region", { name: "Possible family, shared surname" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Knowledge Graph" })).toHaveAttribute("aria-selected", "true");
+
+  fireEvent.click(screen.getByRole("tab", { name: "Graph view" }));
+  expect(screen.getByRole("tab", { name: "Graph view" })).toHaveAttribute("aria-selected", "true");
+  await waitFor(() => expect(document.querySelector(".kg-panel")).not.toBeNull());
 });

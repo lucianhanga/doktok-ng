@@ -11,11 +11,8 @@ import ForceGraph2D from "react-force-graph-2d";
 import type { ForceGraphMethods, LinkObject, NodeObject } from "react-force-graph-2d";
 
 import {
-  confirmFamilyRelation,
   decomposeEntity,
-  dismissFamilyPair,
   entityDisplayName,
-  fetchFamilySuggestions,
   fetchKgEntityDocuments,
   fetchKgNeighborhood,
   fetchKgNodes,
@@ -27,9 +24,10 @@ import {
   type KgEntity,
   type KgNeighborhood,
   type KgStats,
-  type KgSurnameGroup,
 } from "./api";
 import { ENTITY_TYPE_META } from "./entityTypes";
+import { useMediaQuery } from "./hooks";
+import type { UiMode } from "./mode";
 import { KgFlowView } from "./KgFlowView";
 import { loadJSON, saveJSON } from "./persist";
 import {
@@ -53,28 +51,6 @@ function clampRailWidth(px: number, maxPx: number = KG_RAIL_MAX_W): number {
 }
 const LABEL_COUNT = 8; // max auto-labeled nodes beyond the focus node (Orient tier)
 const SEARCH_DEBOUNCE_MS = 250;
-
-// Possible-family (shared-surname) hint tuning (#532).
-const FAMILY_PAIRS_COLLAPSED = 4; // show this many pairs per group before "Show all N pairs"
-
-/** Order-independent key for a pair of entity ids (a family link is symmetric). */
-function familyPairKey(a: string, b: string): string {
-  return [a, b].sort().join("|");
-}
-
-/** All unordered member pairs of a group, ordered by display name for stable rows. */
-function familyPairs(members: KgEntity[]): [KgEntity, KgEntity][] {
-  const sorted = [...members].sort((a, b) =>
-    entityDisplayName(a).localeCompare(entityDisplayName(b)),
-  );
-  const pairs: [KgEntity, KgEntity][] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    for (let j = i + 1; j < sorted.length; j++) {
-      pairs.push([sorted[i], sorted[j]]);
-    }
-  }
-  return pairs;
-}
 
 // ---- Canvas sizing ----
 // The canvas height is measured from the viewport rather than fixed, so collapsing the Insights
@@ -311,11 +287,13 @@ export function KnowledgeGraphPanel({
   standalone = false,
   initialMode,
   initialSeedId,
+  mode = "advanced",
 }: {
   onOpenDocument?: (documentId: string) => void;
   standalone?: boolean;
   initialMode?: KgGraphMode;
   initialSeedId?: string | null;
+  mode?: UiMode;
 } = {}): JSX.Element {
   const [graphMode, setGraphMode] = useState<KgGraphMode>(() => {
     if (initialMode) return initialMode;
@@ -324,6 +302,10 @@ export function KnowledgeGraphPanel({
   });
   const [flowSeedId, setFlowSeedId] = useState<string | null>(initialSeedId ?? null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const isPhone = useMediaQuery("(max-width: 640px)");
+  const [phoneSheet, setPhoneSheet] = useState<"entities" | "details" | null>(null);
+  const nbEntityRef = useRef<Map<string, KgEntity>>(new Map());
+  const mergeEntityMapRef = useRef<Map<string, KgEntity>>(new Map());
   // Graph state -- rebuilt from refs on each neighborhood merge
   const [graphNodes, setGraphNodes] = useState<GraphNode[]>([]);
   const [graphEdges, setGraphEdges] = useState<GraphLink[]>([]);
@@ -373,20 +355,6 @@ export function KnowledgeGraphPanel({
 
   // Shared status message for rename/decompose actions (joining lives in Duplicates inbox).
   const [mergeMsg, setMergeMsg] = useState<{ text: string; isError: boolean } | null>(null);
-
-  // Possible-family (shared-surname) hints state (#532)
-  const [familyGroups, setFamilyGroups] = useState<KgSurnameGroup[]>([]);
-  const [familyLoading, setFamilyLoading] = useState(false);
-  const [familyError, setFamilyError] = useState<string | null>(null);
-  const [confirmingPairKey, setConfirmingPairKey] = useState<string | null>(null);
-  const [confirmedPairKeys, setConfirmedPairKeys] = useState<Set<string>>(new Set());
-  // Pairs dismissed this session ("not family", #609) - optimistically removed from the panel.
-  const [dismissedPairKeys, setDismissedPairKeys] = useState<Set<string>>(new Set());
-  const [familyErrorKey, setFamilyErrorKey] = useState<{ key: string; text: string } | null>(null);
-  const [expandedFamilies, setExpandedFamilies] = useState<Set<string>>(new Set());
-  // The just-confirmed pair whose "View in graph" button should receive focus (a11y: focus must
-  // not be lost when the Confirm button unmounts on success).
-  const justConfirmedKeyRef = useRef<string | null>(null);
 
   // Split state
   const [splitConfirmId, setSplitConfirmId] = useState<string | null>(null);
@@ -608,27 +576,6 @@ export function KnowledgeGraphPanel({
     return () => controller.abort();
   }, [selectedDocsId]);
 
-  // Family groups with their still-undecided pairs: drop pairs already resolved server-side
-  // (already related #608, or dismissed #609) and pairs dismissed this session, then drop any
-  // group left with nothing to review. This is what keeps the panel converging to empty.
-  const familyView = useMemo(() => {
-    const serverHidden = new Set<string>();
-    for (const g of familyGroups) {
-      for (const p of g.hidden_pairs ?? []) {
-        if (p.length === 2) serverHidden.add(familyPairKey(p[0], p[1]));
-      }
-    }
-    return familyGroups
-      .map(group => ({
-        group,
-        pairs: familyPairs(group.members).filter(([a, b]) => {
-          const key = familyPairKey(a.id, b.id);
-          return !serverHidden.has(key) && !dismissedPairKeys.has(key);
-        }),
-      }))
-      .filter(v => v.pairs.length > 0);
-  }, [familyGroups, dismissedPairKeys]);
-
   // ---- Canvas sizing effect ----
 
   useEffect(() => {
@@ -691,24 +638,6 @@ export function KnowledgeGraphPanel({
     return () => c.abort();
   }, []);
 
-  // Possible-family (shared-surname) hints (mount only, #532)
-  useEffect(() => {
-    const c = new AbortController();
-    setFamilyLoading(true);
-    setFamilyError(null);
-    fetchFamilySuggestions(100, c.signal)
-      .then(data => {
-        setFamilyGroups(data);
-        setFamilyLoading(false);
-      })
-      .catch(err => {
-        if (c.signal.aborted) return;
-        setFamilyError(err instanceof Error ? err.message : "Could not load family hints.");
-        setFamilyLoading(false);
-      });
-    return () => c.abort();
-  }, []);
-
   // Search debounce
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedSearch(searchInput), SEARCH_DEBOUNCE_MS);
@@ -729,7 +658,9 @@ export function KnowledgeGraphPanel({
       c.signal,
     )
       .then(nodes => {
-        setEntityRail(Array.isArray(nodes) ? nodes : []);
+        const arr = Array.isArray(nodes) ? nodes : [];
+        for (const n of arr) nbEntityRef.current.set(n.id, n);
+        setEntityRail(arr);
         setRailLoading(false);
       })
       .catch(err => {
@@ -759,6 +690,8 @@ export function KnowledgeGraphPanel({
     };
     addEntity(nb.focus);
     for (const n of nb.nodes) addEntity(n);
+    nbEntityRef.current.set(nb.focus.id, nb.focus);
+    for (const n of nb.nodes) nbEntityRef.current.set(n.id, n);
 
     // Upsert edges
     for (const edge of nb.edges) {
@@ -816,12 +749,14 @@ export function KnowledgeGraphPanel({
       addedAt: data.addedAt,
     }));
 
-    const newEdges: GraphLink[] = [...edgeDataRef.current.entries()].map(([eid, data]) => ({
-      id: eid,
-      source: data.srcId,
-      target: data.dstId,
-      predicate: data.predicate,
-    }));
+    const newEdges: GraphLink[] = [...edgeDataRef.current.entries()]
+      .filter(([, data]) => nodeDataRef.current.has(data.srcId) && nodeDataRef.current.has(data.dstId))
+      .map(([eid, data]) => ({
+        id: eid,
+        source: data.srcId,
+        target: data.dstId,
+        predicate: data.predicate,
+      }));
 
     setFocusId(newFocusId);
     setGraphNodes(newNodes);
@@ -840,7 +775,7 @@ export function KnowledgeGraphPanel({
     setFocusLoading(true);
     setFocusError(null);
     const req = ++reqRef.current;
-    fetchKgNeighborhood(id, { edge_limit: 300 })
+    fetchKgNeighborhood(id, { edge_limit: 1200 })
       .then(nb => applyMerge(nb, id, req))
       .catch(err => {
         if (reqRef.current !== req) return;
@@ -915,12 +850,14 @@ export function KnowledgeGraphPanel({
       })),
     );
     setGraphEdges(
-      [...edgeDataRef.current.entries()].map(([eid, data]) => ({
-        id: eid,
-        source: data.srcId,
-        target: data.dstId,
-        predicate: data.predicate,
-      })),
+      [...edgeDataRef.current.entries()]
+        .filter(([, data]) => nodeDataRef.current.has(data.srcId) && nodeDataRef.current.has(data.dstId))
+        .map(([eid, data]) => ({
+          id: eid,
+          source: data.srcId,
+          target: data.dstId,
+          predicate: data.predicate,
+        })),
     );
   }
 
@@ -1021,13 +958,64 @@ export function KnowledgeGraphPanel({
     tierRef.current = tierFor(transform.k, tierRef.current);
   }
 
-  const checkedRailEntities = entityRail.filter(e => mergeCheckedIds.has(e.id));
+  // Distinct 1-hop neighbors of the selected entity (excluding neighbor-to-neighbor cross edges and
+  // self loops), deduplicated with predicates and labels resolved even for pruned canvas nodes.
+  const neighborSummaries = useMemo(() => {
+    if (!selectedNode) return [];
+    const selfId = selectedNode.entity.id;
+    const byId = new Map<
+      string,
+      { id: string; label: string; entityType: string; predicates: string[]; evidence: number }
+    >();
+    for (const edge of selectedNode.edges) {
+      let otherId: string | null = null;
+      if (edge.src_entity_id === selfId && edge.dst_entity_id !== selfId) otherId = edge.dst_entity_id;
+      else if (edge.dst_entity_id === selfId && edge.src_entity_id !== selfId) otherId = edge.src_entity_id;
+      if (!otherId) continue;
+      let item = byId.get(otherId);
+      if (!item) {
+        const ent = nbEntityRef.current.get(otherId);
+        item = {
+          id: otherId,
+          label: ent ? entityDisplayName(ent) : nodeLabel(otherId),
+          entityType: ent?.entity_type ?? "",
+          predicates: [],
+          evidence: 0,
+        };
+        byId.set(otherId, item);
+      }
+      if (!item.predicates.includes(edge.predicate)) item.predicates.push(edge.predicate);
+      item.evidence += edge.evidence_count ?? 0;
+    }
+    return [...byId.values()].sort((a, b) => b.evidence - a.evidence || a.label.localeCompare(b.label));
+  }, [selectedNode, graphNodes]);
+
+  useEffect(() => {
+    if (!isPhone) setPhoneSheet(null);
+  }, [isPhone]);
+
+  useEffect(() => {
+    if (!phoneSheet) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPhoneSheet(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [phoneSheet]);
+
+  const checkedRailEntities = [...mergeCheckedIds].map(id => mergeEntityMapRef.current.get(id) ?? entityRail.find(e => e.id === id)).filter((e): e is KgEntity => Boolean(e));
 
   function toggleMergeChecked(id: string): void {
+    const ent = entityRail.find(e => e.id === id) ?? nbEntityRef.current.get(id);
+    if (ent) mergeEntityMapRef.current.set(id, ent);
     setMergeCheckedIds(prev => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) {
+        next.delete(id);
+        mergeEntityMapRef.current.delete(id);
+      } else {
+        next.add(id);
+      }
       return next;
     });
   }
@@ -1060,6 +1048,7 @@ export function KnowledgeGraphPanel({
     loadNeighborhood(survivorId);
 
     setMergeCheckedIds(new Set());
+    mergeEntityMapRef.current.clear();
     setMergeModalItems(null);
     setRailNonce(n => n + 1);
     void fetchKgStats()
@@ -1161,6 +1150,7 @@ export function KnowledgeGraphPanel({
   }
 
   function handleReset(): void {
+    nbEntityRef.current.clear();
     nodeDataRef.current.clear();
     edgeDataRef.current.clear();
     setGraphNodes([]);
@@ -1174,44 +1164,6 @@ export function KnowledgeGraphPanel({
   }
 
   // ---- Split / rename / decompose handlers ----
-
-  // ---- Possible-family (shared-surname) confirm handler (#532) ----
-
-  async function handleConfirmFamily(a: KgEntity, b: KgEntity): Promise<void> {
-    const key = familyPairKey(a.id, b.id);
-    setConfirmingPairKey(key);
-    setFamilyErrorKey(null);
-    try {
-      await confirmFamilyRelation(a.id, b.id);
-      // Focus moves to the row's "View in graph" button once the Confirm button unmounts (a11y).
-      justConfirmedKeyRef.current = key;
-      setConfirmedPairKeys(prev => new Set([...prev, key]));
-    } catch (err) {
-      setFamilyErrorKey({
-        key,
-        text: err instanceof Error ? err.message : "Could not confirm.",
-      });
-    } finally {
-      setConfirmingPairKey(null);
-    }
-  }
-
-  function handleDismissFamily(a: KgEntity, b: KgEntity): void {
-    // Optimistically remove the pair, then persist so it is never re-offered (#609). On a
-    // persistence failure it simply reappears on the next load - no worse than before.
-    const key = familyPairKey(a.id, b.id);
-    setDismissedPairKeys(prev => new Set([...prev, key]));
-    void dismissFamilyPair(a.id, b.id).catch(() => {});
-  }
-
-  function toggleFamilyExpanded(key: string): void {
-    setExpandedFamilies(prev => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }
 
   function handleSplitRequest(entityId: string): void {
     setSplitConfirmId(entityId);
@@ -1464,6 +1416,13 @@ export function KnowledgeGraphPanel({
     nodeCirclesRef.current = nodeObstacles;
 
     const placed: ScreenRect[] = [];
+    // Visible graph-space x bounds (excluding the off-screen margin in viewportRect) to keep labels readable.
+    const kNow = globalScale || transformRef.current.k || 1;
+    const panXNow = transformRef.current.x;
+    const cxNow = -panXNow / kNow;
+    const halfVisX = canvasWidth / 2 / kNow;
+    const visMinX = cxNow - halfVisX + 6 / kNow;
+    const visMaxX = cxNow + halfVisX - 6 / kNow;
     for (const id of ordered) {
       const n = nodeMap.get(id);
       if (!n || !nodeVisible(n)) continue;
@@ -1480,7 +1439,11 @@ export function KnowledgeGraphPanel({
         { x0: nx - boxW / 2, y0: ny + off, x1: nx + boxW / 2, y1: ny + off + boxH },
         { x0: nx - boxW / 2, y0: ny - off - boxH, x1: nx + boxW / 2, y1: ny - off },
       ];
-      for (const c of candidates) {
+      for (const rawC of candidates) {
+        let dx = 0;
+        if (rawC.x0 < visMinX) dx = visMinX - rawC.x0;
+        if (rawC.x1 + dx > visMaxX) dx = Math.max(visMinX - rawC.x0, visMaxX - rawC.x1);
+        const c: ScreenRect = { x0: rawC.x0 + dx, y0: rawC.y0, x1: rawC.x1 + dx, y1: rawC.y1 };
         const hitsLabel = placed.some(p => rectsOverlap(p, c));
         if (hitsLabel) continue;
         const hitsNode = nodeObstacles.some(
@@ -1714,61 +1677,10 @@ export function KnowledgeGraphPanel({
     return `${id.slice(0, 12)}...`;
   }
 
-  // ---- Render ----
-
-  const cappedMessage =
-    graphTotal > MAX_NODES
-      ? `Showing ${MAX_NODES} of ${graphTotal} nodes — oldest/lowest-degree pruned.`
-      : null;
-
-  return (
-    <>
-    <div className="kg-panel">
-      {/* Stats header */}
-      {!standalone && (
-      <div className="kg-stats-header" aria-label="Knowledge graph statistics">
-        {statsError ? (
-          <span role="alert" className="status-error">
-            {statsError}
-          </span>
-        ) : stats && typeof stats.entity_count === "number" ? (
-          <>
-            <span className="kg-stat">
-              <strong className="kg-stat-value">{stats.entity_count.toLocaleString()}</strong>
-              {" entities"}
-            </span>
-            <span className="kg-stat">
-              <strong className="kg-stat-value">{stats.edge_count.toLocaleString()}</strong>
-              {" relations"}
-            </span>
-            {stats.by_type.map(t => (
-              <span key={t.entity_type} className="kg-stat">
-                <span
-                  className="kg-type-dot"
-                  aria-hidden="true"
-                  style={{ background: typeColor(t.entity_type) }}
-                />
-                <strong className="kg-stat-value">{t.count.toLocaleString()}</strong>
-                {" " + typeMeta(t.entity_type).label}
-              </span>
-            ))}
-          </>
-        ) : (
-          <span role="status" className="muted">
-            Loading stats...
-          </span>
-        )}
-      </div>
-      )}
-
-      {/* Three-column layout: entity rail | canvas | detail rail */}
-      <div
-        ref={kgLayoutRef}
-        className={`kg-layout${standalone ? " kg-layout-standalone" : ""}`}
-        style={standalone || isFullscreen ? undefined : layoutHeight ? { height: `${layoutHeight}px` } : undefined}
-      >
-        {/* Left: entity browser rail */}
-        <aside className="kg-entity-rail" aria-label="Entity browser" style={{ flexBasis: `${railWidth}px` }}>
+  function renderEntityRailBody() {
+    return (
+      <>
+        <div className="kg-rail-scroll">
           <div className="kg-type-chips" role="group" aria-label="Filter by entity type">
             <button
               type="button"
@@ -1795,7 +1707,7 @@ export function KnowledgeGraphPanel({
               );
             })}
           </div>
-
+  
           <input
             type="search"
             className="kg-search"
@@ -1804,7 +1716,7 @@ export function KnowledgeGraphPanel({
             value={searchInput}
             onChange={e => setSearchInput(e.target.value)}
           />
-
+  
           <div aria-live="polite" aria-busy={railLoading}>
             {railLoading ? (
               <p role="status" className="kg-status muted">
@@ -1832,7 +1744,7 @@ export function KnowledgeGraphPanel({
                       type="button"
                       className={`kg-entity-item${focusId === entity.id ? " active" : ""}`}
                       aria-current={focusId === entity.id ? "true" : undefined}
-                      onClick={() => handleFocus(entity)}
+                      onClick={() => { handleFocus(entity); if (isPhone) setPhoneSheet(null); }}
                     >
                       <span
                         className="kg-type-dot"
@@ -1849,73 +1761,434 @@ export function KnowledgeGraphPanel({
               </ul>
             )}
           </div>
-          {checkedRailEntities.length > 0 && (
-            <div className="kg-rail-merge-bar" role="region" aria-label="Selected entities to merge">
-              <span className="kg-rail-merge-count">
-                <strong>{checkedRailEntities.length}</strong> selected
+        </div>
+        {checkedRailEntities.length > 0 && (
+          <div className="kg-rail-merge-bar" role="region" aria-label="Selected entities to merge">
+            <span className="kg-rail-merge-count">
+              <strong>{checkedRailEntities.length}</strong> selected
+            </span>
+            {new Set(checkedRailEntities.map(e => e.entity_type)).size > 1 && (
+              <span className="kg-rail-mixed-warn">
+                Mixed types only — select just one type (e.g. G for places, Z for postal codes).
               </span>
-              {new Set(checkedRailEntities.map(e => e.entity_type)).size > 1 && (
-                <span className="kg-rail-mixed-warn">
-                  Mixed types only — select just one type (e.g. G for places, Z for postal codes).
-                </span>
-              )}
-              <div className="kg-rail-merge-actions">
-                <button
-                  type="button"
-                  className="kg-ctrl-btn"
-                  onClick={() => setMergeCheckedIds(new Set())}
-                >
-                  Clear
-                </button>
-                <button
-                  type="button"
-                  className="kg-rail-unite-btn"
-                  disabled={
-                    checkedRailEntities.length < 2 ||
-                    new Set(checkedRailEntities.map(e => e.entity_type)).size > 1
-                  }
-                  title={
-                    new Set(checkedRailEntities.map(e => e.entity_type)).size > 1
-                      ? "Unite works within one entity type only"
-                      : undefined
-                  }
-                  onClick={() =>
-                    setMergeModalItems(
-                      checkedRailEntities.map(e => ({
-                        id: e.id,
-                        label: entityDisplayName(e),
-                        value: e.normalized_value,
-                        type: e.entity_type,
-                        prevDisplayName: e.display_name ?? null,
-                      })),
-                    )
-                  }
-                >
-                  Unite {checkedRailEntities.length} into one
-                </button>
-              </div>
+            )}
+            <div className="kg-rail-merge-actions">
+              <button
+                type="button"
+                className="kg-ctrl-btn"
+                onClick={() => { setMergeCheckedIds(new Set()); mergeEntityMapRef.current.clear(); }}
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                className="kg-rail-unite-btn"
+                disabled={
+                  checkedRailEntities.length < 2 ||
+                  new Set(checkedRailEntities.map(e => e.entity_type)).size > 1
+                }
+                title={
+                  new Set(checkedRailEntities.map(e => e.entity_type)).size > 1
+                    ? "Unite works within one entity type only"
+                    : undefined
+                }
+                onClick={() => {
+                  if (isPhone) setPhoneSheet(null);
+                  setMergeModalItems(
+                    checkedRailEntities.map(e => ({
+                      id: e.id,
+                      label: entityDisplayName(e),
+                      value: e.normalized_value,
+                      type: e.entity_type,
+                      prevDisplayName: e.display_name ?? null,
+                    })),
+                  );
+                }}
+              >
+                Unite {checkedRailEntities.length} into one
+              </button>
             </div>
-          )}
-        </aside>
+          </div>
+        )}
 
-        <div
-          className="kg-rail-resizer"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize entity column width"
-          aria-valuenow={railWidth}
-          aria-valuemin={KG_RAIL_MIN_W}
-          aria-valuemax={KG_RAIL_MAX_W}
-          title="Drag to resize the entity list (double-click to reset)"
-          tabIndex={0}
-          onPointerDown={startRailResize}
-          onDoubleClick={() => persistRailWidth(KG_RAIL_DEFAULT_W)}
-          onKeyDown={handleRailResizerKeyDown}
-        />
+      </>
+    );
+  }
+
+  function renderDetailBody() {
+    return (
+      <>
+        {!selectedNode ? (
+          <p className="kg-status muted">Select an entity to see details.</p>
+        ) : (
+          <div className="kg-detail-content">
+            <div className="kg-detail-head">
+              <span
+                className="kg-type-badge"
+                aria-label={typeMeta(selectedNode.entity.entity_type).label}
+                style={{ background: typeColor(selectedNode.entity.entity_type) }}
+              >
+                {typeMeta(selectedNode.entity.entity_type).badge}
+              </span>
+              <strong className="kg-detail-label">
+                {entityDisplayName(selectedNode.entity)}
+              </strong>
+              <span className="kg-detail-type muted">
+                {typeMeta(selectedNode.entity.entity_type).label}
+              </span>
+            </div>
+
+          <div className="kg-detail-panel" aria-label="Entity connections">
+            <div className="kg-conn-head-row">
+              <h4 className="kg-detail-section-label">
+                Connections ({neighborSummaries.length})
+              </h4>
+              <button
+                type="button"
+                className="kg-mini-link-btn"
+                aria-pressed={mergeCheckedIds.has(selectedNode.entity.id)}
+                onClick={() => toggleMergeChecked(selectedNode.entity.id)}
+              >
+                {mergeCheckedIds.has(selectedNode.entity.id) ? "✓ In merge list" : "+ Merge list"}
+              </button>
+            </div>
+
+            {neighborSummaries.length === 0 ? (
+              <p className="kg-status muted">No connections.</p>
+            ) : (
+              <ul className="kg-edge-list kg-conn-list">
+                {neighborSummaries.map(item => (
+                  <li key={item.id} className="kg-edge-item kg-conn-item">
+                    <div className="kg-conn-row-main">
+                      <button
+                        type="button"
+                        className="kg-conn-name-btn"
+                        title={`Focus ${item.label}`}
+                        onClick={() => {
+                          if (isPhone) setPhoneSheet(null);
+                          const ent = nbEntityRef.current.get(item.id);
+                          if (ent) handleFocus(ent);
+                          else loadNeighborhood(item.id);
+                        }}
+                      >
+                        {item.label}
+                      </button>
+                      {item.entityType && item.entityType === selectedNode.entity.entity_type && (
+                        <input
+                          type="checkbox"
+                          className="kg-rail-merge-check"
+                          checked={mergeCheckedIds.has(item.id)}
+                          aria-label={`Include ${item.label} in merge`}
+                          title={`Add ${item.label} to merge selection`}
+                          onChange={() => toggleMergeChecked(item.id)}
+                        />
+                      )}
+                    </div>
+                    <div className="kg-conn-preds muted">
+                      {item.predicates.join(", ")}
+                      {item.evidence > 1 ? ` · ×${item.evidence}` : ""}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+            {/* Documents containing this entity */}
+            <div className="kg-detail-panel">
+              <h4 className="kg-detail-section-label">Documents ({entityDocs.length})</h4>
+              {docsLoading ? (
+              <p className="kg-status muted">Loading documents...</p>
+            ) : docsError ? (
+              <p className="kg-status status-error">{docsError}</p>
+            ) : entityDocs.length === 0 ? (
+              <p className="kg-status muted">No documents.</p>
+            ) : (
+              <ul className="kg-doc-list">
+                {entityDocs.map(doc => {
+                  const name = doc.title || doc.original_filename;
+                  return (
+                    <li key={doc.id} className="kg-doc-item">
+                      {onOpenDocument ? (
+                        <button
+                          type="button"
+                          className="kg-doc-link"
+                          title={doc.original_filename}
+                          onClick={() => onOpenDocument(doc.id)}
+                        >
+                          {name}
+                        </button>
+                      ) : (
+                        <span title={doc.original_filename}>{name}</span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              )}
+            </div>
+
+            {/* Unmerge action — reverses a prior merge on this entity (was "Split") */}
+            <div className="kg-split-section">
+              <h4 className="kg-detail-section-label">Identity</h4>
+              {splitConfirmId === selectedNode.entity.id ? (
+                <div className="kg-split-confirm">
+                  <span className="kg-split-warn">Undo the merge on this entity?</span>
+                  <button
+                    type="button"
+                    className="kg-split-btn confirm"
+                    disabled={splitPending}
+                    onClick={() => void handleSplitConfirm()}
+                  >
+                    {splitPending ? "Unmerging..." : "Yes, unmerge"}
+                  </button>
+                  <button
+                    type="button"
+                    className="kg-split-btn cancel"
+                    disabled={splitPending}
+                    onClick={handleSplitCancel}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="kg-split-btn"
+                  onClick={() => handleSplitRequest(selectedNode.entity.id)}
+                >
+                  Unmerge
+                </button>
+              )}
+              {splitError && (
+                <p role="alert" className="kg-status status-error">
+                  {splitError}
+                </p>
+              )}
+
+              {/* Rename: display-name override (fix an OCR'd name); id + edges unchanged. */}
+              {renameOpen ? (
+                <div className="kg-rename">
+                  <input
+                    type="text"
+                    className="kg-merge-search"
+                    aria-label="New display name for this entity"
+                    value={renameValue}
+                    onChange={e => setRenameValue(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="kg-split-btn confirm"
+                    disabled={renamePending}
+                    onClick={() => void handleRename()}
+                  >
+                    {renamePending ? "Saving..." : "Save"}
+                  </button>
+                  <button
+                    type="button"
+                    className="kg-split-btn cancel"
+                    disabled={renamePending}
+                    onClick={() => setRenameOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className="kg-split-btn" onClick={openRename}>
+                  Rename...
+                </button>
+              )}
+
+          {mode === "advanced" && (
+            <>
+              {splitOpen ? (
+                <div className="kg-split-form">
+                  <span className="kg-split-warn">
+                    Split &quot;{selectedNode.entity.normalized_value}&quot; into two:
+                  </span>
+                  <input
+                    type="text"
+                    className="kg-merge-search"
+                    aria-label={`Part A (stays ${typeMeta(selectedNode.entity.entity_type).label})`}
+                    placeholder="Part A"
+                    value={splitA}
+                    onChange={e => setSplitA(e.target.value)}
+                  />
+                  <div className="kg-split-b">
+                    <input
+                      type="text"
+                      className="kg-merge-search"
+                      aria-label="Part B value"
+                      placeholder="Part B"
+                      value={splitB}
+                      onChange={e => setSplitB(e.target.value)}
+                    />
+                    <select
+                      aria-label="Part B type"
+                      value={splitBType}
+                      onChange={e => setSplitBType(e.target.value)}
+                    >
+                      {KG_TYPE_ORDER.map(t => (
+                        <option key={t} value={t}>
+                          {typeMeta(t).label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <input
+                    type="text"
+                    className="kg-merge-search"
+                    aria-label="Edge predicate linking the two parts"
+                    placeholder="Edge (e.g. HAS_POSTAL_CODE)"
+                    value={splitPredicate}
+                    onChange={e => setSplitPredicate(e.target.value)}
+                  />
+                  <div className="kg-split-actions">
+                    <button
+                      type="button"
+                      className="kg-split-btn confirm"
+                      disabled={splitDecomposePending || !splitA.trim() || !splitB.trim()}
+                      onClick={() => void handleDecompose()}
+                    >
+                      {splitDecomposePending ? "Splitting..." : "Split"}
+                    </button>
+                    <button
+                      type="button"
+                      className="kg-split-btn cancel"
+                      disabled={splitDecomposePending}
+                      onClick={() => setSplitOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" className="kg-split-btn" onClick={openSplit}>
+                  Split into two...
+                </button>
+              )}
+            </>
+          )}
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  // ---- Render ----
+
+  const cappedMessage =
+    graphTotal > MAX_NODES
+      ? `Showing ${MAX_NODES} of ${graphTotal} nodes — oldest/lowest-degree pruned.`
+      : null;
+
+  return (
+    <>
+    <div className="kg-panel">
+      {/* Stats header */}
+      {!standalone && (
+      <div className="kg-stats-header" aria-label="Knowledge graph statistics">
+        {statsError ? (
+          <span role="alert" className="status-error">
+            {statsError}
+          </span>
+        ) : stats && typeof stats.entity_count === "number" ? (
+          <>
+            <span className="kg-stat">
+              <strong className="kg-stat-value">{stats.entity_count.toLocaleString()}</strong>
+              {" entities"}
+            </span>
+            <span className="kg-stat">
+              <strong className="kg-stat-value">{stats.edge_count.toLocaleString()}</strong>
+              {" relations"}
+            </span>
+            {mode === "advanced" && (
+            stats.by_type.map(t => (
+              <span key={t.entity_type} className="kg-stat">
+                <span
+                  className="kg-type-dot"
+                  aria-hidden="true"
+                  style={{ background: typeColor(t.entity_type) }}
+                />
+                <strong className="kg-stat-value">{t.count.toLocaleString()}</strong>
+                {" " + typeMeta(t.entity_type).label}
+              </span>
+            ))
+            )}
+          </>
+        ) : (
+          <span role="status" className="muted">
+            Loading stats...
+          </span>
+        )}
+      </div>
+      )}
+
+      {isPhone && (
+        <div className="kg-phone-bar" role="group" aria-label="Graph panels">
+          <button
+            type="button"
+            className="kg-ctrl-btn"
+            onClick={() => setPhoneSheet("entities")}
+            aria-expanded={phoneSheet === "entities"}
+          >
+            Entities
+          </button>
+          <button
+            type="button"
+            className="kg-ctrl-btn"
+            disabled={!selectedNode}
+            onClick={() => setPhoneSheet("details")}
+            aria-expanded={phoneSheet === "details"}
+          >
+            Details{selectedNode ? ` (${neighborSummaries.length})` : ""}
+          </button>
+          {mergeCheckedIds.size > 0 && (
+            <button
+              type="button"
+              className="kg-ctrl-btn kg-phone-merge-count"
+              onClick={() => setPhoneSheet("entities")}
+            >
+              {mergeCheckedIds.size} selected
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Three-column layout on laptop; graph-first + bottom sheets on phone */}
+      <div
+        ref={kgLayoutRef}
+        className={`kg-layout${standalone ? " kg-layout-standalone" : ""}${isPhone ? " kg-layout-phone" : ""}`}
+        style={standalone || isFullscreen || isPhone ? undefined : layoutHeight ? { height: `${layoutHeight}px` } : undefined}
+      >
+        {!isPhone && (
+          <aside className="kg-entity-rail" aria-label="Entity browser" style={{ flexBasis: `${railWidth}px` }}>
+            {renderEntityRailBody()}
+          </aside>
+        )}
+
+        {!isPhone && (
+          <div
+            className="kg-rail-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize entity column width"
+            aria-valuenow={railWidth}
+            aria-valuemin={KG_RAIL_MIN_W}
+            aria-valuemax={KG_RAIL_MAX_W}
+            title="Drag to resize the entity list (double-click to reset)"
+            tabIndex={0}
+            onPointerDown={startRailResize}
+            onDoubleClick={() => persistRailWidth(KG_RAIL_DEFAULT_W)}
+            onKeyDown={handleRailResizerKeyDown}
+          />
+        )}
 
         {/* Center: canvas / flow area (fullscreen target — toolbar lives inside it) */}
         <div className="kg-canvas-area" ref={canvasAreaRef}>
           <div className="kg-controls">
+            {(mode === "advanced" || graphMode === "flow") && (
             <div className="kg-mode-toggle" role="group" aria-label="Graph presentation mode">
               <button
                 type="button"
@@ -1934,6 +2207,7 @@ export function KnowledgeGraphPanel({
                 Flow view
               </button>
             </div>
+            )}
             {graphMode === "canvas" && graphNodes.length > 0 && (
               <>
                 <button
@@ -1946,6 +2220,7 @@ export function KnowledgeGraphPanel({
                 <button type="button" className="kg-ctrl-btn" onClick={handleReset}>
                   Reset graph
                 </button>
+                {mode === "advanced" && (
                 <label className="kg-spread">
                   <span>Spread</span>
                   <input
@@ -1958,6 +2233,7 @@ export function KnowledgeGraphPanel({
                     onChange={e => setSpread(Number(e.target.value))}
                   />
                 </label>
+                )}
               </>
             )}
             <span className="kg-controls-spacer" />
@@ -2095,242 +2371,45 @@ export function KnowledgeGraphPanel({
           )}
         </div>
 
-        {/* Right: detail rail */}
-        <aside className="kg-detail-rail" aria-label="Entity details">
-          {!selectedNode ? (
-            <p className="kg-status muted">Select an entity to see details.</p>
-          ) : (
-            <div className="kg-detail-content">
-              <div className="kg-detail-head">
-                <span
-                  className="kg-type-badge"
-                  aria-label={typeMeta(selectedNode.entity.entity_type).label}
-                  style={{ background: typeColor(selectedNode.entity.entity_type) }}
-                >
-                  {typeMeta(selectedNode.entity.entity_type).badge}
-                </span>
-                <strong className="kg-detail-label">
-                  {entityDisplayName(selectedNode.entity)}
-                </strong>
-                <span className="kg-detail-type muted">
-                  {typeMeta(selectedNode.entity.entity_type).label}
-                </span>
-              </div>
-
-              <div className="kg-detail-panel">
-                <h4 className="kg-detail-section-label">
-                  Relations ({selectedNode.edges.length})
-                </h4>
-
-                {selectedNode.edges.length === 0 ? (
-                  <p className="kg-status muted">No relations.</p>
-                ) : (
-                  <ul className="kg-edge-list">
-                  {selectedNode.edges.map(edge => {
-                    const otherId =
-                      edge.dst_entity_id === selectedNode.entity.id
-                        ? edge.src_entity_id
-                        : edge.dst_entity_id;
-                    return (
-                      <li key={edge.id} className="kg-edge-item">
-                        <span className="kg-edge-predicate">{edge.predicate}</span>
-                        <span className="kg-edge-arrow muted" aria-hidden="true">
-                          {"→"}
-                        </span>
-                        <span className="kg-edge-target" title={otherId}>
-                          {nodeLabel(otherId)}
-                        </span>
-                        {edge.evidence_count > 1 && (
-                          <span className="kg-edge-count muted">
-                            {"×"}
-                            {edge.evidence_count}
-                          </span>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-                )}
-              </div>
-
-              {/* Documents containing this entity */}
-              <div className="kg-detail-panel">
-                <h4 className="kg-detail-section-label">Documents ({entityDocs.length})</h4>
-                {docsLoading ? (
-                <p className="kg-status muted">Loading documents...</p>
-              ) : docsError ? (
-                <p className="kg-status status-error">{docsError}</p>
-              ) : entityDocs.length === 0 ? (
-                <p className="kg-status muted">No documents.</p>
-              ) : (
-                <ul className="kg-doc-list">
-                  {entityDocs.map(doc => {
-                    const name = doc.title || doc.original_filename;
-                    return (
-                      <li key={doc.id} className="kg-doc-item">
-                        {onOpenDocument ? (
-                          <button
-                            type="button"
-                            className="kg-doc-link"
-                            title={doc.original_filename}
-                            onClick={() => onOpenDocument(doc.id)}
-                          >
-                            {name}
-                          </button>
-                        ) : (
-                          <span title={doc.original_filename}>{name}</span>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-                )}
-              </div>
-
-              {/* Unmerge action — reverses a prior merge on this entity (was "Split") */}
-              <div className="kg-split-section">
-                <h4 className="kg-detail-section-label">Identity</h4>
-                {splitConfirmId === selectedNode.entity.id ? (
-                  <div className="kg-split-confirm">
-                    <span className="kg-split-warn">Undo the merge on this entity?</span>
-                    <button
-                      type="button"
-                      className="kg-split-btn confirm"
-                      disabled={splitPending}
-                      onClick={() => void handleSplitConfirm()}
-                    >
-                      {splitPending ? "Unmerging..." : "Yes, unmerge"}
-                    </button>
-                    <button
-                      type="button"
-                      className="kg-split-btn cancel"
-                      disabled={splitPending}
-                      onClick={handleSplitCancel}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="kg-split-btn"
-                    onClick={() => handleSplitRequest(selectedNode.entity.id)}
-                  >
-                    Unmerge
-                  </button>
-                )}
-                {splitError && (
-                  <p role="alert" className="kg-status status-error">
-                    {splitError}
-                  </p>
-                )}
-
-                {/* Rename: display-name override (fix an OCR'd name); id + edges unchanged. */}
-                {renameOpen ? (
-                  <div className="kg-rename">
-                    <input
-                      type="text"
-                      className="kg-merge-search"
-                      aria-label="New display name for this entity"
-                      value={renameValue}
-                      onChange={e => setRenameValue(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="kg-split-btn confirm"
-                      disabled={renamePending}
-                      onClick={() => void handleRename()}
-                    >
-                      {renamePending ? "Saving..." : "Save"}
-                    </button>
-                    <button
-                      type="button"
-                      className="kg-split-btn cancel"
-                      disabled={renamePending}
-                      onClick={() => setRenameOpen(false)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button type="button" className="kg-split-btn" onClick={openRename}>
-                    Rename...
-                  </button>
-                )}
-
-                {/* Split (decompose): break a fused entity into two nodes + an edge. */}
-                {splitOpen ? (
-                  <div className="kg-split-form">
-                    <span className="kg-split-warn">
-                      Split &quot;{selectedNode.entity.normalized_value}&quot; into two:
-                    </span>
-                    <input
-                      type="text"
-                      className="kg-merge-search"
-                      aria-label={`Part A (stays ${typeMeta(selectedNode.entity.entity_type).label})`}
-                      placeholder="Part A"
-                      value={splitA}
-                      onChange={e => setSplitA(e.target.value)}
-                    />
-                    <div className="kg-split-b">
-                      <input
-                        type="text"
-                        className="kg-merge-search"
-                        aria-label="Part B value"
-                        placeholder="Part B"
-                        value={splitB}
-                        onChange={e => setSplitB(e.target.value)}
-                      />
-                      <select
-                        aria-label="Part B type"
-                        value={splitBType}
-                        onChange={e => setSplitBType(e.target.value)}
-                      >
-                        {KG_TYPE_ORDER.map(t => (
-                          <option key={t} value={t}>
-                            {typeMeta(t).label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <input
-                      type="text"
-                      className="kg-merge-search"
-                      aria-label="Edge predicate linking the two parts"
-                      placeholder="Edge (e.g. HAS_POSTAL_CODE)"
-                      value={splitPredicate}
-                      onChange={e => setSplitPredicate(e.target.value)}
-                    />
-                    <div className="kg-split-actions">
-                      <button
-                        type="button"
-                        className="kg-split-btn confirm"
-                        disabled={splitDecomposePending || !splitA.trim() || !splitB.trim()}
-                        onClick={() => void handleDecompose()}
-                      >
-                        {splitDecomposePending ? "Splitting..." : "Split"}
-                      </button>
-                      <button
-                        type="button"
-                        className="kg-split-btn cancel"
-                        disabled={splitDecomposePending}
-                        onClick={() => setSplitOpen(false)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <button type="button" className="kg-split-btn" onClick={openSplit}>
-                    Split into two...
-                  </button>
-                )}
-
-              </div>
-            </div>
-          )}
-        </aside>
+        {!isPhone && (
+          <aside className="kg-detail-rail" aria-label="Entity details">
+            {renderDetailBody()}
+          </aside>
+        )}
       </div>
+
+      {isPhone && phoneSheet && (
+        <div
+          className="kg-sheet-backdrop"
+          onClick={(e) => { if (e.target === e.currentTarget) setPhoneSheet(null); }}
+        >
+          <div
+            className="kg-phone-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={phoneSheet === "entities" ? "Entities and merge" : "Entity connections and details"}
+          >
+            <div className="kg-sheet-head">
+              <strong>{phoneSheet === "entities" ? "Entities & merge" : "Entity details"}</strong>
+              <button
+                type="button"
+                className="kg-sheet-close"
+                aria-label="Close panel"
+                onClick={() => setPhoneSheet(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className={`kg-sheet-body${phoneSheet === "entities" ? " kg-sheet-body-entities" : ""}`}>
+              {phoneSheet === "entities" ? (
+                <div className="kg-entity-rail kg-entity-rail-sheet">{renderEntityRailBody()}</div>
+              ) : (
+                <div className="kg-detail-sheet-inner">{renderDetailBody()}</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {mergeMsg && (
         <p
@@ -2340,138 +2419,6 @@ export function KnowledgeGraphPanel({
           {mergeMsg.text}
         </p>
       )}
-
-      {/* Possible-family (shared-surname) hints — below merges: a weaker, unscored signal (#532) */}
-      <section className="kg-fam-section" aria-label="Possible family, shared surname">
-        <h4 className="kg-detail-section-label kg-fam-heading">
-          Possible family
-          <span className="kg-fam-hint-pill" aria-hidden="true">
-            ? Hint
-          </span>
-        </h4>
-        <p className="kg-fam-caveat muted">
-          People who share a surname. A weak hint, not a fact — a shared surname is not a family.
-          Confirm only pairs you know are related; each confirm asserts a link in the graph.
-        </p>
-        {familyLoading ? (
-          <p role="status" className="kg-status muted">
-            Loading family hints...
-          </p>
-        ) : familyError ? (
-          <p role="alert" className="kg-status status-error">
-            {familyError}
-          </p>
-        ) : familyView.length === 0 ? (
-          <p className="kg-status muted">No shared surnames — no family hints to review.</p>
-        ) : (
-          <ul className="kg-fam-list">
-            {familyView.map(({ group, pairs }) => {
-              const groupKey = group.family_name.toLowerCase();
-              const expanded = expandedFamilies.has(groupKey);
-              const shown =
-                expanded || pairs.length <= FAMILY_PAIRS_COLLAPSED
-                  ? pairs
-                  : pairs.slice(0, FAMILY_PAIRS_COLLAPSED);
-              return (
-                <li key={groupKey} className="kg-fam-card">
-                  <div className="kg-fam-card-head">
-                    <span className="kg-fam-surname" title={group.family_name}>
-                      {group.family_name}
-                    </span>
-                    <span className="kg-fam-count muted">
-                      {group.members.length} people
-                    </span>
-                  </div>
-                  <ul className="kg-fam-pairs">
-                    {shown.map(([a, b]) => {
-                      const key = familyPairKey(a.id, b.id);
-                      const nameA = entityDisplayName(a);
-                      const nameB = entityDisplayName(b);
-                      const confirmed = confirmedPairKeys.has(key);
-                      const confirming = confirmingPairKey === key;
-                      const err = familyErrorKey?.key === key ? familyErrorKey.text : null;
-                      return (
-                        <li key={key} className="kg-fam-pair">
-                          <div
-                            className="kg-fam-tie"
-                            aria-label={`${nameA} and ${nameB} share the surname ${group.family_name}`}
-                          >
-                            <span className="kg-fam-name" title={nameA}>
-                              {nameA}
-                            </span>
-                            <span className="kg-fam-tie-glyph" aria-hidden="true">
-                              ··········
-                            </span>
-                            <span className="kg-fam-name" title={nameB}>
-                              {nameB}
-                            </span>
-                          </div>
-                          {confirmed ? (
-                            <div className="kg-fam-confirmed">
-                              <span className="kg-fam-check" role="status">
-                                ✓ Related — confirmed
-                              </span>
-                              <button
-                                type="button"
-                                className="kg-merge-btn kg-fam-view-btn"
-                                ref={el => {
-                                  if (el && justConfirmedKeyRef.current === key) {
-                                    el.focus();
-                                    justConfirmedKeyRef.current = null;
-                                  }
-                                }}
-                                onClick={() => handleFocus(a)}
-                              >
-                                View in graph
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="kg-fam-actions">
-                              <button
-                                type="button"
-                                className="kg-merge-btn approve"
-                                disabled={confirming}
-                                aria-label={`Confirm ${nameA} and ${nameB} are family`}
-                                onClick={() => void handleConfirmFamily(a, b)}
-                              >
-                                {confirming ? "Confirming..." : "Confirm family"}
-                              </button>
-                              <button
-                                type="button"
-                                className="kg-merge-btn reject"
-                                disabled={confirming}
-                                aria-label={`Dismiss ${nameA} and ${nameB} - not family`}
-                                onClick={() => handleDismissFamily(a, b)}
-                              >
-                                Not family
-                              </button>
-                              {err && (
-                                <span role="alert" className="kg-fam-pair-error status-error">
-                                  {err}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {pairs.length > FAMILY_PAIRS_COLLAPSED && (
-                    <button
-                      type="button"
-                      className="kg-fam-more"
-                      aria-expanded={expanded}
-                      onClick={() => toggleFamilyExpanded(groupKey)}
-                    >
-                      {expanded ? "Show fewer" : `Show all ${pairs.length} pairs`}
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
 
       {/* Type legend (only when there are graph nodes) */}
       {graphNodes.length > 0 && (

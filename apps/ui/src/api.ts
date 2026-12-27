@@ -2671,7 +2671,7 @@ export interface KgNeighborhood {
 
 /** Browse entities; all params are optional. `limit` defaults to 50 server-side. */
 export function fetchKgNodes(
-  params: { type?: string; q?: string; limit?: number; offset?: number } = {},
+  params: { type?: string; q?: string; limit?: number; offset?: number; connected_only?: boolean } = {},
   signal?: AbortSignal,
 ): Promise<KgEntity[]> {
   const p = new URLSearchParams();
@@ -2679,6 +2679,7 @@ export function fetchKgNodes(
   if (params.q?.trim()) p.set("q", params.q.trim());
   if (params.limit != null) p.set("limit", String(params.limit));
   if (params.offset != null) p.set("offset", String(params.offset));
+  if (params.connected_only) p.set("connected_only", "true");
   const qs = p.toString();
   return getJson<KgEntity[]>(`/api/v1/entities/nodes${qs ? `?${qs}` : ""}`, signal);
 }

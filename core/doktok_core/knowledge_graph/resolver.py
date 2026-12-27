@@ -37,6 +37,7 @@ from doktok_core.knowledge_graph.entity_resolution import (
     is_canonical,
     merge_adjudication_pair_key,
 )
+from doktok_core.knowledge_graph.hygiene import plan_org_duplicate_folds
 from doktok_core.knowledge_graph.person_match import METHOD_OCR_TYPO, PersonOcrCascade
 from doktok_core.knowledge_graph.person_name import (
     best_person_display_label,
@@ -617,3 +618,27 @@ def unite_warnings(nodes: Sequence[KgEntity]) -> list[str]:
             + "; ".join(mismatches)
         )
     return warnings
+
+
+def auto_fold_exact_orgs(
+    kg: KnowledgeGraphRepository,
+    tenant_id: str,
+    *,
+    actor: str = "kg-auto-merge-worker",
+    max_per_run: int = 200,
+) -> int:
+    """Fold obvious ORG duplicates (identical folded alphanumeric keys) reversibly (#1128).
+
+    Uses repository ``merge_entities`` so lineage, alias folding and ``kg_entity_merge_log`` rows
+    are written exactly like other merge passes and can be undone via split. Returns fold count.
+    """
+    pairs = plan_org_duplicate_folds(kg.list_entities(tenant_id))[: max(0, max_per_run)]
+    folded = 0
+    for survivor_id, alias_id in pairs:
+        if survivor_id == alias_id:
+            continue
+        if kg.merge_entities(
+            tenant_id, survivor_id, alias_id, method="auto_org_exact", score=1.0, actor=actor
+        ):
+            folded += 1
+    return folded

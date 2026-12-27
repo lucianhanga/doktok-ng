@@ -1051,3 +1051,49 @@ describe("KnowledgeGraphPanel - pinned Unite bar & phone sheet stacking (#1036)"
     }
   });
 });
+
+describe("KnowledgeGraphPanel Step A item 4 (#1128)", () => {
+  it("loads connected_only=true by default and toggles to include isolated nodes", async () => {
+    localStorage.removeItem("doktok.kg.showIsolated");
+    const seenUrls: string[] = [];
+    stubFetch({ onFetch: url => seenUrls.push(url) });
+    render(<KnowledgeGraphPanel />);
+    await screen.findByText("Alice");
+
+    expect(seenUrls.some(u => u.includes("/entities/nodes") && u.includes("connected_only=true"))).toBe(true);
+    const chk = screen.getByRole("checkbox", { name: "Show isolated entities" }) as HTMLInputElement;
+    expect(chk.checked).toBe(false);
+
+    const before = seenUrls.length;
+    fireEvent.click(chk);
+    await waitFor(() => {
+      const newUrls = seenUrls.slice(before);
+      expect(newUrls.some(u => u.includes("/entities/nodes") && !u.includes("connected_only=true"))).toBe(true);
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show isolated entities" }));
+    localStorage.removeItem("doktok.kg.showIsolated");
+  });
+
+  it("defaults relation filter to meaningful predicates and toggles individual predicates", async () => {
+    localStorage.removeItem("doktok.kg.showIsolated");
+    stubFetch();
+    render(<KnowledgeGraphPanel />);
+    await screen.findByText("Alice");
+    fireEvent.click(screen.getByRole("button", { name: /Alice/ }));
+    await screen.findByTestId("force-graph");
+
+    const filterBtn = screen.getByRole("button", { name: "Filter relationship types" });
+    expect(filterBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(filterBtn);
+
+    const group = screen.getByRole("group", { name: "Relationship types" });
+    const empChk = within(group).getByRole("checkbox", { name: "EMPLOYED_BY" }) as HTMLInputElement;
+    const postalChk = within(group).getByRole("checkbox", { name: "HAS_POSTAL_CODE" }) as HTMLInputElement;
+    expect(empChk.checked).toBe(true);
+    expect(postalChk.checked).toBe(false);
+
+    fireEvent.click(empChk);
+    expect((within(group).getByRole("checkbox", { name: "EMPLOYED_BY" }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByRole("button", { name: "Reset predicates to default" })).toBeInTheDocument();
+  });
+});

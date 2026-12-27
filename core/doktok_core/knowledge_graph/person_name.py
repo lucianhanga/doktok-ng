@@ -15,6 +15,7 @@ handled by the KAG-2 cascade (``entity_resolution.py``), not guessed blindly her
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from doktok_core.entities.ner import normalize_entity_name
@@ -90,6 +91,47 @@ def _cap_word(word: str) -> str:
     return "-".join(p[:1].upper() + p[1:].lower() for p in word.split("-") if p)
 
 
+_SPACED_LETTER_TOKEN = re.compile(r"^[^\W\d_]$")
+
+
+def collapse_ocr_spaced_letters(text: str) -> str:
+    """Collapse OCR letter-spaced runs ('H a n g a' -> 'Hanga') while keeping initials ('J R').
+
+    Sub-runs split at an uppercase token following a lowercase one ('l u c i a n H a n g a').
+    Two-letter runs are left alone because they are typically initials.
+    """
+    toks = (text or "").split()
+    out: list[str] = []
+    i = 0
+    n = len(toks)
+    while i < n:
+        if _SPACED_LETTER_TOKEN.match(toks[i]):
+            j = i
+            while j < n and _SPACED_LETTER_TOKEN.match(toks[j]):
+                j += 1
+            run = toks[i:j]
+            k = 0
+            m = len(run)
+            while k < m:
+                e = k + 1
+                while e < m:
+                    if run[e][:1].isupper() and run[e - 1][:1].islower():
+                        break
+                    e += 1
+                sub = run[k:e]
+                if len(sub) >= 3:
+                    joined = "".join(sub)
+                    out.append(_cap_word(joined))
+                else:
+                    out.extend(sub)
+                k = e
+            i = j
+        else:
+            out.append(toks[i])
+            i += 1
+    return " ".join(out)
+
+
 def _clean_words(text: str) -> tuple[list[str], bool]:
     """Tokenize a person surface, stripping titles and glued 'mrs' suffixes.
 
@@ -103,6 +145,8 @@ def _clean_words(text: str) -> tuple[list[str], bool]:
     joint_parts = [p for p in _CONJUNCTION_RE.split(src) if p.strip()]
     if len(joint_parts) >= 2:
         return [], True
+
+    src = collapse_ocr_spaced_letters(src)
 
     for sep in (",", "/"):
         if src.count(sep) == 1:
@@ -171,6 +215,9 @@ def clean_person_name(text: str, raw_text: str | None = None) -> CleanPersonName
         family = " ".join(
             w.casefold() if w.casefold() in _PARTICLES else _cap_word(w) for w in family_words
         )
+        # Never assert a 1-letter junk surname from OCR fragments like 'H a n g a' -> 'A' (#1128).
+        if len(re.findall(r"[^\W\d_]", family)) < 2 or family.casefold() in _TITLE_TOKENS:
+            family = None
 
     if given and family:
         # Plain spaces everywhere in display (user preference #1061), incl. hyphenated given parts.
@@ -271,3 +318,78 @@ def entity_display_label(e: object) -> str:
     if clean.display_name and len(clean.words) >= 2:
         return plain_label(clean.display_name)
     return plain_label(str(disp or clean.display_name or nv))
+
+
+def _fold_alpha_tokens(text: str) -> list[str]:
+    norm = unicodedata.normalize("NFKD", (text or "").casefold())
+    folded = "".join(ch for ch in norm if not unicodedata.combining(ch))
+    return re.findall(r"[a-z]+", folded)
+
+
+def clean_person_label_text(label: str | None) -> str:
+    """Clean a display label (OCR spaces collapsed, titles/parens stripped) to plain words."""
+    if not label:
+        return ""
+    s = str(label).replace("(", " ").replace(")", " ")
+    clean = clean_person_name(s, s)
+    if clean.display_name:
+        return plain_label(clean.display_name)
+    return plain_label(s)
+
+
+def person_display_score(label: str, normalized_value: str) -> tuple[int, int, int, str]:
+    """Lower is better: (norm-mismatch count, cleanliness penalty, -word count, plain label)."""
+    clean_disp = plain_label(label).casefold()
+    norm_toks = _fold_alpha_tokens(normalized_value)
+    disp_toks = _fold_alpha_tokens(clean_disp)
+    mismatches = 0
+    if norm_toks:
+        # Match each candidate token against node identity tokens (exact or umlaut-folded prefix).
+        mismatches = sum(
+            1
+            for dt in disp_toks
+            if dt not in norm_toks
+            and not any(len(dt) == len(nt) and _lev1(dt, nt) for nt in norm_toks)
+        )
+    pen = label_cleanliness_key(clean_disp)[0]
+    return (mismatches, pen, -len(disp_toks), clean_disp)
+
+
+def _lev1(a: str, b: str) -> bool:
+    """True if strings differ by at most one substitution (same length)."""
+    if len(a) != len(b):
+        return False
+    diff = sum(1 for x, y in zip(a, b, strict=True) if x != y)
+    return diff <= 1
+
+
+def choose_auto_person_display(
+    existing_display: str | None,
+    votes_raw: object,
+    incoming_display: str | None,
+    normalized_value: str,
+) -> tuple[str | None, dict[str, int]]:
+    """Pick frequency-backed, spelling-consistent auto display label + updated vote map."""
+    votes: dict[str, int] = {}
+    if isinstance(votes_raw, dict):
+        for k, v in votes_raw.items():
+            if isinstance(k, str) and k and isinstance(v, int) and v > 0:
+                votes[k] = v
+    inc = clean_person_label_text(incoming_display)
+    if inc:
+        votes[inc] = votes.get(inc, 0) + 1
+    if existing_display and existing_display not in votes:
+        # Credit an already-displayed clean label with 1 vote so it competes fairly.
+        ex_clean = clean_person_label_text(existing_display)
+        if ex_clean:
+            votes.setdefault(ex_clean, 1)
+    # Keep the vote map bounded to the 12 strongest labels.
+    top = sorted(votes.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+    votes = dict(top)
+    if not votes:
+        fallback = clean_person_label_text(normalized_value)
+        return (fallback or None), votes
+    best = min(
+        votes.keys(), key=lambda lbl: (person_display_score(lbl, normalized_value), -votes[lbl])
+    )
+    return best, votes

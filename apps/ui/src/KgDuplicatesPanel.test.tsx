@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { KgDuplicatesPanel, sortClusters } from "./KgDuplicatesPanel";
+import { _resetResolutionScheduleForTests } from "./resolutionSchedule";
 import type { KgResolutionCluster } from "./api";
 import { UniteEntitiesModal } from "./UniteEntitiesModal";
 import { uniteKgEntities } from "./api";
@@ -135,6 +136,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  _resetResolutionScheduleForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -540,7 +542,7 @@ describe("Duplicates auto-unite integration & #1057 Simple / phone B4 UX", () =>
     expect(await screen.findByText(/Automatically united 2 high-confidence groups/)).toBeInTheDocument();
     const autoCalls = calls.filter((c) => c.url.includes("/resolution/auto-merge"));
     expect(autoCalls).toHaveLength(1);
-    expect(autoCalls[0].body).toEqual({ min_docs_exclusive: 5, min_survivor_share_exclusive: 0.7 });
+    expect(autoCalls[0].body).toEqual({ min_docs_exclusive: 3, min_survivor_share_exclusive: 0.7 });
     expect(document.querySelectorAll(".kgd-group")).toHaveLength(1);
     expect(document.querySelectorAll(".kgd-group-check")).toHaveLength(1);
     // Frontend did not re-merge manually (backend already did it)
@@ -771,7 +773,7 @@ function statusPayload(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test("Advanced groups hairline is a pure line with numbers only in tooltip (#1064)", async () => {
+test("Duplicates renders no local hairline (progress lives on global header border, #1067)", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -785,14 +787,10 @@ test("Advanced groups hairline is a pure line with numbers only in tooltip (#106
       return new Response(JSON.stringify([]), { status: 200 });
     }),
   );
-  render(<KgDuplicatesPanel mode="advanced" />);
-  const bar = await screen.findByTestId("kg-resolution-hairline");
-  await waitFor(() =>
-    expect(bar.getAttribute("aria-label")).toMatch(/waiting \(resolution guard active\)/),
-  );
-  expect(bar).toHaveTextContent("");
-  const fill = screen.getByTestId("kg-resolution-hairline-fill");
-  expect(fill.style.backgroundImage).toContain("repeating-linear-gradient");
+  const { container } = render(<KgDuplicatesPanel mode="advanced" />);
+  await screen.findByText("Viviana (Cornelia) Cotirlea", { selector: "strong" });
+  expect(container.querySelector(".ph-track")).toBeNull();
+  expect(screen.queryByTestId("kg-resolution-hairline")).toBeNull();
 });
 
 test("Scheduled auto-merge completion refreshes groups via read-only preview, not auto-merge (#1064)", async () => {

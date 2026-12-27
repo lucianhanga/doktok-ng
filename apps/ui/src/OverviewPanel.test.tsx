@@ -1220,15 +1220,14 @@ test("Option B: cached snapshot shows immediately with top bar + dim and clears 
       return new Response(JSON.stringify([]), { status: 200 });
     }),
   );
-  const { container } = render(<OverviewPanel mode="simple" />);
+  const busySpy = vi.fn();
+  const { container } = render(<OverviewPanel mode="simple" onStatsRefreshChange={busySpy} />);
 
   // Cached numbers visible synchronously on first render:
   expect(container.querySelector(".ov-big-num")).toHaveTextContent("777");
-  expect(container.querySelector(".ov-refresh-top")).not.toBeNull();
   expect(container.querySelector(".ov-values-dim")).not.toBeNull();
-  const busyBar = screen.getByTestId("overview-update-progress");
-  expect(busyBar).toHaveAttribute("aria-label", expect.stringMatching(/Updating stats in background/));
-  expect(busyBar).toHaveTextContent("");
+  expect(busySpy).toHaveBeenLastCalledWith(true);
+  expect(screen.queryByTestId("overview-update-progress")).toBeNull();
   expect(screen.queryByText(/Updating in background/)).toBeNull();
 
   await act(async () => {
@@ -1237,13 +1236,9 @@ test("Option B: cached snapshot shows immediately with top bar + dim and clears 
     );
     await Promise.resolve();
   });
-  await waitFor(() => expect(container.querySelector(".ov-refresh-top")).toBeNull());
-  expect(container.querySelector(".ov-values-dim")).toBeNull();
+  await waitFor(() => expect(container.querySelector(".ov-values-dim")).toBeNull());
+  expect(busySpy).toHaveBeenLastCalledWith(false);
   expect(container.querySelector(".ov-big-num")).toHaveTextContent("888");
-  expect(screen.getByTestId("overview-update-progress")).toHaveAttribute(
-    "aria-label",
-    expect.stringMatching(/^Updated \d+s ago/),
-  );
   expect(screen.queryByText(/Live · updated/)).toBeNull();
 });
 
@@ -1292,7 +1287,6 @@ test("Offline /stats failure keeps cached values and warning until next success 
   const { container } = render(<OverviewPanel mode="simple" />);
   expect(container.querySelector(".ov-big-num")).toHaveTextContent("555");
   await screen.findByText(/Offline — values from/);
-  expect(container.querySelector(".ov-refresh-top")).toBeNull();
   expect(container.querySelector(".ov-values-dim")).toBeNull();
   expect(container.querySelector(".ov-big-num")).toHaveTextContent("555");
 
@@ -1300,11 +1294,9 @@ test("Offline /stats failure keeps cached values and warning until next success 
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(container.querySelector(".ov-big-num")).toHaveTextContent("999"));
   expect(screen.queryByText(/Offline — values from/)).not.toBeInTheDocument();
-  expect(screen.getByTestId("overview-update-progress")).toHaveAttribute(
-    "aria-label",
-    expect.stringMatching(/^Updated \d+s ago/),
-  );
-  expect(screen.getByTestId("overview-update-progress")).toHaveTextContent("");
+  expect(screen.queryByTestId("overview-update-progress")).toBeNull();
+  expect(container.querySelector(".ph-track")).toBeNull();
+  expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
 });
 
 test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {

@@ -19,6 +19,8 @@ import { ModeToggle } from "./ModeToggle";
 import { ThemeToggle } from "./ThemeToggle";
 import { fetchHealth } from "./api";
 import { useInterval, useMediaQuery } from "./hooks";
+import { HairlineProgress } from "./HairlineProgress";
+import { buildHeaderProgressProps, EMPTY_SCHEDULE_STATE, subscribeResolutionSchedule, type ResolutionScheduleState } from "./resolutionSchedule";
 import { loadUiMode, saveUiMode, type UiMode } from "./mode";
 
 /** Small header status dot: green=connected, amber=connecting, red=unreachable. */
@@ -129,6 +131,16 @@ export default function App() {
   // The activity event to highlight when opening the Activity tab from the Overview timeline.
   const [activityFocusId, setActivityFocusId] = useState<string | null>(null);
   const isPhone = useMediaQuery("(max-width: 640px)");
+  const [schedState, setSchedState] = useState<ResolutionScheduleState>(EMPTY_SCHEDULE_STATE);
+  const [overviewStatsBusy, setOverviewStatsBusy] = useState(false);
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  useEffect(() => subscribeResolutionSchedule(setSchedState), []);
+  useInterval(() => setClockMs(Date.now()), 1000);
+  const headerProgress = buildHeaderProgressProps(
+    schedState,
+    view === "overview" && openDoc === null && overviewStatsBusy,
+    clockMs,
+  );
 
   // The hash drives the active section. Reacting to `hashchange` covers link clicks, back/forward,
   // and a freshly opened tab landing on "#/chat". The per-view side effects that navigation used to
@@ -223,6 +235,7 @@ export default function App() {
             </div>
           </div>
         </div>
+        <HairlineProgress className="header-edge" testId="app-header-progress" {...headerProgress} />
       </header>
 
       <main className="app-main">
@@ -244,6 +257,7 @@ export default function App() {
               <OverviewPanel
                 mode={uiMode}
                 active={view === "overview"}
+                onStatsRefreshChange={setOverviewStatsBusy}
                 onShowPendingFeatures={showPendingFeatures}
                 onShowDocumentsFilter={openDocumentsWithPreset}
                 onOpenActivity={openActivity}

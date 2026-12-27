@@ -3,9 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
 import App from "./App";
+import { _resetResolutionScheduleForTests } from "./resolutionSchedule";
 import type { HealthStatus } from "./api";
 
 afterEach(() => {
+  _resetResolutionScheduleForTests();
   sessionStorage.clear();
   vi.restoreAllMocks();
   window.location.hash = ""; // reset the routing hash so deep-link tests don't bleed
@@ -23,6 +25,15 @@ function mockRoutes() {
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/resolution/status")) {
+        return new Response(JSON.stringify({
+          running: false, run_phase: null, run_progress: 0, run_started_at: null,
+          next_run_at: new Date(Date.now() + 45000).toISOString(),
+          server_time: new Date().toISOString(), interval_seconds: 60, guard_active: false,
+          last_duration_ms: null, last_finished_at: null, last_scheduled_finished_at: null,
+          last_merged_groups: 0, last_merged_aliases: 0, last_trigger: null, last_error: null, enabled: true,
+        }), { status: 200 });
+      }
       if (url.includes("/api/v1/stats")) {
         return new Response(JSON.stringify({ documents: 0, jobs: {}, entities: 0 }), {
           status: 200,
@@ -589,4 +600,19 @@ test("phone Knowledge Graph replaces global bottom nav with Option E contextual 
   fireEvent.click(within(kgNav).getByRole("link", { name: "Back to previous section" }));
   await waitFor(() => expect(window.location.hash).toBe("#/overview"));
   expect(await screen.findByRole("navigation", { name: "Mobile sections" })).toBeInTheDocument();
+});
+
+
+test("Header bottom delimiter carries the pure progress hairline (no text, tooltip numbers) (#1067)", async () => {
+  mockRoutes();
+  const { container } = render(<App />);
+  const bar = await screen.findByTestId("app-header-progress");
+  const header = container.querySelector(".app-header");
+  expect(header).not.toBeNull();
+  expect(header!.contains(bar)).toBe(true);
+  expect(bar).toHaveTextContent("");
+  await waitFor(() =>
+    expect(bar.getAttribute("aria-label")).toMatch(/Next auto-merge in/),
+  );
+  expect(container.querySelector(".ov-meta-row")?.textContent ?? "").not.toMatch(/Live · updated/);
 });

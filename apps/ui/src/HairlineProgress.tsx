@@ -5,6 +5,7 @@ export interface HairlineProgressProps {
   dashed?: boolean;
   breathe?: boolean;
   testId?: string;
+  className?: string;
 }
 
 /**
@@ -18,11 +19,12 @@ export function HairlineProgress({
   dashed = false,
   breathe = false,
   testId,
+  className,
 }: HairlineProgressProps) {
   const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
   return (
     <div
-      className="ph-track"
+      className={className ? `ph-track ${className}` : "ph-track"}
       role="progressbar"
       tabIndex={0}
       aria-label={tooltip}

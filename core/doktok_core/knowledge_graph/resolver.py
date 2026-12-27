@@ -46,9 +46,10 @@ from doktok_core.knowledge_graph.person_name import (
 
 TIER_B_MIN_CONFIDENCE = 0.90
 
-# Auto-unite of high-confidence duplicate groups (#1056): strictly >5 group docs and strictly >70%
-# of document support on the suggested survivor.
-AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE = 5
+# Auto-unite of high-confidence duplicate groups (#1056, R2 #1066): at least 4 group docs (>3) and
+# strictly >70% of document support on the suggested survivor. With >70% share on a multi-entity
+# group the smallest possible total is 4 docs (3/4=75%; 2/3 is only 66.7%).
+AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE = 3
 AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE = 0.7
 
 

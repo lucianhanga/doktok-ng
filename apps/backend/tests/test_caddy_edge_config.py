@@ -24,11 +24,19 @@ def test_token_injection_is_conditional_on_missing_client_authorization() -> Non
     assert any("not header Authorization" in line for line in lines), (
         "no matcher for missing client Authorization"
     )
-    # ...and the static token is injected only under that matcher.
-    inject = next(
-        line.strip() for line in lines if "Bearer {env.DOKTOK_API_TOKEN}" in line and "@" in line
-    )
-    assert inject.startswith("header @"), f"injection is not matcher-scoped: {inject}"
+    # ...and the static token is injected ONLY via upstream reverse_proxy header_up, never a
+    # response-header `header` directive (#1130 — `header @inject >Authorization` leaked the token
+    # into HTTP responses instead of injecting upstream).
+    text = CADDYFILE.read_text(encoding="utf-8")
+    assert 'header_up Authorization "Bearer {env.DOKTOK_API_TOKEN}"' in text
+    assert "header_up Authorization" in text
+    assert "header @inject >Authorization" not in text
+    for line in lines:
+        st = line.strip()
+        assert not st.startswith("header ") or "Authorization" not in st, (
+            f"response-header Authorization manipulation forbidden: {st}"
+        )
+    assert "handle @inject" in text and "reverse_proxy" in text
 
 
 def test_token_injection_is_gated_on_a_configured_token() -> None:
@@ -41,8 +49,8 @@ def test_token_injection_is_gated_on_a_configured_token() -> None:
 def test_no_unconditional_authorization_overwrite_remains() -> None:
     for line in _lines():
         stripped = line.strip()
-        assert not stripped.startswith("header_up Authorization"), (
-            f"unconditional overwrite: {stripped}"
+        assert not stripped.startswith("request_header Authorization"), (
+            f"unconditional request overwrite outside reverse_proxy block: {stripped}"
         )
 
 

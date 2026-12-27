@@ -240,7 +240,7 @@ export default function App() {
           </div>
         </div>
         {onDuplicates && (
-          <HairlineProgress className="header-edge" testId="app-header-progress" {...duplicatesProgress} />
+          <HairlineProgress className="header-edge header-edge-right" testId="app-header-progress" {...duplicatesProgress} />
         )}
         {showOverviewBusy && (
           <HairlineProgress

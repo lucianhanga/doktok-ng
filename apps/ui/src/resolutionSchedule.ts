@@ -3,13 +3,11 @@ import { fetchResolutionScheduleStatus, type ResolutionScheduleStatus } from "./
 export interface ResolutionScheduleState {
   status: ResolutionScheduleStatus | null;
   serverOffsetMs: number;
-  doneClientAtMs: number | null;
 }
 
 export const EMPTY_SCHEDULE_STATE: ResolutionScheduleState = {
   status: null,
   serverOffsetMs: 0,
-  doneClientAtMs: null,
 };
 
 type UpdateFn = (state: ResolutionScheduleState) => void;
@@ -33,20 +31,9 @@ async function pollOnce(): Promise<void> {
     if (!data || typeof data !== "object" || typeof data.running !== "boolean") return;
     const now = Date.now();
     const serverMs = Date.parse(data.server_time);
-    const prevFinishAt = sharedState.doneClientAtMs;
-    const lastFinishRaw = data.last_finished_at ?? null;
-    const prevFinishRaw = sharedState.status?.last_finished_at ?? null;
-    const doneClientAtMs =
-      lastFinishRaw === null
-        ? null
-        : lastFinishRaw !== prevFinishRaw
-          ? now
-          : prevFinishAt;
-
     sharedState = {
       status: data,
       serverOffsetMs: Number.isNaN(serverMs) ? 0 : serverMs - now,
-      doneClientAtMs,
     };
 
     const cur = data.last_scheduled_finished_at ?? null;
@@ -88,60 +75,43 @@ export function subscribeResolutionSchedule(
   };
 }
 
-/** Pure hairline props for the Duplicates auto-merge progress on the header bottom border (#1067). */
+export const DUPLICATES_BURNDOWN_COLOR = "color-mix(in srgb, var(--warning) 38%, transparent)";
+
+/**
+ * Duplicates-only countdown burndown (#1073): ONE dim amber line burning down from full (right
+ * edge anchored, shrinking right-to-left) to empty as the next auto-merge call approaches.
+ * No blue running phase, green flash, or dashed guard variants — numbers only in tooltip.
+ */
 export function buildDuplicatesProgressProps(
   state: ResolutionScheduleState,
   nowMs: number,
 ): { frac: number; color: string; tooltip: string; dashed?: boolean; breathe?: boolean } {
   const status = state.status;
-  const lastMsText =
-    status?.last_duration_ms != null
-      ? ` · last run ${(status.last_duration_ms / 1000).toFixed(1)}s`
-      : "";
-
-  if (status?.running) {
-    const frac = Math.max(0.03, Math.min(1, status.run_progress || 0.05));
-    const pct = Math.round(frac * 100);
-    return {
-      frac,
-      color: "var(--accent)",
-      tooltip: `Auto-merge running (${status.run_phase ?? "planning"}) · ${pct}%`,
-    };
+  if (!status) {
+    return { frac: 0, color: DUPLICATES_BURNDOWN_COLOR, tooltip: "Checking auto-merge schedule…" };
+  }
+  if (!status.enabled || !status.next_run_at) {
+    return { frac: 0, color: DUPLICATES_BURNDOWN_COLOR, tooltip: "Automatic merge paused or disabled" };
+  }
+  const nextMs = Date.parse(status.next_run_at);
+  if (Number.isNaN(nextMs)) {
+    return { frac: 0, color: DUPLICATES_BURNDOWN_COLOR, tooltip: "Auto-merge schedule unavailable" };
   }
 
-  if (state.doneClientAtMs !== null && nowMs - state.doneClientAtMs < 4000) {
-    return {
-      frac: 1,
-      color: "var(--success)",
-      tooltip: `Last auto-merge finished · ${status?.last_merged_groups ?? 0} group(s), ${status?.last_merged_aliases ?? 0} variant(s) united${lastMsText}`,
-    };
-  }
-
-  const intervalMs = Math.max(5_000, (status?.interval_seconds || 60) * 1000);
+  const intervalMs = Math.max(5_000, (status.interval_seconds || 60) * 1000);
   const intervalLabel =
-    intervalMs % 60_000 === 0
-      ? `${intervalMs / 60_000} min`
-      : `${Math.round(intervalMs / 1000)} s`;
-  const nextMs = status?.next_run_at ? Date.parse(status.next_run_at) : null;
-  if (!status || !status.enabled || nextMs === null || Number.isNaN(nextMs)) {
-    return {
-      frac: 0,
-      color: "var(--muted)",
-      tooltip: status ? "Automatic merge paused or disabled" : "Checking auto-merge schedule…",
-    };
-  }
-
+    intervalMs % 60_000 === 0 ? `${intervalMs / 60_000} min` : `${Math.round(intervalMs / 1000)} s`;
   const remainingMs = nextMs - (nowMs + state.serverOffsetMs);
   const remainS = Math.max(0, Math.ceil(remainingMs / 1000));
-  const frac = Math.max(0.01, Math.min(1, 1 - remainingMs / intervalMs));
-  return {
-    frac,
-    color: "var(--warning)",
-    dashed: status.guard_active,
-    tooltip: status.guard_active
-      ? `Auto-merge waiting (resolution guard active) · interval ${intervalLabel}${lastMsText}`
-      : `Next auto-merge in ${remainS}s · interval ${intervalLabel}${lastMsText}`,
-  };
+  const frac = remainingMs > 0 ? Math.min(1, remainingMs / intervalMs) : 0;
+
+  const tooltip = status.running
+    ? `Auto-merge running now · next countdown after finish${intervalLabel ? ` · interval ${intervalLabel}` : ""}`
+    : remainS > 0
+      ? `Next auto-merge in ${remainS}s · interval ${intervalLabel}`
+      : "Auto-merge call starting…";
+
+  return { frac, color: DUPLICATES_BURNDOWN_COLOR, tooltip };
 }
 
 export function _resetResolutionScheduleForTests(): void {

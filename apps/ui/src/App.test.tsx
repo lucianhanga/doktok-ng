@@ -612,6 +612,7 @@ test("Header hairline is contextual: Duplicates schedule only on Duplicates, ref
   expect(header).not.toBeNull();
   expect(header!.contains(bar)).toBe(true);
   expect(bar).toHaveTextContent("");
+  expect(bar).toHaveClass("header-edge-right");
   await waitFor(() => expect(bar.getAttribute("aria-label")).toMatch(/Next auto-merge in/));
 
   // Switching to the KG main graph tab removes the auto-merge burndown line.

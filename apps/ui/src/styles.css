@@ -14499,3 +14499,7 @@ button.ov-warn-line:hover {
     bottom: calc(88px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+.ph-track.header-edge-right {
+  justify-content: flex-end;
+}

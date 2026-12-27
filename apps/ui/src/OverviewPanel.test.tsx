@@ -1233,9 +1233,12 @@ test("Overview Simple Option A: Chat tile calls onOpenChat, other 3 placeholder 
   expect(btns.map((b) => b.textContent)).toEqual(["Search", "Chat", "Favorites", "History"]);
   const beforeHash = window.location.hash;
   fireEvent.click(btns[0]);
-  fireEvent.click(btns[2]);
   fireEvent.click(btns[3]);
   expect(onOpenChat).not.toHaveBeenCalled();
+  fireEvent.click(btns[2]);
+  expect(screen.getByRole("dialog", { name: "Favorites" })).toBeInTheDocument();
+  expect(onOpenChat).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Close favorites" }));
   fireEvent.click(btns[1]);
   expect(onOpenChat).toHaveBeenCalledTimes(1);
   expect(onShowDocumentsFilter).not.toHaveBeenCalled();

@@ -1,0 +1,632 @@
+"""Automatic escalating chat cascade for Chat Simple mode (#1081, user-chosen Option B).
+
+One streamed answer (never intermediate drafts in the answer box — drafts stream into their trace
+step via ``step_progress``) through 7 stages, stopping as soon as a stage produces a grounded,
+complete answer:
+1. Understand, correct spelling/ambiguity & translate (DE/EN/RO).
+2. Check memory for a direct answer (LLM) -> if sufficient, answer immediately (skip 3-7).
+3. Build context from memory.
+4. Gather Fast sources (index / hybrid + FTS + KAG relations).
+5. Try answer with LLM + self-check -> if insufficient, auto-continue.
+6. Add Deep / RAG sources (wider vector search + rerank) & try again with LLM -> else continue.
+7. Agentic mode (tools, web, judge) via ``agent_runner`` (router falls back to Deep).
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+
+from doktok_contracts.ports import ChatModelProvider, GraphRetriever, Reranker, Retriever
+from doktok_contracts.schemas import (
+    ChatEvent,
+    ChatTurn,
+    Citation,
+    GraphRetrieval,
+    GraphTriple,
+    QueryFilters,
+    RankedChunk,
+    SearchHit,
+)
+
+from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
+from doktok_core.chat.language import is_refusal_text, refusal_for_language
+from doktok_core.chat.pipeline_common import (
+    build_answer_prompt,
+    build_ranking,
+    citations_for_answer,
+    format_history_labeled,
+    get_usage,
+    merge_candidate_hits,
+    relevance_map,
+    stream_model,
+    turn_metrics,
+)
+from doktok_core.chat.query_expansion import (
+    SEARCH_PLAN_PROMPT,
+    multi_query_search,
+    parse_search_plan,
+)
+from doktok_core.rag.capabilities import match_capability, now_local
+
+_MEM_PROMPT = (
+    "You check whether SAVED MEMORY ALONE can answer the user's question directly and completely.\n"
+    "Answer in {lang} (or the question's language). If memory contains a direct, confident answer, "
+    "write ONLY the answer itself followed by a final line [[MEMORY_ANSWER:yes]]. Otherwise write "
+    "ONLY [[MEMORY_ANSWER:no]].\n\n"
+    "Memories:\n{memories}\n\nQuestion: {question}\n"
+)
+
+_SUFFIX_RULE = (
+    "\n\nAt the very end of your answer add one marker line (no extra prose after it): "
+    "[[SUFFICIENT:yes]] if the given context fully and confidently answers the question, or "
+    "[[SUFFICIENT:no]] if key facts/dates are missing or uncertain."
+)
+
+_SUFF_RE = re.compile(r"\[\[SUFFICIENT:(yes|no)\]\]", re.IGNORECASE)
+_MEM_ANS_RE = re.compile(r"\[\[MEMORY_ANSWER:(yes|no)\]\]", re.IGNORECASE)
+
+
+def _safe_hits(fn: Callable[[], list[SearchHit]]) -> list[SearchHit]:
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001 - one retrieval channel never stops others
+        return []
+
+
+def _safe_graph(
+    graph: GraphRetriever | None, tenant_id: str, text: str, limit: int
+) -> GraphRetrieval:
+    if graph is None:
+        return GraphRetrieval()
+    try:
+        return graph.retrieve(tenant_id, text, limit=limit)
+    except Exception:  # noqa: BLE001 - KAG is additive
+        return GraphRetrieval()
+
+
+def _safe_memories(fn: Callable[[str], Sequence[str]] | None, q: str) -> list[str]:
+    if fn is None:
+        return []
+    try:
+        return [str(m).strip() for m in fn(q) if str(m).strip()]
+    except Exception:  # noqa: BLE001 - memory recall best-effort
+        return []
+
+
+def _merge_triples(*lists: Sequence[GraphTriple]) -> list[GraphTriple]:
+    out: list[GraphTriple] = []
+    seen: set[tuple[str, str, str]] = set()
+    for lst in lists:
+        for t in lst:
+            k = (t.subject, t.predicate, t.object)
+            if k not in seen:
+                seen.add(k)
+                out.append(t)
+    return out
+
+
+def _strip_marker(text: str) -> tuple[str, str | None]:
+    m = _SUFF_RE.search(text)
+    if m:
+        return _SUFF_RE.sub("", text).strip(), m.group(1).lower()
+    return text.strip(), None
+
+
+def _looks_sufficient(text: str, answer_language: str | None) -> bool:
+    t = text.strip()
+    return len(t) >= 25 and not is_refusal_text(t, answer_language)
+
+
+def _doc_label(h: SearchHit) -> str:
+    return h.original_filename or h.title or h.document_id[:10]
+
+
+def _mem_lines(memories: Sequence[str], prefix: str, limit: int = 3) -> list[str]:
+    out: list[str] = []
+    for m in list(memories)[:limit]:
+        clean = " ".join(m.split())
+        out.append(f"{prefix}: „{clean[:150]}“")
+    return out
+
+
+def _kag_lines(triples: Sequence[GraphTriple], limit: int = 4) -> list[str]:
+    out: list[str] = []
+    for t in list(triples)[:limit]:
+        out.append(f"KAG: {t.subject} —[{t.predicate}]→ {t.object}")
+    return out
+
+
+def _rag_lines(hits: Sequence[SearchHit], limit: int = 4) -> list[str]:
+    out: list[str] = []
+    for h in list(hits)[:limit]:
+        pg = f" p.{h.page_start}" if h.page_start is not None else ""
+        snip = " ".join((h.snippet or h.text or "").split())[:160]
+        out.append(f"RAG doc: {_doc_label(h)} ({pg}) — „{snip}“")
+    return out
+
+
+def _yield_text_tokens(text: str) -> Iterator[ChatEvent]:
+    step = 24
+    for i in range(0, len(text), step):
+        yield ChatEvent(type="token", delta=text[i : i + step])
+
+
+def run_auto_cascade_stream(
+    tenant_id: str,
+    question: str,
+    *,
+    understand_model: ChatModelProvider,
+    answer_model: ChatModelProvider,
+    retriever: Retriever,
+    reranker: Reranker | None = None,
+    fts_search: Callable[[Sequence[str], int, QueryFilters | None], list[SearchHit]] | None = None,
+    graph_retriever: GraphRetriever | None = None,
+    recall_memories: Callable[[str], Sequence[str]] | None = None,
+    history: Sequence[ChatTurn] = (),
+    limit: int = 10,
+    retrieve_k: int = 30,
+    cr_min_score: float = 0.25,
+    answer_language: str | None = None,
+    agent_runner: Callable[[], Iterator[ChatEvent]] | None = None,
+) -> Iterator[ChatEvent]:
+    question = question.strip()
+    t0 = time.monotonic()
+    tr = TraceTimer()
+
+    direct = match_capability(question)
+    if direct is not None:
+        yield ChatEvent(type="meta")
+        yield ChatEvent(type="token", delta=direct.answer(now_local()))
+        yield ChatEvent(type="sources", citations=[])
+        yield ChatEvent(type="done", grounded=True)
+        return
+
+    # ---- Stage 1: understand, correct & translate ----
+    u1 = tr.begin(
+        "understand",
+        "Understand, correct & translate",
+        detail="Correcting & expanding across DE/EN/RO…",
+    )
+    yield step_start_event(u1)
+    try:
+        raw_plan = understand_model.complete(
+            SEARCH_PLAN_PROMPT.format(
+                question=question, history=format_history_labeled(history, max_turns=6)
+            )
+        )
+    except Exception:  # noqa: BLE001 - understanding degrades to original query
+        raw_plan = ""
+    u1_usage = get_usage(understand_model)
+    plan = parse_search_plan(raw_plan, question)
+    standalone = plan.standalone or question
+    phrases = plan.search_phrases or [question]
+    entities = list(plan.entities or [])[:6]
+    s1_detail = "\n".join(
+        [
+            f"Standalone: {standalone}",
+            f"Search phrases: {', '.join(phrases[:5])}",
+            f"Entities: {', '.join(entities)}" if entities else "Entities: none explicit",
+        ]
+    )
+    yield step_event(tr.end(u1, detail=s1_detail, usage=u1_usage))
+    rewritten = standalone if standalone != question else None
+    yield ChatEvent(type="meta", rewritten_query=rewritten, filters=plan.filters)
+    overhead_tokens = u1_usage.total_tokens if u1_usage else 0
+
+    # ---- Stage 2: check memory for a direct answer (LLM) ----
+    mem_texts = _safe_memories(recall_memories, standalone or question)
+    m2 = tr.begin(
+        "recall",
+        "Check memory for a direct answer",
+        detail=f"Recalling {len(mem_texts)} memories and checking with LLM…",
+        input_summary=standalone,
+    )
+    yield step_start_event(m2)
+    mem_answer = ""
+    mem_sufficient = False
+    mem_usage = None
+    if mem_texts:
+        mem_prompt = _MEM_PROMPT.format(
+            lang=answer_language or "the question's language",
+            memories="\n".join(f"- {m}" for m in mem_texts[:8]),
+            question=question,
+        )
+        try:
+            mem_raw = answer_model.complete(mem_prompt).strip()
+            mem_usage = get_usage(answer_model)
+            mem_ans_m = _MEM_ANS_RE.search(mem_raw)
+            mem_flag = mem_ans_m.group(1).lower() if mem_ans_m else None
+            candidate = _MEM_ANS_RE.sub("", mem_raw).strip()
+            valid_mem_answer = (
+                (mem_flag == "yes" or (mem_flag is None and len(candidate) >= 25))
+                and bool(candidate)
+                and not is_refusal_text(candidate, answer_language)
+            )
+            if valid_mem_answer:
+                mem_answer = candidate
+                mem_sufficient = True
+        except Exception:  # noqa: BLE001 - memory answer failure falls through to cascade
+            mem_sufficient = False
+
+    s2_lines = _mem_lines(mem_texts, "Memory text") or ["No matching memories recalled."]
+    s2_lines.append(
+        "LLM memory-check: direct answer found in memory → answering immediately."
+        if mem_sufficient
+        else "LLM memory-check: memory alone not sufficient → continuing."
+    )
+    yield step_event(
+        tr.end(m2, detail="\n".join(s2_lines), usage=mem_usage, hit_count=len(mem_texts))
+    )
+    if mem_sufficient:
+        overhead_tokens += mem_usage.total_tokens if mem_usage else 0
+        yield from _yield_text_tokens(mem_answer)
+        m_mem = turn_metrics(
+            t0, usage=mem_usage, overhead_tokens=overhead_tokens, rewritten_query=rewritten
+        )
+        yield ChatEvent(type="ranking", ranking=[])
+        yield ChatEvent(type="sources", citations=[])
+        yield ChatEvent(type="metrics", metrics=m_mem)
+        yield ChatEvent(type="done", grounded=True)
+        return
+
+    # ---- Stage 3: build context from memory ----
+    m3 = tr.begin("recall", "Build context from memory")
+    yield step_start_event(m3)
+    s3_lines = (
+        _mem_lines(mem_texts, "Context memory")
+        if mem_texts
+        else ["Memory recall empty or disabled — context built from documents."]
+    )
+    yield step_event(tr.end(m3, detail="\n".join(s3_lines)))
+
+    # ---- Stage 4: Fast sources (index + FTS + KAG) ----
+    r4 = tr.begin(
+        "retrieve",
+        "Gather Fast sources (index + KAG)",
+        detail="Searching index and knowledge graph…",
+    )
+    yield step_start_event(r4)
+    kag_text = " ".join([standalone, *entities, *phrases[:6]]).strip()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_primary = pool.submit(
+            _safe_hits,
+            lambda: multi_query_search(
+                retriever,
+                tenant_id,
+                plan.retrieval_queries()
+                if hasattr(plan, "retrieval_queries")
+                else [standalone, *plan.search_queries],
+                per_query_limit=max(limit * 2, 20),
+                cap=max(48, limit * 5),
+                filters=plan.filters,
+            ),
+        )
+        f_fts = pool.submit(
+            _safe_hits,
+            (
+                (lambda: fts_search(phrases, max(limit * 2, 16), plan.filters))
+                if fts_search is not None
+                else (lambda: [])
+            ),
+        )
+        f_graph = pool.submit(_safe_graph, graph_retriever, tenant_id, kag_text, limit)
+        primary_hits = f_primary.result()
+        fts_hits = f_fts.result()
+        g_res = f_graph.result()
+
+    fast_groups: list[Sequence[SearchHit]] = [primary_hits, g_res.hits]
+    fast_weights = [1.0, 0.85]
+    if fts_hits:
+        fast_groups.append(fts_hits)
+        fast_weights.append(1.0)
+    fast_pool = merge_candidate_hits(fast_groups, weights=fast_weights, cap=max(36, limit * 4))
+    fast_hits = fast_pool[: max(limit, 8)]
+    fast_triples = list(g_res.triples)
+
+    s4_lines = [
+        f"Index terms: {', '.join(phrases[:5])}"
+        + (f" · Entities: {', '.join(entities)}" if entities else "")
+    ]
+    s4_lines.extend(_kag_lines(fast_triples))
+    for h in fast_hits[:2]:
+        s4_lines.append(
+            f"Index hit: {_doc_label(h)} — „{' '.join((h.snippet or '').split())[:90]}“"
+        )
+    yield step_event(
+        tr.end(
+            r4,
+            detail="\n".join(s4_lines),
+            hit_count=len(fast_hits),
+            output_summary=f"{len(fast_hits)} passages",
+        )
+    )
+
+    # ---- Stage 5: try answer & self-check ----
+    c5 = tr.begin(
+        "draft",
+        "Try answer & self-check",
+        detail=f"Drafting from {len(fast_hits)} Fast passages and {len(mem_texts)} memories…",
+        input_summary=f"{len(fast_hits)} Fast passages",
+    )
+    yield step_start_event(c5)
+    fast_answer = ""
+    fast_sufficient = False
+    fast_usage = None
+    if fast_hits or fast_triples:
+        prompt5 = (
+            build_answer_prompt(
+                question,
+                fast_hits,
+                fast_triples,
+                memories=mem_texts,
+                history=history,
+                concise=True,
+                extra_context=f"Standalone search query: {standalone}"
+                if standalone != question
+                else "",
+                answer_language=answer_language,
+            )
+            + _SUFFIX_RULE
+        )
+        parts5: list[str] = []
+        for chunk in stream_model(answer_model, prompt5, think=False):
+            if chunk.kind == "answer" and chunk.text:
+                parts5.append(chunk.text)
+                yield ChatEvent(type="step_progress", step_id=c5.id, delta=chunk.text)
+        raw5 = "".join(parts5).strip()
+        clean5, mark5 = _strip_marker(raw5)
+        fast_usage = get_usage(answer_model)
+        fast_answer = clean5
+        fast_sufficient = (
+            mark5 == "yes" if mark5 is not None else _looks_sufficient(clean5, answer_language)
+        ) and not is_refusal_text(clean5, answer_language)
+
+    s5_lines = [
+        f"Draft: „{' '.join(fast_answer.split())[:200]}“"
+        if fast_answer
+        else "No draft (empty Fast evidence).",
+        (
+            "Self-check: grounded and complete → answering now."
+            if fast_sufficient
+            else "Self-check: incomplete / missing facts → auto-continuing to Deep RAG."
+        ),
+    ]
+    yield step_event(
+        tr.end(
+            c5,
+            detail="\n".join(s5_lines),
+            usage=fast_usage,
+            verdict="pass" if fast_sufficient else "revise",
+            output_summary="sufficient" if fast_sufficient else "continue",
+        )
+    )
+    if fast_sufficient:
+        rel5 = relevance_map(fast_hits)
+        ranking5 = build_ranking(fast_hits, fast_pool, rel5)
+        cits5 = citations_for_answer(
+            fast_answer, fast_hits, rel5, fallback_to_hits=True, include_consulted=True
+        )
+        yield from _yield_text_tokens(fast_answer)
+        yield ChatEvent(type="ranking", ranking=ranking5)
+        yield ChatEvent(type="sources", citations=cits5)
+        yield ChatEvent(
+            type="metrics",
+            metrics=turn_metrics(
+                t0, usage=fast_usage, overhead_tokens=overhead_tokens, rewritten_query=rewritten
+            ),
+        )
+        yield ChatEvent(type="done", grounded=True)
+        return
+
+    # ---- Stage 6: Deep / RAG sources + rerank & try again ----
+    r6 = tr.begin(
+        "draft",
+        "Add Deep / RAG sources & try again",
+        detail="Retrieving wider RAG pool and reranking…",
+    )
+    yield step_start_event(r6)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_rag = pool.submit(
+            _safe_hits,
+            lambda: multi_query_search(
+                retriever,
+                tenant_id,
+                [standalone, *plan.search_queries],
+                per_query_limit=retrieve_k,
+                cap=max(retrieve_k * 2, 60),
+                filters=plan.filters,
+            ),
+        )
+        f_wide = pool.submit(
+            _safe_hits,
+            lambda: retriever.search(tenant_id, standalone, retrieve_k * 2, filters=None),
+        )
+        f_g6 = pool.submit(_safe_graph, graph_retriever, tenant_id, " ".join(phrases), limit)
+        rag_primary = f_rag.result()
+        rag_wide = f_wide.result()
+        g6 = f_g6.result()
+
+    rag_pool_raw = merge_candidate_hits(
+        [rag_primary, fast_pool, rag_wide, g6.hits],
+        weights=[1.0, 0.8, 0.8, 0.9],
+        cap=max(retrieve_k * 2, 60),
+    )
+    if reranker is not None and rag_pool_raw:
+        try:
+            ranked6 = reranker.rerank(standalone, rag_pool_raw, top_k=max(limit, 10))
+        except Exception:  # noqa: BLE001 - reranker failure keeps fused order
+            ranked6 = rag_pool_raw[: max(limit, 10)]
+    else:
+        ranked6 = rag_pool_raw[: max(limit, 10)]
+    deep_hits = merge_candidate_hits([ranked6, fast_hits], weights=[1.0, 0.7], cap=max(limit, 12))[
+        : max(limit, 12)
+    ]
+    deep_triples = _merge_triples(fast_triples, g6.triples)
+
+    s6_lines = [
+        f"RAG pool: {len(rag_pool_raw)} candidates → {len(deep_hits)} selected after rerank."
+    ] + _rag_lines(deep_hits)
+
+    prompt6 = (
+        build_answer_prompt(
+            question,
+            deep_hits,
+            deep_triples,
+            memories=mem_texts,
+            history=history,
+            concise=False,
+            extra_context=f"Standalone search query: {standalone}"
+            if standalone != question
+            else "",
+            answer_language=answer_language,
+        )
+        + _SUFFIX_RULE
+    )
+    parts6: list[str] = []
+    deep_usage = None
+    if deep_hits or deep_triples:
+        for chunk in stream_model(answer_model, prompt6, think=False):
+            if chunk.kind == "answer" and chunk.text:
+                parts6.append(chunk.text)
+                yield ChatEvent(type="step_progress", step_id=r6.id, delta=chunk.text)
+        deep_usage = get_usage(answer_model)
+    clean6, mark6 = _strip_marker("".join(parts6).strip())
+    deep_sufficient = (
+        bool(clean6)
+        and (mark6 == "yes" if mark6 is not None else _looks_sufficient(clean6, answer_language))
+        and not is_refusal_text(clean6, answer_language)
+    )
+
+    s6_lines.append(f"Draft: „{' '.join(clean6.split())[:180]}“" if clean6 else "Draft empty.")
+    s6_lines.append(
+        "Self-check: complete after RAG → answering now."
+        if deep_sufficient
+        else "Self-check: still incomplete → auto-escalating to Agentic."
+    )
+    yield step_event(
+        tr.end(
+            r6,
+            detail="\n".join(s6_lines),
+            usage=deep_usage,
+            verdict="pass" if deep_sufficient else "revise",
+            hit_count=len(deep_hits),
+            output_summary="sufficient" if deep_sufficient else "escalate",
+        )
+    )
+    if deep_sufficient:
+        rel6 = relevance_map(deep_hits)
+        ranking6 = build_ranking(deep_hits, rag_pool_raw, rel6)
+        cits6 = citations_for_answer(
+            clean6, deep_hits, rel6, fallback_to_hits=True, include_consulted=True
+        )
+        yield from _yield_text_tokens(clean6)
+        yield ChatEvent(type="ranking", ranking=ranking6)
+        yield ChatEvent(type="sources", citations=cits6)
+        yield ChatEvent(
+            type="metrics",
+            metrics=turn_metrics(
+                t0, usage=deep_usage, overhead_tokens=overhead_tokens, rewritten_query=rewritten
+            ),
+        )
+        yield ChatEvent(type="done", grounded=True)
+        return
+
+    # ---- Stage 7: Agentic (tools, web, judge) ----
+    a7 = tr.begin(
+        "tool",
+        "Agentic investigation (tools · web · judge)",
+        detail="Calling tools, internet/document cross-checks and judge…",
+    )
+    yield step_start_event(a7)
+
+    if agent_runner is not None:
+        inner_parts: list[str] = []
+        inner_notes: list[str] = []
+        inner_cits: list[Citation] = []
+        inner_ranking: list[RankedChunk] = []
+        inner_metrics = None
+        inner_grounded = True
+        for ev in agent_runner():
+            if ev.type in ("step", "step_start") and ev.trace_step is not None:
+                st = ev.trace_step
+                line = st.label + (f": {st.detail}" if st.detail else "")
+                line = " ".join(line.split())
+                if line and (not inner_notes or inner_notes[-1] != line):
+                    inner_notes.append(line)
+                    if len(inner_notes) > 10:
+                        inner_notes.pop(0)
+                    yield ChatEvent(type="step_progress", step_id=a7.id, delta=f"• {line}\n")
+            elif ev.type == "token":
+                inner_parts.append(ev.delta)
+                yield ChatEvent(type="token", delta=ev.delta)
+            elif ev.type == "sources":
+                inner_cits = ev.citations
+            elif ev.type == "ranking":
+                inner_ranking = ev.ranking
+            elif ev.type == "metrics":
+                inner_metrics = ev.metrics
+            elif ev.type == "done":
+                inner_grounded = ev.grounded
+            # Suppress inner meta/done/sources to keep one coherent outer lifecycle.
+
+        final_inner_text = "".join(inner_parts).strip()
+        if not final_inner_text and clean6:
+            final_inner_text = clean6
+            yield from _yield_text_tokens(final_inner_text)
+            if not inner_grounded:
+                inner_grounded = _looks_sufficient(final_inner_text, answer_language)
+        s7_detail = (
+            "\n".join(f"Tool/judge: {n[:140]}" for n in inner_notes[-5:])
+            if inner_notes
+            else "Agentic answer produced."
+        )
+        yield step_event(
+            tr.end(
+                a7,
+                detail=s7_detail[:1100],
+                hit_count=len(inner_cits),
+                output_summary=f"{len(inner_cits)} sources",
+            )
+        )
+        if not inner_cits and deep_hits:
+            inner_cits = citations_for_answer(
+                final_inner_text,
+                deep_hits,
+                relevance_map(deep_hits),
+                fallback_to_hits=True,
+                include_consulted=True,
+            )
+            inner_ranking = build_ranking(deep_hits, rag_pool_raw, relevance_map(deep_hits))
+        yield ChatEvent(type="ranking", ranking=inner_ranking)
+        yield ChatEvent(type="sources", citations=inner_cits)
+        yield ChatEvent(
+            type="metrics",
+            metrics=inner_metrics
+            or turn_metrics(t0, overhead_tokens=overhead_tokens, rewritten_query=rewritten),
+        )
+        yield ChatEvent(type="done", grounded=inner_grounded)
+        return
+
+    # Fallback when no agent runner is wired: emit best deep answer or graceful refusal.
+    fallback_ans = clean6 if clean6 else refusal_for_language(answer_language)
+    if fallback_ans == clean6:
+        yield from _yield_text_tokens(fallback_ans)
+    else:
+        yield ChatEvent(type="token", delta=fallback_ans)
+    rel_fb = relevance_map(deep_hits)
+    yield ChatEvent(type="ranking", ranking=build_ranking(deep_hits, rag_pool_raw, rel_fb))
+    yield ChatEvent(
+        type="sources",
+        citations=citations_for_answer(fallback_ans, deep_hits, rel_fb)
+        if _looks_sufficient(fallback_ans, answer_language)
+        else [],
+    )
+    yield step_event(tr.end(a7, detail="Agentic model unavailable — returned best RAG answer."))
+    yield ChatEvent(
+        type="metrics",
+        metrics=turn_metrics(t0, overhead_tokens=overhead_tokens, rewritten_query=rewritten),
+    )
+    yield ChatEvent(type="done", grounded=_looks_sufficient(fallback_ans, answer_language))

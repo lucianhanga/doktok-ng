@@ -52,7 +52,7 @@ afterEach(() => {
 describe("KnowledgeGraphSection — Option E main-menu container (#1054)", () => {
   it("laptop shows single-row Option E header with inline underline tabs and switches inner views", async () => {
     mockSectionFetch();
-    render(<KnowledgeGraphSection mode="simple" />);
+    render(<KnowledgeGraphSection mode="advanced" />);
 
     const section = screen.getByRole("region", { name: "Knowledge Graph" });
     const heading = screen.getByRole("heading", { name: "Knowledge Graph", level: 2 });
@@ -84,7 +84,7 @@ describe("KnowledgeGraphSection — Option E main-menu container (#1054)", () =>
   it("deep links #/graph/duplicates and #/graph/family open directly on those inner tabs", async () => {
     mockSectionFetch();
     window.location.hash = "#/graph/family";
-    render(<KnowledgeGraphSection />);
+    render(<KnowledgeGraphSection mode="advanced" />);
     expect(screen.getByRole("tab", { name: "Family hints" })).toHaveAttribute("aria-selected", "true");
     await screen.findByRole("region", { name: "Possible family, shared surname" });
   });
@@ -119,5 +119,16 @@ describe("KnowledgeGraphSection — Option E main-menu container (#1054)", () =>
     } finally {
       window.matchMedia = origMm;
     }
+  });
+it("Simple mode renders statistics-only panels for Family hints with switch callback (#1057)", async () => {
+    mockSectionFetch();
+    const onSwitch = vi.fn();
+    window.location.hash = "#/graph/family";
+    render(<KnowledgeGraphSection mode="simple" onSwitchToAdvanced={onSwitch} />);
+    const reg = await screen.findByRole("region", { name: "Family hint statistics" });
+    expect(reg.textContent).toContain("Undecided pairs");
+    expect(screen.queryByRole("button", { name: /Confirm .* are family/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Switch to Advanced mode" }));
+    expect(onSwitch).toHaveBeenCalledTimes(1);
   });
 });

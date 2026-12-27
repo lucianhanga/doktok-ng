@@ -579,7 +579,11 @@ test("phone Knowledge Graph replaces global bottom nav with Option E contextual 
   fireEvent.click(dupLink);
   await waitFor(() => expect(window.location.hash).toBe("#/graph/duplicates"));
   await waitFor(() => expect(within(kgNav).getByRole("link", { name: "Duplicates" })).toHaveAttribute("aria-current", "page"));
-  expect(await screen.findByRole("region", { name: "Duplicate entities and merging" })).toBeInTheDocument();
+  // Default mode is Simple: Duplicates shows statistics only until user switches to Advanced.
+  const statsRegion = await screen.findByRole("region", { name: "Duplicate statistics" });
+  fireEvent.click(within(statsRegion).getByRole("button", { name: "Switch to Advanced mode" }));
+  expect(await screen.findByRole("tablist", { name: "Duplicate review sections" })).toBeInTheDocument();
+  expect(localStorage.getItem("doktok-ui-mode")).toBe('"advanced"');
 
   // Back returns to last non-KG view (Overview) and restores global bottom nav
   fireEvent.click(within(kgNav).getByRole("link", { name: "Back to previous section" }));

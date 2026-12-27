@@ -260,7 +260,7 @@ export default function App() {
               />
             )}
             {view === "graph" && (
-              <KnowledgeGraphSection mode={uiMode} onOpenDocument={setOpenDoc} />
+              <KnowledgeGraphSection mode={uiMode} onOpenDocument={setOpenDoc} onSwitchToAdvanced={() => changeUiMode("advanced")} />
             )}
             {view === "memory" && (
               <div className="panel insights-page">

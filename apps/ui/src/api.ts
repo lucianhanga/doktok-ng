@@ -3115,6 +3115,31 @@ export async function autoMergeSuggestedDuplicates(
   );
 }
 
+export interface ResolutionScheduleStatus {
+  running: boolean;
+  run_phase: string | null;
+  run_progress: number;
+  run_started_at: string | null;
+  next_run_at: string | null;
+  server_time: string;
+  interval_seconds: number;
+  guard_active: boolean;
+  last_duration_ms: number | null;
+  last_finished_at: string | null;
+  last_scheduled_finished_at: string | null;
+  last_merged_groups: number;
+  last_merged_aliases: number;
+  last_trigger: string | null;
+  last_error: string | null;
+  enabled: boolean;
+}
+
+export async function fetchResolutionScheduleStatus(
+  signal?: AbortSignal,
+): Promise<ResolutionScheduleStatus> {
+  return getJson<ResolutionScheduleStatus>("/api/v1/entities/resolution/status", signal);
+}
+
 export async function runKgResolution(
   opts: { use_llm?: boolean; max_llm_calls?: number } = {},
 ): Promise<KgResolutionReport> {

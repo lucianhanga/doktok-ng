@@ -166,6 +166,9 @@ services:
     environment:
       <<: *app-env
       DOKTOK_BIND_HOST: 0.0.0.0
+      # Scheduled KG duplicate auto-merge runs in the backend scheduler (#1064).
+      DOKTOK_KG_AUTO_MERGE: ${DOKTOK_KG_AUTO_MERGE:-true}
+      DOKTOK_KG_AUTO_MERGE_INTERVAL_SECONDS: ${DOKTOK_KG_AUTO_MERGE_INTERVAL_SECONDS:-60}
       # DOKTOK_TENANT_TOKENS now comes from the shared anchor (worker needs it too).
       # Limited-prod hardening (APP-9/APP-10).
       DOKTOK_RATE_LIMIT_PER_MINUTE: ${DOKTOK_RATE_LIMIT_PER_MINUTE:-0}
@@ -233,9 +236,6 @@ services:
       # N95 tuning (#324 DEVOPS-4): OCR on CPU with bounded parallelism; enrichment is remote so the
       # reconciler can fan out, but each reconcile also hits the local embedder - keep it moderate.
       DOKTOK_OCR_CONCURRENCY: ${DOKTOK_OCR_CONCURRENCY:-2}
-      # Scheduled KG duplicate auto-merge every 60s (>5 docs & >70% survivor rule, audited in Activity).
-      DOKTOK_KG_AUTO_MERGE: ${DOKTOK_KG_AUTO_MERGE:-true}
-      DOKTOK_KG_AUTO_MERGE_INTERVAL_SECONDS: ${DOKTOK_KG_AUTO_MERGE_INTERVAL_SECONDS:-60}
       DOKTOK_OCR_CPU_THREADS: ${DOKTOK_OCR_CPU_THREADS:-1}
       # Forward the engine choice from .env - without these passthroughs the worker silently ran
       # the paddleocr default even when .env asked for rapidocr (2026-10-24 OOM incident).

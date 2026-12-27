@@ -24,6 +24,7 @@ import { currentUser } from "./session";
 import { useInterval, useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";
 import { StatusLegend } from "./StatusLegend";
+import { HairlineProgress } from "./HairlineProgress";
 
 // Max files per upload; mirrors the backend DOKTOK_MAX_UPLOAD_FILES so a too-large drop is refused
 // up front instead of after a long upload. Per-file size is enforced + reported by the backend.
@@ -835,6 +836,7 @@ export function OverviewPanel({
     if (active) load();
   }, [active, load]);
   useInterval(load, active ? 5000 : null);
+  useInterval(() => setNowMs(Date.now()), active ? 1000 : null);
 
   useEffect(() => {
     const scheduledJobIds = new Set<string>();
@@ -1009,15 +1011,28 @@ export function OverviewPanel({
         : `Offline — refresh failed (${statsError})`}
     </span>
   ) : statsBusy ? (
-    <span className="ov-live-label ov-stale-busy">
-      <span className="ov-dot ov-dot-warn" aria-hidden="true" />
-      {stats ? `Updating in background · data age ${ageSec}s` : "Loading stats…"}
-    </span>
+    <HairlineProgress
+      frac={stats ? Math.max(0.2, 1 - ageSec / 5) : 0.5}
+      color="var(--accent)"
+      breathe
+      tooltip={
+        statsUpdatedAt
+          ? `Updating stats in background… (data age ${ageSec}s)`
+          : "Loading stats…"
+      }
+      testId="overview-update-progress"
+    />
   ) : (
-    <span className="ov-live-label muted">
-      <span className={`ov-dot ${error ? "ov-dot-danger" : "ov-dot-ok"}`} aria-hidden="true" />
-      {statsUpdatedAt ? `Live · updated ${ageSec}s ago` : "Connecting…"}
-    </span>
+    <HairlineProgress
+      frac={statsUpdatedAt ? Math.max(0.06, Math.min(1, 1 - ageSec / 5)) : 0.2}
+      color={error ? "var(--danger)" : "var(--muted)"}
+      tooltip={
+        statsUpdatedAt
+          ? `Updated ${ageSec}s ago · auto-refresh every 5s`
+          : "Connecting to stats…"
+      }
+      testId="overview-update-progress"
+    />
   );
 
   const openUploadCta = () => {

@@ -1026,7 +1026,7 @@ test("shows live byte progress bar and per-chunk file counts while uploading in 
   await waitFor(() =>
     expect(screen.getByText(/10 file\(s\) queued for ingestion/)).toBeInTheDocument(),
   );
-  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.queryByRole("progressbar", { name: "Upload progress" })).toBeNull();
 });
 
 test("Cancel button aborts upload without opening the file picker and keeps accepted chunks", async () => {
@@ -1051,7 +1051,7 @@ test("Cancel button aborts upload without opening the file picker and keeps acce
   expect(inputClick).not.toHaveBeenCalled();
   expect(FakeXMLHttpRequest.instances[1].aborted).toBe(true);
   await screen.findByText(/Upload canceled — 8 file\(s\) queued/);
-  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(screen.queryByRole("progressbar", { name: "Upload progress" })).toBeNull();
   expect(screen.getByRole("button", { name: "+ Upload documents" })).toBeEnabled();
   await waitFor(() =>
     expect(screen.getByText("8 files waiting to be scheduled")).toBeInTheDocument(),
@@ -1226,7 +1226,10 @@ test("Option B: cached snapshot shows immediately with top bar + dim and clears 
   expect(container.querySelector(".ov-big-num")).toHaveTextContent("777");
   expect(container.querySelector(".ov-refresh-top")).not.toBeNull();
   expect(container.querySelector(".ov-values-dim")).not.toBeNull();
-  expect(screen.getByText(/Updating in background/)).toBeInTheDocument();
+  const busyBar = screen.getByTestId("overview-update-progress");
+  expect(busyBar).toHaveAttribute("aria-label", expect.stringMatching(/Updating stats in background/));
+  expect(busyBar).toHaveTextContent("");
+  expect(screen.queryByText(/Updating in background/)).toBeNull();
 
   await act(async () => {
     resolveStats(
@@ -1237,7 +1240,11 @@ test("Option B: cached snapshot shows immediately with top bar + dim and clears 
   await waitFor(() => expect(container.querySelector(".ov-refresh-top")).toBeNull());
   expect(container.querySelector(".ov-values-dim")).toBeNull();
   expect(container.querySelector(".ov-big-num")).toHaveTextContent("888");
-  expect(screen.getByText(/Live · updated/)).toBeInTheDocument();
+  expect(screen.getByTestId("overview-update-progress")).toHaveAttribute(
+    "aria-label",
+    expect.stringMatching(/^Updated \d+s ago/),
+  );
+  expect(screen.queryByText(/Live · updated/)).toBeNull();
 });
 
 test("Non-overlapping stats polling skips refresh while /stats is still in flight (#1043)", async () => {
@@ -1293,7 +1300,11 @@ test("Offline /stats failure keeps cached values and warning until next success 
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(container.querySelector(".ov-big-num")).toHaveTextContent("999"));
   expect(screen.queryByText(/Offline — values from/)).not.toBeInTheDocument();
-  expect(screen.getByText(/Live · updated/)).toBeInTheDocument();
+  expect(screen.getByTestId("overview-update-progress")).toHaveAttribute(
+    "aria-label",
+    expect.stringMatching(/^Updated \d+s ago/),
+  );
+  expect(screen.getByTestId("overview-update-progress")).toHaveTextContent("");
 });
 
 test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {

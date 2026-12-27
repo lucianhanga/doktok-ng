@@ -14348,3 +14348,50 @@ button.ov-warn-line:hover {
   border: 1px solid var(--border);
   color: var(--muted);
 }
+
+/* Pure hairline progress indicator (#1064) */
+.ph-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 8px;
+  cursor: default;
+  border-radius: 2px;
+}
+.ph-track::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--border);
+}
+.ph-line {
+  position: relative;
+  display: block;
+  height: 2px;
+  border-radius: 1px;
+  transition: width 0.35s ease, background-color 0.25s ease, opacity 0.25s ease;
+}
+.ph-breathe {
+  animation: ph-breathe 1.4s ease-in-out infinite;
+}
+.ph-track:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+@keyframes ph-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.ov-meta-row .ph-track {
+  flex: 1;
+  min-width: 0;
+}
+.kgd-hairline-wrap {
+  padding: 2px 14px 4px;
+}
+.kgd-section .kgd-hairline-wrap {
+  padding: 0 0 10px;
+}

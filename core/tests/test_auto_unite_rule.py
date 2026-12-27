@@ -175,3 +175,25 @@ def test_settings_defaults_are_minute_auto_merge_enabled() -> None:
     )  # type: ignore[call-arg]
     assert st.kg_auto_merge is True
     assert st.kg_auto_merge_interval_seconds == 60.0
+
+
+def test_run_auto_unite_pass_reports_progress() -> None:
+    kg = InMemoryKnowledgeGraphRepository()
+    kg.upsert_entities(
+        [
+            _person("canon", "viviana-cornelia cotirlea"),
+            _person("v1", "frau viviana cotirlea"),
+            _person("v2", "cotirleaviviana"),
+        ]
+    )
+    for i in range(5):
+        kg.replace_mentions_for_document(
+            "tenant-a", f"d{i}", [_mention(f"d{i}", "canon", "viviana-cornelia cotirlea")]
+        )
+    kg.replace_mentions_for_document(
+        "tenant-a", "dv1", [_mention("dv1", "v1", "frau viviana cotirlea")]
+    )
+    calls: list[tuple[int, int]] = []
+    run_auto_unite_pass(kg, _Audit(), "tenant-a", on_progress=lambda d, t: calls.append((d, t)))
+    assert calls and calls[0] == (0, len(calls) - 1)
+    assert calls[-1] == (len(calls) - 1, len(calls) - 1)

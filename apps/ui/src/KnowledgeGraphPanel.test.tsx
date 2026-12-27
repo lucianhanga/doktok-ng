@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { KgFamilyHintsPanel } from "./KgFamilyHintsPanel";
 import { KnowledgeGraphPanel, pickLabeledNodeIds, tierFor } from "./KnowledgeGraphPanel";
 import type {
   KgEdge,
@@ -679,10 +680,10 @@ describe("KnowledgeGraphPanel - split action", () => {
   });
 });
 
-describe("KnowledgeGraphPanel - possible family (shared surname)", () => {
+describe("KgFamilyHintsPanel - possible family (shared surname)", () => {
   it("renders shared-surname groups with the weak-hint caveat", async () => {
     stubFetch({ family: [HANGA_GROUP] });
-    render(<KnowledgeGraphPanel />);
+    render(<KgFamilyHintsPanel />);
 
     await waitFor(() => screen.getByText("Possible family"));
     // The uncertainty disclosure is always-visible text, not a tooltip.
@@ -696,13 +697,13 @@ describe("KnowledgeGraphPanel - possible family (shared surname)", () => {
 
   it("shows the empty state when no surnames are shared", async () => {
     stubFetch({ family: [] });
-    render(<KnowledgeGraphPanel />);
+    render(<KgFamilyHintsPanel />);
     await waitFor(() => screen.getByText(/no shared surnames/i));
   });
 
   it("confirming a pair posts to the confirm endpoint and shows a receipt", async () => {
     const mockFetch = stubFetch({ family: [HANGA_GROUP] });
-    render(<KnowledgeGraphPanel />);
+    render(<KgFamilyHintsPanel />);
     await waitFor(() => screen.getByText("Possible family"));
 
     fireEvent.click(screen.getByRole("button", { name: /Confirm .* are family/i }));
@@ -724,7 +725,7 @@ describe("KnowledgeGraphPanel - possible family (shared surname)", () => {
 
   it("surfaces a per-pair error when confirm fails", async () => {
     stubFetch({ family: [HANGA_GROUP], confirmErr: true });
-    render(<KnowledgeGraphPanel />);
+    render(<KgFamilyHintsPanel />);
     await waitFor(() => screen.getByText("Possible family"));
 
     fireEvent.click(screen.getByRole("button", { name: /Confirm .* are family/i }));
@@ -739,7 +740,7 @@ describe("KnowledgeGraphPanel - possible family (shared surname)", () => {
 
   it("'Not family' dismisses the pair, hides it, and posts the dismissal", async () => {
     const mockFetch = stubFetch({ family: [HANGA_GROUP] });
-    render(<KnowledgeGraphPanel />);
+    render(<KgFamilyHintsPanel />);
     await waitFor(() => screen.getByText("Possible family"));
 
     fireEvent.click(screen.getByRole("button", { name: /Dismiss .* not family/i }));
@@ -763,7 +764,7 @@ describe("KnowledgeGraphPanel - possible family (shared surname)", () => {
       hidden_pairs: [["p1", "p2"]],
     };
     stubFetch({ family: [resolved] });
-    render(<KnowledgeGraphPanel />);
+    render(<KgFamilyHintsPanel />);
     await waitFor(() => screen.getByText("Possible family"));
     expect(screen.getByText(/no shared surnames/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Confirm .* are family/i })).not.toBeInTheDocument();
@@ -860,5 +861,193 @@ describe("KnowledgeGraphPanel - rail mixed type guard", () => {
 
     expect(screen.getByText(/Mixed types only/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Unite 2 into one" })).toBeDisabled();
+  });
+});
+
+describe("KnowledgeGraphPanel - Connections completeness, Simple mode & phone graph-first (#1036)", () => {
+  const BOB: KgEntity = { id: "e-bob", tenant_id: "t1", entity_type: "PERSON", normalized_value: "bob", display_name: "Bob Neighbor", metadata: {} };
+  const CAROL: KgEntity = { id: "e-carol", tenant_id: "t1", entity_type: "ORG", normalized_value: "carol org", display_name: "Carol Org", metadata: {} };
+  const DAVE: KgEntity = { id: "e-dave", tenant_id: "t1", entity_type: "PERSON", normalized_value: "dave", display_name: "Dave CrossOnly", metadata: {} };
+
+  function makeMultiNb(): KgNeighborhood {
+    return {
+      focus: ALICE,
+      nodes: [ALICE, ACME, BOB, CAROL, DAVE],
+      edges: [
+        { id: "ed1", tenant_id: "t1", src_entity_id: "e1", predicate: "works_for", dst_entity_id: "e2", evidence_count: 3, metadata: {} },
+        { id: "ed2", tenant_id: "t1", src_entity_id: "e-bob", predicate: "KNOWS", dst_entity_id: "e1", evidence_count: 2, metadata: {} },
+        // Cross edge between Bob and Carol (neither endpoint is Alice) must NOT count as Alice's neighbor Dave
+        { id: "ed3", tenant_id: "t1", src_entity_id: "e2", predicate: "PARTNER", dst_entity_id: "e-dave", evidence_count: 9, metadata: {} },
+      ],
+    };
+  }
+
+  it("lists distinct direct neighbors only, resolves their real labels, and focuses neighbor on click", async () => {
+    const onFetch: string[] = [];
+    stubFetch({ neighborhood: makeMultiNb(), onFetch: (u) => onFetch.push(u) });
+    render(<KnowledgeGraphPanel />);
+    await waitFor(() => screen.getByText("Alice"));
+    fireEvent.click(screen.getByText("Alice"));
+
+    const panel = await screen.findByLabelText("Entity connections");
+    expect(screen.getByRole("slider")).toBeInTheDocument(); // Advanced Spread slider present with nodes
+    expect(within(panel).getByRole("heading", { name: "Connections (2)" })).toBeInTheDocument();
+    // Both neighbor names appear as buttons (labels from nb.nodes), Dave is excluded (cross-edge only)
+    const bobBtn = within(panel).getByRole("button", { name: "Bob Neighbor" });
+    expect(within(panel).getByRole("button", { name: "Acme Corp" })).toBeInTheDocument();
+    expect(within(panel).queryByText("Dave CrossOnly")).not.toBeInTheDocument();
+    expect(panel.textContent).toContain("works_for");
+    expect(panel.textContent).toContain("KNOWS");
+
+    // Clicking neighbor focuses it (requests its neighborhood with edge_limit=1200)
+    onFetch.length = 0;
+    fireEvent.click(bobBtn);
+    await waitFor(() => {
+      expect(onFetch.some((u) => u.includes("/entities/e-bob/neighborhood") && u.includes("edge_limit=1200"))).toBe(true);
+    });
+  });
+
+  it("Simple mode keeps core controls and Unmerge but hides Advanced extras", async () => {
+    stubFetch({ family: [] });
+    render(<KnowledgeGraphPanel mode="simple" />);
+    await waitFor(() => screen.getByText("Alice"));
+    fireEvent.click(screen.getByText("Alice"));
+    await screen.findByLabelText("Entity connections");
+
+    expect(screen.queryByRole("slider")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Flow view" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Possible family")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Split into two..." })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unmerge" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rename..." })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Fit view" })).toBeInTheDocument();
+  });
+
+  it("phone layout is graph-first with no inline rail and opens Entities & Details bottom sheets", async () => {
+    const origMm = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 640px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      stubFetch({ neighborhood: makeMultiNb() });
+      render(<KnowledgeGraphPanel mode="simple" />);
+      await waitFor(() => expect(document.querySelector(".kg-layout-phone")).not.toBeNull());
+
+      // Graph-first: no inline left entity rail, graph is inside layout
+      expect(document.querySelector(".kg-layout-phone .kg-entity-rail")).toBeNull();
+      expect(document.querySelector(".kg-layout-phone [data-testid='force-graph']") || document.querySelector(".kg-empty")).toBeTruthy();
+
+      // Open Entities bottom sheet -> entity list & checkboxes appear there, selecting closes sheet
+      fireEvent.click(screen.getByRole("button", { name: "Entities" }));
+      const sheet = await screen.findByRole("dialog", { name: "Entities and merge" });
+      const aliceInList = await within(sheet).findByRole("button", { name: /Alice/ });
+      fireEvent.click(aliceInList);
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Entities and merge" })).not.toBeInTheDocument());
+
+      await screen.findByLabelText("Entity connections", {}, { timeout: 3000 }).catch(() => undefined);
+      // Details button opens bottom sheet listing connections (hidden while inline sheet is open -> open it)
+      const detailsBtn = screen.getByRole("button", { name: /^Details/ });
+      if (!screen.queryByLabelText("Entity connections")) fireEvent.click(detailsBtn);
+      const detailSheet = await screen.findByRole("dialog", { name: "Entity connections and details" });
+      expect(within(detailSheet).getByRole("button", { name: "Bob Neighbor" })).toBeInTheDocument();
+      expect(within(detailSheet).queryByText("Dave CrossOnly")).not.toBeInTheDocument();
+      fireEvent.click(within(detailSheet).getByRole("button", { name: "Close panel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Entity connections and details" })).not.toBeInTheDocument());
+    } finally {
+      window.matchMedia = origMm;
+    }
+  });
+});
+
+describe("KnowledgeGraphPanel - pinned Unite bar & phone sheet stacking (#1036)", () => {
+  it("keeps the merge bar pinned outside the scrollable list and opens Unite modal", async () => {
+    const nodes: KgEntity[] = [
+      { id: "p-a", tenant_id: "t1", entity_type: "PERSON", normalized_value: "viviana cotirlea", display_name: "Viviana Cotirlea", metadata: {} },
+      { id: "p-b", tenant_id: "t1", entity_type: "PERSON", normalized_value: "frau vivianacotirlea", display_name: "frau vivianacotirlea", metadata: {} },
+    ];
+    stubFetch({ nodes });
+    render(<KnowledgeGraphPanel />);
+    await waitFor(() => screen.getByRole("checkbox", { name: "Select Viviana Cotirlea to merge" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Viviana Cotirlea to merge" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select frau vivianacotirlea to merge" }));
+
+    const bar = screen.getByRole("region", { name: "Selected entities to merge" });
+    // Merge bar is a DIRECT child of the rail (pinned footer), never inside the scrolling .kg-rail-scroll
+    expect(bar.parentElement?.classList.contains("kg-entity-rail")).toBe(true);
+    expect(bar.closest(".kg-rail-scroll")).toBeNull();
+    expect(screen.getByRole("region", { name: "Selected entities to merge" })).toHaveTextContent("2 selected");
+
+    fireEvent.click(screen.getByRole("button", { name: "Unite 2 into one" }));
+    const dialog = await screen.findByRole("dialog", { name: "Unite selected entities" });
+    expect(within(dialog).getByLabelText("New node name")).toBeInTheDocument();
+  });
+
+  it("selection survives typing in search box (selection map, not only visible page)", async () => {
+    vi.useFakeTimers();
+    try {
+      const allNodes: KgEntity[] = [
+        { id: "p-a", tenant_id: "t1", entity_type: "PERSON", normalized_value: "viviana cotirlea", display_name: "Viviana Cotirlea", metadata: {} },
+        { id: "p-b", tenant_id: "t1", entity_type: "PERSON", normalized_value: "frau vivianacotirlea", display_name: "frau vivianacotirlea", metadata: {} },
+      ];
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "content-type": "application/json" } });
+        if (u.includes("/entities/stats")) return json(DEFAULT_STATS);
+        if (u.includes("/family-suggestions")) return json([]);
+        if (u.includes("/entities/nodes")) {
+          const q = (new URL(u, "http://x").searchParams.get("q") || "").toLowerCase();
+          return json(allNodes.filter(n => (n.display_name || "").toLowerCase().includes(q)));
+        }
+        return json([]);
+      }));
+      render(<KnowledgeGraphPanel />);
+      await vi.waitFor(() => expect(screen.getByRole("checkbox", { name: "Select Viviana Cotirlea to merge" })).toBeInTheDocument(), { interval: 10 });
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select Viviana Cotirlea to merge" }));
+      fireEvent.change(screen.getByLabelText("Search entities by name"), { target: { value: "zzz" } });
+      await vi.waitFor(() => expect(screen.getByText("No entities found.")).toBeInTheDocument(), { interval: 10 });
+      expect(screen.getByRole("region", { name: "Selected entities to merge" })).toHaveTextContent("1 selected");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("phone Entities sheet shows pinned Unite bar and closes sheet before opening Unite modal", async () => {
+    const origMm = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 640px)",
+      media: query,
+      onchange: null, addEventListener: () => {}, removeEventListener: () => {},
+      addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      const nodes: KgEntity[] = [
+        { id: "p-a", tenant_id: "t1", entity_type: "PERSON", normalized_value: "viviana cotirlea", display_name: "Viviana Cotirlea", metadata: {} },
+        { id: "p-b", tenant_id: "t1", entity_type: "PERSON", normalized_value: "frau vivianacotirlea", display_name: "frau vivianacotirlea", metadata: {} },
+      ];
+      stubFetch({ nodes });
+      render(<KnowledgeGraphPanel />);
+      await screen.findByRole("group", { name: "Graph panels" });
+      fireEvent.click(screen.getByRole("button", { name: "Entities" }));
+      const sheet = await screen.findByRole("dialog", { name: "Entities and merge" });
+      await within(sheet).findByRole("checkbox", { name: "Select Viviana Cotirlea to merge" });
+      fireEvent.click(within(sheet).getByRole("checkbox", { name: "Select Viviana Cotirlea to merge" }));
+      fireEvent.click(within(sheet).getByRole("checkbox", { name: "Select frau vivianacotirlea to merge" }));
+      const bar = within(sheet).getByRole("region", { name: "Selected entities to merge" });
+      expect(bar.closest(".kg-rail-scroll")).toBeNull();
+      fireEvent.click(within(sheet).getByRole("button", { name: "Unite 2 into one" }));
+      // Sheet closed, Unite modal visible on top
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Entities and merge" })).not.toBeInTheDocument());
+      expect(await screen.findByRole("dialog", { name: "Unite selected entities" })).toBeInTheDocument();
+    } finally {
+      window.matchMedia = origMm;
+    }
   });
 });

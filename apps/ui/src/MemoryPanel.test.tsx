@@ -146,7 +146,7 @@ test("deletes one memory and forgets all with confirmation", async () => {
   render(<MemoryPanel />);
   await waitFor(() => expect(screen.getByText("Prefers answers in German")).toBeInTheDocument());
 
-  await userEvent.click(screen.getByRole("button", { name: /^Delete memory: Prefers/ }));
+  await userEvent.click(screen.getByRole("button", { name: /^Forget memory: Prefers/ }));
   await waitFor(() => expect(screen.queryByText("Prefers answers in German")).not.toBeInTheDocument());
   expect(screen.getByText("Second fact")).toBeInTheDocument();
 
@@ -166,4 +166,39 @@ test("shows memory search/category filter and background status error banner", a
   await userEvent.click(screen.getByRole("button", { name: "Profile" }));
   expect(screen.queryByText("Prefers answers in German")).not.toBeInTheDocument();
   expect(screen.getByText("Lives in Berlin")).toBeInTheDocument();
+});
+
+test("Pin persists, sorts pinned first into Pinned group; Simple hides confidence & History (#1036)", async () => {
+  const M2 = { ...M1, id: "m2", text: "Lives in Munich", category: "profile", confidence: 0.87 };
+  makeStub([M2, M1]);
+
+  // Advanced mode first
+  const { unmount } = render(<MemoryPanel mode="advanced" />);
+  await waitFor(() => expect(screen.getByText("Prefers answers in German")).toBeInTheDocument());
+  const c1 = document.querySelector('[data-memory-id="m1"]') as HTMLElement;
+  expect(within(c1).getByText("100% conf.")).toBeInTheDocument();
+  expect(within(c1).getByRole("button", { name: /History for memory:/ })).toBeInTheDocument();
+
+  // Pin m1 (second item initially) -> moves into Pinned group ahead of other cards
+  await userEvent.click(screen.getByRole("button", { name: /^Pin memory: Prefers answers/ }));
+  expect(localStorage.getItem("memory-pinned-ids")).toBe('["m1"]');
+  expect(screen.getByRole("heading", { name: "Pinned (1)" })).toBeInTheDocument();
+  const cards = Array.from(document.querySelectorAll("[data-memory-id]")).map((el) =>
+    el.getAttribute("data-memory-id"),
+  );
+  expect(cards[0]).toBe("m1");
+
+  // Remount in Simple -> pin persisted, confidence and History hidden, Forget label shown
+  unmount();
+  render(<MemoryPanel mode="simple" />);
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Pinned (1)" })).toBeInTheDocument());
+  expect(screen.queryByText(/% conf\./)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /History for memory:/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Forget memory: Prefers/ })).toBeInTheDocument();
+
+  // Unpin restores category groups without Pinned section
+  await userEvent.click(screen.getByRole("button", { name: /^Unpin memory: Prefers/ }));
+  expect(screen.queryByRole("heading", { name: "Pinned (1)" })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Preference (1)" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Profile (1)" })).toBeInTheDocument();
 });

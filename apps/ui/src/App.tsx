@@ -232,6 +232,7 @@ export default function App() {
               <InsightsPanel
                 onFilterByCategory={showCategoryFilter}
                 onOpenDocument={setOpenDoc}
+                mode={uiMode}
               />
             )}
             {/* Chat stays MOUNTED across tab switches (hidden when inactive) so a streamed answer

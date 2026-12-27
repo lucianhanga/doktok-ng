@@ -21,8 +21,11 @@ import {
   saveMemoryWrite,
   subscribeMemoryPrefs,
 } from "./memoryPrefs";
+import type { UiMode } from "./mode";
+import { loadJSON, saveJSON } from "./persist";
 
 const FILTER_CATEGORIES = ["all", "preference", "profile", "instruction", "explicit", "general"];
+const PINNED_IDS_KEY = "memory-pinned-ids";
 
 function fmtDate(raw: string | null | undefined): string {
   if (!raw) return "";
@@ -30,11 +33,24 @@ function fmtDate(raw: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString();
 }
 
-export function MemoryPanel() {
+export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
   const [memories, setMemories] = useState<Memory[] | null>(null);
   const [status, setStatus] = useState<MemoryStatusInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => {
+    const saved = loadJSON<string[]>(PINNED_IDS_KEY, []);
+    return Array.isArray(saved) ? saved : [];
+  });
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+
+  function togglePin(id: string) {
+    setPinnedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev];
+      saveJSON(PINNED_IDS_KEY, next);
+      return next;
+    });
+  }
 
   const [readEnabled, setReadEnabled] = useState(loadMemoryRead);
   const [writeEnabled, setWriteEnabled] = useState(loadMemoryWrite);
@@ -75,13 +91,50 @@ export function MemoryPanel() {
   const filtered = useMemo(() => {
     const list = memories ?? [];
     const q = search.trim().toLowerCase();
-    return list.filter((m) => {
-      const cat = m.category || "general";
-      if (catFilter !== "all" && cat !== catFilter) return false;
-      if (q && !m.text.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [memories, search, catFilter]);
+    return list
+      .filter((m) => {
+        const cat = m.category || "general";
+        if (catFilter !== "all" && cat !== catFilter) return false;
+        if (q && !m.text.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .map((m, idx) => ({ m, idx }))
+      .sort((a, b) => {
+        const pa = pinnedSet.has(a.m.id) ? 1 : 0;
+        const pb = pinnedSet.has(b.m.id) ? 1 : 0;
+        return pb !== pa ? pb - pa : a.idx - b.idx;
+      })
+      .map((x) => x.m);
+  }, [memories, search, catFilter, pinnedSet]);
+
+  // Category-grouped sections when browsing everything without search; flat list when filtered.
+  const groups = useMemo(() => {
+    if (catFilter !== "all" || search.trim()) {
+      return filtered.length > 0 ? [{ key: "all", title: null as string | null, items: filtered }] : [];
+    }
+    const byCat = new Map<string, Memory[]>();
+    const pinnedItems = filtered.filter((m) => pinnedSet.has(m.id));
+    const unpinned = filtered.filter((m) => !pinnedSet.has(m.id));
+    for (const m of unpinned) {
+      const c = m.category || "general";
+      if (!byCat.has(c)) byCat.set(c, []);
+      byCat.get(c)!.push(m);
+    }
+    const order = ["preference", "profile", "instruction", "explicit", "general"];
+    const orderedCats = [
+      ...order.filter((c) => byCat.has(c)),
+      ...[...byCat.keys()].filter((c) => !order.includes(c)).sort(),
+    ];
+    const out: { key: string; title: string | null; items: Memory[] }[] = [];
+    if (pinnedItems.length > 0) {
+      out.push({ key: "pinned", title: `Pinned (${pinnedItems.length})`, items: pinnedItems });
+    }
+    for (const c of orderedCats) {
+      const items = byCat.get(c)!;
+      out.push({ key: c, title: `${MEMORY_CATEGORY_LABELS[c] ?? c} (${items.length})`, items });
+    }
+    return out;
+  }, [filtered, catFilter, search, pinnedSet]);
 
   async function handleAdd() {
     const text = newText.trim();
@@ -175,68 +228,133 @@ export function MemoryPanel() {
 
   return (
     <section className="settings-section memory-panel memory-manager" aria-label="Long-term memory">
-      <div className="memory-head">
-        <div>
-          <h3>What DokTok remembers</h3>
-          <p className="muted memory-lead">
-            Durable preferences and facts about you — extracted with Mem0 and recalled across chats.
-            {status?.principal_scope === "tenant_token"
-              ? " Stored under your API token's scope."
-              : " Scoped to your user account — other users in this workspace have their own memory."}
-          </p>
-        </div>
-        <div className="memory-actions">
-          <button type="button" className="kg-ctrl-btn" onClick={load} disabled={busy}>
-            Refresh
-          </button>
-          {memories && memories.length > 0 && (
-            <button
-              type="button"
-              className="kg-ctrl-btn memory-danger-btn"
-              onClick={forgetAll}
-              disabled={busy}
-            >
-              Forget everything
+      {mode === "simple" ? (
+        <>
+          <div className="memory-head memory-head-simple">
+            <div>
+              <h3>What DokTok remembers</h3>
+              <p className="muted memory-lead">
+                Durable facts &amp; preferences · <span style={{ whiteSpace: "nowrap" }}>{memories ? `${filtered.length} saved` : "…"}</span>
+              </p>
+            </div>
+            <button type="button" className="kg-ctrl-btn" onClick={load} disabled={busy}>
+              Refresh
             </button>
-          )}
-        </div>
-      </div>
-
-      <div className="memory-global-controls" role="group" aria-label="Memory behavior">
-        <label className="memory-toggle-card">
-          <input
-            type="checkbox"
-            aria-label="Reference saved memories"
-            checked={readEnabled}
-            onChange={(e) => {
-              saveMemoryRead(e.target.checked);
-              setReadEnabled(e.target.checked);
-            }}
-          />
-          <span>
-            <strong>Reference saved memories</strong>
-            <small className="muted">Use relevant saved memories to personalize answers.</small>
-          </span>
-        </label>
-        <label className="memory-toggle-card">
-          <input
-            type="checkbox"
-            aria-label="Save new memories"
-            checked={writeEnabled}
-            onChange={(e) => {
-              saveMemoryWrite(e.target.checked);
-              setWriteEnabled(e.target.checked);
-            }}
-          />
-          <span>
-            <strong>Save new memories</strong>
-            <small className="muted">
-              Automatically learn lasting preferences in the background. Saying{" "}
-              <em>&quot;Remember this: …&quot;</em> always saves immediately outside Incognito.
-            </small>
-          </span>
-        </label>
-      </div>
+          </div>
+          <details className="memory-prefs-details">
+            <summary>Memory controls (reference, auto-save, forget all)</summary>
+            <div className="memory-global-controls" role="group" aria-label="Memory behavior">
+              <label className="memory-toggle-card">
+                <input
+                  type="checkbox"
+                  aria-label="Reference saved memories"
+                  checked={readEnabled}
+                  onChange={(e) => {
+                    saveMemoryRead(e.target.checked);
+                    setReadEnabled(e.target.checked);
+                  }}
+                />
+                <span>
+                  <strong>Reference saved memories</strong>
+                  <small className="muted">Use relevant saved memories to personalize answers.</small>
+                </span>
+              </label>
+              <label className="memory-toggle-card">
+                <input
+                  type="checkbox"
+                  aria-label="Save new memories"
+                  checked={writeEnabled}
+                  onChange={(e) => {
+                    saveMemoryWrite(e.target.checked);
+                    setWriteEnabled(e.target.checked);
+                  }}
+                />
+                <span>
+                  <strong>Save new memories</strong>
+                  <small className="muted">
+                    Automatically learn lasting preferences in the background. Saying{" "}
+                    <em>&quot;Remember this: …&quot;</em> always saves immediately outside Incognito.
+                  </small>
+                </span>
+              </label>
+            </div>
+            {memories && memories.length > 0 && (
+              <button
+                type="button"
+                className="kg-ctrl-btn memory-danger-btn memory-forget-all-simple"
+                onClick={forgetAll}
+                disabled={busy}
+              >
+                Forget everything
+              </button>
+            )}
+          </details>
+        </>
+      ) : (
+        <>
+          <div className="memory-head">
+            <div>
+              <h3>What DokTok remembers</h3>
+              <p className="muted memory-lead">
+                Durable preferences and facts about you — extracted with Mem0 and recalled across chats.
+                {status?.principal_scope === "tenant_token"
+                  ? " Stored under your API token's scope."
+                  : " Scoped to your user account — other users in this workspace have their own memory."}
+              </p>
+            </div>
+            <div className="memory-actions">
+              <button type="button" className="kg-ctrl-btn" onClick={load} disabled={busy}>
+                Refresh
+              </button>
+              {memories && memories.length > 0 && (
+                <button
+                  type="button"
+                  className="kg-ctrl-btn memory-danger-btn"
+                  onClick={forgetAll}
+                  disabled={busy}
+                >
+                  Forget everything
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="memory-global-controls" role="group" aria-label="Memory behavior">
+              <label className="memory-toggle-card">
+                <input
+                  type="checkbox"
+                  aria-label="Reference saved memories"
+                  checked={readEnabled}
+                  onChange={(e) => {
+                    saveMemoryRead(e.target.checked);
+                    setReadEnabled(e.target.checked);
+                  }}
+                />
+                <span>
+                  <strong>Reference saved memories</strong>
+                  <small className="muted">Use relevant saved memories to personalize answers.</small>
+                </span>
+              </label>
+              <label className="memory-toggle-card">
+                <input
+                  type="checkbox"
+                  aria-label="Save new memories"
+                  checked={writeEnabled}
+                  onChange={(e) => {
+                    saveMemoryWrite(e.target.checked);
+                    setWriteEnabled(e.target.checked);
+                  }}
+                />
+                <span>
+                  <strong>Save new memories</strong>
+                  <small className="muted">
+                    Automatically learn lasting preferences in the background. Saying{" "}
+                    <em>&quot;Remember this: …&quot;</em> always saves immediately outside Incognito.
+                  </small>
+                </span>
+              </label>
+            </div>
+        </>
+      )}
 
       {status?.last_error && (
         <p role="status" className="banner-warning">
@@ -320,133 +438,160 @@ export function MemoryPanel() {
         </p>
       )}
 
-      <div className="memory-card-grid">
-        {filtered.map((m) => {
-          const isEditing = editingId === m.id;
-          const historyOpen = openHistoryId === m.id;
-          const useCount = typeof m.metadata?.use_count === "number" ? m.metadata.use_count : 0;
-          const threadId = typeof m.source?.thread_id === "string" ? m.source.thread_id : null;
-          return (
-            <article key={m.id} className="memory-card" data-memory-id={m.id}>
-              <div className="memory-card-top">
-                <span className={`memory-cat-pill memory-cat-${m.category || "general"}`}>
-                  {categoryLabel(m.category)}
-                </span>
-                <span className="muted memory-card-dates">
-                  {fmtDate(m.created_at)}
-                  {m.updated_at && m.created_at && m.updated_at !== m.created_at
-                    ? ` · edited ${fmtDate(m.updated_at)}`
-                    : ""}
-                </span>
-              </div>
+      <div className="memory-groups">
+        {groups.map((group) => (
+          <section key={group.key} className="memory-group" aria-label={group.title ?? "Memories"}>
+            {group.title && <h4 className="memory-group-title muted">{group.title}</h4>}
+            <div className="memory-card-grid">
+              {group.items.map((m) => {
+                const isEditing = editingId === m.id;
+                const historyOpen = openHistoryId === m.id;
+                const isPinned = pinnedSet.has(m.id);
+                const useCount = typeof m.metadata?.use_count === "number" ? m.metadata.use_count : 0;
+                const threadId = typeof m.source?.thread_id === "string" ? m.source.thread_id : null;
+                return (
+                  <article key={m.id} className={`memory-card${isPinned ? " is-pinned" : ""}`} data-memory-id={m.id}>
+                    <div className="memory-card-top">
+                      {(mode === "advanced" || catFilter !== "all" || Boolean(search.trim()) || group.key === "pinned") && (
+                        <span className={`memory-cat-pill memory-cat-${m.category || "general"}`}>
+                          {categoryLabel(m.category)}
+                        </span>
+                      )}
+                      {mode === "advanced" && Number.isFinite(m.confidence) && (
+                        <span className="muted memory-confidence" title="Extraction confidence">
+                          {Math.round(m.confidence * 100)}% conf.
+                        </span>
+                      )}
+                      <span className="muted memory-card-dates">
+                        {fmtDate(m.created_at)}
+                        {m.updated_at && m.created_at && m.updated_at !== m.created_at
+                          ? ` · edited ${fmtDate(m.updated_at)}`
+                          : ""}
+                      </span>
+                    </div>
 
-              {isEditing ? (
-                <div className="memory-edit-box">
-                  <textarea
-                    rows={3}
-                    aria-label="Edit memory text"
-                    value={editText}
-                    onChange={(e) => setEditText(e.target.value)}
-                  />
-                  <div className="memory-edit-actions">
-                    <button
-                      type="button"
-                      className="kg-ctrl-btn kg-popout-btn"
-                      disabled={busy || !editText.trim()}
-                      onClick={() => void handleSaveEdit(m.id)}
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      className="kg-ctrl-btn"
-                      onClick={() => setEditingId(null)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <p className="memory-card-text">{m.text}</p>
-              )}
-
-              {(useCount > 0 || threadId) && (
-                <div className="memory-card-meta">
-                  {useCount > 0 && <span className="muted">Used in {useCount} answers</span>}
-                  {threadId && (
-                    <a className="memory-thread-link" href={`#/chat?thread=${encodeURIComponent(threadId)}`}>
-                      Source chat ↗
-                    </a>
-                  )}
-                </div>
-              )}
-
-              <div className="memory-card-actions">
-                <button
-                  type="button"
-                  className="kg-ctrl-btn"
-                  aria-label={`Edit memory: ${m.text.slice(0, 30)}`}
-                  onClick={() => {
-                    setEditingId(m.id);
-                    setEditText(m.text);
-                  }}
-                >
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  className="kg-ctrl-btn"
-                  aria-expanded={historyOpen}
-                  aria-label={`History for memory: ${m.text.slice(0, 30)}`}
-                  onClick={() => void toggleHistory(m.id)}
-                >
-                  History
-                </button>
-                <button
-                  type="button"
-                  className="kg-ctrl-btn memory-danger-btn"
-                  aria-label={`Delete memory: ${m.text.slice(0, 30)}`}
-                  disabled={busy}
-                  onClick={() => void remove(m.id)}
-                >
-                  Delete
-                </button>
-              </div>
-
-              {historyOpen && (
-                <div className="memory-history-box" role="region" aria-label="Memory version history">
-                  {historyById[m.id] ? (
-                    historyById[m.id].length === 0 ? (
-                      <p className="muted">No recorded revisions.</p>
+                    {isEditing ? (
+                      <div className="memory-edit-box">
+                        <textarea
+                          rows={3}
+                          aria-label="Edit memory text"
+                          value={editText}
+                          onChange={(e) => setEditText(e.target.value)}
+                        />
+                        <div className="memory-edit-actions">
+                          <button
+                            type="button"
+                            className="kg-ctrl-btn kg-popout-btn"
+                            disabled={busy || !editText.trim()}
+                            onClick={() => void handleSaveEdit(m.id)}
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            className="kg-ctrl-btn"
+                            onClick={() => setEditingId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
                     ) : (
-                      <ul>
-                        {historyById[m.id].map((r) => (
-                          <li key={r.id}>
-                            <strong>{r.event}</strong>{" "}
-                            <span className="muted">{fmtDate(r.updated_at || r.created_at)}</span>
-                            {r.event === "UPDATE" && (
-                              <div className="memory-rev-diff">
-                                <span className="memory-rev-old">{r.old_text}</span>
-                                {" → "}
-                                <span>{r.new_text}</span>
-                              </div>
-                            )}
-                            {r.event === "ADD" && r.new_text && <div>{r.new_text}</div>}
-                            {r.event === "DELETE" && (
-                              <div className="muted">Deleted — content removed from history.</div>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )
-                  ) : (
-                    <p className="muted">Loading history…</p>
-                  )}
-                </div>
-              )}
-            </article>
-          );
-        })}
+                      <p className="memory-card-text">{m.text}</p>
+                    )}
+
+                    {(useCount > 0 || threadId || isPinned) && (
+                      <div className="memory-card-meta">
+                        {isPinned && <span className="memory-pinned-tag">Pinned</span>}
+                        {useCount > 0 && <span className="muted">Used in {useCount} answers</span>}
+                        {threadId && (
+                          <a className="memory-thread-link" href={`#/chat?thread=${encodeURIComponent(threadId)}`}>
+                            Source chat ↗
+                          </a>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="memory-card-actions">
+                      <button
+                        type="button"
+                        className={`kg-ctrl-btn${isPinned ? " active" : ""}`}
+                        aria-pressed={isPinned}
+                        aria-label={`${isPinned ? "Unpin" : "Pin"} memory: ${m.text.slice(0, 30)}`}
+                        onClick={() => togglePin(m.id)}
+                      >
+                        {isPinned ? "Pinned" : "Pin"}
+                      </button>
+                      <button
+                        type="button"
+                        className="kg-ctrl-btn"
+                        aria-label={`Edit memory: ${m.text.slice(0, 30)}`}
+                        onClick={() => {
+                          setEditingId(m.id);
+                          setEditText(m.text);
+                        }}
+                      >
+                        Edit
+                      </button>
+                      {mode === "advanced" && (
+                        <button
+                          type="button"
+                          className="kg-ctrl-btn"
+                          aria-expanded={historyOpen}
+                          aria-label={`History for memory: ${m.text.slice(0, 30)}`}
+                          onClick={() => void toggleHistory(m.id)}
+                        >
+                          History
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="kg-ctrl-btn memory-danger-btn"
+                        aria-label={`Forget memory: ${m.text.slice(0, 30)}`}
+                        disabled={busy}
+                        onClick={() => void remove(m.id)}
+                      >
+                        Forget
+                      </button>
+                    </div>
+
+                    {mode === "advanced" && historyOpen && (
+                      <div className="memory-history-box" role="region" aria-label="Memory version history">
+                        {historyById[m.id] ? (
+                          historyById[m.id].length === 0 ? (
+                            <p className="muted">No recorded revisions.</p>
+                          ) : (
+                            <ul>
+                              {historyById[m.id].map((r) => (
+                                <li key={r.id}>
+                                  <strong>{r.event}</strong>{" "}
+                                  <span className="muted">{fmtDate(r.updated_at || r.created_at)}</span>
+                                  {r.event === "UPDATE" && (
+                                    <div className="memory-rev-diff">
+                                      <span className="memory-rev-old">{r.old_text}</span>
+                                      {" → "}
+                                      <span>{r.new_text}</span>
+                                    </div>
+                                  )}
+                                  {r.event === "ADD" && r.new_text && <div>{r.new_text}</div>}
+                                  {r.event === "DELETE" && (
+                                    <div className="muted">Deleted — content removed from history.</div>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )
+                        ) : (
+                          <p className="muted">Loading history…</p>
+                        )}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        ))}
       </div>
     </section>
   );

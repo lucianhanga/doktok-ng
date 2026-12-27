@@ -24,9 +24,11 @@ export function kgInnerFromHash(hash = window.location.hash): KgInnerTab {
 export function KnowledgeGraphSection({
   mode = "simple",
   onOpenDocument,
+  onSwitchToAdvanced,
 }: {
   mode?: UiMode;
   onOpenDocument?: (documentId: string) => void;
+  onSwitchToAdvanced?: () => void;
 }) {
   const [kgInner, setKgInner] = useState<KgInnerTab>(() => kgInnerFromHash());
   const [graphSeedId, setGraphSeedId] = useState<string | null>(null);
@@ -99,9 +101,11 @@ export function KnowledgeGraphSection({
           onOpenDocument={onOpenDocument}
         />
       ) : kgInner === "duplicates" ? (
-        <KgDuplicatesPanel />
+        <KgDuplicatesPanel mode={mode} onSwitchToAdvanced={onSwitchToAdvanced} />
       ) : (
         <KgFamilyHintsPanel
+          mode={mode}
+          onSwitchToAdvanced={onSwitchToAdvanced}
           onViewInGraph={(ent) => {
             setGraphSeedId(ent.id);
             setKgInner("graph");

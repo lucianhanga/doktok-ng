@@ -3051,6 +3051,8 @@ export interface KgResolutionReport {
   clusters: KgResolutionCluster[];
   review: KgMergeSuggestion[];
   adjudicated_count: number;
+  auto_merged_groups?: number;
+  auto_merged_aliases?: number;
 }
 
 async function postEntityJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
@@ -3095,6 +3097,20 @@ export async function previewKgResolution(
   return postEntityJson<KgResolutionReport>(
     "/api/v1/entities/resolution/preview",
     { use_llm: opts.use_llm ?? false, max_llm_calls: opts.max_llm_calls ?? 200 },
+    signal,
+  );
+}
+
+export async function autoMergeSuggestedDuplicates(
+  opts: { minDocsExclusive?: number; minSurvivorShareExclusive?: number } = {},
+  signal?: AbortSignal,
+): Promise<KgResolutionReport> {
+  return postEntityJson<KgResolutionReport>(
+    "/api/v1/entities/resolution/auto-merge",
+    {
+      min_docs_exclusive: opts.minDocsExclusive ?? 5,
+      min_survivor_share_exclusive: opts.minSurvivorShareExclusive ?? 0.75,
+    },
     signal,
   );
 }

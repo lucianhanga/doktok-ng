@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadJSON, saveJSON } from "./persist";
+import { useMediaQuery } from "./hooks";
+import type { UiMode } from "./mode";
+import { summarizeFamilyHints, type FamilyHintSummary } from "./duplicatesStats";
 
 import { UniteEntitiesModal, manualUniteWarning } from "./UniteEntitiesModal";
 import type { UniteCandidate, UniteCompletedInfo } from "./UniteEntitiesModal";
 
 import {
+  autoMergeSuggestedDuplicates,
   entityDisplayName,
+  fetchFamilySuggestions,
   fetchKgNodes,
   bulkMergeDecisions,
   previewKgResolution,
@@ -153,7 +158,13 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "Request failed - please try again.";
 }
 
-export function KgDuplicatesPanel() {
+export function KgDuplicatesPanel({
+  mode = "advanced",
+  onSwitchToAdvanced,
+}: {
+  mode?: UiMode;
+  onSwitchToAdvanced?: () => void;
+} = {}) {
   const [report, setReport] = useState<KgResolutionReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -191,6 +202,25 @@ export function KgDuplicatesPanel() {
   const [undoToastVisible, setUndoToastVisible] = useState(false);
   const [undoExtraNote, setUndoExtraNote] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [autoNote, setAutoNote] = useState<{ groups: number; aliases: number } | null>(null);
+  const [familySummary, setFamilySummary] = useState<FamilyHintSummary>({ groups: 0, pairs: 0, people: 0 });
+  const isPhone = useMediaQuery("(max-width: 640px)");
+  const [phoneSec, setPhoneSec] = useState<"groups" | "pairs" | "basket">("groups");
+  const [deckIdx, setDeckIdx] = useState(0);
+  const [pairIdx, setPairIdx] = useState(0);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [phoneName, setPhoneName] = useState("");
+  const [phoneNameEdited, setPhoneNameEdited] = useState(false);
+
+  useEffect(() => {
+    const c = new AbortController();
+    fetchFamilySuggestions(100, c.signal)
+      .then((gs) => {
+        if (!c.signal.aborted) setFamilySummary(summarizeFamilyHints(gs));
+      })
+      .catch(() => undefined);
+    return () => c.abort();
+  }, []);
   const [splittingUndo, setSplittingUndo] = useState(false);
 
   const toastTimer = useRef<number | null>(null);
@@ -221,7 +251,25 @@ export function KgDuplicatesPanel() {
       setLoading(true);
       setError(null);
       try {
-        const data = await previewKgResolution({ use_llm: useLlm }, signal);
+        let data: KgResolutionReport;
+        try {
+          data = await autoMergeSuggestedDuplicates(
+            { minDocsExclusive: 5, minSurvivorShareExclusive: 0.75 },
+            signal,
+          );
+          const ag = data.auto_merged_groups ?? 0;
+          const aa = data.auto_merged_aliases ?? 0;
+          if (!signal?.aborted && mountedRef.current) setAutoNote(ag > 0 ? { groups: ag, aliases: aa } : null);
+        } catch {
+          if (signal?.aborted) return;
+          // Fallback to read-only dry-run if auto-merge is busy (409) or unavailable.
+          data = await previewKgResolution({ use_llm: false }, signal);
+          if (mountedRef.current) setAutoNote(null);
+        }
+        if (useLlm) {
+          const llmRes = await previewKgResolution({ use_llm: true }, signal);
+          data = { ...data, review: llmRes.review, adjudicated_count: llmRes.adjudicated_count };
+        }
         if (!mountedRef.current) return;
         const clusters = Array.isArray(data.clusters) ? data.clusters : [];
         const review = Array.isArray(data.review) ? data.review : [];
@@ -534,6 +582,32 @@ export function KgDuplicatesPanel() {
     }
   }
 
+  async function rejectSinglePair(sg: KgMergeSuggestion) {
+    if (busy) return;
+    setBusy("bulk");
+    setError(null);
+    try {
+      await bulkMergeDecisions([
+        {
+          canonical_id: sg.canonical_id,
+          alias_id: sg.alias_id,
+          action: "reject",
+          method: sg.method,
+          score: sg.score,
+          canonical_value: sg.canonical_value,
+          alias_value: sg.alias_value,
+        },
+      ]);
+      if (!mountedRef.current) return;
+      await loadPreview();
+      setStatusNote("Rejected 1 pair. Rejected pairs will not be suggested again.");
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err));
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  }
+
   async function handleUndo() {
     if (!undoRecord || splittingUndo) return;
     setSplittingUndo(true);
@@ -582,6 +656,383 @@ export function KgDuplicatesPanel() {
   const checkedReviewCount = review.filter((s) => reviewChecked[pairKey(s)]).length;
   const allReviewChecked = review.length > 0 && checkedReviewCount === review.length;
 
+  // ---- Simple mode: statistics only, no processing controls (#1057) ----
+  if (mode === "simple") {
+    const totalVariants = clusters.reduce((s, cl) => s + 1 + (cl.alias_ids?.length ?? 0), 0);
+    const totalAliases = clusters.reduce((s, cl) => s + (cl.alias_ids?.length ?? 0), 0);
+    const totalDocs = clusters.reduce((s, cl) => s + groupDocsTotal(cl), 0);
+    return (
+      <section className="kgd-simple" aria-label="Duplicate statistics" role="region">
+        <h3 className="kgd-title">Duplicates</h3>
+        {loading && !report ? (
+          <p role="status" className="muted">Computing duplicate statistics…</p>
+        ) : (
+          <>
+            {autoNote && (
+              <div className="kgd-auto-info" role="status">
+                Auto-united {autoNote.groups} group{autoNote.groups === 1 ? "" : "s"} ({autoNote.aliases} variant{autoNote.aliases === 1 ? "" : "s"} folded) automatically — rule: &gt;5 docs, &gt;75% on survivor.
+              </div>
+            )}
+            <div className="kgd-big-stat">
+              <div className="muted small">Remaining proposed duplicate groups</div>
+              <div className="kgd-big-num">{clusters.length}</div>
+              <div className="muted small">{totalVariants} variants · {report?.person_node_count ?? 0} person nodes</div>
+            </div>
+            <div className="kgd-stat-line"><span className="muted">Variants outside suggested survivor</span><strong>{totalAliases}</strong></div>
+            <div className="kgd-stat-line"><span className="muted">Documents touching groups</span><strong>{totalDocs}</strong></div>
+            <div className="kgd-stat-line"><span className="muted">Other candidate pairs</span><strong>{review.length}</strong></div>
+            <div className="kgd-stat-line"><span className="muted">Family hint groups · pairs</span><strong>{familySummary.groups} {familySummary.groups === 1 ? "group" : "groups"} · {familySummary.pairs} {familySummary.pairs === 1 ? "pair" : "pairs"}</strong></div>
+            <p className="muted kgd-simple-hint">
+              Reviewing and merging duplicates, candidate pairs and family hints is available in Advanced mode.
+            </p>
+            <button
+              type="button"
+              className="kgd-p-btn kgd-p-acc kgd-simple-switch"
+              onClick={() => onSwitchToAdvanced?.()}
+            >
+              Switch to Advanced mode
+            </button>
+          </>
+        )}
+        {error && <p role="alert" className="status-error">{error}</p>}
+      </section>
+    );
+  }
+
+  // ---- Phone Advanced: Option B variant B4 (open borderless layout, simple underline text tabs) ----
+  if (isPhone) {
+    const activeDeckIdx = sortedClusters.length > 0 ? deckIdx % sortedClusters.length : 0;
+    const curCluster = sortedClusters[activeDeckIdx] ?? null;
+    const curMembers = curCluster ? clusterMembers(curCluster) : [];
+    const curSurvId = curCluster ? (groupPicks[curCluster.canonical_id] ?? curCluster.canonical_id) : "";
+    const curSurvItem = curMembers.find((m) => m.id === curSurvId) ?? curMembers[0];
+    const curName = phoneNameEdited ? phoneName : (curSurvItem?.label ?? curCluster?.canonical_label ?? "");
+    const curTotalDocs = curCluster ? Math.max(1, groupDocsTotal(curCluster)) : 1;
+    const activePairIdx = review.length > 0 ? pairIdx % review.length : 0;
+    const curPair = review[activePairIdx] ?? null;
+
+    const openPhoneModal = (() => {
+      if (!modalConfig) return null;
+      return (
+        <UniteEntitiesModal
+          items={modalConfig.items}
+          initialSurvivorId={modalConfig.survivorId}
+          initialName={modalConfig.customName}
+          onClose={closeModal}
+          onCompleted={async (info: UniteCompletedInfo) => {
+            await handleUniteSuccess(
+              info.result,
+              info.items,
+              info.survivorId,
+              info.finalName,
+              false,
+            );
+          }}
+        />
+      );
+    })();
+
+    return (
+      <section className="kgd-phone" aria-label="Duplicate entities and merging">
+        <div className="ctx-line muted">Knowledge Graph › Duplicates inbox</div>
+        <div className="kg-e-tabs kgd-phone-tabs" role="tablist" aria-label="Duplicate review sections">
+          {(
+            [
+              ["groups", `Groups (${sortedClusters.length})`],
+              ["pairs", `Pairs (${review.length})`],
+              ["basket", `Basket (${basket.length})`],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              role="tab"
+              aria-selected={phoneSec === k}
+              className={`kg-e-tab${phoneSec === k ? " active" : ""}`}
+              onClick={() => setPhoneSec(k)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {autoNote && (
+          <div className="kgd-auto-info" role="status">
+            Auto-united {autoNote.groups} group{autoNote.groups === 1 ? "" : "s"} ({autoNote.aliases} variant{autoNote.aliases === 1 ? "" : "s"}) · logged in Activity.
+          </div>
+        )}
+        {error && <p role="alert" className="status-error" style={{ padding: "0 14px" }}>{error}</p>}
+        {statusNote && <p role="status" className="kgd-notice" style={{ margin: "4px 14px" }}>{statusNote}</p>}
+
+        {phoneSec === "groups" && (
+          <>
+            <div className="kgd-phone-body">
+              {loading && !report ? (
+                <p role="status" className="muted">Computing duplicate clusters…</p>
+              ) : !curCluster ? (
+                <p className="muted" style={{ padding: "14px 4px" }}>No proposed duplicate groups right now.</p>
+              ) : (
+                <>
+                  <div className="kgd-phone-meta-row">
+                    <span className="muted small">Group {activeDeckIdx + 1} of {sortedClusters.length}</span>
+                    <span style={{ display: "flex", gap: 4 }}>
+                      <button
+                        type="button"
+                        className="kgd-p-textbtn"
+                        onClick={() => {
+                          if (renameOpen) setRenameOpen(false);
+                          else setRenameOpen(true);
+                        }}
+                      >
+                        {renameOpen ? "Done" : "Rename"}
+                      </button>
+                      <button
+                        type="button"
+                        className="kgd-p-textbtn kgd-p-acc-text"
+                        aria-label={`Add group ${curCluster.canonical_label} to basket`}
+                        onClick={() => {
+                          addItemsToBasket(curMembers, curSurvId);
+                          setStatusNote(`Added "${curName}" to Merge basket.`);
+                        }}
+                      >
+                        + Basket
+                      </button>
+                    </span>
+                  </div>
+                  {renameOpen ? (
+                    <input
+                      className="kgd-b4-input"
+                      type="text"
+                      aria-label="New node name"
+                      value={curName}
+                      onChange={(e) => {
+                        setPhoneName(e.target.value);
+                        setPhoneNameEdited(true);
+                      }}
+                    />
+                  ) : (
+                    <div className="kgd-b4-name">{curName}</div>
+                  )}
+                  <div className="small muted" style={{ marginBottom: 8 }}>
+                    {curCluster.methods.map(methodChipLabel).join(", ")} · {groupDocsTotal(curCluster)} documents in group
+                  </div>
+                  <div className="kgd-b4-seclabel muted">Variants — choose survivor</div>
+                  <div className="kgd-b4-rows" role="radiogroup" aria-label="Choose survivor">
+                    {curMembers.map((m) => {
+                      const on = m.id === curSurvId;
+                      const pct = Math.round(((m.docs ?? 0) / curTotalDocs) * 100);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          className={`kgd-b4-row${on ? " on" : ""}`}
+                          onClick={() => {
+                            setGroupPicks((prev) => ({ ...prev, [curCluster.canonical_id]: m.id }));
+                          }}
+                        >
+                          <span className="kgd-b4-row-name" style={{ color: on ? "var(--accent)" : "var(--text)", fontWeight: on ? 600 : 400 }}>
+                            {m.label}
+                            {m.id === curCluster.canonical_id && <span className="muted small" style={{ fontWeight: 400 }}> · suggested</span>}
+                          </span>
+                          <span className="muted small kgd-tabnum">{(m.docs ?? 0)} {(m.docs ?? 0) === 1 ? "doc" : "docs"} ({pct}%)</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="small muted" style={{ marginTop: 10 }}>Old names remain searchable as aliases.</p>
+                </>
+              )}
+            </div>
+            <div className="kgd-phone-bar">
+              <button
+                type="button"
+                className="kgd-p-btn"
+                disabled={sortedClusters.length <= 1}
+                onClick={() => {
+                  setDeckIdx((i) => i + 1);
+                  setRenameOpen(false);
+                  setPhoneNameEdited(false);
+                }}
+              >
+                Skip ›
+              </button>
+              <button
+                type="button"
+                className="kgd-p-btn kgd-p-acc"
+                disabled={!curCluster || curMembers.length < 2 || busy !== null || !curName.trim()}
+                onClick={() => {
+                  if (!curCluster) return;
+                  setPhoneNameEdited(false);
+                  setRenameOpen(false);
+                  void executeUnite(curMembers, curSurvId, curName, false);
+                }}
+              >
+                {busy === "unite" ? "Uniting…" : `Unite ${curMembers.length} into one`}
+              </button>
+            </div>
+          </>
+        )}
+
+        {phoneSec === "pairs" && (
+          <>
+            <div className="kgd-phone-body">
+              {!curPair ? (
+                <p className="muted" style={{ padding: "14px 4px" }}>No extra candidate pairs in this dry-run.</p>
+              ) : (
+                <>
+                  <div className="muted small" style={{ marginTop: 4 }}>Pair {activePairIdx + 1} of {review.length}</div>
+                  <div className="kgd-b4-name" style={{ fontSize: 19, marginBottom: 2 }}>{curPair.alias_value}</div>
+                  <div className="small muted">folds into</div>
+                  <div style={{ fontSize: 18, fontWeight: 600, color: "var(--accent)", margin: "4px 0 10px" }}>{curPair.canonical_value}</div>
+                  <div className="kgd-stat-line"><span className="muted">Match method</span><strong style={{ fontSize: 13 }}>{methodChipLabel(curPair.method)}</strong></div>
+                  <div className="kgd-stat-line"><span className="muted">Score</span><strong className="kgd-tabnum">{curPair.score.toFixed(2)}</strong></div>
+                  <button
+                    type="button"
+                    className="kgd-p-btn"
+                    style={{ width: "100%", marginTop: 14 }}
+                    onClick={() => openModalForSuggestion(curPair)}
+                  >
+                    Rename &amp; merge…
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="kgd-phone-bar">
+              <button
+                type="button"
+                className="kgd-p-btn kgd-p-text"
+                disabled={review.length <= 1}
+                onClick={() => setPairIdx((i) => i + 1)}
+              >
+                Skip ›
+              </button>
+              <button
+                type="button"
+                className="kgd-p-btn kgd-p-danger"
+                disabled={!curPair || busy !== null}
+                onClick={() => {
+                  if (curPair) void rejectSinglePair(curPair);
+                }}
+              >
+                Reject
+              </button>
+              <button
+                type="button"
+                className="kgd-p-btn kgd-p-acc"
+                style={{ flex: 1.5 }}
+                disabled={!curPair || busy !== null}
+                onClick={() => {
+                  if (curPair) void executeUnite(pairBasketItems(curPair), curPair.canonical_id, "", false);
+                }}
+              >
+                Approve
+              </button>
+            </div>
+          </>
+        )}
+
+        {phoneSec === "basket" && (
+          <>
+            <div className="kgd-phone-body">
+              <div className="small muted" style={{ margin: "4px 0 8px" }}>
+                {basket.length > 0 ? `${basket.length} records in basket` : "Basket is empty — add groups via + Basket in Groups."}
+              </div>
+              {basket.length > 0 && (
+                <div className="kgd-b4-rows" role="radiogroup" aria-label="Basket survivor">
+                  {basket.map((item) => {
+                    const on = item.id === effectiveBasketSurvivor;
+                    return (
+                      <div key={item.id} className={`kgd-b4-row kgd-basket-line${on ? " on" : ""}`} style={{ display: "flex", alignItems: "center" }}>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          className="kgd-b4-radio-hit"
+                          onClick={() => setBasketSurvivorId(item.id)}
+                          style={{ display: "flex", flex: 1, minWidth: 0, alignItems: "center", gap: 8, background: "none", border: 0, padding: 0, textAlign: "left", color: on ? "var(--accent)" : "var(--text)", font: "inherit" }}
+                        >
+                          <span style={{ fontWeight: on ? 600 : 400, flex: 1 }}>{item.label}{on ? " · survivor" : ""}</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${item.label} from basket`}
+                          className="kgd-p-textbtn muted"
+                          onClick={() => removeFromBasket(item.id)}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {basket.length >= 2 && (
+                <>
+                  <div className="small muted" style={{ margin: "12px 0 5px" }}>New node name</div>
+                  <input
+                    className="kgd-b4-input"
+                    type="text"
+                    aria-label="New node name"
+                    value={effectiveBasketName}
+                    onChange={(e) => {
+                      setBasketName(e.target.value);
+                      setBasketNameEdited(true);
+                    }}
+                  />
+                  {basketWarning && <div className="kgd-warn-box" style={{ marginTop: 8 }}>{basketWarning}</div>}
+                </>
+              )}
+              <p className="small muted" style={{ lineHeight: 1.45, marginTop: 10 }}>
+                Old names stay searchable as aliases · undo via Unmerge.
+              </p>
+            </div>
+            <div className="kgd-phone-bar">
+              <button
+                type="button"
+                className="kgd-p-btn"
+                disabled={basket.length === 0}
+                onClick={() => {
+                  setBasket([]);
+                  setBasketSurvivorId(null);
+                  setBasketNameEdited(false);
+                }}
+              >
+                Empty
+              </button>
+              <button
+                type="button"
+                className="kgd-p-btn kgd-p-acc"
+                style={{ flex: 2.5 }}
+                disabled={basket.length < 2 || busy !== null}
+                onClick={() => void executeUnite(basket, effectiveBasketSurvivor, effectiveBasketName, true)}
+              >
+                Unite {basket.length} into one
+              </button>
+            </div>
+          </>
+        )}
+
+        {undoToastVisible && undoRecord && (
+          <div className="kgd-toast" role="status" aria-label="Merge result">
+            <div className="kgd-toast-content">
+              <div>{undoRecord.message}</div>
+              {undoExtraNote && <div className="kgd-toast-warn">{undoExtraNote}</div>}
+            </div>
+            <button type="button" className="kgd-undo-btn" disabled={splittingUndo} onClick={() => void handleUndo()}>
+              {splittingUndo ? "Undoing…" : "Undo"}
+            </button>
+            <button type="button" className="kgd-icon-btn" aria-label="Dismiss merge result" onClick={() => setUndoToastVisible(false)}>
+              ✕
+            </button>
+          </div>
+        )}
+        {openPhoneModal}
+      </section>
+    );
+  }
+
   return (
     <section className="kgd-root" aria-label="Duplicate entities and merging" role="region">
       <div className="kgd-intro">
@@ -623,6 +1074,12 @@ export function KgDuplicatesPanel() {
         <p className="kgd-error status-error" role="alert">
           {error}
         </p>
+      )}
+
+      {autoNote && (
+        <div className="kgd-auto-info" role="status">
+          Automatically united {autoNote.groups} high-confidence group{autoNote.groups === 1 ? "" : "s"} ({autoNote.aliases} variant{autoNote.aliases === 1 ? "" : "s"} folded into their suggested survivor — rule: &gt;5 documents in group and &gt;75% on survivor). Recorded as <code>entity.auto_merged</code> in Activity; undoable via Unmerge.
+        </div>
       )}
 
       <div className="kgd-grid">

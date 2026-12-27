@@ -14051,3 +14051,300 @@ button.ov-warn-line:hover {
   font-size: 23px;
   line-height: 18px;
 }
+
+
+/* Duplicates auto-unite info + Simple stats-only + B4 phone layout + Overview hairline desktop chrome (#1056/#1057). */
+.kgd-auto-info {
+  border-left: 2px solid var(--accent);
+  background: var(--surface);
+  padding: 7px 10px;
+  border-radius: 0 8px 8px 0;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 8px 0;
+}
+.kgd-simple {
+  background: transparent;
+  padding: 4px 2px;
+  max-width: 560px;
+}
+.kgd-big-stat {
+  padding: 12px 0 8px;
+  border-bottom: 1px solid var(--border);
+  margin-top: 6px;
+}
+.kgd-big-num {
+  font-size: 40px;
+  font-weight: 650;
+  line-height: 1.15;
+  margin: 4px 0 2px;
+  font-variant-numeric: tabular-nums;
+}
+.kgd-stat-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.kgd-stat-line strong {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.kgd-simple-hint {
+  font-size: 12.5px;
+  line-height: 1.45;
+  margin: 16px 0 10px;
+}
+.kgd-tabnum {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* B4 open borderless phone layout */
+.kgd-phone {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.ctx-line {
+  font-size: 11px;
+  padding: 2px 2px 0;
+}
+.kgd-phone-tabs {
+  margin-top: 4px;
+  margin-bottom: 8px;
+}
+.kgd-phone-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 2px 2px 10px;
+}
+.kgd-phone-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0 8px;
+}
+.kgd-p-textbtn {
+  min-height: 36px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 8px;
+  cursor: pointer;
+}
+.kgd-p-acc-text {
+  color: var(--accent);
+}
+.kgd-b4-name {
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  margin: 2px 0 4px;
+}
+.kgd-b4-input {
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-bottom: 1px solid var(--border-strong);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 0 2px;
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.kgd-b4-input:focus {
+  outline: none;
+  border-bottom-color: var(--accent);
+}
+.kgd-b4-seclabel {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.kgd-b4-rows {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+}
+.kgd-b4-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 48px;
+  padding: 7px 8px 7px 10px;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  min-width: 0;
+}
+.kgd-b4-row.on {
+  border-left-color: var(--accent);
+}
+.kgd-b4-row-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.kgd-b4-radio-hit {
+  cursor: pointer;
+}
+.kgd-basket-line {
+  border-left-width: 0;
+  padding-left: 2px;
+}
+.kgd-phone-bar {
+  position: sticky;
+  bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  margin-top: auto;
+}
+.kgd-p-btn {
+  flex: 1 1 0;
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0 12px;
+  cursor: pointer;
+}
+.kgd-p-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.kgd-p-btn.kgd-p-acc {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.kgd-p-btn.kgd-p-danger {
+  color: var(--danger);
+}
+.kgd-p-btn.kgd-p-text {
+  border-color: transparent;
+  color: var(--muted);
+}
+.kgd-simple-switch {
+  width: 100%;
+  min-height: 48px;
+  font-size: 13.5px;
+}
+@media (max-width: 640px) {
+  .kgd-toast {
+    bottom: calc(56px + 64px + env(safe-area-inset-bottom, 0px));
+    left: 12px;
+    right: 12px;
+    max-width: none;
+  }
+}
+
+/* Desktop Overview Option A hairline restyle for Duplicates buttons & chips (structure unchanged). */
+.kgd-root .kgd-primary-btn {
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  min-height: 36px;
+  filter: none;
+  box-shadow: none;
+}
+.kgd-root .kgd-primary-btn:hover:not(:disabled) {
+  background: rgba(90, 160, 230, 0.08);
+  filter: none;
+}
+.kgd-root .kgd-approve-btn {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  min-height: 34px;
+}
+.kgd-root .kgd-approve-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.kgd-root .kgd-reject-btn {
+  background: transparent;
+  color: var(--danger);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  min-height: 34px;
+}
+.kgd-root .kgd-reject-btn:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: transparent;
+}
+.kgd-root .btn-secondary.kgd-btn,
+.kgd-root .btn-secondary.kgd-btn-sm,
+.kgd-root .kgd-basket-card button {
+  background: transparent;
+  border-color: var(--border-strong);
+  color: var(--text);
+  box-shadow: none;
+}
+.kgd-root .kgd-basket-card button.kgd-link-btn {
+  border: 0;
+  color: var(--accent);
+}
+.kgd-root .kgd-basket-card .kgd-primary-btn {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: transparent;
+}
+.kgd-root .kgd-chip.tok_set,
+.kgd-root .kgd-chip.ocr,
+.kgd-root .kgd-chip.near,
+.kgd-root .kgd-chip.fuzzy,
+.kgd-root .kgd-chip {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--muted);
+}
+.kgd-root .kgd-chip.kgd-recommended,
+.kgd-root .kgd-chip.kgd-inline-tag {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.kgd-root .kgd-group,
+.kgd-root .kgd-basket-card,
+.kgd-root .kgd-empty-box {
+  box-shadow: none;
+  background: var(--surface);
+}
+.kgd-root .kgd-stat-chip {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}

@@ -111,6 +111,9 @@ class AuditEventType(StrEnum):
     RESTORE_FAILED = "restore.failed"
     # Knowledge-graph entity resolution actions (user-initiated merge/split, #508).
     ENTITY_MERGED = "entity.merged"
+    ENTITY_AUTO_MERGED = (
+        "entity.auto_merged"  # #1056: rule-based auto-unite of high-confidence duplicate groups
+    )
     ENTITY_SPLIT = "entity.split"
     ENTITY_MERGE_REJECTED = "entity.merge_rejected"  # #530: user rejected a suggested merge
     ENTITY_RENAMED = "entity.renamed"  # display-name override

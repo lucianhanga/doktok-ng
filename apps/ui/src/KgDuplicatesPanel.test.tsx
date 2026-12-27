@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -80,7 +80,7 @@ function installFetchMock() {
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ url, method, body });
 
-      if (url.includes("/api/v1/entities/resolution/preview") && method === "POST") {
+      if ((url.includes("/api/v1/entities/resolution/preview") || url.includes("/resolution/auto-merge")) && method === "POST") {
         return new Response(JSON.stringify(makeReport()), { status: 200 });
       }
       if (url.includes("/api/v1/entities/nodes")) {
@@ -370,7 +370,7 @@ test("Order by dropdown reorders group cards and persists selection", async () =
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("/resolution/preview")) return new Response(JSON.stringify(report), { status: 200 });
+      if (url.includes("/resolution/preview") || url.includes("/resolution/auto-merge")) return new Response(JSON.stringify(report), { status: 200 });
       if (url.includes("/entities/nodes")) return new Response("[]", { status: 200 });
       return new Response("[]", { status: 200 });
     }),
@@ -427,7 +427,7 @@ function installTwoGroupMock() {
       const method = (init?.method ?? "GET").toUpperCase();
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ url, method, body });
-      if (url.includes("/resolution/preview")) return new Response(JSON.stringify(twoGroupReport()), { status: 200 });
+      if (url.includes("/resolution/preview") || url.includes("/resolution/auto-merge")) return new Response(JSON.stringify(twoGroupReport()), { status: 200 });
       if (url.includes("/entities/nodes")) return new Response("[]", { status: 200 });
       if (url.endsWith("/api/v1/entities/unite") && method === "POST") {
         const b = body as { canonical_id: string; display_name: string | null };
@@ -497,5 +497,170 @@ test("per-group checkbox and custom survivor radio respected in batch unite", as
       alias_ids: ["mag-full"], // old canonical folds into the newly chosen survivor
       display_name: "magdalenacotirlea",
     });
+  });
+});
+
+function stubCustomFetch(handler: (url: string, method: string, body?: Record<string, unknown>) => Response | null) {
+  const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    calls.push({ url, method, body });
+    const custom = handler(url, method, body);
+    if (custom) return custom;
+    if (url.includes("/family-suggestions")) return new Response("[]", { status: 200 });
+    if (url.includes("/entities/nodes")) return new Response("[]", { status: 200 });
+    return new Response("[]", { status: 200 });
+  }));
+  return calls;
+}
+
+function mockPhoneMatch(phone: boolean) {
+  vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+    matches: phone && query === "(max-width: 640px)",
+    media: query,
+    onchange: null, addEventListener: () => {}, removeEventListener: () => {},
+    addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+  } as MediaQueryList));
+}
+
+describe("Duplicates auto-unite integration & #1057 Simple / phone B4 UX", () => {
+  it("calls backend auto-merge with 5 / 0.75 rule, shows info banner and only remaining groups", async () => {
+    const remaining = makeReport().clusters.slice(0, 1);
+    const calls = stubCustomFetch((url, method) => {
+      if (url.includes("/resolution/auto-merge") && method === "POST") {
+        return new Response(JSON.stringify({
+          ...makeReport(), clusters: remaining, auto_merged_groups: 2, auto_merged_aliases: 6,
+        }), { status: 200 });
+      }
+      return null;
+    });
+    render(<KgDuplicatesPanel mode="advanced" />);
+    expect(await screen.findByText(/Automatically united 2 high-confidence groups/)).toBeInTheDocument();
+    const autoCalls = calls.filter((c) => c.url.includes("/resolution/auto-merge"));
+    expect(autoCalls).toHaveLength(1);
+    expect(autoCalls[0].body).toEqual({ min_docs_exclusive: 5, min_survivor_share_exclusive: 0.75 });
+    expect(document.querySelectorAll(".kgd-group")).toHaveLength(1);
+    expect(document.querySelectorAll(".kgd-group-check")).toHaveLength(1);
+    // Frontend did not re-merge manually (backend already did it)
+    expect(calls.filter((c) => c.url.endsWith("/entities/unite"))).toHaveLength(0);
+  });
+
+  it("falls back to dry-run preview when auto-merge endpoint is busy/unavailable", async () => {
+    stubCustomFetch((url, method) => {
+      if (url.includes("/resolution/auto-merge")) return new Response("busy", { status: 409 });
+      if (url.includes("/resolution/preview") && method === "POST") {
+        return new Response(JSON.stringify(makeReport()), { status: 200 });
+      }
+      return null;
+    });
+    render(<KgDuplicatesPanel mode="advanced" />);
+    expect(await screen.findByRole("button", { name: "Unite this group" })).toBeInTheDocument();
+    expect(screen.queryByText(/Automatically united/)).not.toBeInTheDocument();
+  });
+
+  it("Simple mode renders statistics only (no merge/review controls) and switch button calls callback", async () => {
+    const onSwitch = vi.fn();
+    stubCustomFetch((url) => {
+      if (url.includes("/resolution/auto-merge")) {
+        return new Response(JSON.stringify({ ...makeReport(), auto_merged_groups: 3, auto_merged_aliases: 8 }), { status: 200 });
+      }
+      if (url.includes("/family-suggestions")) {
+        return new Response(JSON.stringify([
+          { family_name: "Hanga", members: [
+            { id: "p1", tenant_id: "t1", entity_type: "PERSON", normalized_value: "daniel hanga", metadata: {} },
+            { id: "p2", tenant_id: "t1", entity_type: "PERSON", normalized_value: "lucian hanga", metadata: {} },
+          ], hidden_pairs: [] },
+        ]), { status: 200 });
+      }
+      return null;
+    });
+    render(<KgDuplicatesPanel mode="simple" onSwitchToAdvanced={onSwitch} />);
+    const region = await screen.findByRole("region", { name: "Duplicate statistics" });
+    expect(region.textContent).toContain("Remaining proposed duplicate groups");
+    expect(region.textContent).toContain("Auto-united 3 groups");
+    expect(region.textContent).toMatch(/\d+ groups? · \d+ pairs?/);
+    // Zero processing controls in Simple
+    expect(within(region).queryByRole("button", { name: "Unite this group" })).toBeNull();
+    expect(within(region).queryByRole("button", { name: /Approve/ })).toBeNull();
+    expect(within(region).queryByRole("button", { name: /Reject/ })).toBeNull();
+    expect(within(region).queryByRole("checkbox")).toBeNull();
+    expect(within(region).queryByRole("radio")).toBeNull();
+    expect(screen.queryByLabelText(/LLM check/)).toBeNull();
+
+    await userEvent.click(within(region).getByRole("button", { name: "Switch to Advanced mode" }));
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+  });
+
+  it("phone Simple mode also shows stats only (never phone controls)", async () => {
+    mockPhoneMatch(true);
+    stubCustomFetch((url) => {
+      if (url.includes("/resolution/auto-merge")) return new Response(JSON.stringify(makeReport()), { status: 200 });
+      return null;
+    });
+    render(<KgDuplicatesPanel mode="simple" onSwitchToAdvanced={() => {}} />);
+    const region = await screen.findByRole("region", { name: "Duplicate statistics" });
+    expect(within(region).getByRole("button", { name: "Switch to Advanced mode" })).toBeInTheDocument();
+    expect(screen.queryByRole("tablist", { name: "Duplicate review sections" })).toBeNull();
+  });
+
+  it("phone Advanced renders B4 underline text tabs, survivor share %, rename, skip, unite & basket/pairs", async () => {
+    mockPhoneMatch(true);
+    const calls = stubCustomFetch((url, method) => {
+      if (url.includes("/resolution/auto-merge") && method === "POST") {
+        return new Response(JSON.stringify(twoGroupReport()), { status: 200 });
+      }
+      if (url.endsWith("/api/v1/entities/unite") && method === "POST") {
+        return new Response(JSON.stringify({
+          canonical: { id: "x", tenant_id: "t1", entity_type: "PERSON", normalized_value: "v", display_name: "X", metadata: {} },
+          merged_count: 1, skipped: 0, warnings: [],
+        }), { status: 200 });
+      }
+      return null;
+    });
+    render(<KgDuplicatesPanel mode="advanced" onSwitchToAdvanced={() => {}} />);
+    const tablist = await screen.findByRole("tablist", { name: "Duplicate review sections" });
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(3);
+    expect(within(tablist).getByRole("tab", { name: /Groups/ })).toHaveAttribute("aria-selected", "true");
+
+    // B4 open layout: share % visible on rows, no boxed .kgd-group cards
+    await waitFor(() => expect(document.querySelector(".kgd-b4-name")).not.toBeNull());
+    expect(document.querySelectorAll(".kgd-group")).toHaveLength(0);
+    const radios = screen.getAllByRole("radio");
+    expect(radios.length).toBeGreaterThan(1);
+
+    // Rename custom name -> Unite sends custom display_name to /entities/unite
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const nameInput = screen.getByLabelText("New node name");
+    fireEvent.change(nameInput, { target: { value: "Custom Survivor Name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(document.querySelector(".kgd-b4-name")?.textContent).toBe("Custom Survivor Name");
+
+    const firstGroupUnite = screen.getByRole("button", { name: /Unite \d+ into one/ });
+    const uniteCountBefore = calls.filter((c) => c.url.endsWith("/entities/unite")).length;
+    fireEvent.click(firstGroupUnite);
+    await waitFor(() => {
+      const uc = calls.filter((c) => c.url.endsWith("/entities/unite"));
+      expect(uc.length).toBe(uniteCountBefore + 1);
+      expect(uc[uc.length - 1].body?.display_name).toBe("Custom Survivor Name");
+    });
+    // Undo toast appears with real undo handler
+    expect(await screen.findByRole("status", { name: "Merge result" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss merge result" }));
+
+    // Pairs tab renders pair triage actions
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Pairs/ }));
+    expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rename & merge…" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Rename & merge…" }));
+    expect(await screen.findByRole("dialog", { name: "Unite selected entities" })).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/Close unite dialog/));
+
+    // Basket tab shows Empty / Unite controls (basket initially 0 on phone)
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Basket/ }));
+    expect(await screen.findByText(/Basket is empty/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Empty" })).toBeDisabled();
   });
 });

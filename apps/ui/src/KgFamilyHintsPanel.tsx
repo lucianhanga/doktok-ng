@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { summarizeFamilyHints } from "./duplicatesStats";
+import type { UiMode } from "./mode";
+
 import {
   confirmFamilyRelation,
   dismissFamilyPair,
@@ -34,8 +37,12 @@ function familyPairs(members: KgEntity[]): [KgEntity, KgEntity][] {
 
 export function KgFamilyHintsPanel({
   onViewInGraph,
+  mode = "advanced",
+  onSwitchToAdvanced,
 }: {
   onViewInGraph?: (entity: KgEntity) => void;
+  mode?: UiMode;
+  onSwitchToAdvanced?: () => void;
 } = {}) {
   const [familyGroups, setFamilyGroups] = useState<KgSurnameGroup[]>([]);
   const [familyLoading, setFamilyLoading] = useState(false);
@@ -113,6 +120,43 @@ export function KgFamilyHintsPanel({
       else next.add(key);
       return next;
     });
+  }
+
+  if (mode === "simple") {
+    const summary = summarizeFamilyHints(familyGroups);
+    return (
+      <section className="kg-fam-simple" aria-label="Family hint statistics" role="region">
+        <h4 className="kgd-title">Family hints</h4>
+        <p className="muted small" style={{ margin: "2px 0 10px" }}>
+          Shared-surname hints — a weak signal, not a fact.
+        </p>
+        {familyLoading ? (
+          <p role="status" className="muted">Loading family hints…</p>
+        ) : familyError ? (
+          <p role="alert" className="status-error">{familyError}</p>
+        ) : (
+          <>
+            <div className="kgd-big-stat">
+              <div className="muted small">Undecided pairs</div>
+              <div className="kgd-big-num">{summary.pairs}</div>
+            </div>
+            <div className="kgd-stat-line"><span className="muted">Surname groups with hints</span><strong>{summary.groups}</strong></div>
+            <div className="kgd-stat-line"><span className="muted">People involved</span><strong>{summary.people}</strong></div>
+            <p className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, margin: "16px 0 10px" }}>
+              Confirming or dismissing family hints is available in Advanced mode.
+            </p>
+            <button
+              type="button"
+              className="kgd-p-btn kgd-p-acc"
+              style={{ width: "100%", minHeight: 46 }}
+              onClick={() => onSwitchToAdvanced?.()}
+            >
+              Switch to Advanced mode
+            </button>
+          </>
+        )}
+      </section>
+    );
   }
 
   return (

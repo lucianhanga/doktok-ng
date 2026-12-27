@@ -5,6 +5,7 @@ export interface FavoriteBucket {
   key: string;
   title: string;
   docIds: string[];
+  description?: string;
   good: boolean;
   createdAt: number;
 }
@@ -53,6 +54,7 @@ function sanitizeState(raw: unknown): BucketPrefsState {
         key: f.key,
         title: typeof f.title === "string" && f.title.trim() ? f.title : f.key,
         docIds: f.docIds.filter((d): d is string => typeof d === "string" && Boolean(d)),
+        ...(typeof f.description === "string" && f.description ? { description: f.description } : {}),
         good: Boolean(f.good),
         createdAt: typeof f.createdAt === "number" ? f.createdAt : Date.now(),
       });
@@ -123,6 +125,51 @@ export function isBucketFavorite(key: string): boolean {
 
 export function getFavoriteBuckets(): FavoriteBucket[] {
   return readState().favorites.slice().sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function getFavoriteBucketByKey(key: string): FavoriteBucket | undefined {
+  return readState().favorites.find((f) => f.key === key);
+}
+
+/** Upsert a favorite bucket by stable key, preserving createdAt/good on update (#1109). */
+export function saveFavoriteFromChat(input: {
+  key: string;
+  title: string;
+  docIds: string[];
+  description?: string;
+}): void {
+  const title = input.title.trim() || input.key;
+  const docIds = Array.from(new Set(input.docIds.filter(Boolean)));
+  const description = input.description?.trim() || undefined;
+  const s = readState();
+  const idx = s.favorites.findIndex((f) => f.key === input.key);
+  if (idx >= 0) {
+    const next = { ...s.favorites[idx], title, docIds };
+    if (description) next.description = description;
+    else delete next.description;
+    s.favorites[idx] = next;
+  } else {
+    s.favorites = [
+      {
+        key: input.key,
+        title,
+        docIds,
+        ...(description ? { description } : {}),
+        good: Boolean(s.good[input.key]),
+        createdAt: Date.now(),
+      },
+      ...s.favorites,
+    ];
+  }
+  writeState(s);
+}
+
+export function updateFavoriteBucketDescription(key: string, description: string): void {
+  const s = readState();
+  s.favorites = s.favorites.map((f) =>
+    f.key === key ? { ...f, description: description.trim() || undefined } : f,
+  );
+  writeState(s);
 }
 
 export function toggleBucketGood(key: string): void {

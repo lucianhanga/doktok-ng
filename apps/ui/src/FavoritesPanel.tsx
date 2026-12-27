@@ -11,6 +11,7 @@ import {
   restoreFavoriteBucket,
   subscribeBucketPrefs,
   toggleBucketGood,
+  updateFavoriteBucketDescription,
   updateFavoriteBucketDocs,
   type FavoriteBucket,
 } from "./chatBucketPrefs";
@@ -109,6 +110,82 @@ const PENCIL_ICON = (
     <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
   </svg>
 );
+
+function FavoriteDescriptionBlock({
+  text,
+  clampLines,
+  onSave,
+}: {
+  text: string;
+  clampLines: 2 | 3;
+  onSave: (next: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(text);
+  useEffect(() => {
+    if (!editing) setDraft(text);
+  }, [text, editing]);
+
+  const needsClamp = text.length > (clampLines === 2 ? 140 : 200);
+
+  if (editing) {
+    return (
+      <form
+        className="fav-desc-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave(draft);
+          setEditing(false);
+        }}
+      >
+        <textarea
+          className="fav-desc-textarea"
+          aria-label="Favorite description"
+          rows={4}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <div className="fav-desc-links">
+          <button type="submit" className="fav-mini-btn primary">Save</button>
+          <button type="button" className="fav-mini-btn" onClick={() => { setDraft(text); setEditing(false); }}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  if (!text) {
+    return (
+      <div className="fav-desc-empty-row">
+        <button type="button" className="link-button fav-desc-add muted" onClick={() => { setDraft(text); setEditing(true); }}>
+          + Add description
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fav-desc-block">
+      <div className={expanded || !needsClamp ? "" : `fav-clamp-${clampLines}`}>{text}</div>
+      <div className="fav-desc-links">
+        {needsClamp && (
+          <button type="button" className="link-button" onClick={() => setExpanded((v) => !v)}>
+            {expanded ? "Show less" : "Show full answer"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="link-button fav-desc-edit"
+          onClick={() => { setDraft(text); setEditing(true); }}
+        >
+          Edit description
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function ThumbItem({
   docId,
@@ -391,6 +468,12 @@ export function FavoritesPanel({
             {STAR_FILLED}
           </button>
         </div>
+        <FavoriteDescriptionBlock
+          key={f.key}
+          text={f.description || ""}
+          clampLines={3}
+          onSave={(next) => updateFavoriteBucketDescription(f.key, next)}
+        />
         {renderDocBody(f, !isSimple)}
         <div className="fav-bottom-actions">
           {renamingKey !== f.key && (
@@ -548,6 +631,12 @@ export function FavoritesPanel({
                       </button>
                     </div>
                   )}
+                  <FavoriteDescriptionBlock
+                    key={selected.key}
+                    text={selected.description || ""}
+                    clampLines={2}
+                    onSave={(next) => updateFavoriteBucketDescription(selected.key, next)}
+                  />
                   {renderDocBody(selected, !isSimple)}
                 </>
               )}
@@ -610,6 +699,12 @@ export function FavoritesPanel({
                         {open && (
                           <div className="fav-c-body">
                             {renamingKey === f.key && renameForm(f, true)}
+                            <FavoriteDescriptionBlock
+                              key={f.key}
+                              text={f.description || ""}
+                              clampLines={3}
+                              onSave={(next) => updateFavoriteBucketDescription(f.key, next)}
+                            />
                             <div className="fav-doc-grid two">
                               {f.docIds.map((id) => (
                                 <ThumbItem

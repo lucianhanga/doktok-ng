@@ -164,3 +164,24 @@ test("phone E5 feed: date groups, inline expand, Open full view with back, star 
   fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
   expect(f.getByText("Driver licences")).toBeInTheDocument();
 });
+
+
+test("Favorites view shows clamped description, Show full answer toggle and Edit description (#1109)", async () => {
+  const longAnswer = "Viviana became a German citizen on 14 March 2019 [1]. ".repeat(8).trim();
+  seedStore([
+    { key: "f1", title: "Citizenship", docIds: ["d1"], description: longAnswer, good: false, createdAt: Date.now() },
+  ]);
+  const { container } = await renderPanel("advanced");
+  const desktop = within(container.querySelector(".fav-desktop-split") as HTMLElement);
+  expect(desktop.getByRole("button", { name: "Show full answer" })).toBeInTheDocument();
+  fireEvent.click(desktop.getByRole("button", { name: "Show full answer" }));
+  expect(desktop.getByRole("button", { name: "Show less" })).toBeInTheDocument();
+
+  fireEvent.click(desktop.getByRole("button", { name: "Edit description" }));
+  const ta = desktop.getByRole("textbox", { name: "Favorite description" });
+  fireEvent.change(ta, { target: { value: "Shortened description" } });
+  fireEvent.submit(ta.closest("form")!);
+  expect(desktop.getByText("Shortened description")).toBeInTheDocument();
+  const raw = JSON.parse(localStorage.getItem("doktok.favorites.v2.default.anon") || "{}") as { favorites: FavoriteBucket[] };
+  expect(raw.favorites[0].description).toBe("Shortened description");
+});

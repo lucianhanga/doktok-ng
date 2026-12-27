@@ -2051,7 +2051,7 @@ test("Simple spine ladder renders expanded numbered stages with rich detail (#10
   expect(heads.length).toBeGreaterThanOrEqual(2);
 });
 
-test("Bucket Good and Favorite actions update shared favorites list (#1081)", async () => {
+test("Bucket Good and T1 inline Favorite actions update shared favorites list with description (#1081, #1109)", async () => {
   stubOneSourceAnswer();
   render(<ChatPanel mode="simple" />);
   await askForOneSourceAnswer();
@@ -2060,15 +2060,20 @@ test("Bucket Good and Favorite actions update shared favorites list (#1081)", as
   expect(goodBtn).toHaveAttribute("aria-pressed", "false");
   expect(favBtn).toHaveAttribute("aria-pressed", "false");
   await userEvent.click(goodBtn);
-  await userEvent.click(favBtn);
   expect(screen.getByRole("button", { name: "Good" })).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getByRole("button", { name: "Favorite" })).toHaveAttribute("aria-pressed", "true");
+
+  // Clicking Favorite opens inline tick selector (no modal) rather than saving immediately.
+  await userEvent.click(favBtn);
+  expect(screen.getByRole("textbox", { name: "Favorite bucket name" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Save favorite \(1\)/ }));
 
   const { getFavoriteBuckets } = await import("./chatBucketPrefs");
   const favs = getFavoriteBuckets();
   expect(favs).toHaveLength(1);
   expect(favs[0].good).toBe(true);
   expect(favs[0].docIds).toEqual(["d1"]);
+  expect(favs[0].description).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
 });
 
 test("topbar Sources button opens the evidence dock in Advanced", async () => {

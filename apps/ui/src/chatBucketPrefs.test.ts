@@ -97,3 +97,24 @@ describe("chatBucketPrefs v2 per-user store", () => {
     vi.unstubAllGlobals();
   });
 });
+
+
+test("saveFavoriteFromChat upserts by key preserving createdAt and stores description (#1109)", async () => {
+  localStorage.clear();
+  const m = await import("./chatBucketPrefs");
+  m.saveFavoriteFromChat({ key: "turn-key", title: "First", docIds: ["b", "a"], description: "Ans 1" });
+  const created = m.getFavoriteBucketByKey("turn-key");
+  expect(created?.description).toBe("Ans 1");
+  expect(created?.docIds).toEqual(["b", "a"]);
+
+  m.saveFavoriteFromChat({ key: "turn-key", title: "Updated", docIds: ["a"], description: "Ans 2" });
+  const favs = m.getFavoriteBuckets();
+  expect(favs).toHaveLength(1);
+  expect(favs[0].title).toBe("Updated");
+  expect(favs[0].docIds).toEqual(["a"]);
+  expect(favs[0].description).toBe("Ans 2");
+  expect(favs[0].createdAt).toBe(created?.createdAt);
+
+  m.updateFavoriteBucketDescription("turn-key", "Edited description");
+  expect(m.getFavoriteBucketByKey("turn-key")?.description).toBe("Edited description");
+});

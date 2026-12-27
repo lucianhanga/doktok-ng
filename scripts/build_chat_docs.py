@@ -229,6 +229,21 @@ ENV_VARS: list[dict[str, str]] = [
         "desc": "CRAG-lite weak-evidence threshold triggering a broadened unfiltered + graph second pass (chat_deep_cr_min_score).",
     },
     {
+        "env": "DOKTOK_CHAT_AGGREGATE_CANDIDATE_CAP",
+        "default": "400",
+        "desc": "Maximum wide SQL candidate documents fetched for Tier B semantic verification (chat_aggregate_candidate_cap).",
+    },
+    {
+        "env": "DOKTOK_CHAT_AGGREGATE_JUDGE_BATCH_SIZE",
+        "default": "20",
+        "desc": "Candidate documents per batched LLM judge call in Tier B (chat_aggregate_judge_batch_size).",
+    },
+    {
+        "env": "DOKTOK_CHAT_AGGREGATE_JUDGE_MAX_CALLS",
+        "default": "12",
+        "desc": "Maximum batched judge calls per Tier B aggregate query; unchecked candidates are reported in scope (chat_aggregate_judge_max_calls).",
+    },
+    {
         "env": "DOKTOK_CHAT_AGENTIC_MAX_TOOL_ROUNDS",
         "default": "4",
         "desc": "Agentic tool-round budget input; tool_calls_limit in Pydantic AI is max(rounds*4, 12) (chat_agentic_max_tool_rounds).",
@@ -290,16 +305,19 @@ PIPELINES: dict[str, dict[str, Any]] = {
             },
             {
                 "key": "count",
-                "title": "1. Count / enumeration shortcut",
-                "model": "Quick model (keg) slot-fill only",
-                "loc": "chat.py _try_count → _try_llm_enumeration / parse_count_intent → count_documents SQL",
-                "summary": "Looks first for document-count / 'how many X are registered' questions and answers with exact SQL COUNT.",
+                "title": "1. Unified document aggregate shortcut (AggregatePlan)",
+                "model": "Quick model (keg) slot-fill only; Python formats numbers",
+                "loc": "chat.py _try_document_aggregate → query_plan.plan_document_aggregate → query_executor.execute_aggregate → format.format_aggregate_answer",
+                "summary": "Handles corpus count, exhaustive list, first/last/top-N extrema and group_count across Simple auto, Quick, Deep and Agentic before level pipelines.",
                 "bullets": [
-                    "Phase-1 LLM enumeration (looks_like_enumeration) uses the fast model only to fill type/entity slots, then runs exact SQL.",
-                    "If enumeration returns nothing, regex count intent (parse_count_intent) runs count_documents + count_answer.",
-                    "Returns a grounded RagAnswer when matched; returns None to fall through (never breaks chat).",
+                    "Cheap DE/EN/RO regex gate (passes_aggregate_gate) + explicit false-positive guards reject single-doc page counts, first installment / last payment facts and money sums before any LLM call.",
+                    "LLM fills typed AggregatePlan slots only (operation, doc_type, DE/EN/RO type_terms, exclude_terms, entity/entity_role, date range, time_field=document_date|created_at, order, limit<=200, group_by, semantic_criteria) with last ~6 history turns; parse_first_json + deterministic validation reject is_aggregate=false or false-positive questions.",
+                    "Tier A exact SQL: COUNT(DISTINCT d.id) over active tenant documents, doktok_fold title/filename LIKE (umlaut/ue variants) OR build_fts_tsquery chunk body match, title exclusions, KG canonical entity mentions (canonical_id CASE resolution, kg_entity_aliases) with document_entities fallback.",
+                    "Deterministic ordering by chosen time_field NULLS LAST, d.id ASC keyset cursor (next_cursor) with limit up to 200 (default 50 list, 1 extremum); never silently truncates at 25. Extremum notes how many matches have NULL document_date.",
+                    "group_count aggregates month/year via SQL GROUP BY (plus no-date bucket) or person/category per-doc deduped names in Python. Deterministic DE/EN/RO templates format grounded RagAnswer (grounded=True even for exact 0) with source_kind='document' citations (Simple T1 Document Bucket).",
+                    "Stream emits meta → memory → step (TraceStep kind=count) → token → sources → done(grounded=True) and persists answer, citations and steps.",
                 ],
-                "env": [],
+                "env": ["DOKTOK_CHAT_AGGREGATE_CANDIDATE_CAP=400"],
                 "sse": [
                     ("meta", {"type": "meta", "rewritten_query": None}),
                     (
@@ -323,9 +341,9 @@ PIPELINES: dict[str, dict[str, Any]] = {
                 "loc": "chat.py _try_aggregation → route_to_intent → PostgresRecordRepository.aggregate",
                 "summary": "Recognizes sum/total/average transaction questions and computes SQL aggregates over extracted structured records.",
                 "bullets": [
-                    "Only runs when count shortcut did not match and looks_like_aggregation is true.",
+                    "Only runs when the document aggregate shortcut did not match and looks_like_aggregation is true (money sums are explicitly excluded from AggregatePlan).",
                     "If aggregate() returns count == 0 (not an actual record match), falls through to semantic RAG.",
-                    "Non-stream returns RagAnswer directly; stream emits meta → token → sources → done.",
+                    "Non-stream returns RagAnswer directly; stream emits meta → memory → step → token → sources → done.",
                 ],
                 "env": [],
                 "sse": [
@@ -2611,14 +2629,13 @@ tr.fallback-no { opacity: .9; }
     <table class="filter-table">
       <thead><tr><th>Precedence</th><th>Shortcut</th><th>Trigger</th><th>Execution</th><th>Fallback on miss</th></tr></thead>
       <tbody>
-        <tr><td><strong>1</strong></td><td><strong>LLM enumeration → SQL</strong> (<code>_try_llm_enumeration</code>)</td><td><code>looks_like_enumeration(question)</code> (#957)</td><td>Quick model extracts structured filter slots only; <code>run_enumeration_llm</code> runs exact SQL COUNT / enumeration.</td><td>Returns <code>None</code> → regex count intent</td></tr>
-        <tr><td><strong>2</strong></td><td><strong>Regex count intent</strong> (<code>_try_count</code>)</td><td><code>parse_count_intent(question)</code></td><td><code>count_documents</code> exact SQL + <code>count_answer</code>.</td><td>Returns <code>None</code> → aggregation</td></tr>
+        <tr><td><strong>1</strong></td><td><strong>Unified document aggregate</strong> (<code>_try_document_aggregate</code>)</td><td><code>passes_aggregate_gate</code> (DE/EN/RO) + <code>plan_document_aggregate</code> (<code>AggregatePlan</code>, false-positive validated)</td><td>Count / list / extremum / group_count via exact parameterized SQL (<code>doktok_fold</code>, KG canonical person mentions, keyset cursor pagination), formatted deterministically in DE/EN/RO with <code>grounded=True</code> (including exact 0).</td><td>Returns <code>None</code> → money aggregation</td></tr>
         <tr><td><strong>3</strong></td><td><strong>Record aggregation</strong> (<code>_try_aggregation</code>)</td><td><code>looks_like_aggregation</code> (totals/spent/sums)</td><td><code>route_to_intent</code> (chat model) → <code>records.aggregate</code> SQL → <code>aggregation_answer</code>. Skips if <code>result.count == 0</code>.</td><td>Returns <code>None</code> → level pipeline</td></tr>
         <tr><td><strong>4</strong></td><td><strong>Time/date capability</strong> (<code>match_capability</code>)</td><td>≤ 12 words, strict <code>current_time</code> regex</td><td>Answered in Python inside Quick/Deep pipelines (zero LLM calls).</td><td>Falls through to understand step</td></tr>
       </tbody>
     </table>
   </div>
-  <div class="note-box">Shortcuts never throw into chat: any model, routing or SQL exception is caught, logged, and falls through to normal retrieval. In streaming mode, a matched shortcut still emits a clean <code>meta → memory (router) → token → sources → done</code> SSE sequence and is persisted on the thread.</div>
+  <div class="note-box">Shortcuts never throw into chat: any model, routing or SQL exception is caught, logged, and falls through to normal retrieval. In streaming mode, a matched shortcut still emits a clean <code>meta → memory → step → token → sources → done</code> SSE sequence and is persisted on the thread.</div>
 </section>
 
 <section class="doc-sec" id="memory">
@@ -3113,8 +3130,8 @@ JS_CODE = r"""
       models = 'None';
     } else if (/\b(how many|number of|count of|wie viele|how much.*invoices|numărul)\b/i.test(s)) {
       label = 'Enumeration / Count → exact SQL (or level pipeline if slots miss)'; pipe = 'shortcut';
-      why = 'Enumeration/count phrasing triggers _try_llm_enumeration (quick model fills structured slots only) and exact SQL COUNT, then falls back to regex count_documents if needed. Only when SQL routing returns no match does it fall through to semantic RAG.';
-      models = 'Quick model (slot fill) + PostgreSQL COUNT';
+      why = 'Aggregate gate passes question to AggregatePlan LLM slot-fill (with history); false-positive guards reject page counts / installment facts / money sums. Tier A runs exact SQL COUNT / keyset-paginated list / extrema / group_count and Python formats DE/EN/RO text with grounded=True (even for 0).';
+      models = 'Quick model (slot fill only) + PostgreSQL exact SQL';
     } else if (/\b(sum|total amount|total spent|average spent|summe aller|gesamtsumme)\b/i.test(s)) {
       label = 'Aggregation shortcut (SQL SUM/AVG) candidate'; pipe = 'shortcut';
       why = 'looks_like_aggregation matches financial total patterns; route_to_intent + records.aggregate compute SQL aggregates over structured records (if result.count == 0 it falls through to RAG).';

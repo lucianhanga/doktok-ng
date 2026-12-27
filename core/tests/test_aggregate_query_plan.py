@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+from doktok_contracts.schemas import ChatTurn
+from doktok_core.aggregation.query_plan import (
+    AggregatePlan,
+    build_aggregate_prompt,
+    parse_aggregate_plan,
+    passes_aggregate_gate,
+    plan_document_aggregate,
+)
+from doktok_core.config import Settings
+from pydantic import ValidationError
+
+
+class _RecordingModel:
+    def __init__(self, response: str) -> None:
+        self.response = response
+        self.prompts: list[str] = []
+
+    def complete(self, prompt: str, think: bool | None = None) -> str:
+        self.prompts.append(prompt)
+        return self.response
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many passports are registered?",
+        "List me all the documents which Viviana appears in",
+        "Give me the last (and the first) document Lucian signed",
+        "how many passports per person",
+        "and how many for Viviana?",
+        "Wie viele Führerscheine habe ich?",
+        "Liste alle Rechnungen von Rewe",
+        "Gib mir den letzten Vertrag",
+        "Welches ist das älteste Dokument?",
+        "Câte facturi am?",
+        "Listează toate contractele",
+        "Care este ultimul document încărcat?",
+    ],
+)
+def test_aggregate_gate_accepts_corpus_aggregate_questions(question: str) -> None:
+    assert passes_aggregate_gate(question) is True
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many pages are in invoice 123?",
+        "When is the first installment due?",
+        "What is the last payment amount?",
+        "How much did I spend at Rewe?",
+        "Wie viel habe ich bei Rewe ausgegeben?",
+        "Cât am cheltuit luna trecută?",
+        "Wie viele Seiten hat Rechnung 123?",
+        "Wann ist die erste Rate fällig?",
+        "Câte pagini are factura 123?",
+        "When does the contract expire?",
+        "What is the first name on invoice 42?",
+    ],
+)
+def test_aggregate_gate_rejects_false_positives(question: str) -> None:
+    assert passes_aggregate_gate(question) is False
+
+
+def test_plan_validation_and_limits() -> None:
+    plan = AggregatePlan(is_aggregate=True, operation="extremum")
+    assert plan.limit == 50
+    assert plan.entity_role == "person"
+    with pytest.raises(ValidationError):
+        AggregatePlan(is_aggregate=True, operation="sum")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        AggregatePlan(is_aggregate=True, operation="count", date_from="2024-13-99")
+    with pytest.raises(ValidationError):
+        AggregatePlan(is_aggregate=True, operation="list", limit=201)
+    with pytest.raises(ValidationError):
+        AggregatePlan(is_aggregate=True, operation="list", limit=0)
+
+
+def test_parse_aggregate_plan_json_fences_defaults_and_validation() -> None:
+    raw = (
+        'Sure! ```json\n{"is_aggregate": true, "operation": "extremum", '
+        '"doc_type": "contract", "type_terms": ["Vertrag", "contract", "contract"], '
+        '"order": "desc", "time_field": "created_at", "limit": 500, '
+        '"semantic_criteria": "  ", "exclude_terms": ["Antrag"]}\n``` done'
+    )
+    plan = parse_aggregate_plan(raw, question="Give me the last contract I uploaded")
+    assert plan is not None
+    assert plan.operation == "extremum"
+    assert plan.limit == 200  # clamped to maximum page limit
+    assert plan.order == "desc" and plan.time_field == "created_at"
+    assert plan.semantic_criteria is None
+    assert plan.type_terms == ["Vertrag", "contract"]
+    assert parse_aggregate_plan("no json here", question="list all invoices") is None
+    assert (
+        parse_aggregate_plan('{"is_aggregate": false, "operation": "count"}', "how many invoices")
+        is None
+    )
+    assert (
+        parse_aggregate_plan('{"is_aggregate": "yes", "operation": "count"}', "how many invoices")
+        is None
+    )
+
+    default_ext = parse_aggregate_plan(
+        '{"is_aggregate": true, "operation": "extremum"}', "Give me the first invoice"
+    )
+    assert default_ext is not None and default_ext.limit == 1 and default_ext.order == "asc"
+    group = parse_aggregate_plan(
+        '{"is_aggregate": true, "operation": "group_count", "doc_type": "passport"}',
+        "how many passports per person",
+    )
+    assert group is not None and group.group_by == "person" and group.operation == "group_count"
+
+
+@pytest.mark.parametrize(
+    ("question", "raw"),
+    [
+        (
+            "How many pages are in invoice 123?",
+            '{"is_aggregate": true, "operation": "count", "doc_type": "invoice"}',
+        ),
+        (
+            "When is the first installment due?",
+            '{"is_aggregate": true, "operation": "extremum", "order": "asc"}',
+        ),
+        (
+            "How much did I spend at Rewe?",
+            '{"is_aggregate": true, "operation": "count", "entity": "Rewe"}',
+        ),
+    ],
+)
+def test_parse_aggregate_plan_deterministic_false_positive_guard(question: str, raw: str) -> None:
+    assert parse_aggregate_plan(raw, question=question) is None
+
+
+def test_prompt_contains_compact_history_and_language_and_rejections() -> None:
+    history = [ChatTurn(role="user", content=f"turn-{i}") for i in range(8)]
+    prompt = build_aggregate_prompt("and last year?", history, answer_language="ro")
+    for i in range(2, 8):
+        assert f"turn-{i}" in prompt
+    assert "turn-0" not in prompt and "turn-1" not in prompt
+    assert "Romanian" in prompt or "ro" in prompt
+    for marker in ("page count", "installment", "money", "semantic_criteria", "created_at"):
+        assert marker in prompt
+
+
+def test_planner_uses_quick_model_only_after_gate_and_resolves_followup() -> None:
+    model = _RecordingModel(
+        '{"is_aggregate": true, "operation": "count", "doc_type": "passport", '
+        '"type_terms": ["Reisepass", "passport", "pașaport"], "entity": "Viviana", '
+        '"assumptions": ["Follow-up inherits passport kind"]}'
+    )
+    history = [
+        ChatTurn(role="user", content="How many passports are registered?"),
+        ChatTurn(role="assistant", content="There are 5 passports."),
+    ]
+    plan = plan_document_aggregate(
+        "and how many for Viviana?",
+        model,
+        history=history,
+        answer_language="en",
+    )
+    assert plan is not None
+    assert plan.entity == "Viviana" and plan.operation == "count"
+    assert len(model.prompts) == 1 and "How many passports are registered?" in model.prompts[0]
+
+    model2 = _RecordingModel("{}")
+    assert (
+        plan_document_aggregate(
+            "How much did I spend at Rewe?",
+            model2,
+        )
+        is None
+    )
+    assert model2.prompts == []
+
+
+def test_aggregate_settings_defaults() -> None:
+    s = Settings(env="test", _env_file=None)  # type: ignore[call-arg]
+    assert s.chat_aggregate_candidate_cap == 400
+    assert s.chat_aggregate_judge_batch_size == 20
+    assert s.chat_aggregate_judge_max_calls == 12
+    data: dict[str, Any] = json.loads('{"is_aggregate": true, "operation": "list"}')
+    assert AggregatePlan.model_validate(data).operation == "list"

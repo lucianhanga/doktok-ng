@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     # 3-level chat pipelines (#942): budget and memory recall knobs (env DOKTOK_*).
     chat_quick_top_k: int = 10
     chat_deep_top_k: int = 10
+    chat_aggregate_candidate_cap: int = 400
+    chat_aggregate_judge_batch_size: int = 20
+    chat_aggregate_judge_max_calls: int = 12
     # KAG background auto-merge (#1059): on by default, once a minute, high-confidence rule
     # (>5 group docs & >70% survivor share), every change audited in Activity.
     kg_auto_merge: bool = True

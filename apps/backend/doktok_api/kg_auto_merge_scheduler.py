@@ -19,6 +19,7 @@ from doktok_core.knowledge_graph.resolver import (
     AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE,
     AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE,
     AutoUniteSummary,
+    auto_fold_exact_orgs,
     is_resolution_running,
     run_auto_unite_pass,
 )
@@ -127,6 +128,20 @@ class KgAutoMergeScheduler:
                     max_groups_per_run=max_groups_per_run,
                     on_progress=_on_progress,
                 )
+                try:
+                    org_folded = auto_fold_exact_orgs(
+                        kg if kg is not None else self._kg_factory(),
+                        tenant_id,
+                        actor="kg-auto-merge-worker" if actor == "system" else actor,
+                    )
+                    if org_folded:
+                        logger.info(
+                            "kg auto-merge (%s): folded %d obvious ORG alias(es)",
+                            trigger,
+                            org_folded,
+                        )
+                except Exception as exc:  # noqa: BLE001 - never fail person auto-merge on ORG pass
+                    logger.warning("obvious ORG auto-fold skipped: %s", exc)
             except RuntimeError as exc:
                 duration_s = time.perf_counter() - start_perf
                 self._finish_run(state, trigger, duration_s, busy="kg_resolution_busy" in str(exc))

@@ -84,6 +84,7 @@ from doktok_contracts.schemas import (
 )
 from doktok_core.caching import BoundedTtlCache
 from doktok_core.knowledge_graph.person_match import propose_all_merges
+from doktok_core.knowledge_graph.person_name import choose_auto_person_display
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import entity_resolution_key
 from doktok_core.search_fold import alias_token_folds, fold_search_text
@@ -1497,30 +1498,61 @@ class PostgresKnowledgeGraphRepository:
         self._kg_epoch = getattr(self, "_kg_epoch", 0) + 1
         if not entities:
             return
-        # Identity (id) never mutates. Metadata merges (existing || new). Auto display_name is
-        # written/refreshed unless a human renamed the node (rename_entity sets display_name_auto
-        # to false in metadata, #968); normalized_value / canonical_id stay untouched.
+        # Identity (id) never mutates. Metadata merges (existing || new). Manual display_name
+        # overrides (display_name_auto=false) are never overwritten and keep their manual flag.
+        # PERSON auto display uses frequency votes + normalized_value spelling consistency (#1128)
+        # so one later OCR typo mention cannot overwrite a clean established spelling.
+        existing_by_id: dict[str, dict[str, Any]] = {}
+        with self._db.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            for row in cur.execute(
+                "SELECT id, display_name, metadata FROM kg_entities WHERE id = ANY(%s)",
+                ([e.id for e in entities],),
+            ).fetchall():
+                existing_by_id[row["id"]] = row
+
         with self._db.connection() as conn, conn.transaction():
             for entity in entities:
+                ex = existing_by_id.get(entity.id)
+                ex_meta: dict[str, Any] = dict(ex["metadata"] or {}) if ex else {}
+                ex_disp = ex["display_name"] if ex else None
+                ex_auto = str(ex_meta.get("display_name_auto", True)).lower() != "false"
+                merged_meta = {**ex_meta, **entity.metadata}
+                if not ex_auto:
+                    merged_meta["display_name_auto"] = False
+
+                if entity.entity_type.value == "PERSON":
+                    if ex_auto:
+                        disp_to_write, votes = choose_auto_person_display(
+                            ex_disp,
+                            ex_meta.get("display_name_votes"),
+                            entity.display_name,
+                            entity.normalized_value,
+                        )
+                        merged_meta["display_name_votes"] = votes
+                    else:
+                        disp_to_write = ex_disp
+                else:
+                    disp_to_write = (
+                        entity.display_name
+                        if (entity.display_name is not None and ex_auto)
+                        else ex_disp
+                    )
+
                 conn.execute(
                     "INSERT INTO kg_entities "
                     "(id, tenant_id, entity_type, normalized_value, display_name, metadata) "
                     "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
-                    "metadata = kg_entities.metadata || EXCLUDED.metadata, "
-                    "display_name = CASE "
-                    "  WHEN EXCLUDED.display_name IS NOT NULL "
-                    "   AND COALESCE(kg_entities.metadata->>'display_name_auto', 'true') "
-                    "       <> 'false' "
-                    "  THEN EXCLUDED.display_name "
-                    "  ELSE kg_entities.display_name END, "
+                    "metadata = EXCLUDED.metadata, "
+                    "display_name = EXCLUDED.display_name, "
                     "updated_at = now()",
                     (
                         entity.id,
                         entity.tenant_id,
                         entity.entity_type.value,
                         entity.normalized_value,
-                        entity.display_name,
-                        Json(entity.metadata),
+                        disp_to_write,
+                        Json(merged_meta),
                     ),
                 )
 
@@ -1719,6 +1751,11 @@ class PostgresKnowledgeGraphRepository:
             )
 
     def add_edges(self, edges: list[KgEdge], provenance: list[KgEdgeProvenance]) -> None:
+        # Never persist self-loop edges (#1128).
+        self_loop_ids = {e.id for e in edges if e.src_entity_id == e.dst_entity_id}
+        if self_loop_ids:
+            edges = [e for e in edges if e.id not in self_loop_ids]
+            provenance = [p for p in provenance if p.edge_id not in self_loop_ids]
         if not edges and not provenance:
             return
         with self._db.connection() as conn, conn.transaction():
@@ -1928,8 +1965,9 @@ class PostgresKnowledgeGraphRepository:
         query: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        connected_only: bool = False,
     ) -> list[KgEntity]:
-        """Paginated, filterable canonical node list, ordered by normalized_value ASC."""
+        """Paginated canonical nodes; connected_only filters degree>0 by degree desc (#1128)."""
         params: list[Any] = [tenant_id]
         where = ["tenant_id=%s", _KG_CANONICAL_ONLY]
         if entity_type is not None:
@@ -1949,11 +1987,19 @@ class PostgresKnowledgeGraphRepository:
                 conds.append("doktok_fold(normalized_value) %% %s")
                 params.append(fq)
             where.append(f"({' OR '.join(conds)})")
+        order_by = "normalized_value ASC"
+        if connected_only:
+            deg_expr = (
+                "(SELECT count(*) FROM kg_edges e "
+                "WHERE e.src_entity_id = kg_entities.id OR e.dst_entity_id = kg_entities.id)"
+            )
+            where.append(f"{deg_expr} > 0")
+            order_by = f"{deg_expr} DESC, normalized_value ASC"
         params.extend([limit, offset])
         sql = (
             f"SELECT {_KG_ENTITY_COLUMNS} "
             f"FROM kg_entities WHERE {' AND '.join(where)} "
-            "ORDER BY normalized_value ASC LIMIT %s OFFSET %s"
+            f"ORDER BY {order_by} LIMIT %s OFFSET %s"
         )
         with self._db.connection() as conn, conn.transaction():
             conn.execute("SELECT set_config('pg_trgm.similarity_threshold', %s, true)", ("0.35",))
@@ -2015,8 +2061,8 @@ class PostgresKnowledgeGraphRepository:
                 buckets[key] = []
                 order.append(key)
             buckets[key].append(_row_to_kg_entity(row))
-        # A pair is "resolved" - and hidden from the panel - when it is already linked by a
-        # RELATED_TO edge (#608) or was dismissed as "not family" (#609). Two bulk lookups, not
+        # A pair is hidden only when linked by a MANUAL family edge (#1128) or explicitly
+        # dismissed (#609); auto co-occurrence RELATED_TO never counts. Two bulk lookups, not
         # per-pair. A group with every pair resolved is dropped so the panel converges to empty.
         member_ids = [m.id for members in buckets.values() for m in members]
         resolved = self._related_person_pairs(tenant_id, member_ids) | self.dismissed_family_pairs(
@@ -2045,13 +2091,14 @@ class PostgresKnowledgeGraphRepository:
         return groups
 
     def _related_person_pairs(self, tenant_id: str, ids: list[str]) -> set[str]:
-        """Order-independent pair keys of the RELATED_TO edges among the given entity ids."""
+        """Order-independent keys of MANUAL family links only (auto RELATED_TO never counts)."""
         if not ids:
             return set()
         with self._db.connection() as conn:
             rows = conn.execute(
                 "SELECT src_entity_id, dst_entity_id FROM kg_edges "
                 "WHERE tenant_id=%s AND predicate='RELATED_TO' "
+                "AND COALESCE(metadata->>'source', '') = 'manual_family' "
                 "AND src_entity_id = ANY(%s) AND dst_entity_id = ANY(%s)",
                 (tenant_id, ids, ids),
             ).fetchall()
@@ -2143,6 +2190,11 @@ class PostgresKnowledgeGraphRepository:
         for edge_id, src, predicate, dst in affected:
             new_src = canonical_id if src == alias_id else src
             new_dst = canonical_id if dst == alias_id else dst
+            if new_src == new_dst:
+                # Edge between merged pair collapses to nothing — no self-loop (#1128).
+                conn.execute("DELETE FROM kg_edge_provenance WHERE edge_id=%s", (edge_id,))
+                conn.execute("DELETE FROM kg_edges WHERE id=%s", (edge_id,))
+                continue
             new_id = canonical_edge_id(tenant_id, new_src, predicate, new_dst)
             if new_id == edge_id:
                 continue

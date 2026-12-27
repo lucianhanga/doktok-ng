@@ -69,10 +69,11 @@ from doktok_core.entities.ner import (
     normalize_ner_name,
     split_postal_place,
 )
+from doktok_core.knowledge_graph.hygiene import employment_evidence_verdict
 from doktok_core.knowledge_graph.person_name import clean_person_name, person_name_metadata
 from doktok_core.knowledge_graph.predicates import (
     ALLOWED_PREDICATES,
-    DETERMINISTIC_PREDICATES,
+    MODEL_EXCLUDED_PREDICATES,
     PREDICATE_TYPE_PAIRS,
     canonical_edge_id,
 )
@@ -584,6 +585,7 @@ class RelationExtractFeature:
     """
 
     name = "relations"
+    # version stays 1 (#1128): tightened rules apply to new runs without a corpus-wide LLM re-run.
     version = 1
     dependencies = ("entities", "ner", "entity_graph")
 
@@ -687,20 +689,28 @@ class RelationExtractFeature:
             # a model-claimed one is by definition unverified and is dropped.
             if (
                 triple.predicate not in ALLOWED_PREDICATES
-                or triple.predicate in DETERMINISTIC_PREDICATES
+                or triple.predicate in MODEL_EXCLUDED_PREDICATES
             ):
                 dropped += 1
                 continue
+            # EMPLOYED_BY requires explicit employment evidence; clear customer evidence is
+            # re-classified to CUSTOMER_OF and unsupported letterhead guesses dropped (#1128).
+            pred = triple.predicate
+            if pred == "EMPLOYED_BY":
+                pred = employment_evidence_verdict(triple.evidence) or ""
+                if not pred:
+                    dropped += 1
+                    continue
             # Type pair must match the predicate's allowed pairs
             type_pair = (triple.subject_type, triple.object_type)
             if type_pair not in PREDICATE_TYPE_PAIRS[triple.predicate]:
                 dropped += 1
                 continue
             # Evidence must be non-empty
-            if not triple.evidence.strip():
+            if not triple.evidence.strip() or subj_norm == obj_norm:
                 dropped += 1
                 continue
-            valid_triples.append((triple, subj_norm, obj_norm))
+            valid_triples.append((triple, subj_norm, obj_norm, pred))
 
         if dropped:
             logger.info(
@@ -716,18 +726,20 @@ class RelationExtractFeature:
         aliases = self._kg.alias_map(tenant_id)
         edges_map: dict[str, KgEdge] = {}  # edge_id -> edge
         provenance_rows: list[KgEdgeProvenance] = []
-        for triple, subj_norm, obj_norm in valid_triples:
+        for triple, subj_norm, obj_norm, pred in valid_triples:
             subj_type = entity_set[subj_norm]
             obj_type = entity_set[obj_norm]
             src_id = resolve_canonical_node_id(aliases, tenant_id, subj_type, subj_norm)
             dst_id = resolve_canonical_node_id(aliases, tenant_id, obj_type, obj_norm)
-            edge_id = canonical_edge_id(tenant_id, src_id, triple.predicate, dst_id)
+            if src_id == dst_id:
+                continue
+            edge_id = canonical_edge_id(tenant_id, src_id, pred, dst_id)
             if edge_id not in edges_map:
                 edges_map[edge_id] = KgEdge(
                     id=edge_id,
                     tenant_id=tenant_id,
                     src_entity_id=src_id,
-                    predicate=triple.predicate,
+                    predicate=pred,
                     dst_entity_id=dst_id,
                 )
             provenance_rows.append(

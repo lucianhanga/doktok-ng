@@ -164,6 +164,7 @@ class FakeKnowledgeGraphRepository:
         query: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        connected_only: bool = False,
     ) -> list[KgEntity]:
         rows = sorted(self._nodes.values(), key=lambda n: n.normalized_value)
         if entity_type is not None:
@@ -693,3 +694,30 @@ def test_kg_nodes_query_is_length_bounded() -> None:
     # F-39 (#651): the KG substring filter feeds an ILIKE scan - bound the input length.
     resp = _client().get(f"/api/v1/entities/nodes?q={'x' * 501}", headers=_auth())
     assert resp.status_code == 422
+
+
+def test_nodes_route_forwards_connected_only_flag() -> None:
+    from types import SimpleNamespace
+
+    from doktok_api.routers.entities import list_kg_nodes
+
+    captured: dict[str, object] = {}
+
+    class _FakeKg:
+        def list_entities_page(self, tenant_id: str, **kwargs: object) -> list[object]:
+            captured["tenant_id"] = tenant_id
+            captured.update(kwargs)
+            return []
+
+    out = list_kg_nodes(
+        tenant=SimpleNamespace(tenant_id="t-x"),  # type: ignore[arg-type]
+        kg=_FakeKg(),  # type: ignore[arg-type]
+        entity_type=None,
+        q=None,
+        limit=10,
+        offset=0,
+        connected_only=True,
+    )
+    assert out == []
+    assert captured["connected_only"] is True
+    assert captured["limit"] == 10

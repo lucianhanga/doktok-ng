@@ -16,7 +16,7 @@ import httpx
 from doktok_contracts.media import ExtractedRelation, LlmUsage
 from doktok_core.aggregation.windowing import window_text
 from doktok_core.entities.ner import normalize_ner_name
-from doktok_core.knowledge_graph.predicates import DETERMINISTIC_PREDICATES, PREDICATE_TYPE_PAIRS
+from doktok_core.knowledge_graph.predicates import MODEL_EXCLUDED_PREDICATES, PREDICATE_TYPE_PAIRS
 
 from doktok_provider_ollama.usage import usage_from_chat
 
@@ -60,7 +60,7 @@ def _build_system(entity_list_str: str) -> str:
     # model - the circuit-breaker would drop them anyway.
     predicate_lines = []
     for pred, pairs in PREDICATE_TYPE_PAIRS.items():
-        if pred in DETERMINISTIC_PREDICATES:
+        if pred in MODEL_EXCLUDED_PREDICATES:
             continue
         targets = " or ".join(f"{obj}" for _, obj in pairs)
         # All pairs for one predicate share the same subject side by design; pick first for brevity.

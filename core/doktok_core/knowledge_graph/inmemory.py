@@ -34,6 +34,7 @@ from doktok_core.knowledge_graph.entity_resolution import (
     trigram_similarity,
 )
 from doktok_core.knowledge_graph.person_match import propose_all_merges
+from doktok_core.knowledge_graph.person_name import choose_auto_person_display
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import entity_resolution_key
 from doktok_core.search_fold import fold_search_text
@@ -70,22 +71,43 @@ class InMemoryKnowledgeGraphRepository:
     def upsert_entities(self, entities: list[KgEntity]) -> None:
         self._touch_kg()
         for entity in entities:
-            # Identity (id) is immutable; metadata merges and auto display_name refreshes unless
-            # manually renamed (display_name_auto=false) - mirrors the Postgres upsert (#968).
             existing = self._entities.get(entity.id)
             if existing is None:
-                self._entities[entity.id] = entity.model_copy(deep=True)
+                if entity.entity_type == EntityType.PERSON:
+                    disp, votes = choose_auto_person_display(
+                        None, None, entity.display_name, entity.normalized_value
+                    )
+                    meta = {**entity.metadata, "display_name_votes": votes}
+                    self._entities[entity.id] = entity.model_copy(
+                        update={"display_name": disp, "metadata": meta}, deep=True
+                    )
+                else:
+                    self._entities[entity.id] = entity.model_copy(deep=True)
             else:
+                ex_auto = str(existing.metadata.get("display_name_auto", True)).lower() != "false"
                 merged = {**existing.metadata, **entity.metadata}
-                new_display = existing.display_name
-                if (
-                    entity.display_name is not None
-                    and str(existing.metadata.get("display_name_auto", True)).lower() != "false"
-                ):
-                    new_display = entity.display_name
-                if merged != existing.metadata or new_display != existing.display_name:
+                if not ex_auto:
+                    merged["display_name_auto"] = False
+                if entity.entity_type == EntityType.PERSON:
+                    if ex_auto:
+                        disp, votes = choose_auto_person_display(
+                            existing.display_name,
+                            existing.metadata.get("display_name_votes"),
+                            entity.display_name,
+                            entity.normalized_value,
+                        )
+                        merged["display_name_votes"] = votes
+                    else:
+                        disp = existing.display_name
+                else:
+                    disp = (
+                        entity.display_name
+                        if (entity.display_name is not None and ex_auto)
+                        else existing.display_name
+                    )
+                if merged != existing.metadata or disp != existing.display_name:
                     self._entities[entity.id] = existing.model_copy(
-                        update={"metadata": merged, "display_name": new_display}, deep=True
+                        update={"metadata": merged, "display_name": disp}, deep=True
                     )
 
     def replace_mentions_for_document(
@@ -262,11 +284,13 @@ class InMemoryKnowledgeGraphRepository:
         self._edges = {eid: e for eid, e in self._edges.items() if e.evidence_count > 0}
 
     def add_edges(self, edges: list[KgEdge], provenance: list[KgEdgeProvenance]) -> None:
+        self_loop_ids = {e.id for e in edges if e.src_entity_id == e.dst_entity_id}
         for edge in edges:
-            if edge.id not in self._edges:
+            if edge.src_entity_id != edge.dst_entity_id and edge.id not in self._edges:
                 self._edges[edge.id] = edge.model_copy(deep=True)
         for prov in provenance:
-            self._provenance.setdefault(prov.id, prov.model_copy(deep=True))
+            if prov.edge_id not in self_loop_ids:
+                self._provenance.setdefault(prov.id, prov.model_copy(deep=True))
         for eid in {e.id for e in edges} | {p.edge_id for p in provenance}:
             if eid in self._edges:
                 count = sum(1 for p in self._provenance.values() if p.edge_id == eid)
@@ -380,8 +404,18 @@ class InMemoryKnowledgeGraphRepository:
         query: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        connected_only: bool = False,
     ) -> list[KgEntity]:
         rows = [e for e in self._entities.values() if e.tenant_id == tenant_id and is_canonical(e)]
+        deg: dict[str, int] = {}
+        if connected_only:
+            for ed in self._edges.values():
+                if ed.tenant_id != tenant_id:
+                    continue
+                deg[ed.src_entity_id] = deg.get(ed.src_entity_id, 0) + 1
+                if ed.dst_entity_id != ed.src_entity_id:
+                    deg[ed.dst_entity_id] = deg.get(ed.dst_entity_id, 0) + 1
+            rows = [e for e in rows if deg.get(e.id, 0) > 0]
         if entity_type is not None:
             rows = [e for e in rows if e.entity_type == entity_type]
         if query is not None:
@@ -402,7 +436,11 @@ class InMemoryKnowledgeGraphRepository:
                 return False
 
             rows = [e for e in rows if _matches(e)]
-        rows.sort(key=lambda e: e.normalized_value)
+        rows.sort(
+            key=(lambda e: (-deg.get(e.id, 0), e.normalized_value))
+            if connected_only
+            else (lambda e: e.normalized_value)
+        )
         return [e.model_copy(deep=True) for e in rows[offset : offset + limit]]
 
     def get_entities(self, tenant_id: str, entity_ids: Sequence[str]) -> list[KgEntity]:
@@ -433,11 +471,13 @@ class InMemoryKnowledgeGraphRepository:
             if not fam:
                 continue
             buckets.setdefault(fam.lower(), []).append(e.model_copy(deep=True))
-        # Resolved (hidden) pairs: already RELATED_TO-linked (#608) or dismissed (#609).
+        # Resolved (hidden) pairs: manual family links only (#1128) or dismissed (#609).
         related = {
             family_pair_key(e.src_entity_id, e.dst_entity_id)
             for e in self._edges.values()
-            if e.tenant_id == tenant_id and e.predicate == "RELATED_TO"
+            if e.tenant_id == tenant_id
+            and e.predicate == "RELATED_TO"
+            and e.metadata.get("source") == "manual_family"
         }
         resolved = related | self.dismissed_family_pairs(tenant_id)
         groups: list[KgSurnameGroup] = []
@@ -855,6 +895,11 @@ class InMemoryKnowledgeGraphRepository:
         for edge in affected:
             new_src = canonical_id if edge.src_entity_id == alias_id else edge.src_entity_id
             new_dst = canonical_id if edge.dst_entity_id == alias_id else edge.dst_entity_id
+            if new_src == new_dst:
+                for pid in [pid for pid, p in self._provenance.items() if p.edge_id == edge.id]:
+                    del self._provenance[pid]
+                del self._edges[edge.id]
+                continue
             new_id = canonical_edge_id(tenant_id, new_src, edge.predicate, new_dst)
             if new_id == edge.id:
                 continue

@@ -16820,3 +16820,83 @@ button.ov-warn-line:hover {
     font-size: 0.74rem;
   }
 }
+
+/* KG Step A item 4 (#1128): connected-only default + meaningful relation filter */
+.kg-show-isolated-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin: 4px 0 6px;
+  cursor: pointer;
+  min-height: 28px;
+}
+.kg-show-isolated-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.kg-pred-filter {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.kg-pred-filter-btn {
+  background: none;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  border-radius: 12px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 3px 10px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.kg-pred-filter-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.kg-pred-reset {
+  font-size: 0.74rem;
+}
+.kg-pred-pop {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  background: var(--surface-2, var(--surface));
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 4px 10px;
+  width: min(460px, 90vw);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+}
+.kg-pred-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  min-height: 32px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.kg-pred-opt input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+@media (pointer: coarse) {
+  .kg-show-isolated-toggle {
+    min-height: 44px;
+  }
+  .kg-pred-filter-btn {
+    min-height: 44px;
+  }
+  .kg-pred-opt {
+    min-height: 44px;
+  }
+}

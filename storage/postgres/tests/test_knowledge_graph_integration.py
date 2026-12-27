@@ -474,23 +474,31 @@ def _link_related(db: Database, tenant: str, a: str, b: str) -> None:
 
 
 def test_shared_surname_hidden_pairs_reflect_links_and_dismissals(db: Database) -> None:
-    """#608/#609: a pair already linked by a RELATED_TO edge, or dismissed, is reported as a
-    hidden pair; an unresolved pair is not."""
+    """Only manual family links and dismissals hide pairs (#1128); auto RELATED_TO does not."""
     kg = PostgresKnowledgeGraphRepository(db)
     a = _person_node(TENANT_608, "Ana Hanga", "Hanga")
     b = _person_node(TENANT_608, "Bea Hanga", "Hanga")
     c = _person_node(TENANT_608, "Cara Hanga", "Hanga")
     kg.upsert_entities([a, b, c])
-    _link_related(db, TENANT_608, a.id, b.id)  # already related -> hidden (#608)
-    kg.dismiss_family_pair(TENANT_608, family_pair_key(a.id, c.id))  # dismissed -> hidden (#609)
+    _link_related(db, TENANT_608, a.id, b.id)  # auto co-occurrence RELATED_TO -> NOT hidden (#1128)
+    lo, hi = sorted((a.id, b.id))
+    with db.connection() as conn:
+        conn.execute(
+            'UPDATE kg_edges SET metadata=\'{"source":"manual_family"}\'::jsonb '
+            "WHERE tenant_id=%s AND predicate='RELATED_TO' "
+            "AND src_entity_id=%s AND dst_entity_id=%s",
+            (TENANT_608, lo, hi),
+        )
+    # c linked by auto edge to b stays unhidden, then dismissed -> hidden
+    _link_related(db, TENANT_608, b.id, c.id)
+    kg.dismiss_family_pair(TENANT_608, family_pair_key(a.id, c.id))
 
     groups = kg.list_shared_surname_groups(TENANT_608)
-
     assert len(groups) == 1
     hidden = {tuple(p) for p in groups[0].hidden_pairs}
-    assert tuple(sorted((a.id, b.id))) in hidden
-    assert tuple(sorted((a.id, c.id))) in hidden
-    assert tuple(sorted((b.id, c.id))) not in hidden  # the one pair left to review
+    assert tuple(sorted((a.id, b.id))) in hidden  # manual now
+    assert tuple(sorted((a.id, c.id))) in hidden  # dismissed
+    assert tuple(sorted((b.id, c.id))) not in hidden  # auto-only not hidden
 
 
 def test_shared_surname_group_dropped_when_all_pairs_resolved(db: Database) -> None:

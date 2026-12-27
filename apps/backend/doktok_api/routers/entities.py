@@ -177,9 +177,15 @@ def list_kg_nodes(
     q: Annotated[str | None, Query(max_length=500)] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    connected_only: Annotated[bool, Query()] = False,
 ) -> list[KgEntity]:
     return kg.list_entities_page(
-        tenant.tenant_id, entity_type=entity_type, query=q, limit=limit, offset=offset
+        tenant.tenant_id,
+        entity_type=entity_type,
+        query=q,
+        limit=limit,
+        offset=offset,
+        connected_only=connected_only,
     )
 
 

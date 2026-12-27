@@ -40,6 +40,14 @@ ALLOWED_PREDICATES: frozenset[str] = frozenset(PREDICATE_TYPE_PAIRS)
 # triple that claims one.
 DETERMINISTIC_PREDICATES: frozenset[str] = frozenset({"HAS_POSTAL_CODE"})
 
+# Predicates that must never be produced by automated/model extraction (#1128):
+# RELATED_TO from model proximity is name-co-occurrence noise and is not family evidence.
+# Manual family confirmation (metadata.source='manual_family') still uses RELATED_TO directly.
+NON_MODEL_PREDICATES: frozenset[str] = frozenset({"RELATED_TO"})
+
+# Full set excluded from relation-extractor prompts and model circuit-breaker.
+MODEL_EXCLUDED_PREDICATES: frozenset[str] = DETERMINISTIC_PREDICATES | NON_MODEL_PREDICATES
+
 
 def canonical_edge_id(
     tenant_id: str, src_entity_id: str, predicate: str, dst_entity_id: str

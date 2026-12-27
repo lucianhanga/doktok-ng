@@ -32,6 +32,11 @@ import type { UiMode } from "./mode";
 import { KgFlowView } from "./KgFlowView";
 import { loadJSON, saveJSON } from "./persist";
 import {
+  ALL_KNOWN_KG_PREDICATES,
+  computePredicateVisibleNodeIds,
+  DEFAULT_MEANINGFUL_PREDICATES,
+} from "./kgGraphFilters";
+import {
   UniteEntitiesModal,
   type UniteCandidate,
   type UniteCompletedInfo,
@@ -45,6 +50,7 @@ const KG_RAIL_DEFAULT_W = 240;
 const KG_RAIL_MIN_W = 180;
 const KG_RAIL_MAX_W = 600;
 const KG_MODE_KEY = "kg-presentation-mode";
+const KG_SHOW_ISOLATED_KEY = "doktok.kg.showIsolated";
 type KgGraphMode = "canvas" | "flow";
 
 function clampRailWidth(px: number, maxPx: number = KG_RAIL_MAX_W): number {
@@ -347,6 +353,13 @@ export function KnowledgeGraphPanel({
   const [railLoading, setRailLoading] = useState(false);
   const [railError, setRailError] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState("");
+  const [showIsolated, setShowIsolated] = useState<boolean>(() =>
+    loadJSON<boolean>(KG_SHOW_ISOLATED_KEY, false),
+  );
+  const [enabledPredicates, setEnabledPredicates] = useState<Set<string>>(
+    () => new Set(DEFAULT_MEANINGFUL_PREDICATES),
+  );
+  const [predFilterOpen, setPredFilterOpen] = useState(false);
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
@@ -463,11 +476,30 @@ export function KnowledgeGraphPanel({
     });
   }
 
+  const predicateVisibleNodeIds = useMemo(() => {
+    const keep = new Set<string>();
+    if (focusId) keep.add(focusId);
+    if (selectedNode?.entity.id) keep.add(selectedNode.entity.id);
+    for (const r of focusRoots) keep.add(r.id);
+    return computePredicateVisibleNodeIds(
+      graphEdges.map(e => ({
+        src: resolveEndpointId(e as unknown as LinkObject, "source"),
+        dst: resolveEndpointId(e as unknown as LinkObject, "target"),
+        predicate: e.predicate,
+      })),
+      enabledPredicates,
+      keep,
+    );
+  }, [graphEdges, enabledPredicates, focusId, focusRoots, selectedNode]);
+
   function nodeVisible(node: NodeObject): boolean {
-    return !hiddenTypes.has((node as unknown as GraphNode).entityType);
+    const gn = node as unknown as GraphNode;
+    return !hiddenTypes.has(gn.entityType) && predicateVisibleNodeIds.has(gn.id);
   }
 
   function linkVisible(link: LinkObject): boolean {
+    const pred = (link as unknown as GraphLink).predicate;
+    if (!enabledPredicates.has(pred)) return false;
     if (hiddenTypes.size === 0) return true;
     const st = nodeTypeById.get(resolveEndpointId(link, "source"));
     const tt = nodeTypeById.get(resolveEndpointId(link, "target"));
@@ -655,6 +687,7 @@ export function KnowledgeGraphPanel({
         type: typeFilter || undefined,
         q: debouncedSearch.trim() || undefined,
         limit: 100,
+        connected_only: !showIsolated,
       },
       c.signal,
     )
@@ -670,7 +703,7 @@ export function KnowledgeGraphPanel({
         setRailLoading(false);
       });
     return () => c.abort();
-  }, [typeFilter, debouncedSearch, railNonce]);
+  }, [typeFilter, debouncedSearch, railNonce, showIsolated]);
 
   // ---- Neighborhood merge ----
 
@@ -1717,6 +1750,19 @@ export function KnowledgeGraphPanel({
             value={searchInput}
             onChange={e => setSearchInput(e.target.value)}
           />
+          <label className="kg-show-isolated-toggle">
+            <input
+              type="checkbox"
+              aria-label="Show isolated entities"
+              checked={showIsolated}
+              onChange={e => {
+                const v = e.target.checked;
+                setShowIsolated(v);
+                saveJSON(KG_SHOW_ISOLATED_KEY, v);
+              }}
+            />
+            <span>Show isolated</span>
+          </label>
   
           <div aria-live="polite" aria-busy={railLoading}>
             {railLoading ? (
@@ -2420,6 +2466,60 @@ export function KnowledgeGraphPanel({
           {mergeMsg.text}
         </p>
       )}
+
+      {graphNodes.length > 0 && (() => {
+        const present = Array.from(new Set(graphEdges.map(e => e.predicate))).sort();
+        const allPreds = Array.from(new Set([...present, ...ALL_KNOWN_KG_PREDICATES])).sort();
+        const isDefault = enabledPredicates.size === DEFAULT_MEANINGFUL_PREDICATES.length &&
+          DEFAULT_MEANINGFUL_PREDICATES.every(p => enabledPredicates.has(p));
+        return (
+          <div className="kg-pred-filter">
+            <button
+              type="button"
+              className="kg-pred-filter-btn"
+              aria-expanded={predFilterOpen}
+              aria-label="Filter relationship types"
+              onClick={() => setPredFilterOpen(v => !v)}
+            >
+              Relations ({enabledPredicates.size}/{allPreds.length})
+            </button>
+            {!isDefault && (
+              <button
+                type="button"
+                className="link-button kg-pred-reset"
+                aria-label="Reset predicates to default"
+                onClick={() => setEnabledPredicates(new Set(DEFAULT_MEANINGFUL_PREDICATES))}
+              >
+                Default
+              </button>
+            )}
+            {predFilterOpen && (
+              <div className="kg-pred-pop" role="group" aria-label="Relationship types">
+                {allPreds.map(pred => {
+                  const on = enabledPredicates.has(pred);
+                  return (
+                    <label key={pred} className="kg-pred-opt">
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() => {
+                          setEnabledPredicates(prev => {
+                            const next = new Set(prev);
+                            if (next.has(pred)) next.delete(pred);
+                            else next.add(pred);
+                            return next;
+                          });
+                        }}
+                      />
+                      <span>{pred}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Type legend (only when there are graph nodes) */}
       {graphNodes.length > 0 && (

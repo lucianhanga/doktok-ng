@@ -439,3 +439,40 @@ Opened via `Insights → Knowledge Graph → Duplicates inbox`. Uses a dry-run p
   predicates, never MERGE inputs.
 - Manual and extracted edges are both evidence-backed; keep `evidence_count` derived from
   provenance rows.
+
+## Step A KG hygiene (#1128, items 2–4)
+
+- **Person display names & `family_name`:** auto `display_name` is chosen by frequency votes plus
+  spelling consistency with `normalized_value` (an OCR typo mention like `Cortirlea` never overwrites
+  the established `Cotirlea`). `display_name_auto=false` (manual rename) is preserved permanently.
+  OCR letter-spaced runs (`H a n g a` → `Hanga`) collapse before name parsing; 1-letter surnames are
+  never stored in `metadata.family_name` (fixes fake `'A'` surname groups from spaced OCR).
+- **Edge rules:**
+  - Self-loops are never inserted (`add_edges` guard) and edges *between two entities being merged*
+    are dropped during `_repoint_edges` instead of collapsing into self-loops.
+  - Model extractors no longer offer or accept `RELATED_TO` (`MODEL_EXCLUDED_PREDICATES`); only manual
+    family confirmations write `RELATED_TO` (`metadata.source='manual_family'`). Only manual family
+    links (or explicit dismissals) hide surname-hint pairs — automatic `RELATED_TO` no longer stands
+    in for family.
+  - `EMPLOYED_BY` model claims require explicit employment evidence (`employment_evidence_verdict`):
+    explicit customer evidence re-classifies to `CUSTOMER_OF`; patient-letterhead proximity or
+    unsupported snippets are dropped. `HAS_POSTAL_CODE` and `RELATED_TO` are excluded from model prompts.
+  - Obvious ORG duplicates (identical diacritic-folded alphanumeric key ignoring spaces/punctuation,
+    ≥6 non-digit chars) fold automatically via `auto_org_exact` after each scheduled auto-merge pass
+    using reversible `merge_entities` lineage.
+- **Graph UI defaults:** left entity list loads `connected_only=true` (degree > 0, sorted by degree)
+  with a **Show isolated** toggle; canvas relation filter defaults to meaningful structural predicates
+  (`EMPLOYED_BY`, `INSURED_BY`, `BANKS_WITH`, `CONTRACTS_WITH`, `RESIDES_IN`, `REPRESENTED_BY`) and every
+  relation can be toggled on/off from the `Relations` popover.
+
+### One-time cleanup / backfill for existing graphs
+
+Runs inside the backend container (`DOKTOK_DATABASE_URL` already set there); **dry-run is default**:
+
+```bash
+docker exec doktok-prod-backend python -m doktok_api.kg_hygiene           # dry-run: counts only
+docker exec doktok-prod-backend python -m doktok_api.kg_hygiene --apply   # apply cleanup
+```
+
+Order: ORG folds first, then person labels, then edge cleanup — idempotent on re-run. No feature
+version was bumped (`relations` stays version 1), so no corpus-wide LLM re-extraction is triggered.

@@ -1211,6 +1211,7 @@ class KnowledgeGraphRepository(Protocol):
         query: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        connected_only: bool = False,
     ) -> list[KgEntity]:
         """Paginated, filterable canonical node list for the KG traversal UI (KAG Phase 1).
 

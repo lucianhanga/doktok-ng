@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from typing import Any
+
 from doktok_retrieval_hybrid.retriever import _fuse, _fuse_fts
 
 
-def _row(cid: str, rank: float = 1.0, dist: float = 0.2) -> dict:
+def _row(cid: str, rank: float = 1.0, dist: float = 0.2) -> dict[str, Any]:
     return {
         "chunk_id": cid,
         "document_id": f"doc-{cid}",

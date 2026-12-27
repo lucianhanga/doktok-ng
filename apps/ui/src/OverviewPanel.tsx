@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ChangeEvent } from "react";
 
 import {
@@ -692,6 +692,48 @@ function writeStatsSnapshot(key: string, stats: Stats, updatedAt: number): void 
   }
 }
 
+const OV_QUICK_TILES: Array<{ key: string; label: string; icon: ReactNode }> = [
+  {
+    key: "search",
+    label: "Search",
+    icon: (
+      <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <line x1="16.5" y1="16.5" x2="21" y2="21" />
+      </svg>
+    ),
+  },
+  {
+    key: "chat",
+    label: "Chat",
+    icon: (
+      <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M20 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z" />
+      </svg>
+    ),
+  },
+  {
+    key: "favorites",
+    label: "Favorites",
+    icon: (
+      <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <polygon points="12 3 14.8 8.6 21 9.5 16.5 13.9 17.6 20.1 12 17.1 6.4 20.1 7.5 13.9 3 9.5 9.2 8.6 12 3" />
+      </svg>
+    ),
+  },
+  {
+    key: "history",
+    label: "History",
+    icon: (
+      <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3.5 12a8.5 8.5 0 1 0 2.4-5.9L3.5 8.2" />
+        <path d="M3.5 4v4.2h4.2" />
+        <path d="M12 7.5V12l3 1.8" />
+      </svg>
+    ),
+  },
+];
+
 export function OverviewPanel({
   mode = "simple",
   active = true,
@@ -712,7 +754,7 @@ export function OverviewPanel({
   const isPhone = useMediaQuery("(max-width: 640px)");
   const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [, setLoading] = useState(false);
   const pendingLoads = useRef(0);
   const [stats, setStats] = useState<Stats | null>(initialSnapshot?.stats ?? null);
   const [statsUpdatedAt, setStatsUpdatedAt] = useState<number | null>(initialSnapshot?.updatedAt ?? null);
@@ -1131,27 +1173,12 @@ export function OverviewPanel({
               </div>
             ) : (
               <>
-                {onShowDocumentsFilter ? (
-                  <button
-                    type="button"
-                    className="ov-p1-status"
-                    aria-label={isActive ? `Processing ${statusCount} files — open processing documents` : "All caught up — open processing documents"}
-                    onClick={() => onShowDocumentsFilter({ statuses: ["processing"] })}
-                  >
-                    <span className="ov-status-left">
-                      <span className={`ov-dot ${isActive ? "ov-dot-acc" : "ov-dot-ok"}`} aria-hidden="true" />
-                      {isActive ? `Processing ${statusCount} ${statusCount === 1 ? "file" : "files"}` : "All caught up"}
-                    </span>
-                    <span className="ov-chev" aria-hidden="true">›</span>
-                  </button>
-                ) : (
-                  <div className="ov-p1-status">
-                    <span className="ov-status-left">
-                      <span className={`ov-dot ${isActive ? "ov-dot-acc" : "ov-dot-ok"}`} aria-hidden="true" />
-                      {isActive ? `Processing ${statusCount} ${statusCount === 1 ? "file" : "files"}` : "All caught up"}
-                    </span>
-                  </div>
-                )}
+                <div className="ov-p1-status ov-status-plain">
+                  <span className="ov-status-left">
+                    <span className={`ov-dot ${isActive ? "ov-dot-acc" : "ov-dot-ok"}`} aria-hidden="true" />
+                    {isActive ? `Processing ${statusCount} ${statusCount === 1 ? "file" : "files"}` : "All caught up"}
+                  </span>
+                </div>
                 <div className={`ov-p1-track${isActive ? " is-active" : ""}`} aria-hidden="true">
                   <div className="ov-p1-fill" style={{ width: `${isActive ? progressPct : 100}%` }} />
                 </div>
@@ -1175,17 +1202,15 @@ export function OverviewPanel({
             </div>
           )}
 
-          <div className="ov-meta-row">
-            {metaFreshContent}
-            <button
-              type="button"
-              className="ov-refresh-mini"
-              onClick={load}
-              aria-label="Refresh"
-              title="Refresh now (R)"
-            >
-              <span className={statsBusy || loading ? "ov-spin" : ""} aria-hidden="true">↻</span>
-            </button>
+          {metaFreshContent && <div className="ov-meta-row">{metaFreshContent}</div>}
+
+          <div className="ov-quick-tiles" role="group" aria-label="Quick tiles">
+            {OV_QUICK_TILES.map((t) => (
+              <button key={t.key} type="button" className="ov-quick-tile">
+                {t.icon}
+                <span className="ov-quick-tile-label">{t.label}</span>
+              </button>
+            ))}
           </div>
 
           <UploadToast upload={upload} />

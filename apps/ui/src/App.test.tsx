@@ -497,12 +497,15 @@ test("Simple Overview P1 status line jumps to Documents with status=processing (
   window.location.hash = "#/overview";
   render(<App />);
 
-  fireEvent.click(await screen.findByRole("button", { name: /Processing 3 files/ }));
+  // Processing status row is plain status info (not a button, no navigation, #1077).
+  await screen.findByText("Processing 3 files");
+  expect(screen.queryByRole("button", { name: /Processing 3 files/ })).toBeNull();
+  fireEvent.click(screen.getByText("Processing 3 files"));
+  expect(window.location.hash).toBe("#/overview");
+
+  // Big document count still opens Documents.
+  fireEvent.click(await screen.findByRole("button", { name: /All documents: 50/ }));
   await waitFor(() => expect(window.location.hash).toBe("#/documents"));
-  await waitFor(() => {
-    const urls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/api/v1/documents?"));
-    expect(urls.some((u) => new URL(u, "http://localhost").searchParams.getAll("status").includes("processing"))).toBe(true);
-  });
 });
 
 test("Overview stays mounted (hidden) across tab switches with values preserved (#1043)", async () => {

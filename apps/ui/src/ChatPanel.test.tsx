@@ -2087,3 +2087,44 @@ test("Speak language pills render full names in Advanced composer", async () => 
   expect(screen.getByRole("button", { name: "Voice language Deutsch" })).toHaveTextContent("Deutsch");
   expect(screen.getByRole("button", { name: "Voice language Română" })).toHaveTextContent("Română");
 });
+
+test("Simple mic button opens EN/DE/RO flag picker and starts dictation in chosen language (#1083)", async () => {
+  class FakeRec {
+    static instances: FakeRec[] = [];
+    lang = "";
+    continuous = false;
+    interimResults = false;
+    processLocally?: boolean;
+    onstart: (() => void) | null = null;
+    onend: (() => void) | null = null;
+    onresult: ((e: unknown) => void) | null = null;
+    onerror: ((e: unknown) => void) | null = null;
+    constructor() { FakeRec.instances.push(this); }
+    start() { this.onstart?.(); }
+    stop() { this.onend?.(); }
+    abort() { this.onend?.(); }
+  }
+  const prev = (window as unknown as Record<string, unknown>).SpeechRecognition;
+  (window as unknown as Record<string, unknown>).SpeechRecognition = FakeRec;
+  try {
+    render(<ChatPanel mode="simple" />);
+    const mic = screen.getByRole("button", { name: "Speak question (choose language)" });
+    await userEvent.click(mic);
+    expect(screen.getByRole("menu", { name: "Voice language" })).toBeInTheDocument();
+    expect(FakeRec.instances).toHaveLength(0); // picker only — does not start until flag chosen
+
+    // Escape dismisses without starting dictation.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Voice language" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Speak question (choose language)" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Speak in Română" }));
+    expect(FakeRec.instances).toHaveLength(1);
+    expect(FakeRec.instances[0].lang).toBe("ro-RO");
+    expect(JSON.parse(localStorage.getItem("doktok.voice.lang") || "null")).toBe("ro");
+    expect(screen.getByRole("button", { name: "Stop voice dictation" })).toBeInTheDocument();
+  } finally {
+    if (prev === undefined) delete (window as unknown as Record<string, unknown>).SpeechRecognition;
+    else (window as unknown as Record<string, unknown>).SpeechRecognition = prev;
+  }
+});

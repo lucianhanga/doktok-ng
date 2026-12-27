@@ -1070,6 +1070,8 @@ export function ChatPanel({
   // Input method (Epic #848 Variant 1): default to Write so text composer is ready immediately.
   const [typeInstead, setTypeInstead] = useState(true);
   const [voiceLiveText, setVoiceLiveText] = useState("");
+  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+  const voicePickerRef = useRef<HTMLDivElement>(null);
   const [voiceInterim, setVoiceInterim] = useState("");
   const [lastVoiceAnswer, setLastVoiceAnswer] = useState("");
   const [preferOnDevice, setPreferOnDevice] = useState<boolean>(() =>
@@ -1474,7 +1476,7 @@ export function ChatPanel({
 
   // New conversation: switch to a fresh empty thread. Any in-flight stream keeps running in the
   // background (we do NOT abort it) and lands as an unread conversation when it finishes.
-  function toggleVoiceInput() {
+  function toggleVoiceInput(langCode?: VoiceLangCode) {
     const existing = voiceSessionRef.current;
     if (listening && existing) {
       existing.stop();
@@ -1495,7 +1497,7 @@ export function ChatPanel({
       return;
     }
     setVoiceError(null);
-    const langAtStart = voiceLang;
+    const langAtStart = typeof langCode === "string" ? langCode : voiceLang;
     const tag = tagForCode(langAtStart);
     const session = new VoiceDictationSession(
       { tag, preferOnDevice, continuous: true, autoRestart: true, ctor: Ctor },
@@ -1561,6 +1563,22 @@ export function ChatPanel({
       setTypeInstead(false);
     }
   }
+
+  useEffect(() => {
+    if (!voicePickerOpen) return;
+    function onPointerDown(e: PointerEvent) {
+      if (!voicePickerRef.current?.contains(e.target as Node)) setVoicePickerOpen(false);
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setVoicePickerOpen(false);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [voicePickerOpen]);
 
   function selectVoiceLang(code: VoiceLangCode) {
     if (listening) return;
@@ -2120,7 +2138,7 @@ export function ChatPanel({
             )}
 
             {mode === "simple" ? (
-              <div className="chat-simple-composer">
+              <div className="chat-simple-composer" ref={voicePickerRef}>
                 {listening && (
                   <div className="chat-simple-listening" role="status">
                     Listening ({labelForLangCode(voiceLang)}): {voiceLiveText || voiceInterim || "…"}
@@ -2137,14 +2155,47 @@ export function ChatPanel({
                   >
                     +
                   </button>
+                  {voicePickerOpen && !listening && (
+                    <div className="voice-lang-pop" role="menu" aria-label="Voice language">
+                      {(
+                        [
+                          ["en", "🇬🇧", "EN", "English"],
+                          ["de", "🇩🇪", "DE", "Deutsch"],
+                          ["ro", "🇷🇴", "RO", "Română"],
+                        ] as const
+                      ).map(([code, flag, short, full]) => (
+                        <button
+                          key={code}
+                          type="button"
+                          role="menuitem"
+                          className={`voice-lang-opt${voiceLang === code ? " active" : ""}`}
+                          aria-label={`Speak in ${full}`}
+                          title={full}
+                          onClick={() => {
+                            selectVoiceLang(code);
+                            setVoicePickerOpen(false);
+                            toggleVoiceInput(code);
+                          }}
+                        >
+                          <span className="vlp-flag" aria-hidden="true">{flag}</span>
+                          <span className="vlp-code">{short}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <button
                     type="button"
                     className={`chat-simple-mic${listening ? " is-on" : ""}`}
-                    aria-label={listening ? "Stop voice dictation" : "Start voice dictation"}
+                    aria-label={listening ? "Stop voice dictation" : "Speak question (choose language)"}
                     aria-pressed={listening}
+                    aria-expanded={!listening ? voicePickerOpen : undefined}
+                    aria-haspopup={!listening ? "menu" : undefined}
                     disabled={streaming !== null && !listening}
-                    onClick={toggleVoiceInput}
-                    title={listening ? "Stop and send question" : `Speak your question in ${labelForLangCode(voiceLang)}`}
+                    onClick={() => {
+                      if (listening) toggleVoiceInput();
+                      else setVoicePickerOpen((o) => !o);
+                    }}
+                    title={listening ? "Stop and send question" : "Speak — choose EN, DE or RO"}
                   >
                     {listening ? (
                       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
@@ -2268,7 +2319,7 @@ export function ChatPanel({
                     aria-label={listening ? "Stop voice dictation" : "Start voice dictation"}
                     aria-pressed={listening}
                     disabled={streaming !== null && !listening}
-                    onClick={toggleVoiceInput}
+                    onClick={() => toggleVoiceInput()}
                     title={
                       listening
                         ? "Stop and send question"

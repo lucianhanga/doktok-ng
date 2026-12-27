@@ -15068,3 +15068,50 @@ button.ov-warn-line:hover {
     display: none;
   }
 }
+
+.voice-lang-pop {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 42px;
+  z-index: 60;
+  display: flex;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 6px;
+  box-shadow: 0 6px 20px var(--shadow);
+}
+.voice-lang-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 48px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.voice-lang-opt:hover {
+  border-color: var(--accent);
+  background: var(--hover-fill);
+}
+.voice-lang-opt.active {
+  border-color: var(--accent);
+  background: var(--selected-fill);
+}
+.vlp-flag {
+  font-size: 22px;
+  line-height: 1.1;
+}
+.vlp-code {
+  font-size: 11px;
+  font-weight: 600;
+}
+.chat-simple-composer {
+  position: relative;
+}

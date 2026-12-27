@@ -13,6 +13,12 @@ from doktok_contracts.ports import Retriever
 from doktok_contracts.schemas import QueryFilters, SearchHit
 
 from doktok_core.chat.pipeline_common import merge_candidate_hits, parse_first_json
+from doktok_core.search_fold import (
+    alias_covered_folded_words,
+    fold_search_text,
+    matched_doc_term_groups,
+    query_umlaut_variants,
+)
 
 SEARCH_PLAN_PROMPT = """You prepare document-search plans for a corpus containing German,
 English and Romanian documents (older OCR text may omit umlauts, e.g. "Einburgerung"). Your job is
@@ -38,6 +44,8 @@ Rules:
 - Disambiguate generic words into specific domain terms for the resolved topic (e.g. "citizen" ->
   German: Einbürgerung / deutsche Staatsangehörigkeit / Staatsbürgerschaft / Einbürgerungsurkunde;
   English: German citizenship / naturalization; Romanian: cetățenie germană).
+- Umlaut spellings in OCR: also include ue variants of German umlaut keywords (e.g. Fuehrerschein
+  alongside Führerschein, Einbuergerung alongside Einbürgerung) in terms_de or search_queries.
 - search_queries: up to 5 short keyword-style strings (4-10 words each, NO question words like
   when/wann/când/wer/was, NO pronouns):
   1. German with corrected names + primary German domain terms,
@@ -266,10 +274,7 @@ def parse_search_plan(raw: str, question: str, *, keep_standalone: bool = False)
 
 
 def _lex_expr(word: str) -> str:
-    variants: list[str] = []
-    for v in (word.lower(), ascii_fold(word)):
-        if v and v not in variants:
-            variants.append(v)
+    variants: list[str] = list(query_umlaut_variants(word))
     for v in list(variants):
         if len(v) >= 8 and v[:-2] not in variants:
             variants.append(v[:-2])
@@ -305,7 +310,98 @@ def build_fts_tsquery(
             groups.append(group)
         if len(groups) >= max_groups:
             break
+    # Cross-lingual doc-type synonym group (e.g. driver license -> Fuehrerschein):
+    # OR of synonym lexemes appended as extra recall groups, never crowding out the user's terms.
+    for g in matched_doc_term_groups(terms):
+        alias_exprs: list[str] = []
+        for tok in g.tokens:
+            expr = _lex_expr(tok)
+            if expr and expr not in alias_exprs:
+                alias_exprs.append(expr)
+        if alias_exprs:
+            alias_group = f"({' | '.join(alias_exprs)})"
+            if alias_group not in groups:
+                groups.append(alias_group)
     return " | ".join(groups)
+
+
+_AND_EXTRA_STOP = frozenset(
+    {
+        "wann",
+        "wurde",
+        "wurden",
+        "welche",
+        "welcher",
+        "welches",
+        "wie",
+        "ist",
+        "sind",
+        "ein",
+        "eine",
+        "einer",
+        "eines",
+        "und",
+        "oder",
+        "der",
+        "die",
+        "das",
+        "mit",
+        "von",
+        "fur",
+        "für",
+        "cand",
+        "când",
+        "unde",
+        "este",
+        "sunt",
+        "care",
+        "pentru",
+        "din",
+        "pe",
+        "cu",
+        "la",
+    }
+)
+
+
+def build_and_tsquery(terms: Sequence[str], *, max_concepts: int = 5) -> str:
+    """Strict AND query across distinct content concepts (umlaut variants ORed per concept).
+
+    Used as a high-weight rank boost alongside the OR recall query: chunks matching ALL concepts
+    (e.g. a person's name AND a document-type keyword) outrank single-term matches, while the OR
+    query still guarantees recall when nothing matches all terms.
+    """
+    raw_words: list[str] = []
+    seen_folded: set[str] = set()
+    for term in terms:
+        for w in _WORD_RE.findall(term):
+            lw = w.lower()
+            if lw in _STOPWORDS or lw in _AND_EXTRA_STOP or (len(lw) < 3 and not lw.isdigit()):
+                continue
+            fk = fold_search_text(lw)
+            if fk in seen_folded:
+                continue
+            seen_folded.add(fk)
+            raw_words.append(w)
+
+    groups = matched_doc_term_groups(terms)
+    covered = alias_covered_folded_words(" ".join(terms)) if groups else set()
+    if covered:
+        raw_words = [w for w in raw_words if fold_search_text(w) not in covered]
+
+    raw_words.sort(key=lambda w: (-len(w), w.lower()))
+    parts = [_lex_expr(w) for w in raw_words[:max_concepts]]
+    for g in groups:
+        alias_exprs: list[str] = []
+        for tok in g.tokens:
+            expr = _lex_expr(tok)
+            if expr and expr not in alias_exprs:
+                alias_exprs.append(expr)
+        if alias_exprs:
+            ag = f"({' | '.join(alias_exprs)})"
+            if ag not in parts:
+                parts.append(ag)
+    return " & ".join(parts)
 
 
 def multi_query_search(

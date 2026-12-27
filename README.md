@@ -24,7 +24,7 @@ inspired by [personal-ai](https://github.com/lucianhanga/personal-ai).
 | Area | What's in the code | Deep dive |
 | --- | --- | --- |
 | **Ingestion & OCR** | Folder & drag-and-drop upload (40 MB/file default), staged ledger with crash recovery and source preservation, PaddleOCR / RapidOCR / `glm-ocr`, Office → PDF via local Gotenberg, versioned re-derivable features | [ADR-0015](docs/adr/ADR-0015-staged-ingestion-pipeline.md) · [OCR ADR-0021](docs/adr/ADR-0021-pluggable-ocr-engines-and-device-aware-recommendation.md) · [Gotenberg ADR-0019](docs/adr/ADR-0019-office-documents-via-local-gotenberg.md) |
-| **Search & library** | Hybrid vector + Postgres FTS (RRF k=60) + local reranker; keyset-paginated list with search, token/category/tag/status filters, bulk selection & reprocess, List/Thumbnails views | [ADR-0005](docs/adr/ADR-0005-hybrid-retrieval-first-search-milestone.md) · [Query ADR-0013](docs/adr/ADR-0013-document-list-query-contract.md) |
+| **Search & library** | Hybrid vector + Postgres FTS (RRF k=60) + local reranker; diacritic/umlaut-insensitive body & title FTS and fuzzy entity search; keyset-paginated list with search, token/category/tag/status filters, bulk selection & reprocess, List/Thumbnails views | [Search & extraction](docs/architecture/search-and-extraction.md) · [Interactive HTML](docs/architecture/search-and-extraction.html) · [ADR-0005](docs/adr/ADR-0005-hybrid-retrieval-first-search-milestone.md) · [Query ADR-0013](docs/adr/ADR-0013-document-list-query-contract.md) |
 | **Chat & voice** | **Quick** (multilingual DE/EN/RO plan), **Deep** (RAG + KAG + reranker + CRAG-lite), **Agentic** (Pydantic AI tools, budgets, internet search when egress allows, quote-grounded judge); exact SQL count/aggregation shortcuts; **Chrome Web Speech dictation** + read-aloud in DE/EN/RO with answers in the spoken language | [Chat guide](docs/architecture/chat-with-documents.md) · [Interactive HTML](docs/architecture/chat-with-documents.html) · [ADR-0022](docs/adr/ADR-0022-agentic-chat-with-tools.md) |
 | **Memory** | **Mem0 OSS** on PostgreSQL (no SQLite/Qdrant sidecars): separate recall vs learn toggles, `"Remember this:"` commands, version history, per-answer `Memory used` chips, user-scoped management | [ADR-0027](docs/adr/ADR-0027-mem0-long-term-memory.md) |
 | **Knowledge graph** | Clean PERSON identities, OCR-aware cascade, **Duplicates inbox** (batch Unite, Merge basket, custom names, lineage-backed Undo), **Canvas / Flow** views, A→B Trace path, Full screen & New window, KAG linking into chat | [KG entities & UI](docs/architecture/knowledge-graph-entities.md) |
@@ -161,6 +161,9 @@ docs/                Architecture, ADRs, operations runbooks, interactive guides
 - **Overviews:** [doktok-ng-architecture.md](docs/architecture/doktok-ng-architecture.md) ·
   [document-processing-audit-2026-10.md](docs/architecture/document-processing-audit-2026-10.md) ·
   [milestones history (M0–M10)](docs/milestones/M0-M10.md) · [CHANGELOG.md](CHANGELOG.md)
+- **Information extraction & search NLP:** [search-and-extraction.md](docs/architecture/search-and-extraction.md) ·
+  [Interactive HTML guide](docs/architecture/search-and-extraction.html) (offline, animated diagrams + playground) ·
+  [diacritics & umlauts SVG](docs/architecture/diagrams/diacritics-and-umlauts.svg)
 - **Chat, voice & memory:** [chat-with-documents.md](docs/architecture/chat-with-documents.md) ·
   [Interactive HTML guide](docs/architecture/chat-with-documents.html) (offline, self-contained) ·
   [SVG system map](docs/architecture/diagrams/chat-architecture-overview.svg) ·

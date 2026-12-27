@@ -86,6 +86,7 @@ from doktok_core.caching import BoundedTtlCache
 from doktok_core.knowledge_graph.person_match import propose_all_merges
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import entity_resolution_key
+from doktok_core.search_fold import alias_token_folds, fold_search_text
 from psycopg import errors as pg_errors
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
@@ -342,6 +343,7 @@ def _doc_filter_sql(
         "title": title_clean,
         "title_like": _like_contains(title_clean) if title_clean else None,
         "tokens": list(distinct_tokens),
+        "tokens_folded": list(dict.fromkeys(fold_search_text(t) for t in distinct_tokens)),
         "token_type": token_type.value if token_type else None,
         "token_count": len(distinct_tokens),
         "tags": list(distinct_tags),
@@ -369,12 +371,13 @@ def _doc_filter_sql(
     )
     for index, term in enumerate(query_terms):
         key = f"q_{index}"
-        params[key] = _like_contains(term)
+        params[key] = _like_contains(fold_search_text(term))
         where += (
-            f" AND (d.title ILIKE %({key})s OR d.original_filename ILIKE %({key})s OR EXISTS ("
+            f" AND (doktok_fold(d.title) LIKE %({key})s "
+            f"OR doktok_fold(d.original_filename) LIKE %({key})s OR EXISTS ("
             "SELECT 1 FROM document_entities e "
             "WHERE e.tenant_id = d.tenant_id AND e.document_id = d.id "
-            f"AND e.normalized_value ILIKE %({key})s))"
+            f"AND doktok_fold(e.normalized_value) LIKE %({key})s))"
         )
     if distinct_tokens:
         # Tenant-scoped EXISTS over document_entities; ALL counts distinct matches == requested.
@@ -382,14 +385,15 @@ def _doc_filter_sql(
             "SELECT 1 FROM document_entities e "
             "WHERE e.tenant_id = d.tenant_id AND e.document_id = d.id "
             "AND (%(token_type)s::text IS NULL OR e.entity_type = %(token_type)s) "
-            "AND e.normalized_value = ANY(%(tokens)s)"
+            "AND doktok_fold(e.normalized_value) = ANY(%(tokens_folded)s)"
         )
         if token_match is TokenMatch.ALL:
             where += (
-                " AND (SELECT count(DISTINCT e.normalized_value) FROM document_entities e "
+                " AND (SELECT count(DISTINCT doktok_fold(e.normalized_value)) "
+                "FROM document_entities e "
                 "WHERE e.tenant_id = d.tenant_id AND e.document_id = d.id "
                 "AND (%(token_type)s::text IS NULL OR e.entity_type = %(token_type)s) "
-                "AND e.normalized_value = ANY(%(tokens)s)) = %(token_count)s"
+                "AND doktok_fold(e.normalized_value) = ANY(%(tokens_folded)s)) = %(token_count)s"
             )
         else:
             where += f" AND EXISTS ({entity_pred})"
@@ -1277,47 +1281,83 @@ class PostgresEntityRepository:
         limit: int = 10,
     ) -> list[TokenSuggestion]:
         cache_key = (
-            "suggest",
+            "suggest-v2",
             tenant_id,
             prefix,
-            tuple(s.lower() for s in (selected or [])),
+            tuple(fold_search_text(s) for s in (selected or [])),
             limit,
         )
 
         def load_items() -> list[TokenSuggestion]:
-            like = _like_prefix(prefix)
-            selected_lower = [s.lower() for s in (selected or [])]
-            with self._db.connection() as conn:
+            fq = fold_search_text(prefix)
+            like_prefix = _like_prefix(fq)
+            like_contains = _like_contains(fq)
+            folded_selected = list(dict.fromkeys(fold_search_text(s) for s in (selected or [])))
+            alias_folds = alias_token_folds(prefix)
+            use_fuzzy = len(fq) >= 4
+            # Tier 0: folded prefix; Tier 1: folded contains / cross-lingual alias / trigram fuzzy.
+            vfold_expr = "doktok_fold(normalized_value)"
+            match_clauses = [f"{vfold_expr} LIKE %s"]
+            tier1_params: list[Any] = [like_prefix]
+            if fq:
+                match_clauses.append(f"{vfold_expr} LIKE %s")
+                tier1_params.append(like_contains)
+            if alias_folds:
+                match_clauses.append(f"{vfold_expr} = ANY(%s)")
+                tier1_params.append(alias_folds)
+            sim_sel = "NULL::float AS sim"
+            sim_params: list[Any] = []
+            if use_fuzzy:
+                match_clauses.append(f"{vfold_expr} %% %s")
+                tier1_params.append(fq)
+                sim_sel = f"similarity({vfold_expr}, %s) AS sim"
+                sim_params.append(fq)
+
+            # Exclude selected folded tokens in WHERE too
+            excl_sql = ""
+            excl_params: list[Any] = []
+            if folded_selected:
+                excl_sql = " AND NOT (doktok_fold(normalized_value) = ANY(%s))"
+                excl_params.append(folded_selected)
+
+            cte = ""
+            base_params: list[Any] = []
+            if folded_selected:
+                cte = (
+                    "WITH matching AS (SELECT document_id FROM document_entities "
+                    "WHERE tenant_id=%s AND doktok_fold(normalized_value) = ANY(%s) "
+                    "GROUP BY document_id "
+                    "HAVING COUNT(DISTINCT doktok_fold(normalized_value)) = %s) "
+                )
+                base_params.extend([tenant_id, folded_selected, len(folded_selected)])
+            select_list = (
+                "SELECT normalized_value AS value, COUNT(DISTINCT document_id) AS dc, "
+                "CASE WHEN doktok_fold(normalized_value) LIKE %s THEN 0 ELSE 1 END AS tier, "
+                f"{sim_sel}"
+            )
+            sp: list[Any] = [like_prefix, *sim_params]
+            where_sql = "tenant_id=%s"
+            wp: list[Any] = [tenant_id]
+            if folded_selected:
+                where_sql += " AND document_id IN (SELECT document_id FROM matching)"
+            where_sql += f" AND ({' OR '.join(match_clauses)})"
+            wp.extend(tier1_params)
+            if excl_sql:
+                where_sql += excl_sql
+                wp.extend(excl_params)
+            sql = (
+                f"{cte}SELECT * FROM ({select_list} FROM document_entities WHERE {where_sql} "
+                "GROUP BY normalized_value, doktok_fold(normalized_value)) s "
+                "ORDER BY tier ASC, dc DESC, sim DESC NULLS LAST, value ASC LIMIT %s"
+            )
+            params = [*base_params, *sp, *wp, limit]
+            with self._db.connection() as conn, conn.transaction():
+                if use_fuzzy:
+                    conn.execute(
+                        "SELECT set_config('pg_trgm.similarity_threshold', %s, true)", ("0.35",)
+                    )
                 cur = conn.cursor(row_factory=dict_row)
-                if selected_lower:
-                    rows = cur.execute(
-                        "WITH matching AS ("
-                        "  SELECT document_id FROM document_entities"
-                        "  WHERE tenant_id=%s AND lower(normalized_value) = ANY(%s)"
-                        "  GROUP BY document_id"
-                        "  HAVING COUNT(DISTINCT lower(normalized_value)) = %s) "
-                        "SELECT normalized_value AS value, COUNT(DISTINCT document_id) AS dc "
-                        "FROM document_entities "
-                        "WHERE tenant_id=%s AND document_id IN (SELECT document_id FROM matching) "
-                        "AND normalized_value ILIKE %s AND lower(normalized_value) <> ALL(%s) "
-                        "GROUP BY normalized_value ORDER BY dc DESC, value ASC LIMIT %s",
-                        (
-                            tenant_id,
-                            selected_lower,
-                            len(selected_lower),
-                            tenant_id,
-                            like,
-                            selected_lower,
-                            limit,
-                        ),
-                    ).fetchall()
-                else:
-                    rows = cur.execute(
-                        "SELECT normalized_value AS value, COUNT(DISTINCT document_id) AS dc "
-                        "FROM document_entities WHERE tenant_id=%s AND normalized_value ILIKE %s "
-                        "GROUP BY normalized_value ORDER BY dc DESC, value ASC LIMIT %s",
-                        (tenant_id, like, limit),
-                    ).fetchall()
+                rows = cur.execute(sql, tuple(params)).fetchall()
             return [TokenSuggestion(value=r["value"], document_count=int(r["dc"])) for r in rows]
 
         return list(self._summary_cache.get_or_compute(cache_key, load_items))
@@ -1330,19 +1370,19 @@ class PostgresEntityRepository:
         limit: int = 50,
         offset: int = 0,
     ) -> list[Document]:
-        tokens_lower = [t.lower() for t in tokens]
-        if not tokens_lower:
+        tokens_folded = list(dict.fromkeys(fold_search_text(t) for t in tokens if t.strip()))
+        if not tokens_folded:
             return []
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             rows = cur.execute(
                 f"SELECT {_DOC_COLUMNS} FROM documents WHERE tenant_id=%s AND id IN ("
                 "  SELECT document_id FROM document_entities"
-                "  WHERE tenant_id=%s AND lower(normalized_value) = ANY(%s)"
+                "  WHERE tenant_id=%s AND doktok_fold(normalized_value) = ANY(%s)"
                 "  GROUP BY document_id"
-                "  HAVING COUNT(DISTINCT lower(normalized_value)) = %s) "
+                "  HAVING COUNT(DISTINCT doktok_fold(normalized_value)) = %s) "
                 "ORDER BY created_at DESC LIMIT %s OFFSET %s",
-                (tenant_id, tenant_id, tokens_lower, len(tokens_lower), limit, offset),
+                (tenant_id, tenant_id, tokens_folded, len(tokens_folded), limit, offset),
             ).fetchall()
         return [_row_to_document(row) for row in rows]
 
@@ -1896,20 +1936,29 @@ class PostgresKnowledgeGraphRepository:
             where.append("entity_type=%s")
             params.append(entity_type.value)
         if query is not None:
-            # Match the display-name override too, so a renamed entity is found by its NEW name
-            # (not only the underlying normalized value). _like_contains: user wildcards are
-            # literal, not LIKE metacharacters (F-38, #650).
-            where.append("(normalized_value ILIKE %s OR display_name ILIKE %s)")
-            params.extend([_like_contains(query), _like_contains(query)])
+            # Folded diacritic-insensitive match on both normalized value and display override,
+            # plus pg_trgm fuzzy similarity for OCR-typo variants on non-trivial queries (#1086).
+            fq = fold_search_text(query)
+            conds = [
+                "doktok_fold(normalized_value) LIKE %s",
+                "doktok_fold(coalesce(display_name, '')) LIKE %s",
+            ]
+            like = _like_contains(fq)
+            params.extend([like, like])
+            if len(fq) >= 4:
+                conds.append("doktok_fold(normalized_value) %% %s")
+                params.append(fq)
+            where.append(f"({' OR '.join(conds)})")
         params.extend([limit, offset])
         sql = (
             f"SELECT {_KG_ENTITY_COLUMNS} "
             f"FROM kg_entities WHERE {' AND '.join(where)} "
             "ORDER BY normalized_value ASC LIMIT %s OFFSET %s"
         )
-        with self._db.connection() as conn:
+        with self._db.connection() as conn, conn.transaction():
+            conn.execute("SELECT set_config('pg_trgm.similarity_threshold', %s, true)", ("0.35",))
             cur = conn.cursor(row_factory=dict_row)
-            rows = cur.execute(sql, params).fetchall()
+            rows = cur.execute(sql, tuple(params)).fetchall()
         return [_row_to_kg_entity(row) for row in rows]
 
     def get_entities(self, tenant_id: str, entity_ids: Sequence[str]) -> list[KgEntity]:

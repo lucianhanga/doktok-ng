@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import difflib
+
 from doktok_contracts.schemas import (
     Document,
     DocumentEntity,
@@ -9,6 +11,8 @@ from doktok_contracts.schemas import (
     EntityType,
     TokenSuggestion,
 )
+
+from doktok_core.search_fold import alias_token_folds, fold_search_text
 
 
 class InMemoryEntityRepository:
@@ -135,8 +139,8 @@ class InMemoryEntityRepository:
         for e in self.entities:
             if e.tenant_id != tenant_id or not e.normalized_value:
                 continue
-            by_doc.setdefault(e.document_id, set()).add(e.normalized_value.lower())
-        wanted = set(tokens_lower)
+            by_doc.setdefault(e.document_id, set()).add(fold_search_text(e.normalized_value))
+        wanted = {fold_search_text(t) for t in tokens_lower}
         return {doc for doc, values in by_doc.items() if wanted <= values}
 
     def suggest_tokens(
@@ -147,26 +151,52 @@ class InMemoryEntityRepository:
         selected: list[str] | None = None,
         limit: int = 10,
     ) -> list[TokenSuggestion]:
-        prefix_lower = prefix.lower()
-        selected_lower = [s.lower() for s in (selected or [])]
+        fq = fold_search_text(prefix)
+        folded_selected = {fold_search_text(s) for s in (selected or [])}
         scope: set[str] | None = None
-        if selected_lower:
-            scope = self._docs_with_all(tenant_id, selected_lower)
+        if folded_selected:
+            scope = self._docs_with_all(tenant_id, list(folded_selected))
+        alias_folds = set(alias_token_folds(prefix))
+        use_fuzzy = len(fq) >= 4
         docs: dict[str, set[str]] = {}
+        tiers: dict[str, int] = {}
+        sims: dict[str, float] = {}
         for e in self.entities:
             if e.tenant_id != tenant_id or not e.normalized_value:
                 continue
             if scope is not None and e.document_id not in scope:
                 continue
             value = e.normalized_value
-            if not value.lower().startswith(prefix_lower) or value.lower() in selected_lower:
+            vf = fold_search_text(value)
+            if vf in folded_selected:
+                continue
+            tier = None
+            sim = 0.0
+            if fq and vf.startswith(fq):
+                tier = 0
+            elif (fq and fq in vf) or (vf in alias_folds):
+                tier = 1
+            elif use_fuzzy:
+                sim = difflib.SequenceMatcher(None, vf, fq).ratio()
+                if sim >= 0.4:
+                    tier = 1
+            if tier is None:
                 continue
             docs.setdefault(value, set()).add(e.document_id)
+            prev_t = tiers.get(value, 9)
+            tiers[value] = min(prev_t, tier)
+            sims[value] = max(sims.get(value, 0.0), sim)
         suggestions = [
             TokenSuggestion(value=value, document_count=len(doc_ids))
             for value, doc_ids in docs.items()
         ]
-        suggestions.sort(key=lambda s: (-s.document_count, s.value))
+        suggestions.sort(
+            key=lambda s: (
+                tiers[s.value],
+                -s.document_count if tiers[s.value] == 0 else -sims[s.value],
+                s.value,
+            )
+        )
         return suggestions[:limit]
 
     def documents_for_tokens(

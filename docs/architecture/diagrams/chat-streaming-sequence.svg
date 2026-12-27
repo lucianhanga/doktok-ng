@@ -8,6 +8,7 @@
 <marker id="sq-arr-mem" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
 <marker id="sq-arr-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
 <marker id="sq-arr-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/></marker>
+<marker id="sq-arr-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2dd4bf"/></marker>
 </defs>
 <rect x="0" y="0" width="1200" height="880" rx="16" fill="#0b1220"/>
 <text x="32" y="40" fill="#e6edf7" font-size="21" font-weight="800">Sequence: one streamed chat turn with memory &amp; persistence</text>

@@ -8,6 +8,7 @@
 <marker id="ov-arr-mem" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/></marker>
 <marker id="ov-arr-gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
 <marker id="ov-arr-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/></marker>
+<marker id="ov-arr-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2dd4bf"/></marker>
 </defs>
 <rect x="0" y="0" width="1200" height="900" rx="16" fill="#0b1220"/>
 <text x="32" y="40" fill="#e6edf7" font-size="21" font-weight="800">Chat with documents — end-to-end system map</text>
@@ -128,8 +129,8 @@
 <path d="M 762 682 L 762 738" fill="none" stroke="#94a3b8" stroke-width="2" stroke-opacity="0.85" marker-end="url(#ov-arr-slate)"/>
 <path d="M 1042 682 L 1042 738" fill="none" stroke="#94a3b8" stroke-width="2" stroke-opacity="0.85" marker-end="url(#ov-arr-slate)"/>
 <g >
-<rect x="40.0" y="744.0" width="530.0" height="118.0" rx="11" fill="#1a263d" stroke="teal" stroke-opacity="0.55" stroke-width="1.4"/>
-<rect x="40.0" y="754.0" width="4" height="98.0" rx="2" fill="teal"/>
+<rect x="40.0" y="744.0" width="530.0" height="118.0" rx="11" fill="#1a263d" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.4"/>
+<rect x="40.0" y="754.0" width="4" height="98.0" rx="2" fill="#2dd4bf"/>
 <text x="55.0" y="769.0" fill="#e6edf7" font-size="14" font-weight="700">Model runtime &amp; providers (Settings → AI)</text>
 <text x="55.0" y="791.0" fill="#a3b3cc" font-size="12.2">Local Ollama default (keg = quick model, rag = main chat/judge, agentic</text>
 <text x="55.0" y="808.2" fill="#a3b3cc" font-size="12.2">bundle).</text>

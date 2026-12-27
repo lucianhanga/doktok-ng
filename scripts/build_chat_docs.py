@@ -6,6 +6,7 @@ Generates (pure Python stdlib, zero third-party imports):
   - docs/architecture/diagrams/chat-pipelines-comparison.svg
   - docs/architecture/diagrams/chat-retrieval-and-memory.svg
   - docs/architecture/diagrams/chat-streaming-sequence.svg
+  - docs/architecture/diagrams/chat-simple-autocascade.svg
   - docs/architecture/chat-with-documents.html  (single self-contained file, inline CSS/JS/SVG)
 
 Usage:
@@ -131,9 +132,9 @@ SSE_EVENTS: list[dict[str, str]] = [
     },
     {
         "type": "step_progress",
-        "when": "Live partial text during a stage/tool call — in Agentic this streams draft answer text",
+        "when": "Live partial text during a stage/tool call — in Agentic and Simple auto-cascade drafts this streams draft text",
         "payload": "step_id: str, delta: str (partial draft text)",
-        "ui": "Streams into the active step's live body. Not persisted individually (folded into step completion).",
+        "ui": "Streams into the active step's live body (Simple spine ladder shows it live with markers stripped). Not persisted individually (folded into step completion).",
     },
     {
         "type": "step",
@@ -938,6 +939,284 @@ PIPELINES: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    "auto": {
+        "label": "Simple auto-cascade",
+        "accent": C["teal"],
+        "tagline": "Simple UI mode sends agent_mode='auto': a 7-stage spine ladder that escalates only as far as needed and stops at the first grounded, self-checked answer (memory direct hit → Fast index+KAG draft → Deep/RAG reranked draft → Agentic tools + judge).",
+        "stages": [
+            {
+                "key": "auto-understand",
+                "title": "Understand, correct & translate",
+                "model": "understand_model (get_quick_model, keg purpose)",
+                "loc": "core/doktok_core/chat/auto_cascade.py · run_auto_cascade_stream stage 1 (TraceStep.kind='understand')",
+                "summary": "Before stage 1, pure-code match_capability(question) handles clock/date shortcuts and router _auto_answer_language picks the answer language. Then one LLM call builds SEARCH_PLAN_PROMPT plan.",
+                "bullets": [
+                    "Language rule (#1083): spoken flag query_language (e.g. 'de' or 'de-DE') always pins the answer via resolve_answer_language; typed text (query_language=None) uses detect_question_language (seeded langdetect among de/en/ro, prob >= 0.45, fallback 'en').",
+                    "SEARCH_PLAN_PROMPT fixes spelling and names, resolves ambiguity/coreference and emits DE/EN/RO terms_en/de/ro, search_queries, entities and filters — including the German ue umlaut variant rule (#1086).",
+                    "Emits TraceStep kind='understand' with token usage plus meta (rewritten_query, filters). Completed step is persisted into chat_messages.steps.",
+                ],
+                "env": [
+                    "understand_model = get_quick_model (keg)",
+                    "match_capability pre-check (0 LLM)",
+                ],
+                "sse": [
+                    (
+                        "step_start",
+                        {
+                            "type": "step_start",
+                            "trace_step": {
+                                "kind": "understand",
+                                "label": "Understand, correct & translate",
+                                "status": "running",
+                            },
+                        },
+                    ),
+                    (
+                        "step",
+                        {
+                            "type": "step",
+                            "trace_step": {
+                                "kind": "understand",
+                                "label": "Understand, correct & translate",
+                                "status": "done",
+                                "usage": {"prompt_tokens": 610, "completion_tokens": 92},
+                            },
+                        },
+                    ),
+                    (
+                        "meta",
+                        {
+                            "type": "meta",
+                            "rewritten_query": "When did Viviana Cotirlea become a German citizen?",
+                            "filters": None,
+                        },
+                    ),
+                ],
+            },
+            {
+                "key": "auto-memory-hit",
+                "title": "Check memory for a direct answer",
+                "model": "recall_fn (Mem0) + answer_model (_MEM_PROMPT)",
+                "loc": "auto_cascade.py stage 2 (TraceStep.kind='recall') · router _recall_fn_for",
+                "summary": "Calls recall_fn once. With Use memories off or Incognito (recall_memories None → []) it skips the LLM memory call entirely; otherwise asks answer_model whether memory answers the question directly.",
+                "bullets": [
+                    "LLM returns [[MEMORY_ANSWER:yes]] or [[MEMORY_ANSWER:no]] (parsed via _MEM_ANS_RE).",
+                    "On direct answer: streams clean answer via token events (24-char slices), then sources [] and metrics and done(grounded=True) — returns immediately, skipping stages 3–7.",
+                    "Completed step detail contains actual memory texts ('Memory text: „…“') plus the LLM verdict line. With empty citations Simple UI shows a small 'Answered from memory' note instead of the T1 Document Bucket.",
+                ],
+                "env": ["memory_read / remember", "incognito=True disables recall"],
+                "sse": [
+                    (
+                        "step_progress",
+                        {
+                            "type": "step_progress",
+                            "step_id": "step-mem-check",
+                            "delta": "(live status line for stage 2)",
+                        },
+                    ),
+                    (
+                        "step",
+                        {
+                            "type": "step",
+                            "trace_step": {
+                                "kind": "recall",
+                                "label": "Check memory for a direct answer",
+                                "status": "done",
+                                "detail": [
+                                    "Memory text: „I prefer amounts in EUR“",
+                                    "Verdict: direct answer (yes)",
+                                ],
+                            },
+                        },
+                    ),
+                    (
+                        "token",
+                        {"type": "token", "delta": "(clean answer from memory in 24-char slices)"},
+                    ),
+                    ("sources", {"type": "sources", "citations": []}),
+                    ("done", {"type": "done", "grounded": True}),
+                ],
+            },
+            {
+                "key": "auto-mem-context",
+                "title": "Build context from memory",
+                "model": "No LLM call",
+                "loc": "auto_cascade.py stage 3 (TraceStep.kind='recall')",
+                "summary": "Deterministic context-packaging step: records which recalled memory snippets are placed into context for subsequent drafts (or notes that memory is empty).",
+                "bullets": [
+                    "Only reached when memory recall ran (or was checked) without producing a direct memory answer.",
+                    "No model call and no retrieval yet — detail lines are 'Context memory: …' or a memory-empty note.",
+                    "Completed stage appears in the spine ladder expanded after finish with its detail lines.",
+                ],
+                "env": [],
+                "sse": [
+                    (
+                        "step",
+                        {
+                            "type": "step",
+                            "trace_step": {
+                                "kind": "recall",
+                                "label": "Build context from memory",
+                                "status": "done",
+                                "detail": ["Context memory: I prefer amounts in EUR"],
+                            },
+                        },
+                    )
+                ],
+            },
+            {
+                "key": "auto-fast-sources",
+                "title": "Gather Fast sources (index + KAG)",
+                "model": "No LLM · 3-way ThreadPoolExecutor",
+                "loc": "auto_cascade.py stage 4 (TraceStep.kind='retrieve') · multi_query_search + fts_search + _safe_graph",
+                "summary": "Runs three retrieval lanes in parallel in a ThreadPoolExecutor: hybrid multi-query vector search, OR full-text search and Knowledge Graph triple lookup.",
+                "bullets": [
+                    "multi_query_search combines pgvector vector similarity and Postgres FTS fused by RRF (k=60); fts_search uses retriever.fts_or_search (OR terms with umlaut ue variants and diacritic fold); _safe_graph fetches KAG GraphTriple relations.",
+                    "detail shows 'Index terms: …', 'KAG: subject —[predicate]→ object' lines and up to top 2 'Index hit: <filename> — snippet' lines — rich flow content rendered in the Simple spine ladder.",
+                    "No LLM tokens are spent in this stage.",
+                ],
+                "env": ["DOKTOK_CHAT_RETRIEVE_K (router retrieval pool)"],
+                "sse": [
+                    (
+                        "step",
+                        {
+                            "type": "step",
+                            "trace_step": {
+                                "kind": "retrieve",
+                                "label": "Gather Fast sources (index + KAG)",
+                                "status": "done",
+                                "hit_count": 14,
+                                "detail": [
+                                    "Index terms: Führerschein, fuehrerschein, Einbürgerung",
+                                    "KAG: Viviana Cotirlea —[CITIZEN_OF]→ Germany",
+                                    "Index hit: 0000339.pdf — Führerschein Klasse B …",
+                                ],
+                            },
+                        },
+                    )
+                ],
+            },
+            {
+                "key": "auto-fast-draft",
+                "title": "Try answer & self-check",
+                "model": "answer_model (get_chat_model, rag purpose)",
+                "loc": "auto_cascade.py stage 5 (TraceStep.kind='draft') · build_answer_prompt(concise=True) + _SUFFIX_RULE",
+                "summary": "First document-grounded attempt over Fast sources plus memory context. Streams draft chunks into the trace step via step_progress — never into the answer box — and self-checks sufficiency.",
+                "bullets": [
+                    "Prompt appends [[SUFFICIENT:yes]] or [[SUFFICIENT:no]] marker rule; step_progress deltas carry raw chunks (UI stepLiveText strips markers client-side too), final answer strips marker with regex before emitting.",
+                    "Sufficiency also checks is_refusal_text(clean, answer_language). Completed step gets verdict='pass' or 'revise', usage tokens and detail with 'Draft: „…“' excerpt + self-check verdict.",
+                    "If sufficient: emits clean answer via token events + ranking + sources (citations_for_answer with include_consulted=True) + metrics + done(grounded=True), then returns — skipping stages 6 and 7.",
+                ],
+                "env": ["answer_model = get_chat_model (rag)"],
+                "sse": [
+                    (
+                        "step_progress",
+                        {
+                            "type": "step_progress",
+                            "step_id": "step-draft-5",
+                            "delta": "The driving licence was issued on … [[SUFFICIENT:yes]]",
+                        },
+                    ),
+                    (
+                        "step",
+                        {
+                            "type": "step",
+                            "trace_step": {
+                                "kind": "draft",
+                                "label": "Try answer & self-check",
+                                "status": "done",
+                                "verdict": "pass",
+                            },
+                        },
+                    ),
+                    ("ranking", {"type": "ranking", "ranking": ["(RankedChunk items)"]}),
+                    ("sources", {"type": "sources", "citations": [{"index": 1, "cited": True}]}),
+                    ("done", {"type": "done", "grounded": True}),
+                ],
+            },
+            {
+                "key": "auto-deep-draft",
+                "title": "Add Deep / RAG sources & try again",
+                "model": "Reranker + answer_model (rag purpose)",
+                "loc": "auto_cascade.py stage 6 (TraceStep.kind='draft') · wider RAG pool + reranker.rerank",
+                "summary": "Reached when stage 5 self-check fails. Pulls a wider RAG pool and reranks it, merges with Fast hits, then drafts and self-checks a second time.",
+                "bullets": [
+                    "Wider pool: multi_query_search at retrieve_k, wide retriever.search and graph triples, merged with Fast hits and ranked via reranker.rerank (graceful fallback to pool order on reranker exception).",
+                    "Second LLM draft also streams via step_progress with _SUFFIX_RULE marker self-check; completed detail lists 'RAG pool: N candidates → M selected', 'RAG doc: <filename> ( p.X) — „snippet“' lines, draft excerpt and verdict.",
+                    "If sufficient → clean token answer + citations (include_consulted=True) + done(grounded=True) and returns, skipping stage 7.",
+                ],
+                "env": ["retrieve_k", "reranker.rerank fallback to pool order"],
+                "sse": [
+                    (
+                        "step_progress",
+                        {
+                            "type": "step_progress",
+                            "step_id": "step-draft-6",
+                            "delta": "(second draft chunk streamed into spine stage 6)",
+                        },
+                    ),
+                    (
+                        "step",
+                        {
+                            "type": "step",
+                            "trace_step": {
+                                "kind": "draft",
+                                "label": "Add Deep / RAG sources & try again",
+                                "status": "done",
+                                "verdict": "revise",
+                                "detail": [
+                                    "RAG pool: 48 candidates → 10 selected",
+                                    "RAG doc: Einbuergerung.pdf ( p.2) — „…“",
+                                ],
+                            },
+                        },
+                    ),
+                ],
+            },
+            {
+                "key": "auto-agentic",
+                "title": "Agentic investigation (tools · web · judge)",
+                "model": "agent_runner → _agentic_events (Pydantic AI + judge)",
+                "loc": "auto_cascade.py stage 7 (TraceStep.kind='tool') · router chat.py _agentic_events",
+                "summary": "Final escalation consumes the router's shared Agentic runner (memory + web tools via ToolGateway, chat_agentic_max_* budgets, judge model; Deep pipeline fallback if agentic model bundle is unavailable).",
+                "bullets": [
+                    "Wrapper suppresses inner meta/done/sources/ranking/metrics duplicates so the outer turn emits sources once and a single metrics + done(grounded=…) at the end.",
+                    "Inner token events are forwarded live to the answer stream; inner step/step_start events become step_progress lines for stage 7's live trace and are collected into completed stage 7 detail ('Tool/judge: …').",
+                    "If agent_runner is None (e.g. non-router caller), falls back to best clean6 draft or localized refusal_for_language(answer_language) with a single done frame.",
+                ],
+                "env": [
+                    "DOKTOK_CHAT_AGENTIC_MAX_TOOL_ROUNDS=4",
+                    "DOKTOK_CHAT_AGENTIC_MAX_LLM_CALLS=12",
+                    "DOKTOK_CHAT_AGENTIC_MAX_WALL_SECONDS=90.0",
+                ],
+                "sse": [
+                    (
+                        "step_progress",
+                        {
+                            "type": "step_progress",
+                            "step_id": "step-agentic-7",
+                            "delta": "• retrieve_passages: 6 passages\n",
+                        },
+                    ),
+                    ("token", {"type": "token", "delta": "(inner agent tokens forwarded live)"}),
+                    (
+                        "step",
+                        {
+                            "type": "step",
+                            "trace_step": {
+                                "kind": "tool",
+                                "label": "Agentic investigation (tools · web · judge)",
+                                "status": "done",
+                                "detail": ["Tool/judge: retrieve_passages → 6 passages"],
+                            },
+                        },
+                    ),
+                    ("metrics", {"type": "metrics", "metrics": {"total_ms": 22150}}),
+                    ("done", {"type": "done", "grounded": True}),
+                ],
+            },
+        ],
+    },
 }
 
 SCENARIOS: list[dict[str, Any]] = [
@@ -987,6 +1266,7 @@ _ARROW_COLORS = {
     "mem": C["mem"],
     "gold": C["gold"],
     "warn": C["warn"],
+    "teal": C["teal"],
 }
 
 
@@ -1834,6 +2114,202 @@ def build_sequence_svg() -> str:
     return "\n".join(p + ["</svg>", ""])
 
 
+def build_simple_autocascade_svg() -> str:
+    p = svg_open(
+        1240, 1160, "Simple mode auto-cascade — 7-stage spine ladder and early exits", "sa"
+    )
+    heading(
+        p,
+        "Simple mode auto-cascade — escalate only as far as needed",
+        "agent_mode='auto' (ChatRequest in Simple UI) · core/doktok_core/chat/auto_cascade.py · stops at first grounded sufficient answer",
+    )
+
+    p.append(
+        f'<rect x="36" y="82" width="1168" height="58" rx="11" fill="{C["panel"]}" stroke="{C["stroke"]}"/>'
+    )
+    p.append(
+        f'<text x="52" y="105" fill="{C["ink"]}" font-size="12.5" font-weight="700">Pre-stage: match_capability time/date shortcut → answer language (spoken query_language pins; typed langdetect de/en/ro ≥ 0.45 else en)</text>'
+    )
+    p.append(
+        f'<text x="52" y="126" fill="{C["muted"]}" font-size="12">Router guards: _acquire_chat_slot semaphore (HTTP 429 on overflow) · stream_with_disconnect_guard · non-stream /chat drains the same generator via drain_answer</text>'
+    )
+
+    stages = [
+        (
+            "1. Understand, correct & translate",
+            "keg LLM",
+            "teal",
+            [
+                "SEARCH_PLAN_PROMPT: spelling/name fix, coreference, DE/EN/RO terms + queries + ue variants",
+                "LLM usage on step · emits meta(rewritten_query, filters)",
+            ],
+        ),
+        (
+            "2. Check memory for a direct answer",
+            "Mem0 + rag LLM",
+            "mem",
+            [
+                "recall_fn once (no LLM when Use memories off / Incognito) · _MEM_PROMPT verdict",
+                "Memory hit → clean token stream + sources [] + done(grounded=True), skips 3–7",
+            ],
+        ),
+        (
+            "3. Build context from memory",
+            "No LLM",
+            "mem",
+            ["Records Context memory: … lines (or memory-empty note) for later drafts"],
+        ),
+        (
+            "4. Gather Fast sources (index + KAG)",
+            "No LLM · 3-way",
+            "quick",
+            [
+                "ThreadPoolExecutor: multi_query_search + fts_or_search + _safe_graph (KAG)",
+                "detail: Index terms · KAG subject —[predicate]→ object · top 2 Index hit lines",
+            ],
+        ),
+        (
+            "5. Try answer & self-check",
+            "rag LLM draft",
+            "teal",
+            [
+                "concise prompt + [[SUFFICIENT:yes|no]] · draft streams via step_progress only",
+                "Sufficient + not refusal → clean token answer + sources + done, skips 6–7",
+            ],
+        ),
+        (
+            "6. Add Deep / RAG sources & try again",
+            "rerank + rag",
+            "deep",
+            [
+                "Wider retrieve_k pool + wide search + graph → reranker.rerank (pool fallback)",
+                "Draft #2 via step_progress · RAG pool / RAG doc detail lines · sufficient → done",
+            ],
+        ),
+        (
+            "7. Agentic investigation (tools · web · judge)",
+            "Agent + judge",
+            "agentic",
+            [
+                "Router agent_runner → _agentic_events (Deep fallback if bundle unavailable)",
+                "Inner tokens forwarded; steps → stage-7 detail; single sources/metrics/done",
+            ],
+        ),
+    ]
+    side_cards = [
+        (
+            152,
+            "Drafts vs final answer stream",
+            None,
+            "teal",
+            [
+                "step_progress: draft → trace step body only",
+                "token: clean final answer → answer box",
+                "UI strips markers live too; answer box never",
+                "receives draft tokens",
+            ],
+        ),
+        (
+            286,
+            "Early exit after stage 2",
+            "2 LLM calls",
+            "mem",
+            [
+                "Memory hit: token (24-char slices) → sources []",
+                "→ metrics → done(grounded=True), returns",
+                "UI: 'Answered from memory' note (no bucket)",
+            ],
+        ),
+        (
+            420,
+            "Option B spine ladder (UI)",
+            None,
+            "quick",
+            [
+                "Numbered 1..N hairline + status dots",
+                "Expanded during AND after run finishes",
+                "(afterFinish='keep'; closedKeys manual",
+                "collapses reset on each new run)",
+            ],
+        ),
+        (
+            554,
+            "Persistence & reload",
+            None,
+            "slate",
+            [
+                "Only completed 'step' frames persist in",
+                "chat_messages.steps; progress is live-only",
+                "AnswerBlock renders spine vs classic by",
+                "current UI mode (Simple ↔ Advanced)",
+            ],
+        ),
+        (
+            688,
+            "Early exit after stage 5",
+            "3 LLM calls",
+            "mem",
+            [
+                "Fast draft pass: clean token answer +",
+                "ranking + sources (include_consulted=True)",
+                "+ metrics + done(grounded=True); skips 6–7",
+            ],
+        ),
+        (
+            822,
+            "Early exit after stage 6",
+            "4 LLM calls",
+            "mem",
+            [
+                "Deep/RAG draft pass: clean token answer +",
+                "citations + metrics + done(grounded=True)",
+                "skips stage 7",
+            ],
+        ),
+        (
+            956,
+            "Stage 7 · full investigation",
+            "5+ LLM calls",
+            "agentic",
+            [
+                "Agentic answer (or clean6 / localized",
+                "refusal fallback) with single sources,",
+                "metrics and done(grounded=…) at end",
+            ],
+        ),
+    ]
+
+    y0, step_y, box_h = 152, 134, 114
+    for i, (title, badge, accent, lines) in enumerate(stages):
+        y = y0 + i * step_y
+        p += box(36, y, 764, box_h, title, lines, accent, badge=badge, body_size=12.2)
+        if i < len(stages) - 1:
+            p += path_arrow(f"M 418 {y + box_h} L 418 {y + step_y}", "teal", "sa")
+
+    for y, title, badge, accent, lines in side_cards:
+        p += box(832, y, 372, box_h, title, lines, accent, badge=badge, body_size=11.8)
+
+    for row_y, ck in ((286, "mem"), (688, "mem"), (822, "mem")):
+        p += path_arrow(
+            f"M 800 {row_y + box_h / 2} L 828 {row_y + box_h / 2}",
+            ck,
+            "sa",
+            dashed=True,
+        )
+    p += path_arrow(f"M 800 {956 + box_h / 2} L 828 {956 + box_h / 2}", "agentic", "sa")
+
+    p.append(
+        f'<rect x="36" y="1090" width="1168" height="56" rx="11" fill="{C["panel"]}" stroke="{C["stroke"]}"/>'
+    )
+    p.append(
+        f'<text x="52" y="1113" fill="{C["ink"]}" font-size="12.5" font-weight="700">Simple answer UI: T1 Document Bucket (List | Thumbnails, lightbox, local Good/Favorites) replaces S1 when citations non-empty</text>'
+    )
+    p.append(
+        f'<text x="52" y="1133" fill="{C["muted"]}" font-size="12">Typical LLM calls: memory path 2 (understand + memory check) · fast path 3 (+ fast draft) · deep/RAG path 4 (+ RAG draft) · full path 5+ (+ agent loop &amp; judge calls)</text>'
+    )
+    return "\n".join(p + ["</svg>", ""])
+
+
 HTML_HEAD = r"""<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
@@ -1900,6 +2376,8 @@ details.fold summary { cursor: pointer; font-weight: 700; font-size: 13.5px; col
 .mode-tab.active[data-mode="quick"] { color: var(--quick); border-color: var(--quick); background: rgba(34,211,238,.12); }
 .mode-tab.active[data-mode="deep"] { color: var(--deep); border-color: var(--deep); background: rgba(96,165,250,.12); }
 .mode-tab.active[data-mode="agentic"] { color: var(--agentic); border-color: var(--agentic); background: rgba(167,139,250,.12); }
+.mode-tab.active[data-mode="auto"] { color: #2dd4bf; border-color: #2dd4bf; background: rgba(45,212,191,.12); }
+:root[data-theme="light"] .mode-tab.active[data-mode="auto"] { color: #0f766e; border-color: #0f766e; }
 .player-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
 .player-bar select { padding: 6px 8px; border-radius: 7px; background: var(--card); color: var(--ink); border: 1px solid var(--border); font: inherit; font-size: 13px; }
 .progress-track { flex: 1 1 140px; height: 8px; background: var(--surface); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
@@ -1957,7 +2435,7 @@ tr.fallback-no { opacity: .9; }
 <header class="topbar">
   <div class="brand">
     <strong>DokTok NG · Chat with Documents — Under the Hood</strong>
-    <span>Interactive architecture guide · Quick / Deep / Agentic (Pydantic AI) · Hybrid RRF + KAG · Mem0 memory</span>
+    <span>Interactive architecture guide · Simple auto-cascade (7-stage spine) + Advanced Quick / Deep / Agentic · Hybrid RRF + KAG · Mem0</span>
   </div>
   <input type="search" id="global-search" placeholder="Filter tables & sections…" aria-label="Filter documentation tables and sections">
   <button type="button" class="btn" id="theme-btn">Light theme</button>
@@ -1966,6 +2444,7 @@ tr.fallback-no { opacity: .9; }
 <nav class="sidebar" aria-label="Sections">
   <a href="#overview">1. System overview</a>
   <a href="#pipelines">2. Interactive pipeline player</a>
+  <a href="#simple-mode">Simple auto-cascade (mode="auto")</a>
   <a href="#retrieval">3. Retrieval, KAG & fusion</a>
   <a href="#shortcuts">4. Exact SQL shortcuts</a>
   <a href="#memory">5. Memory & privacy simulator</a>
@@ -1981,9 +2460,9 @@ tr.fallback-no { opacity: .9; }
 
 <section class="doc-sec" id="overview">
   <h2>1. System overview — from prompt to cited answer</h2>
-  <p class="lead">Chat with Documents is a <strong>FastAPI + PostgreSQL/pgvector + local-first model pipeline</strong>. Before any retrieval, two deterministic SQL shortcuts (document count/enumeration and record aggregation) answer exact numerical questions in code. Everything else goes to one of three complexity levels selected by the mode picker (or Advanced <code>agent_mode</code>): <strong>Quick</strong>, <strong>Deep</strong>, or <strong>Agentic</strong> (built on <strong>Pydantic AI</strong>). Every layer is tenant-scoped and global concurrency is capped by a semaphore.</p>
+  <p class="lead">Chat with Documents is a <strong>FastAPI + PostgreSQL/pgvector + local-first model pipeline</strong>. Before any retrieval, two deterministic SQL shortcuts (document count/enumeration and record aggregation) answer exact numerical questions in code. In <strong>Simple UI mode</strong> questions run on a 7-stage <strong>auto-cascade</strong> (<code>agent_mode="auto"</code>) that escalates only as far as needed. In <strong>Advanced mode</strong> you pick one of three complexity levels directly: <strong>Quick</strong>, <strong>Deep</strong>, or <strong>Agentic</strong> (built on <strong>Pydantic AI</strong>). Every layer is tenant-scoped and global concurrency is capped by a semaphore.</p>
   <div class="grid-4">
-    <div class="stat-card"><div class="num">3 levels</div><div class="lbl">Quick (L1) · Deep (L2) · Agentic (L3)</div></div>
+    <div class="stat-card"><div class="num">Simple auto + 3 levels</div><div class="lbl">Simple: 7-stage auto-cascade · Advanced: Quick (L1) · Deep (L2) · Agentic (L3)</div></div>
     <div class="stat-card"><div class="num">RRF k=60</div><div class="lbl">Vector + Postgres FTS hybrid fusion</div></div>
     <div class="stat-card"><div class="num">Mem0</div><div class="lbl">Long-term memory over PostgreSQL (ADR-0027)</div></div>
     <div class="stat-card"><div class="num">2 slots</div><div class="lbl">Concurrent chat limit → HTTP 429 backpressure</div></div>
@@ -2003,6 +2482,7 @@ tr.fallback-no { opacity: .9; }
       <button class="mode-tab active" role="tab" data-mode="quick">Quick (Level 1)</button>
       <button class="mode-tab" role="tab" data-mode="deep">Deep (Level 2)</button>
       <button class="mode-tab" role="tab" data-mode="agentic">Agentic (Level 3)</button>
+      <button class="mode-tab" role="tab" data-mode="auto">Simple auto-cascade</button>
     </div>
     <p id="pipeline-tagline" style="margin-top:0"></p>
     <div class="player-bar">
@@ -2037,9 +2517,83 @@ tr.fallback-no { opacity: .9; }
   </div>
 </section>
 
+<section class="doc-sec" id="simple-mode">
+  <h2>Simple mode under the hood — auto-cascade, Option B spine &amp; T1 bucket</h2>
+  <p class="lead">In <strong>Simple mode</strong> (<code>mode="simple"</code>) the user never picks Quick, Deep or Agentic. <code>ChatPanel.tsx</code> sends <code>chatStream</code> with <code>agent_mode="auto"</code> (and <code>reasoning=undefined</code> so server settings apply). In <code>routers/chat.py</code>, <code>normalize_chat_mode("auto") == "auto"</code>, so the <code>level == "auto"</code> branch of <code>_level_events</code> runs <strong><code>run_auto_cascade_stream</code></strong> from <code>core/doktok_core/chat/auto_cascade.py</code>. Non-streaming <code>POST /chat</code> drains the exact same generator via <code>drain_answer</code>. Every turn is guarded by <code>_acquire_chat_slot</code> (HTTP 429 on overflow) and <code>stream_with_disconnect_guard</code>.</p>
+  <p><a class="btn primary" href="#pipelines" id="open-auto-pipe-link">Open Simple auto-cascade in the interactive pipeline player ↑</a> <a class="btn" href="search-and-extraction.html">Retrieval &amp; umlaut folding guide (HTML)</a></p>
+  <div class="diagram-frame" data-zoomable>
+    <div class="zoom-row"><button class="btn" data-zoom="-1">−</button><button class="btn" data-zoom="0">100%</button><button class="btn" data-zoom="1">+</button></div>
+    <div class="svg-holder">__SIMPLE_SVG__</div>
+  </div>
+
+  <h3 style="margin-top:18px">The 7 cascade stages (exact <code>TraceStep.label</code> strings)</h3>
+  <p>Each stage emits a running <code>step_start</code> and a completed <code>step</code> (<code>kind</code>, <code>label</code>, <code>duration_ms</code>, token usage, rich <code>detail</code> lines and <code>verdict</code> where applicable). The UI <code>ChatSpineLadder</code> prefixes labels with <code>1.</code>..<code>7.</code>.</p>
+  <div class="table-wrap">
+    <table class="filter-table">
+      <thead><tr><th># / label</th><th>Model &amp; execution</th><th>SSE emitted</th><th>Rich <code>detail</code> / UI content &amp; early-exit condition</th></tr></thead>
+      <tbody>
+        <tr><td><strong>1. Understand, correct &amp; translate</strong><br><code>kind="understand"</code></td><td><code>understand_model</code> (<code>get_quick_model</code>, <code>keg</code> purpose), <code>SEARCH_PLAN_PROMPT</code></td><td><code>step_start</code>, <code>step</code> (usage), <code>meta</code> (<code>rewritten_query</code>, <code>filters</code>)</td><td>Spelling/name correction, ambiguity/coreference, DE/EN/RO <code>terms_en/de/ro</code> + <code>search_queries</code> + entities + filters, including <code>ue</code> umlaut variant rule (#1086). Before stage 1, pure-code <code>match_capability(question)</code> answers clock/date shortcuts and returns early.</td></tr>
+        <tr><td><strong>2. Check memory for a direct answer</strong><br><code>kind="recall"</code></td><td><code>recall_fn</code> once (Mem0 via <code>_recall_fn_for</code>) + <code>answer_model</code> (<code>_MEM_PROMPT</code>)</td><td><code>step_start</code>, <code>step</code>; on hit: <code>token</code> (24-char slices), <code>sources</code> (<code>[]</code>), <code>metrics</code>, <code>done(grounded=True)</code></td><td>When <code>memory_read</code>/<code>remember</code> off or <code>incognito</code> (<code>recall_memories is None</code> → <code>[]</code>) the LLM memory call is skipped and cascade continues. LLM answers <code>[[MEMORY_ANSWER:yes]]</code> or <code>:no</code>. <code>detail</code> holds real memory texts (<code>Memory text: „…“</code>) + verdict. <strong>On direct answer: returns immediately, stages 3–7 skipped.</strong> UI shows small <em>Answered from memory</em> note because citations are empty.</td></tr>
+        <tr><td><strong>3. Build context from memory</strong><br><code>kind="recall"</code></td><td>No LLM call</td><td><code>step_start</code>, <code>step</code></td><td>Records <code>Context memory: …</code> lines (or a memory-empty note) into <code>detail</code>.</td></tr>
+        <tr><td><strong>4. Gather Fast sources (index + KAG)</strong><br><code>kind="retrieve"</code></td><td>No LLM · <code>ThreadPoolExecutor</code> 3-way parallel: <code>multi_query_search</code> + <code>fts_search</code> (<code>fts_or_search</code>) + <code>_safe_graph</code></td><td><code>step_start</code>, <code>step</code></td><td>Hybrid vector + folded FTS, OR-phrase FTS and KAG <code>GraphTriple</code>s. <code>detail</code> has <code>Index terms: …</code>, <code>KAG: subject —[predicate]→ object</code> and top 2 <code>Index hit: &lt;filename&gt; — snippet</code> lines.</td></tr>
+        <tr><td><strong>5. Try answer &amp; self-check</strong><br><code>kind="draft"</code></td><td><code>answer_model</code> (<code>get_chat_model</code>, <code>rag</code> purpose), <code>build_answer_prompt(..., concise=True)</code> + <code>_SUFFIX_RULE</code></td><td>Draft chunks via <strong><code>step_progress</code></strong> (<code>step_id</code>); on pass: <code>step</code> (<code>verdict="pass"</code>, <code>usage</code>), <code>token</code>, <code>ranking</code>, <code>sources</code>, <code>metrics</code>, <code>done(grounded=True)</code></td><td>Marker <code>[[SUFFICIENT:yes]]</code>/<code>[[SUFFICIENT:no]]</code> stripped by regex before final answer; sufficiency also checks <code>is_refusal_text</code>. <code>detail</code>: <code>Draft: „…“</code> excerpt + self-check verdict (<code>verdict</code> pass/revise). Sources use <code>citations_for_answer(..., include_consulted=True)</code>. <strong>If sufficient: returns, stages 6–7 skipped.</strong></td></tr>
+        <tr><td><strong>6. Add Deep / RAG sources &amp; try again</strong><br><code>kind="draft"</code></td><td>Wider RAG pool + <code>reranker.rerank</code> + <code>answer_model</code> second draft</td><td>Draft #2 via <code>step_progress</code>; on pass: same terminal sequence as stage 5</td><td><code>multi_query_search</code> at <code>retrieve_k</code> + wide <code>retriever.search</code> + graph merged with Fast hits and reranked (graceful fallback to pool order on reranker exception). <code>detail</code>: <code>RAG pool: N candidates → M selected</code>, <code>RAG doc: &lt;filename&gt; ( p.X) — „snippet“</code>, draft excerpt and verdict. <strong>If sufficient: returns, stage 7 skipped.</strong></td></tr>
+        <tr><td><strong>7. Agentic investigation (tools · web · judge)</strong><br><code>kind="tool"</code></td><td>Router <code>agent_runner</code> → <code>_agentic_events</code> (Pydantic AI <code>run_agentic_pai_stream</code>, memory+web tools via <code>ToolGateway</code>, <code>chat_agentic_max_*</code> budgets, judge)</td><td>Inner <code>token</code> forwarded live; inner <code>step</code>/<code>step_start</code> turned into <code>step_progress</code> lines for stage 7; wrapper emits final <code>step</code>, <code>sources</code> once, single <code>metrics</code> + <code>done(grounded=…)</code></td><td>Wrapper <strong>suppresses inner <code>meta</code>/<code>done</code>/<code>sources</code>/<code>ranking</code>/<code>metrics</code> duplicates</strong> and collects tool/judge lines into stage 7 <code>detail</code> (<code>Tool/judge: …</code>). If agentic bundle unavailable, <code>_agentic_events</code> itself falls back to <code>_deep_events</code> (Deep). If <code>agent_runner</code> is None, emits best <code>clean6</code> draft or localized refusal (<code>refusal_for_language</code>) with a single <code>done</code>. Router also injects one <code>memory</code> frame (and <code>error</code> on mid-stream failure).</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="note-box"><strong>Typical LLM calls per turn:</strong> memory-only path <strong>2</strong> (understand + memory answer) · fast path <strong>3</strong> (understand + memory check + Fast draft) · Deep/RAG path <strong>4</strong> (+ RAG draft) · full path <strong>5+</strong> (understand + memory check + 2 drafts + agent loop &amp; judge calls). Retrieval stages 3 and 4 spend zero LLM tokens.</div>
+
+  <div class="grid-2">
+    <div class="panel">
+      <h3>Draft streaming vs answer streaming</h3>
+      <p>In Quick/Deep compose tokens stream straight into the answer box. In Simple auto-cascade stages 5 and 6 stream raw drafts into <code>step_progress</code> keyed to that step's <code>id</code> — so unverified draft text (and its <code>[[SUFFICIENT:…]]</code> marker) appears <strong>inside the live spine trace body, never in the answer box</strong>. Only after self-check passes does the cascade emit clean answer text as <code>token</code> events (marker stripped by regex server-side, and client-side too). Stage 7 forwards inner agent <code>token</code> events live because Agentic verifies via its own judge flow.</p>
+    </div>
+    <div class="panel">
+      <h3>Persistence, reload &amp; mode-dependent rendering</h3>
+      <p>The router's SSE persistence loop appends a <code>TraceStep</code> to <code>chat_messages.steps</code> only on <code>type == "step"</code> frames — so <strong>completed cascade stages persist with the message and reload in thread history</strong>, while <code>step_start</code> and <code>step_progress</code> are live-only. Answers, citations and metrics persist normally. Note: <code>AnswerBlock</code> renders each turn's trace format from the <strong>current UI <code>mode</code></strong> — switching a thread between Simple and Advanced switches old and new turns between spine ladder and classic step rendering; old pre-update turns lack the new rich cascade steps.</p>
+    </div>
+  </div>
+
+  <h3 style="margin-top:18px">Simple Chat UI — Option B spine ladder, T1 Document Bucket &amp; composer</h3>
+  <div class="grid-2">
+    <div class="panel">
+      <h3>Option B spine ladder (<code>ChatSpineLadder.tsx</code>)</h3>
+      <ul style="color:var(--muted);font-size:14px">
+        <li>Vertical hairline with numbered stages <code>1.</code>..<code>N.</code> and status dots (green done, pulsing blue running).</li>
+        <li><strong>Expanded during the run AND kept expanded after finish</strong> (<code>afterFinish: "keep"</code>). Only a manual click collapses a stage (tracked in <code>closedKeys</code>, reset on each new run).</li>
+        <li>Running stage shows live draft/tool text from <code>liveTextById[step.id]</code> (<code>stepLiveText</code>) with markers stripped client-side; finished stage shows <code>step.detail</code> lines plus <code>duration_ms</code> (<code>formatStepMs</code>) and a combined input+output token chip.</li>
+        <li><code>ChatPanel</code> auto-scrolls the transcript during Simple runs on answer tokens, <code>steps.length</code> and <code>stepLiveText</code> character changes.</li>
+        <li>Question row uses <code>.cs-simple-turn</code> — a thin left-border hairline without bubble box or <code>D</code> avatar header. Inline <code>[n]</code> Markdown citations remain clickable and open the document.</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h3>T1 Document Bucket (<code>DocumentBucket.tsx</code>) &amp; Favorites</h3>
+      <ul style="color:var(--muted);font-size:14px">
+        <li>Replaces Simple's old <code>InlineSourcesS1</code> + <code>MemorySourcesStrip</code> when citations are non-empty (empty citations from memory hits show <em>Answered from memory</em>). Title comes from the question (trailing <code>?</code> stripped, ≤ 64 chars).</li>
+        <li>Header <strong>List | Thumbnails</strong> toggle (<code>aria-pressed</code>), default <code>"big"</code> thumbnails saved globally in localStorage <code>doktok.chat.bucketViewMode</code>. 2-column big thumbnails use <code>&lt;AuthImg cached&gt;</code> (shared bounded concurrency + two-tier memory/Cache Storage cache, #1088) via <code>documentThumbnailUrl(docId)</code> with fallback icon, filename and <code>p.X · match%</code>.</li>
+        <li>Thumbnail click opens full-size lightbox modal (<code>role="dialog"</code>, backdrop / ✕ / Escape closes) with large thumbnail, best snippet, Good/Favorite and <strong>Open document</strong>. List rows open document preview rail via <code>onOpenDocument</code> (<code>openInRail</code>).</li>
+        <li><strong>Good</strong> and <strong>Favorite</strong> (<code>aria-pressed</code>) use <code>chatBucketPrefs.ts</code>: per-tenant localStorage key <code>doktok.chat.buckets.v1.&lt;tenant_id&gt;</code>, bucket key = sorted <code>docIds</code> joined by <code>|</code>. Good toggles a flag (also synced onto a favorite entry). <strong>Favorite adds/removes the whole bucket from the Favorites list</strong> (<code>getFavoriteBuckets()</code>, newest first) and broadcasts a window event for live sync.</li>
+      </ul>
+      <div class="note-box warn"><strong>Local-only caveat:</strong> Good flags and Favorite buckets are stored in <strong>browser localStorage</strong> — they do not sync across browsers or devices yet. Thread steps, answers, citations and metrics <em>are</em> persisted server-side in Postgres.</div>
+    </div>
+  </div>
+
+  <details class="fold">
+    <summary>Simple vs Advanced chrome, Favorites modal, Overview quick tiles &amp; localStorage keys</summary>
+    <ul style="color:var(--muted);font-size:14px">
+      <li><strong>Hidden in Simple mode:</strong> <code>.chat-level-group</code> (<code>role="group"</code> <code>"Chat level"</code> Quick/Deep/Agentic), <code>.chat-mode-hint</code> and level <code>InfoHint</code>, topbar <strong>Sources</strong> button (right-pane Sources rail), Write/Speak switch row and DE/EN/RO voice language chips row, and <code>.chat-local-footer</code>. On phones (<code>@media (max-width: 640px)</code>) CSS also hides <code>.chat-col-topbar-simple</code> so only the slim <code>☰ Conversations</code> bar shows. Advanced keeps every control (level buttons, Write/Speak + language chips, Sources button, Activity panel, Show reasoning).</li>
+      <li><strong>One slim composer row:</strong> <code>+</code> (<code>aria-label="Composer options"</code> → <code>Use memories</code>, <code>Learn memories</code>, <code>Incognito</code>, voice settings…), <strong>mic button</strong> (<code>aria-label</code> idle <code>"Speak question (choose language)"</code>, listening <code>"Stop voice dictation"</code> in red), <code>&lt;textarea aria-label="Question"&gt;</code> (placeholder <code>Ask or speak…</code>, Enter sends / Shift+Enter newline, disabled while streaming), Stop button while streaming else <code>↑</code> submit (<code>aria-label="Ask"</code>).</li>
+      <li><strong>Favorites list modal (<code>FavoritesListModal.tsx</code>):</strong> <code>role="dialog" aria-label="Favorites"</code> lists favorited buckets (title, doc count, Good badge, date, thumbnail strip, <code>Unstar</code> remove). Opened from Overview's Simple <strong>Favorites</strong> quick tile; clicking a thumbnail calls App's <code>setOpenDoc</code> to open DocumentDetail directly and closes the modal.</li>
+      <li><strong>Overview quick tiles (#1079):</strong> Simple <strong>Chat</strong> tile runs <code>changeUiMode("simple")</code> + <code>navigate("chat")</code> (Simple Favorites tile opens Favorites modal; Search and History tiles remain placeholders).</li>
+      <li><strong>localStorage keys at a glance:</strong> <code>doktok.voice.lang</code> (spoken language), <code>doktok.chat.bucketViewMode</code> (global bucket view mode), <code>doktok.chat.buckets.v1.&lt;tenant_id&gt;</code> (per-tenant Good/Favorite buckets).</li>
+    </ul>
+  </details>
+</section>
+
 <section class="doc-sec" id="retrieval">
   <h2>3. Retrieval, KAG and prompt assembly — under the hood</h2>
-  <p>Quick and Deep run the same four parallel search lanes on a <code>ThreadPoolExecutor(max_workers=4)</code>, differing in candidate pool size, reranking and CRAG-lite. Hybrid retrieval fuses <strong>pgvector cosine similarity</strong> and <strong>Postgres full-text search</strong> with <strong>Reciprocal Rank Fusion (k = 60)</strong>, so dense semantic matches and exact keyword matches combine without score-scale mismatch.</p>
+  <p>Quick and Deep run the same four parallel search lanes on a <code>ThreadPoolExecutor(max_workers=4)</code>, differing in candidate pool size, reranking and CRAG-lite (Simple auto-cascade stage 4 runs a 3-lane Fast lane and stage 6 widens the RAG pool with rerank). Hybrid retrieval fuses <strong>pgvector cosine similarity</strong> and <strong>Postgres full-text search</strong> with <strong>Reciprocal Rank Fusion (k = 60)</strong>, so dense semantic matches and exact keyword matches combine without score-scale mismatch. Since #1086, lexical search runs on diacritic-folded <code>doktok_fold</code> <code>tsv</code> with <code>ts_rank_cd(..., 34)</code> cover-density/length-normalized scoring, title bonus and <code>build_and_tsquery</code> co-occurrence boost plus <code>ue</code> umlaut variants — full details in <a href="search-and-extraction.html">search-and-extraction.html</a> (<code>docs/architecture/search-and-extraction.md</code>).</p>
   <div class="diagram-frame" data-zoomable>
     <div class="zoom-row"><button class="btn" data-zoom="-1">−</button><button class="btn" data-zoom="0">100%</button><button class="btn" data-zoom="1">+</button></div>
     <div class="svg-holder">__RETRIEVAL_SVG__</div>
@@ -2138,12 +2692,30 @@ tr.fallback-no { opacity: .9; }
 </section>
 
 <section class="doc-sec" id="voice-input-doc">
-  <h2>Voice input (Chrome Web Speech API) &amp; answer language</h2>
+  <h2>Voice input (Chrome Web Speech API), flag picker &amp; answer language</h2>
   <div class="panel">
-    <p style="margin-top:0">Chat also supports browser voice dictation via Chrome's <code>SpeechRecognition</code> / <code>webkitSpeechRecognition</code> (Web Speech API) in <strong>Deutsch (<code>de-DE</code>)</strong>, <strong>English (<code>en-US</code>)</strong> and <strong>Română (<code>ro-RO</code>)</strong>. Between transcription and answer it uses the normal chat pipeline above.</p>
+    <p style="margin-top:0">Chat supports browser voice dictation via Chrome's <code>SpeechRecognition</code> / <code>webkitSpeechRecognition</code> (Web Speech API) in <strong>Deutsch (<code>de-DE</code>)</strong>, <strong>English (<code>en-US</code>)</strong> and <strong>Română (<code>ro-RO</code>)</strong>. Between transcription and answer it uses the normal chat pipeline above (Simple auto-cascade in Simple mode, chosen level in Advanced).</p>
+    <div class="grid-2">
+      <div>
+        <h3>Simple mode voice flag picker (#1083)</h3>
+        <ul style="color:var(--muted);font-size:14px">
+          <li>Simple mode replaces the Write/Speak switch row and DE/EN/RO chips row with a <strong>mic button directly in the composer</strong>. Idle <code>aria-label="Speak question (choose language)"</code>; while listening <code>aria-label="Stop voice dictation"</code> with a red state.</li>
+          <li>Clicking the idle mic opens a compact popover <code>.voice-lang-pop</code> (<code>role="menu" aria-label="Voice language"</code>) above the composer with three flag buttons: <strong>🇬🇧 EN</strong> (<code>Speak in English</code>), <strong>🇩🇪 DE</strong> (<code>Speak in Deutsch</code>), <strong>🇷🇴 RO</strong> (<code>Speak in Română</code>), with current <code>voiceLang</code> highlighted.</li>
+          <li>Choosing a flag calls <code>selectVoiceLang(code)</code> (persists localStorage <code>doktok.voice.lang</code>) <em>and</em> <code>toggleVoiceInput(code)</code>. Passing <code>code</code> via the explicit <code>langOverride</code> parameter starts dictation <strong>immediately in the chosen language</strong>, without waiting for stale React state to re-render.</li>
+          <li>Outside click or Escape closes the popover <em>without</em> starting recognition. While listening, clicking the mic stops and <strong>auto-sends</strong> (respects <code>autoSendVoice</code>, default true; when off it fills the composer instead). With TTS enabled the answer is spoken aloud in the spoken language.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Answer language resolution (#1083)</h3>
+        <ul style="color:var(--muted);font-size:14px">
+          <li>Simple auto-cascade uses router <code>_auto_answer_language(request, question)</code> (<code>routers/chat.py</code>): when <code>ChatRequest.query_language</code> is non-None (spoken flag language like <code>"de"</code>, <code>"ro"</code>, <code>"en"</code> or BCP-47 like <code>"de-DE"</code>), <code>resolve_answer_language</code> <strong>pins that language — the spoken choice always wins</strong> over the transcription text's apparent language.</li>
+          <li>When <code>query_language is None</code> (typed text in Simple mode), <code>detect_question_language(question)</code> runs seeded <code>langdetect</code> restricted to <code>de</code>/<code>en</code>/<code>ro</code> candidates with probability ≥ <strong>0.45</strong> (short samples &lt; 6 chars return None), falling back to <code>"en"</code>. Typed questions therefore answer in the language they were written in.</li>
+          <li>The resolved language drives the strict prompt language rule (answer entirely in that language even when excerpts differ) and localized refusals via <code>REFUSAL_BY_LANG</code> / <code>is_refusal_text</code> so <code>grounded=false</code> and source suppression stay accurate.</li>
+          <li>In <strong>Advanced mode</strong> the classic Write/Speak switch and DE/EN/RO language chips (and Option E voice stage) remain available as before.</li>
+        </ul>
+      </div>
+    </div>
     <ul style="color:var(--muted);font-size:14px">
-      <li><code>ChatRequest.query_language</code> carries the spoken language hint (<code>"de"</code>/<code>"en"</code>/<code>"ro"</code> or BCP-47 tag). Backend <code>resolve_answer_language</code> pins the answer prompt rule to respond in that language <em>even when excerpts are in another language</em>.</li>
-      <li>Refusals are localized in German, English and Romanian (<code>REFUSAL_BY_LANG</code>), and <code>is_refusal_text</code> detects all three so <code>grounded=false</code> and source suppression stay accurate.</li>
       <li><strong>Browser secure context:</strong> Chrome requires HTTPS or <code>localhost</code> for reliable microphone recognition (plain HTTP LAN IPs can be blocked with <code>not-allowed</code>). SSH port-forward <code>ssh -N -L 18080:localhost:80 ...</code> + <code>http://localhost:18080</code> works with zero certificates.</li>
       <li><strong>Audio privacy:</strong> default Chrome recognition may send audio to the browser vendor's speech service (independent of backend <code>no_egress</code>). Optional <code>processLocally</code> on-device mode keeps audio on-device where Chrome language packs exist (<code>SpeechRecognition.available/install</code>).</li>
     </ul>
@@ -2193,7 +2765,7 @@ curl -sS "http://192.168.1.90/api/v1/chat/memories/status" \
     <table class="filter-table">
       <thead><tr><th>Layer</th><th>File(s)</th><th>Responsibility</th></tr></thead>
       <tbody>
-        <tr><td>API router</td><td><code>apps/backend/doktok_api/routers/chat.py</code></td><td>Auth/semaphore, structured shortcuts, history loading &amp; summary fold, <code>_level_events</code> dispatch, router <code>memory</code> event, persistence &amp; background learning scheduling, SSE framing.</td></tr>
+        <tr><td>API router</td><td><code>apps/backend/doktok_api/routers/chat.py</code></td><td>Auth/semaphore, structured shortcuts, history loading &amp; summary fold, <code>_level_events</code> dispatch (including <code>level == "auto"</code> → <code>run_auto_cascade_stream</code>), <code>_auto_answer_language</code> (#1083), <code>_recall_fn_for</code>, <code>agent_runner</code> wrapping <code>_agentic_events</code>, router <code>memory</code> event, completed-step persistence into <code>chat_messages.steps</code>, SSE framing.</td></tr>
         <tr><td>Self-scoped memory API</td><td><code>apps/backend/doktok_api/routers/memory.py</code></td><td><code>/api/v1/chat/memories*</code> CRUD/history/status/forget-all scoped to caller's principal (no editor guard).</td></tr>
         <tr><td>Level 1 Quick</td><td><code>core/doktok_core/chat/quick.py</code></td><td><code>run_quick_stream</code>: understand, 4-way parallel search, weighted merge, refusal guard, concise streaming compose.</td></tr>
         <tr><td>Level 2 Deep</td><td><code>core/doktok_core/chat/deep.py</code></td><td><code>run_deep_stream</code>: conditional rewrite, candidate pool, cross-encoder rerank, CRAG-lite retry, reasoned compose.</td></tr>
@@ -2202,11 +2774,13 @@ curl -sS "http://192.168.1.90/api/v1/chat/memories/status" \
         <tr><td>Long-term memory (Mem0)</td><td><code>core/doktok_core/memory/service.py</code>, <code>storage/postgres/doktok_storage_postgres/mem0_store.py</code></td><td>Mem0 bridge over our LLM/embedder ports and Postgres vector/history/session stores; anti-noise filter, category classifier, bounded executor &amp; status tracker.</td></tr>
         <tr><td>Hybrid retrieval &amp; KG</td><td><code>retrieval/hybrid/doktok_retrieval_hybrid/retriever.py</code>, <code>core/doktok_core/knowledge_graph/retrieval.py</code></td><td>RRF k=60 hybrid search, <code>fts_or_search</code>; cached KGLinkingDictionary &amp; <code>DefaultGraphRetriever</code>.</td></tr>
         <tr><td>Tools &amp; web</td><td><code>core/doktok_core/tools/library.py</code>, <code>base.py</code>, <code>web_search.py</code>, <code>apps/backend/doktok_api/web_search.py</code></td><td>Tool classes, Pydantic argument validation &amp; <code>ToolGateway</code>, web search providers gated by no-egress.</td></tr>
-        <tr><td>Frontend Chat UI</td><td><code>apps/ui/src/ChatPanel.tsx</code>, <code>api.ts</code> (SSE parser &amp; <code>chatStream</code>), <code>MemoryPanel.tsx</code>, <code>memoryPrefs.ts</code></td><td>SSE parsing &amp; handlers, multi-thread live streaming, S1 sources, Memory chips, composer memory toggles, Memory manager.</td></tr>
+        <tr><td>Simple auto-cascade &amp; language</td><td><code>core/doktok_core/chat/auto_cascade.py</code>, <code>language.py</code></td><td><code>run_auto_cascade_stream</code> 7-stage ladder, <code>_MEM_PROMPT</code> / <code>_SUFFIX_RULE</code> markers, <code>step_progress</code> draft streaming, stage 7 inner-SSE dedup; <code>resolve_answer_language</code>, <code>detect_question_language</code> (seeded langdetect ≥ 0.45).</td></tr>
+        <tr><td>Frontend Chat UI</td><td><code>apps/ui/src/ChatPanel.tsx</code>, <code>api.ts</code> (SSE parser &amp; <code>chatStream</code>), <code>MemoryPanel.tsx</code>, <code>memoryPrefs.ts</code></td><td>SSE parsing &amp; handlers, multi-thread live streaming, Simple mode chrome hiding &amp; slim composer + voice flag popover, Advanced S1 sources, Memory chips, composer memory toggles.</td></tr>
+        <tr><td>Simple spine &amp; T1 bucket UI</td><td><code>apps/ui/src/ChatSpineLadder.tsx</code>, <code>DocumentBucket.tsx</code>, <code>chatBucketPrefs.ts</code>, <code>FavoritesListModal.tsx</code>, <code>OverviewPanel.tsx</code></td><td>Option B spine ladder (<code>afterFinish: "keep"</code>, live <code>stepLiveText</code>, duration/token chips), T1 Document Bucket (List/Thumbnails, <code>AuthImg</code> cache, lightbox, Good/Favorite), localStorage bucket prefs, Favorites modal &amp; Overview quick tiles.</td></tr>
       </tbody>
     </table>
   </div>
-  <p style="margin-top:12px">Related references in this repository: <code>docs/adr/ADR-0018-conversational-document-chat.md</code> (grounded chat), <code>docs/adr/ADR-0022-agentic-chat-with-tools.md</code> (agent &amp; tools), <code>docs/adr/ADR-0027-mem0-long-term-memory.md</code> (Mem0 memory), <code>docs/architecture/knowledge-graph-entities.md</code> (KAG graph), and Markdown guide <code>docs/architecture/chat-with-documents.md</code>.</p>
+  <p style="margin-top:12px">Related references in this repository: <code>docs/adr/ADR-0018-conversational-document-chat.md</code> (grounded chat), <code>docs/adr/ADR-0022-agentic-chat-with-tools.md</code> (agent &amp; tools), <code>docs/adr/ADR-0027-mem0-long-term-memory.md</code> (Mem0 memory), <code>docs/architecture/knowledge-graph-entities.md</code> (KAG graph), extraction/retrieval &amp; diacritic folding <a href="search-and-extraction.html">search-and-extraction.html</a> (<code>docs/architecture/search-and-extraction.md</code>), and Markdown guide <code>docs/architecture/chat-with-documents.md</code>.</p>
   <p style="font-size:12px;color:var(--dim)">Generated deterministically by <code>python3 scripts/build_chat_docs.py</code> · This HTML file is 100% self-contained: inline CSS, inline JavaScript and inline SVG diagrams, with zero network calls (works offline via <code>file://</code>).</p>
 </section>
 </main>
@@ -2219,7 +2793,7 @@ JS_CODE = r"""
 (function () {
   'use strict';
   const DATA = JSON.parse(document.getElementById('doc-data').textContent);
-  const COLORS = { shortcut: '#fbbf24', quick: '#22d3ee', deep: '#60a5fa', agentic: '#a78bfa', mem: '#34d399' };
+  const COLORS = { shortcut: '#fbbf24', quick: '#22d3ee', deep: '#60a5fa', agentic: '#a78bfa', mem: '#34d399', auto: '#2dd4bf' };
   function escH(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
@@ -2430,6 +3004,12 @@ JS_CODE = r"""
       stopPlayback(); pMode = btn.getAttribute('data-mode'); pIdx = 0; renderAll(true);
     });
   });
+  const openAutoLink = document.getElementById('open-auto-pipe-link');
+  if (openAutoLink) {
+    openAutoLink.addEventListener('click', () => {
+      stopPlayback(); pMode = 'auto'; pIdx = 0; renderAll(true);
+    });
+  }
   function startPlayTimer() {
     if (timer) clearInterval(timer);
     const speed = parseFloat(document.getElementById('speed-select').value) || 1;
@@ -2635,6 +3215,7 @@ def build_html() -> str:
         .replace("__PIPELINES_SVG__", build_pipelines_svg())
         .replace("__RETRIEVAL_SVG__", build_retrieval_svg())
         .replace("__SEQUENCE_SVG__", build_sequence_svg())
+        .replace("__SIMPLE_SVG__", build_simple_autocascade_svg())
         .replace("__SSE_ROWS__", sse_rows)
         .replace("__TOOL_ROWS__", tool_rows)
         .replace("__ENV_ROWS__", env_rows)
@@ -2649,6 +3230,7 @@ def artifacts() -> dict[Path, str]:
         DIAGRAM_DIR / "chat-pipelines-comparison.svg": build_pipelines_svg(),
         DIAGRAM_DIR / "chat-retrieval-and-memory.svg": build_retrieval_svg(),
         DIAGRAM_DIR / "chat-streaming-sequence.svg": build_sequence_svg(),
+        DIAGRAM_DIR / "chat-simple-autocascade.svg": build_simple_autocascade_svg(),
         HTML_PATH: build_html(),
     }
 

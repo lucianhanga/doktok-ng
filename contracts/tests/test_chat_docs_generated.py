@@ -17,6 +17,7 @@ DIAGRAMS = [
     "chat-pipelines-comparison.svg",
     "chat-retrieval-and-memory.svg",
     "chat-streaming-sequence.svg",
+    "chat-simple-autocascade.svg",
 ]
 
 

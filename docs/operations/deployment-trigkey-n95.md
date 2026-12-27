@@ -341,11 +341,27 @@ host** alternative in ADR-0020 instead of OpenAI.
   Settings change + restart (or re-seed). Set `DOKTOK_SECRETS_KEY` so the key is encrypted at rest
   (APP-8); backups that include `app_settings` still carry it (the encrypted form), so keep backups
   protected. See the [security runbook](security-runbook.md) for the full exposure checklist.
-- **TLS.** Caddy terminates TLS. Set `DOKTOK_SITE_ADDRESS` to a public domain for automatic
-  Let's Encrypt certificates, or to an `https://` LAN host and uncomment `tls internal` in
-  `apps/ui/Caddyfile` for a self-signed cert. Caddy injects the bearer token at the edge, so the
-  token-free SPA never holds it. Only Caddy's 80/443 are published; all other services are
-  internal-only.
+- **TLS.** Caddy terminates TLS. By default plain HTTP stays on `:80` and **LAN self-signed HTTPS**
+  runs alongside it on `:443` (#1111) using a local root CA + server leaf generated on the host
+  (never committed to git):
+  ```bash
+  sudo deploy/generate-selfsigned-certs.sh --dir /home/lh/doktok-certs
+  docker compose -f docker-compose.prod.yml up -d --build caddy
+  ```
+  Certificates live in `DOKTOK_TLS_CERT_DIR` (default `/home/lh/doktok-certs`) mounted read-only at
+  `/etc/caddy/certs`; SANs include all non-bridge host IPv4s, `localhost`, `cmp-02`, `cmp-02.local`,
+  and extra `--ip`/`--dns` flags. The script reuses the existing root CA on re-runs so devices stay
+  trusted (`--renew-leaf` re-issues only the leaf; leaf validity is 397 days for iOS).
+  - **Download root CA on a device**: open `http://<lan-ip>/doktok-root-ca.crt` (public cert only —
+    keys are never served). On iPhone: install the downloaded profile in **Settings → General → VPN
+    & Device Management**, then enable full trust in **Settings → General → About → Certificate
+    Trust Settings**. Then open `https://<lan-ip>` (`window.isSecureContext === true`).
+  - `http://` is intentionally not auto-redirected (`auto_https disable_redirects`) so devices can
+    bootstrap trust over HTTP and existing HTTP links keep working. Once devices trust the CA, move
+    clients to `https://` and restrict plain `:80` if desired. For a public domain with Let's Encrypt,
+    set `DOKTOK_SITE_ADDRESS=<domain>` and remove/comment the static `https://:443` block so they don't
+    both bind 443. Caddy injects the bearer token at the edge, so the token-free SPA never holds it.
+    Only Caddy's 80/443 are published; all other services are internal-only.
 - **Outbound firewall.** `DOKTOK_NO_EGRESS` gates the *app*, not the *host*. Restrict the box's
   outbound traffic to OpenAI (and DNS) with a default-deny policy — see the example at
   [`deploy/firewall-openai-only.example.nft`](../../deploy/firewall-openai-only.example.nft). This is

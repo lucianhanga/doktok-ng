@@ -1,4 +1,4 @@
-# Caddy config for the DokTok NG UI image (M11 #317/#318/#321).
+# Caddy config for the DokTok NG UI image (M11 #317/#318/#321, LAN self-signed HTTPS #1111).
 # Serves the built SPA and reverse-proxies the API, injecting the bearer token so the token-free
 # bundle can call /api (mirrors the Vite dev proxy).
 #
@@ -9,18 +9,41 @@
 # through untouched, but anonymous callers still receive the platform credential. To turn the
 # injection off (recommended when login is enabled), leave DOKTOK_API_TOKEN empty.
 #
-# TLS (#321): the site address comes from DOKTOK_SITE_ADDRESS.
-#   - ":80"               -> plain HTTP (default; put behind a trusted LAN or an external TLS proxy)
-#   - "docs.example.com"  -> automatic HTTPS via Let's Encrypt (the box must be reachable on 443)
-#   - LAN host, no public domain -> set DOKTOK_SITE_ADDRESS to an https:// host and uncomment the
-#     `tls internal` line below for a self-signed (Caddy local CA) certificate.
+# TLS (#321, #1111):
+#   - HTTP: {$DOKTOK_SITE_ADDRESS::80} -> plain HTTP on :80 (default; keeps old links working).
+#   - HTTPS: https://:443 below uses explicit LAN certificates mounted read-only at
+#     /etc/caddy/certs from deploy/generate-selfsigned-certs.sh (host DOKTOK_TLS_CERT_DIR).
+#     Devices that install and fully trust rootCA.crt get clean HTTPS and window.isSecureContext.
+#     (`tls internal` Caddy-managed local CA remains an alternative for non-iOS lab setups, or
+#     setting DOKTOK_SITE_ADDRESS to a public domain enables Let's Encrypt auto-HTTPS — note a
+#     public domain auto-HTTPS setup should not also bind this static https://:443 block.)
 {
 	admin off
+	# Serve plain HTTP (:80) and LAN self-signed HTTPS (:443) side by side — never auto-redirect
+	# HTTP to HTTPS (devices must be able to fetch rootCA.crt over HTTP before trusting it, and
+	# existing HTTP bookmarks keep working until the operator switches).
+	auto_https disable_redirects
 }
 
-{$DOKTOK_SITE_ADDRESS::80} {
+(doktok_edge) {
 	encode zstd gzip
-	# tls internal   # uncomment for a self-signed cert on a LAN host without a public domain
+
+	# Public root CA certificate download for installing device trust (PUBLIC cert only —
+	# private keys live in /etc/caddy/certs/*.key which is never served by any route).
+	handle /doktok-root-ca.crt {
+		root * /etc/caddy/certs
+		rewrite /rootCA.crt
+		header Content-Type application/x-x509-ca-cert
+		header Cache-Control no-cache
+		file_server
+	}
+	handle /doktok-root-ca.pem {
+		root * /etc/caddy/certs
+		rewrite /rootCA.crt
+		header Content-Type application/x-x509-ca-cert
+		header Cache-Control no-cache
+		file_server
+	}
 
 	# API + health endpoints -> backend. Inject the platform bearer token ONLY when the client sent
 	# no Authorization of its own (#616) AND a token is configured (E-01, audit v2): with login
@@ -45,7 +68,7 @@
 		# The app MAY frame its own-origin file previews and authenticated blob: PDF URLs
 		# (blob: is not covered by 'self' in frame-src). object-src 'none' stays enforced. HSTS is ignored by
 		# browsers over plain HTTP, so sending it unconditionally is safe: it activates the
-		# moment DOKTOK_SITE_ADDRESS is a TLS name. API responses carry their own (same-origin
+		# moment TLS is served. API responses carry their own (same-origin
 		# framing) header set from the backend, so this block is scoped to the SPA only.
 		header {
 			X-Content-Type-Options "nosniff"
@@ -67,4 +90,13 @@
 		header @revalidateHtml Cache-Control "no-cache"
 		file_server
 	}
+}
+
+{$DOKTOK_SITE_ADDRESS::80} {
+	import doktok_edge
+}
+
+https://:443 {
+	tls {$DOKTOK_TLS_CERT_FILE:/etc/caddy/certs/server.crt} {$DOKTOK_TLS_KEY_FILE:/etc/caddy/certs/server.key}
+	import doktok_edge
 }

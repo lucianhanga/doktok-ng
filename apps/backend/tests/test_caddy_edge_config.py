@@ -50,5 +50,20 @@ def test_spa_fallback_and_tls_options_are_kept() -> None:
     text = CADDYFILE.read_text(encoding="utf-8")
     # The SPA client-side routing fallback still works...
     assert "try_files {path} /index.html" in text
-    # ...and the documented TLS options (domain auto-HTTPS / self-signed internal CA) remain.
-    assert "tls internal" in text
+    # HTTP and HTTPS share one handler snippet so token-injection policy is never forked (#1111).
+    assert "(doktok_edge)" in text and text.count("import doktok_edge") == 2
+    # Explicit LAN self-signed HTTPS on :443 using mounted certs (no ACME dependency on LAN IPs).
+    assert "https://:443" in text
+    assert "tls {$DOKTOK_TLS_CERT_FILE:/etc/caddy/certs/server.crt}" in text
+    assert "{$DOKTOK_TLS_KEY_FILE:/etc/caddy/certs/server.key}" in text
+    # Only the PUBLIC root CA is downloadable, never the private keys under /etc/caddy/certs.
+    assert "handle /doktok-root-ca.crt" in text
+    assert "rewrite /rootCA.crt" in text
+    assert "root * /srv" in text
+
+
+def test_compose_mounts_tls_cert_dir_read_only() -> None:
+    compose = (Path(__file__).resolve().parents[3] / "docker-compose.prod.yml").read_text(
+        encoding="utf-8"
+    )
+    assert ":/etc/caddy/certs:ro" in compose

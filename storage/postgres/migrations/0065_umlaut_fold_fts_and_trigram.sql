@@ -3,6 +3,13 @@
 -- expressions. This IMMUTABLE SQL fold function mirrors Python fold_search_text exactly and is
 -- safe for generated columns and GIN trigram / btree pattern indexes.
 
+-- Build serially inside this migration's transaction: on populated tables (50k+ chunks) Postgres
+-- parallel GIN index creation allocates a ~265 MB dynamic shared-memory segment in /dev/shm, which
+-- exceeds Docker's default 64 MB /dev/shm and fails with DiskFull on resize. SET LOCAL scopes these
+-- settings to the migration transaction only (no global/Postgres config change).
+SET LOCAL max_parallel_maintenance_workers = 0;
+SET LOCAL maintenance_work_mem = '64MB';
+
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS unaccent;
 

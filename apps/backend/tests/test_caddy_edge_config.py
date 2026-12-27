@@ -67,3 +67,12 @@ def test_compose_mounts_tls_cert_dir_read_only() -> None:
         encoding="utf-8"
     )
     assert ":/etc/caddy/certs:ro" in compose
+
+
+def test_service_worker_and_manifest_revalidate_and_spa_headers_apply() -> None:
+    text = CADDYFILE.read_text(encoding="utf-8")
+    # /sw.js and /manifest.webmanifest are not under /assets/*, so try_files serves them directly
+    # with no-cache (not immutable) and never falls back to index.html because files exist.
+    assert "@immutableAssets path /assets/*" in text
+    assert "@revalidateHtml not path /assets/*" in text
+    assert 'header @revalidateHtml Cache-Control "no-cache"' in text

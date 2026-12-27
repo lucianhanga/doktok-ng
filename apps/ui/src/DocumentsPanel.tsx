@@ -1610,11 +1610,15 @@ export function DocumentsPanel({
   const lastSavedUi = useRef<string | null>(null);
   const lastUrlUi = useRef<string | null>(null);
   const adoptedHashUi = useRef<string | null>(null);
+  const lastAdoptedUrl = useRef<string | null>(null);
 
   useEffect(() => {
     function adoptHash() {
       const route = window.location.hash.replace(/^#\/?/, "").split(/[/?]/)[0];
       if (route !== "documents") return;
+      // Same-hash pushState/back entries (in-app layers #1120) emit popstate without a URL change.
+      if (lastAdoptedUrl.current === window.location.hash) return;
+      lastAdoptedUrl.current = window.location.hash;
       const stored = migrateDocumentsUiPrefs(loadJSON<unknown>(DOCS_UI_KEY, {}));
       const parsed = parseDocumentsHash(window.location.hash, stored);
       const next = parsed.explicit
@@ -1798,6 +1802,7 @@ export function DocumentsPanel({
   useEffect(() => {
     const route = window.location.hash.replace(/^#\/?/, "").split(/[/?]/)[0];
     if (route !== "documents") return;
+    lastAdoptedUrl.current = window.location.hash;
     const serialized = JSON.stringify(uiPrefs);
     if (lastUrlUi.current === serialized) {
       adoptedHashUi.current = null;
@@ -1814,6 +1819,7 @@ export function DocumentsPanel({
     const nextHash = serializeDocumentsHash(uiPrefs);
     if (window.location.hash === nextHash) return;
     window.history.replaceState(window.history.state, "", nextHash);
+    lastAdoptedUrl.current = window.location.hash;
   }, [uiPrefs, initialCategory, initialNeedsAttention]);
 
   // Keep the bulk selection in sync with what's actually shown (filter/poll can drop documents),

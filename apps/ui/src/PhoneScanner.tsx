@@ -7,9 +7,12 @@ import {
   detectCorners,
   extractScan,
   extractScanFallback,
+  lerpCorners,
   loadImageFromFile,
   loadOpenCv,
+  nextStability,
   rotateCanvas90,
+  scaleCorners,
   type Corners,
   type CvFactory,
   type Point,
@@ -144,8 +147,18 @@ export function PhoneScanner({
   const [building, setBuilding] = useState(false);
   const [liveMode, setLiveMode] = useState(true);
   const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveCorners, setLiveCorners] = useState<Corners | null>(null);
+  const [videoBox, setVideoBox] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [stableFrac, setStableFrac] = useState(0);
+  const [autoCapture, setAutoCapture] = useState(true);
   const streamRef = useRef<MediaStream | null>(null);
   const renderCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const smoothedLiveRef = useRef<Corners | null>(null);
+  const prevRawLiveRef = useRef<Corners | null>(null);
+  const lastSeenLiveMsRef = useRef(0);
+  const stableSinceRef = useRef<number | null>(null);
+  const cooldownUntilRef = useRef(0);
+  const capturingRef = useRef(false);
 
   const canLiveCamera =
     typeof window !== "undefined" &&
@@ -153,13 +166,20 @@ export function PhoneScanner({
     typeof navigator !== "undefined" &&
     Boolean(navigator.mediaDevices?.getUserMedia);
 
-  const stopStream = useCallback(() => {
-    const s = streamRef.current;
+  const stopStream = useCallback((onlyStream?: MediaStream) => {
+    const s = onlyStream ?? streamRef.current;
     if (s) {
       for (const t of s.getTracks()) t.stop();
-      streamRef.current = null;
+      if (streamRef.current === s) streamRef.current = null;
     }
-    if (videoRef.current) videoRef.current.srcObject = null;
+    const v = videoRef.current;
+    if (v && (!s || v.srcObject === s || !onlyStream)) {
+      try {
+        v.srcObject = null;
+      } catch {
+        // ignore
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -199,6 +219,7 @@ export function PhoneScanner({
       return;
     }
     let cancelled = false;
+    let localStream: MediaStream | null = null;
     navigator.mediaDevices
       .getUserMedia({
         video: {
@@ -213,9 +234,14 @@ export function PhoneScanner({
           for (const t of s.getTracks()) t.stop();
           return;
         }
+        localStream = s;
         streamRef.current = s;
         setLiveError(null);
-        if (videoRef.current) videoRef.current.srcObject = s;
+        try {
+          if (videoRef.current) videoRef.current.srcObject = s;
+        } catch {
+          // jsdom without srcObject setter
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -225,12 +251,19 @@ export function PhoneScanner({
       });
     return () => {
       cancelled = true;
-      stopStream();
+      stopStream(localStream ?? undefined);
+      if (localStream && videoRef.current?.srcObject === localStream) {
+        try {
+          videoRef.current.srcObject = null;
+        } catch {
+          // ignore
+        }
+      }
     };
   }, [screen, liveMode, canLiveCamera, stopStream]);
 
   const startReviewWithSource = useCallback(
-    (source: HTMLCanvasElement, index: number | null, existing?: ScanPage) => {
+    (source: HTMLCanvasElement, index: number | null, existing?: ScanPage, preCorners?: Corners | null) => {
       draftTouchedCornersRef.current = false;
       if (existing) {
         setDraft({
@@ -245,7 +278,10 @@ export function PhoneScanner({
       } else {
         let corners = defaultCorners(source.width, source.height);
         let autoFound: boolean | null = null;
-        if (cv) {
+        if (preCorners) {
+          corners = preCorners;
+          autoFound = true;
+        } else if (cv) {
           const detected = detectCorners(cv, source, source.width, source.height);
           if (detected) corners = detected;
           autoFound = detected !== null;
@@ -366,11 +402,78 @@ export function PhoneScanner({
     }
   }
 
-  function onShutter() {
+  function captureFromVideo(preCorners: Corners | null) {
     const video = videoRef.current;
-    if (!video || !video.videoWidth) return;
-    startReviewWithSource(videoToSourceCanvas(video), null);
+    if (!video || !video.videoWidth || capturingRef.current) return;
+    capturingRef.current = true;
+    try {
+      const source = videoToSourceCanvas(video);
+      const sx = source.width / video.videoWidth;
+      const sy = source.height / (video.videoHeight || source.height);
+      cooldownUntilRef.current = Date.now() + 3500;
+      stableSinceRef.current = null;
+      prevRawLiveRef.current = null;
+      smoothedLiveRef.current = null;
+      setStableFrac(0);
+      setLiveCorners(null);
+      startReviewWithSource(source, null, undefined, preCorners ? scaleCorners(preCorners, sx, sy) : null);
+    } finally {
+      capturingRef.current = false;
+    }
   }
+
+  function onShutter() {
+    captureFromVideo(smoothedLiveRef.current);
+  }
+
+  // Live page-boundary detection on viewfinder frames (~5 Hz at 480px), EMA smoothing + stability auto-capture.
+  useEffect(() => {
+    if (screen !== "capture" || !liveMode || !canLiveCamera) return;
+    cooldownUntilRef.current = Date.now() + 2500;
+    stableSinceRef.current = null;
+    prevRawLiveRef.current = null;
+    smoothedLiveRef.current = null;
+    if (!cv) return;
+    let busy = false;
+    const timer = setInterval(() => {
+      if (busy || capturingRef.current) return;
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || video.videoWidth < 64 || video.videoHeight < 64) return;
+      busy = true;
+      try {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight || 1;
+        setVideoBox((prev) => (prev.w === vw && prev.h === vh ? prev : { w: vw, h: vh }));
+        const now = Date.now();
+        const raw = detectCorners(cv, video, vw, vh, 480);
+        if (raw) {
+          lastSeenLiveMsRef.current = now;
+          smoothedLiveRef.current = smoothedLiveRef.current
+            ? lerpCorners(smoothedLiveRef.current, raw, 0.4)
+            : raw;
+          setLiveCorners(smoothedLiveRef.current);
+        } else if (now - lastSeenLiveMsRef.current > 450) {
+          smoothedLiveRef.current = null;
+          setLiveCorners(null);
+        }
+        const st = nextStability(raw, prevRawLiveRef.current, stableSinceRef.current, now, cooldownUntilRef.current);
+        prevRawLiveRef.current = raw;
+        stableSinceRef.current = st.stableSince;
+        setStableFrac(st.capture ? 0 : st.progress);
+        if (autoCapture && st.capture) {
+          captureFromVideo(smoothedLiveRef.current ?? raw);
+        }
+      } catch {
+        // ignore transient frame/detect failure
+      } finally {
+        busy = false;
+      }
+    }, 180);
+    return () => {
+      clearInterval(timer);
+      smoothedLiveRef.current = null;
+    };
+  }, [screen, liveMode, canLiveCamera, cv, autoCapture]);
 
   function commitDraft(): ScanPage | null {
     if (!draft) return null;
@@ -601,8 +704,70 @@ export function PhoneScanner({
           <div className="scan-body scan-capture-body">
             {canLiveCamera && liveMode ? (
               <div className="scan-viewfinder">
-                <video ref={videoRef} autoPlay playsInline muted aria-label="Camera viewfinder" />
-                <p className="scan-vf-hint">Fit the page inside the frame, then take the photo.</p>
+                <div className="scan-vf-media">
+                  <video ref={videoRef} autoPlay playsInline muted aria-label="Camera viewfinder" />
+                  <svg
+                    className="scan-live-svg"
+                    viewBox={videoBox.w && videoBox.h ? `0 0 ${videoBox.w} ${videoBox.h}` : "0 0 4 3"}
+                    preserveAspectRatio="xMidYMid meet"
+                    aria-hidden="true"
+                  >
+                    {liveCorners && (
+                      <>
+                        <polygon
+                          points={[
+                            liveCorners.topLeft,
+                            liveCorners.topRight,
+                            liveCorners.bottomRight,
+                            liveCorners.bottomLeft,
+                          ]
+                            .map((p) => `${p.x},${p.y}`)
+                            .join(" ")}
+                          fill="rgba(74,144,217,0.14)"
+                          stroke="var(--accent)"
+                          strokeWidth={Math.max(2, (videoBox.w || 640) * 0.004)}
+                        />
+                        {[liveCorners.topLeft, liveCorners.topRight, liveCorners.bottomRight, liveCorners.bottomLeft].map(
+                          (pt, i) => (
+                            <circle
+                              key={i}
+                              cx={pt.x}
+                              cy={pt.y}
+                              r={Math.max(5, (videoBox.w || 640) * 0.011)}
+                              className="scan-live-dot"
+                            />
+                          ),
+                        )}
+                      </>
+                    )}
+                  </svg>
+                </div>
+                <div className="scan-live-progress" aria-hidden="true">
+                  <span style={{ width: `${Math.round(stableFrac * 100)}%` }} />
+                </div>
+                <div className="scan-vf-foot">
+                  <span className="scan-vf-status" data-testid="live-status">
+                    <span
+                      className={`ov-dot ${liveCorners ? "ov-dot-ok" : "ov-dot-warn"}`}
+                      aria-hidden="true"
+                    />
+                    {liveCorners
+                      ? autoCapture
+                        ? stableFrac > 0.2
+                          ? "Hold steady — auto-scanning…"
+                          : "Page found — auto-scan armed"
+                        : "Page found — press shutter"
+                      : "Looking for page edges…"}
+                  </span>
+                  <button
+                    type="button"
+                    className="scan-mini-toggle"
+                    aria-pressed={autoCapture}
+                    onClick={() => setAutoCapture((v) => !v)}
+                  >
+                    Auto: {autoCapture ? "On" : "Off"}
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="scan-native-hero">

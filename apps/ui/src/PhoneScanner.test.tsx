@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -10,20 +10,15 @@ import {
 import { buildPdfFile } from "./scanPdf";
 import { PhoneScanner } from "./PhoneScanner";
 
-vi.mock("./documentScan", () => ({
+vi.mock("./documentScan", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./documentScan")>()),
   loadOpenCv: vi.fn(async () => ({ Mat: class {} })),
   detectCorners: vi.fn(() => ({
-    topLeft: { x: 30, y: 40 },
-    topRight: { x: 570, y: 40 },
-    bottomLeft: { x: 30, y: 760 },
-    bottomRight: { x: 570, y: 760 },
+    topLeft: { x: 48, y: 64 },
+    topRight: { x: 912, y: 64 },
+    bottomLeft: { x: 48, y: 1216 },
+    bottomRight: { x: 912, y: 1216 },
   })),
-  defaultCorners: (w: number, h: number) => ({
-    topLeft: { x: w * 0.04, y: h * 0.04 },
-    topRight: { x: w * 0.96, y: h * 0.04 },
-    bottomLeft: { x: w * 0.04, y: h * 0.96 },
-    bottomRight: { x: w * 0.96, y: h * 0.96 },
-  }),
   extractScan: vi.fn(() => {
     const c = document.createElement("canvas");
     c.width = 800;
@@ -61,6 +56,7 @@ vi.mock("./scanPdf", () => ({
 
 beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/jpeg;base64,stub");
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.mocked(loadImageFromFile).mockResolvedValue({
     naturalWidth: 800,
     naturalHeight: 1100,
@@ -193,5 +189,78 @@ describe("PhoneScanner", () => {
     render(<PhoneScanner onCancel={() => {}} onUpload={() => {}} />);
     await shoot();
     await waitFor(() => expect(extractScan).toHaveBeenCalled());
+  });
+});
+
+describe("PhoneScanner live viewfinder overlay and auto-capture", () => {
+  it("draws live boundary overlay and auto-captures after stable hold, then respects Auto: Off", async () => {
+    vi.useFakeTimers();
+    const origSecure = Object.getOwnPropertyDescriptor(window, "isSecureContext");
+    const origMedia = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
+    const fakeTrack = { stop: vi.fn() };
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [fakeTrack] })) },
+      configurable: true,
+    });
+    const rwDesc = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, "readyState");
+    const vwDesc = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, "videoWidth");
+    const vhDesc = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, "videoHeight");
+    Object.defineProperty(HTMLVideoElement.prototype, "readyState", { get: () => 2, configurable: true });
+    Object.defineProperty(HTMLVideoElement.prototype, "videoWidth", { get: () => 1280, configurable: true });
+    Object.defineProperty(HTMLVideoElement.prototype, "videoHeight", { get: () => 960, configurable: true });
+
+    try {
+      render(<PhoneScanner onCancel={() => {}} onUpload={() => {}} />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+
+      // Overlay polygon is drawn for detected live corners
+      expect(document.querySelector(".scan-live-svg polygon")).not.toBeNull();
+      expect(screen.getByTestId("live-status").textContent).toMatch(/Page found/);
+      expect(screen.getByRole("button", { name: "Auto: On" })).toHaveAttribute("aria-pressed", "true");
+
+      // Advance past 2.5s cooldown + 0.9s stability hold -> auto-captures into Review with pre-crop
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3500);
+      });
+      expect(screen.getByRole("heading", { name: "Review page 1" })).toBeInTheDocument();
+      expect(fakeTrack.stop).toHaveBeenCalled();
+
+      // Keep page and return to capture; turn Auto off -> never auto-captures even after 10s
+      fireEvent.click(screen.getByRole("button", { name: "Keep & next page" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Auto: On" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(screen.getByText("Scan pages")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Auto: Off" })).toBeInTheDocument();
+      // Manual shutter still captures using live-smoothed corners
+      fireEvent.click(screen.getByRole("button", { name: "Take photo" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(screen.getByRole("heading", { name: "Review page 2" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      if (origSecure) Object.defineProperty(window, "isSecureContext", origSecure);
+      else delete (window as unknown as Record<string, unknown>).isSecureContext;
+      if (origMedia) Object.defineProperty(navigator, "mediaDevices", origMedia);
+      else delete (navigator as unknown as Record<string, unknown>).mediaDevices;
+      if (rwDesc) Object.defineProperty(HTMLVideoElement.prototype, "readyState", rwDesc);
+      if (vwDesc) Object.defineProperty(HTMLVideoElement.prototype, "videoWidth", vwDesc);
+      else delete (HTMLVideoElement.prototype as unknown as Record<string, unknown>).videoWidth;
+      if (vhDesc) Object.defineProperty(HTMLVideoElement.prototype, "videoHeight", vhDesc);
+      else delete (HTMLVideoElement.prototype as unknown as Record<string, unknown>).videoHeight;
+    }
   });
 });

@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { computeOutputSize, defaultCorners, orderCorners, type Point } from "./documentScan";
+import {
+  computeOutputSize,
+  cornerDriftRatio,
+  defaultCorners,
+  isReasonableQuad,
+  lerpCorners,
+  nextStability,
+  orderCorners,
+  scaleCorners,
+  type Point,
+} from "./documentScan";
 import { defaultScanFilename, sanitizePdfFilename } from "./scanPdf";
 
 describe("orderCorners", () => {
@@ -90,5 +100,77 @@ describe("scan filenames", () => {
     expect(sanitizePdfFilename("Vertrag 2026")).toBe("Vertrag 2026.pdf");
     expect(sanitizePdfFilename("a/b:c*?.PDF")).toBe("a-b-c--.PDF");
     expect(sanitizePdfFilename("   ")).toMatch(/^scan-\d{8}-\d{6}\.pdf$/);
+  });
+});
+
+describe("quad validation & live auto-capture helpers", () => {
+  const frameQuad = [
+    { x: 100, y: 100 },
+    { x: 500, y: 110 },
+    { x: 510, y: 700 },
+    { x: 90, y: 690 },
+  ];
+
+  it("accepts a normal paper quad and rejects tiny or degenerate quads", () => {
+    expect(isReasonableQuad(frameQuad, 600, 800)).toBe(true);
+    expect(
+      isReasonableQuad(
+        [
+          { x: 10, y: 10 },
+          { x: 30, y: 10 },
+          { x: 30, y: 30 },
+          { x: 10, y: 30 },
+        ],
+        600,
+        800,
+      ),
+    ).toBe(false);
+    // Self-intersecting bow-tie fails consistent cross sign test
+    expect(
+      isReasonableQuad(
+        [
+          { x: 100, y: 100 },
+          { x: 500, y: 700 },
+          { x: 500, y: 100 },
+          { x: 100, y: 700 },
+        ],
+        600,
+        800,
+      ),
+    ).toBe(false);
+  });
+
+  it("lerpCorners and scaleCorners interpolate and scale per named corner", () => {
+    const a = defaultCorners(100, 100, 0);
+    const b = scaleCorners(a, 2, 3);
+    const mid = lerpCorners(a, b, 0.5);
+    expect(mid.topRight.x).toBeCloseTo(150);
+    expect(mid.bottomLeft.y).toBeCloseTo(200);
+    expect(cornerDriftRatio(a, a)).toBe(0);
+  });
+
+  it("nextStability only captures after hold time and respects cooldown", () => {
+    let r = nextStability(frameQuad ? orderCorners(frameQuad) : null, null, null, 1000, 0, 900);
+    expect(r.capture).toBe(false);
+    const stable = orderCorners(frameQuad);
+    r = nextStability(stable, stable, r.stableSince, 1600, 0, 900);
+    expect(r.capture).toBe(false);
+    r = nextStability(stable, stable, r.stableSince, 1900, 0, 900);
+    expect(r.capture).toBe(true);
+
+    // Cooldown blocks capture even after long stability
+    r = nextStability(stable, stable, 1000, 2000, 5000, 900);
+    expect(r.capture).toBe(false);
+    expect(r.progress).toBe(0);
+
+    // Moving quad resets stability timer
+    const moved = orderCorners(frameQuad.map((p) => ({ x: p.x + 80, y: p.y + 60 })));
+    r = nextStability(moved, stable, 1000, 2100, 0, 900);
+    expect(r.stableSince).toBe(2100);
+    expect(r.capture).toBe(false);
+
+    // Null raw corners clears stability
+    r = nextStability(null, stable, 1000, 2200, 0, 900);
+    expect(r.stableSince).toBeNull();
   });
 });

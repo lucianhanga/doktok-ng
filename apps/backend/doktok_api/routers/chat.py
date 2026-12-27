@@ -49,7 +49,7 @@ from doktok_core.chat.agentic import AgenticBudget
 from doktok_core.chat.agentic_pai import run_agentic_pai_stream
 from doktok_core.chat.auto_cascade import run_auto_cascade_stream
 from doktok_core.chat.deep import run_deep_stream
-from doktok_core.chat.language import resolve_answer_language
+from doktok_core.chat.language import detect_question_language, resolve_answer_language
 from doktok_core.chat.pipeline_common import drain_answer
 from doktok_core.chat.quick import run_quick_stream
 from doktok_core.chat.summary import compact_history as compact_history
@@ -162,6 +162,13 @@ def normalize_chat_mode(agent_mode: str) -> str:
     if agent_mode in ("agentic", "agent", "multi"):
         return "agentic"
     return "deep"
+
+
+def _auto_answer_language(request: ChatRequest, question: str) -> str:
+    """Answer language for auto-cascade: voice hint wins, else detect typed text (#1083)."""
+    if request.query_language is not None:
+        return resolve_answer_language(question, request.query_language) or "en"
+    return detect_question_language(question) or "en"
 
 
 def _fts_search_fn(
@@ -357,7 +364,7 @@ def _level_events(
             limit=settings.chat_quick_top_k,
             retrieve_k=settings.chat_deep_retrieve_k,
             cr_min_score=settings.chat_deep_cr_min_score,
-            answer_language=resolve_answer_language(question, request.query_language),
+            answer_language=_auto_answer_language(request, question),
             agent_runner=lambda: _agentic_events(
                 request, http_request, tenant_id, question, history, recall_fn
             ),

@@ -1223,17 +1223,21 @@ test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {
 });
 
 
-test("Overview Simple Option A: 4 placeholder quick tiles, no Refresh button (#1077)", async () => {
+test("Overview Simple Option A: Chat tile calls onOpenChat, other 3 placeholder tiles inert (#1077, #1079)", async () => {
   const onShowDocumentsFilter = vi.fn();
+  const onOpenChat = vi.fn();
   stubApi();
-  const { container } = render(<OverviewPanel mode="simple" onShowDocumentsFilter={onShowDocumentsFilter} />);
+  const { container } = render(<OverviewPanel mode="simple" onShowDocumentsFilter={onShowDocumentsFilter} onOpenChat={onOpenChat} />);
   const group = await screen.findByRole("group", { name: "Quick tiles" });
-  const labels = within(group).getAllByRole("button").map((b) => b.textContent);
-  expect(labels).toEqual(["Search", "Chat", "Favorites", "History"]);
+  const btns = within(group).getAllByRole("button");
+  expect(btns.map((b) => b.textContent)).toEqual(["Search", "Chat", "Favorites", "History"]);
   const beforeHash = window.location.hash;
-  for (const btn of within(group).getAllByRole("button")) {
-    fireEvent.click(btn);
-  }
+  fireEvent.click(btns[0]);
+  fireEvent.click(btns[2]);
+  fireEvent.click(btns[3]);
+  expect(onOpenChat).not.toHaveBeenCalled();
+  fireEvent.click(btns[1]);
+  expect(onOpenChat).toHaveBeenCalledTimes(1);
   expect(onShowDocumentsFilter).not.toHaveBeenCalled();
   expect(window.location.hash).toBe(beforeHash);
   expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();

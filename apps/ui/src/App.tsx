@@ -290,6 +290,10 @@ export default function App() {
                 mode={uiMode}
                 active={view === "overview"}
                 onStatsRefreshChange={setOverviewStatsBusy}
+                onOpenChat={() => {
+                  changeUiMode("simple");
+                  navigate("chat");
+                }}
                 onShowPendingFeatures={showPendingFeatures}
                 onShowDocumentsFilter={openDocumentsWithPreset}
                 onOpenActivity={openActivity}

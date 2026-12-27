@@ -461,12 +461,12 @@ def auto_merge_duplicate_groups(
     kg: KgRepo,
     audit: Audit,
 ) -> ResolutionReportOut:
-    """Auto-unite high-confidence PERSON duplicate groups without showing them in the inbox (#1056).
+    """Auto-unite high-confidence PERSON duplicate groups without showing them in the inbox.
 
-    Rule (defaults): group document support > 5 AND suggested survivor share > 70%. Uses the pure
-    Tier-A planner for selection and transactional ``unite_entities`` for folding (aliases stay
-    searchable, lineage-backed and undoable via split). Each merged group writes one
-    ``entity.auto_merged`` audit event; response returns the remaining (unmerged) groups.
+    Rule (defaults, R2 #1066): group docs >= 4 (> 3) AND survivor share > 70%. Uses the pure Tier-A
+    planner for selection and transactional ``unite_entities`` for folding (aliases stay searchable,
+    lineage-backed and undoable via split). Each merged group writes one ``entity.auto_merged``
+    audit event; response returns the remaining (unmerged) groups.
     """
     tid = tenant.tenant_id
     scheduler = get_or_create_scheduler(request.app)

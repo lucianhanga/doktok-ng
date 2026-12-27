@@ -84,7 +84,7 @@ def _seed_kg() -> InMemoryKnowledgeGraphRepository:
             # Group B: 6 total docs but only 2/6 = 33% on survivor -> stays
             _p("b1", "barbara schmidt"),
             _p("b2", "schmidt barbara"),
-            # Group C: 5 total docs (not >5) even with 4/5 = 80% -> stays
+            # Group C: 4 total docs (3/4 = 75%) -> merges under R2 (>=4 docs & >70%)
             _p("j1", "josef berger"),
             _p("j2", "berger josef"),
         ]
@@ -94,7 +94,7 @@ def _seed_kg() -> InMemoryKnowledgeGraphRepository:
     _seed_docs(kg, "v2", "cotirleaviviana", 1, "av2")
     _seed_docs(kg, "b1", "barbara schmidt", 2, "bb1")
     _seed_docs(kg, "b2", "schmidt barbara", 4, "bb2")
-    _seed_docs(kg, "j1", "josef berger", 4, "jb1")
+    _seed_docs(kg, "j1", "josef berger", 3, "jb1")
     _seed_docs(kg, "j2", "berger josef", 1, "jb2")
     return kg
 
@@ -107,7 +107,7 @@ def test_auto_merge_unites_only_qualifying_groups_and_writes_audit() -> None:
 
     pre = client.post("/api/v1/entities/resolution/preview", json={}, headers=headers).json()
     pre_by_canon = {c["canonical_id"]: c for c in pre["clusters"]}
-    # Barbara canonical chosen by survivorship (most doc support on b2)
+    # Barbara canonical chosen by survivorship (most doc support on b2) — 33% share stays
     barb_canon = next(
         cid for cid, c in pre_by_canon.items() if "b2" in c["alias_ids"] or cid == "b2"
     )
@@ -120,26 +120,28 @@ def test_auto_merge_unites_only_qualifying_groups_and_writes_audit() -> None:
     assert resp.status_code == 200, resp.text
     data = resp.json()
 
-    assert data["auto_merged_groups"] == 1
-    assert data["auto_merged_aliases"] == 3
+    assert data["auto_merged_groups"] == 2
+    assert data["auto_merged_aliases"] == 4
 
-    # Qualifying group is NOT shown in returned clusters; non-qualifying groups remain.
+    # Qualifying groups are NOT shown in returned clusters; non-qualifying groups remain.
     remaining_ids = {c["canonical_id"] for c in data["clusters"]}
     assert "canon" not in remaining_ids
     assert barb_canon in remaining_ids
-    assert josef_canon in remaining_ids
+    assert "j1" not in remaining_ids and "j2" not in remaining_ids
+    assert josef_canon not in remaining_ids
 
     # Folded via canonical alias map (same as manual unite) and mentions re-pointed.
     amap = kg.alias_map(TENANT)
     assert amap[("PERSON", "frau viviana cotirlea")] == "canon"
     assert amap[("PERSON", "cotirleaviviana")] == "canon"
+    assert amap[("PERSON", "berger josef")] == "j1"
     support = kg.node_support_counts(TENANT)
     assert support["canon"][0] == 7
 
-    # One entity.auto_merged audit event with full rule + lineage detail.
+    # One entity.auto_merged audit event per merged group, with full rule + lineage detail.
     auto_events = [e for e in audit.events if e.event_type == "entity.auto_merged"]
-    assert len(auto_events) == 1
-    ev = auto_events[0]
+    assert len(auto_events) == 2
+    ev = next(e for e in auto_events if e.record_id == "canon")
     assert ev.record_kind == "entity"
     assert ev.record_id == "canon"
     assert ev.severity == "info"
@@ -151,7 +153,7 @@ def test_auto_merge_unites_only_qualifying_groups_and_writes_audit() -> None:
     assert ev.metadata["canonical_docs"] == 5
     assert ev.metadata["survivor_share"] == round(5 / 7, 4)
     assert set(ev.metadata["alias_ids"]) == {"v1", "v2", "v3"}
-    assert ev.metadata["min_docs_exclusive"] == 5
+    assert ev.metadata["min_docs_exclusive"] == 3
     assert ev.metadata["min_survivor_share_exclusive"] == 0.7
     assert "Auto-united" in ev.description
 
@@ -159,7 +161,7 @@ def test_auto_merge_unites_only_qualifying_groups_and_writes_audit() -> None:
     second = client.post("/api/v1/entities/resolution/auto-merge", json={}, headers=headers)
     assert second.status_code == 200
     assert second.json()["auto_merged_groups"] == 0
-    assert len([e for e in audit.events if e.event_type == "entity.auto_merged"]) == 1
+    assert len([e for e in audit.events if e.event_type == "entity.auto_merged"]) == 2
 
     # Fold is undoable via split (lineage preserved by unite_entities).
     assert bool(kg.split_entity(TENANT, "v1"))

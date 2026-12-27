@@ -14395,3 +14395,27 @@ button.ov-warn-line:hover {
 .kgd-section .kgd-hairline-wrap {
   padding: 0 0 10px;
 }
+
+/* Global progress hairline flush on the app header bottom delimiter (#1067) */
+.app-header {
+  position: relative;
+}
+.ph-track.header-edge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  width: 100%;
+  height: 2px;
+  background: transparent;
+}
+.ph-track.header-edge::before {
+  display: none;
+}
+.ph-track.header-edge .ph-line {
+  height: 2px;
+  border-radius: 0;
+}
+.ov-meta-row .ov-refresh-mini {
+  margin-left: auto;
+}

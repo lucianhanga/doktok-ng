@@ -28,15 +28,17 @@ def _cl(
     )
 
 
-def test_docs_threshold_is_strictly_greater_than_5() -> None:
-    # Total 5 docs with high share: NOT eligible (needs > 5).
+def test_docs_threshold_default_is_at_least_4() -> None:
+    # R2 (#1066): >= 4 total docs (min_docs_exclusive=3). 3 total docs (2/3=66.7%) cannot exceed 70%
+    # anyway; explicit override min_docs_exclusive=5 still requires strictly >5.
+    c4 = _cl(3, (1,))
+    assert cluster_group_docs(c4) == 4
+    assert qualifies_for_auto_unite(c4) is True
+    assert qualifies_for_auto_unite(c4, min_docs_exclusive=4) is False
     c5 = _cl(4, (1,))
     assert cluster_group_docs(c5) == 5
-    assert qualifies_for_auto_unite(c5) is False
-    # Total 6 docs with > 70% on survivor: eligible.
-    c6 = _cl(5, (1,))
-    assert cluster_group_docs(c6) == 6
-    assert qualifies_for_auto_unite(c6) is True
+    assert qualifies_for_auto_unite(c5) is True
+    assert qualifies_for_auto_unite(c5, min_docs_exclusive=5) is False
 
 
 def test_share_threshold_is_strictly_greater_than_70_percent() -> None:

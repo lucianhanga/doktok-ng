@@ -24,7 +24,6 @@ import { currentUser } from "./session";
 import { useInterval, useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";
 import { StatusLegend } from "./StatusLegend";
-import { HairlineProgress } from "./HairlineProgress";
 
 // Max files per upload; mirrors the backend DOKTOK_MAX_UPLOAD_FILES so a too-large drop is refused
 // up front instead of after a long upload. Per-file size is enforced + reported by the backend.
@@ -699,12 +698,14 @@ export function OverviewPanel({
   onShowPendingFeatures,
   onShowDocumentsFilter,
   onOpenActivity,
+  onStatsRefreshChange,
 }: {
   mode?: UiMode;
   active?: boolean;
   onShowPendingFeatures?: () => void;
   onShowDocumentsFilter?: (preset: { needsAttention?: boolean; statuses?: string[] }) => void;
   onOpenActivity?: (eventId: string) => void;
+  onStatsRefreshChange?: (refreshing: boolean) => void;
 }) {
   const statsCacheKey = `doktok.ov.stats.${currentUser()?.tenant_id ?? "default"}`;
   const [initialSnapshot] = useState(() => readStatsSnapshot(statsCacheKey));
@@ -712,7 +713,6 @@ export function OverviewPanel({
   const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const pendingLoads = useRef(0);
   const [stats, setStats] = useState<Stats | null>(initialSnapshot?.stats ?? null);
   const [statsUpdatedAt, setStatsUpdatedAt] = useState<number | null>(initialSnapshot?.updatedAt ?? null);
@@ -767,7 +767,6 @@ export function OverviewPanel({
         const now = Date.now();
         setStats(s);
         setStatsUpdatedAt(now);
-        setNowMs(now);
         setStatsError(null);
         writeStatsSnapshot(statsCacheKey, s, now);
       })
@@ -824,7 +823,6 @@ export function OverviewPanel({
         pendingLoads.current = Math.max(0, pendingLoads.current - 1);
         if (pendingLoads.current === 0) {
           setLoading(false);
-          setNowMs(Date.now());
         }
       });
   }, [loadStats]);
@@ -836,7 +834,6 @@ export function OverviewPanel({
     if (active) load();
   }, [active, load]);
   useInterval(load, active ? 5000 : null);
-  useInterval(() => setNowMs(Date.now()), active ? 1000 : null);
 
   useEffect(() => {
     const scheduledJobIds = new Set<string>();
@@ -988,8 +985,11 @@ export function OverviewPanel({
     pendingFeatures > 0 ? `${pendingFeatures} need attention` : null,
   ].filter(Boolean);
   const warnText = warnParts.join(" · ");
-  const ageSec = statsUpdatedAt ? Math.max(0, Math.floor((nowMs - statsUpdatedAt) / 1000)) : 0;
   const statsBusy = statsRefreshing;
+
+  useEffect(() => {
+    onStatsRefreshChange?.(statsRefreshing);
+  }, [statsRefreshing, onStatsRefreshChange]);
 
   const doneFeatureCount = inflightDocs.reduce(
     (sum, d) => sum + d.features.filter((f) => f.status === "done").length,
@@ -1010,30 +1010,7 @@ export function OverviewPanel({
         ? `Offline — values from ${new Date(statsUpdatedAt).toLocaleTimeString([], { hour12: false })}, refresh failed`
         : `Offline — refresh failed (${statsError})`}
     </span>
-  ) : statsBusy ? (
-    <HairlineProgress
-      frac={stats ? Math.max(0.2, 1 - ageSec / 5) : 0.5}
-      color="var(--accent)"
-      breathe
-      tooltip={
-        statsUpdatedAt
-          ? `Updating stats in background… (data age ${ageSec}s)`
-          : "Loading stats…"
-      }
-      testId="overview-update-progress"
-    />
-  ) : (
-    <HairlineProgress
-      frac={statsUpdatedAt ? Math.max(0.06, Math.min(1, 1 - ageSec / 5)) : 0.2}
-      color={error ? "var(--danger)" : "var(--muted)"}
-      tooltip={
-        statsUpdatedAt
-          ? `Updated ${ageSec}s ago · auto-refresh every 5s`
-          : "Connecting to stats…"
-      }
-      testId="overview-update-progress"
-    />
-  );
+  ) : null;
 
   const openUploadCta = () => {
     if (upload.busy) return;
@@ -1092,11 +1069,6 @@ export function OverviewPanel({
             <p role="alert" className="status-error">
               Could not load overview: {error ?? statsError}
             </p>
-          )}
-          {statsBusy && (
-            <div className="ov-refresh-top" aria-hidden="true">
-              <span />
-            </div>
           )}
 
           <div className={statsBusy ? "ov-values-wrap ov-values-dim" : "ov-values-wrap"}>
@@ -1311,11 +1283,6 @@ export function OverviewPanel({
         </p>
       )}
 
-      {statsBusy && (
-        <div className="ov-refresh-top" aria-hidden="true">
-          <span />
-        </div>
-      )}
       <div className={statsBusy ? "stat-tiles t5 ov-kpi-tiles ov-values-dim" : "stat-tiles t5 ov-kpi-tiles"}>
         {tiles.map(renderTile)}
       </div>

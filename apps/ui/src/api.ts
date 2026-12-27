@@ -3108,7 +3108,7 @@ export async function autoMergeSuggestedDuplicates(
   return postEntityJson<KgResolutionReport>(
     "/api/v1/entities/resolution/auto-merge",
     {
-      min_docs_exclusive: opts.minDocsExclusive ?? 5,
+      min_docs_exclusive: opts.minDocsExclusive ?? 3,
       min_survivor_share_exclusive: opts.minSurvivorShareExclusive ?? 0.7,
     },
     signal,

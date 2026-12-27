@@ -47,6 +47,7 @@ from doktok_core.aggregation.enumeration import (
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.chat.agentic import AgenticBudget
 from doktok_core.chat.agentic_pai import run_agentic_pai_stream
+from doktok_core.chat.auto_cascade import run_auto_cascade_stream
 from doktok_core.chat.deep import run_deep_stream
 from doktok_core.chat.language import resolve_answer_language
 from doktok_core.chat.pipeline_common import drain_answer
@@ -154,6 +155,8 @@ def _try_structured(question: str, http_request: Request, tenant_id: str) -> Rag
 
 def normalize_chat_mode(agent_mode: str) -> str:
     """Canonical level for a chat mode request; legacy values map to their nearest level."""
+    if agent_mode == "auto":
+        return "auto"
     if agent_mode == "quick":
         return "quick"
     if agent_mode in ("agentic", "agent", "multi"):
@@ -338,36 +341,71 @@ def _level_events(
             answer_language=resolve_answer_language(question, request.query_language),
         )
         return
+    if level == "auto":
+        settings = http_request.app.state.settings
+        yield from run_auto_cascade_stream(
+            tenant_id,
+            question,
+            understand_model=get_quick_model(http_request),
+            answer_model=get_chat_model(http_request),
+            retriever=get_retriever(http_request),
+            reranker=get_configured_reranker(http_request),
+            fts_search=_fts_search_fn(http_request, tenant_id),
+            graph_retriever=get_configured_graph_retriever(http_request),
+            recall_memories=recall_fn,
+            history=history,
+            limit=settings.chat_quick_top_k,
+            retrieve_k=settings.chat_deep_retrieve_k,
+            cr_min_score=settings.chat_deep_cr_min_score,
+            answer_language=resolve_answer_language(question, request.query_language),
+            agent_runner=lambda: _agentic_events(
+                request, http_request, tenant_id, question, history, recall_fn
+            ),
+        )
+        return
     if level == "agentic":
-        bundle = get_agentic_model_bundle(http_request)
-        if bundle is not None:
-            pai_model, pai_settings = bundle
-            registry = get_tool_registry(
-                http_request, enable_memory=_memory_read_enabled(request), enable_web=True
-            )
-            tools = [t for n in registry.names() if (t := registry.get(n)) is not None]
-            memories = list(recall_fn(question)) if recall_fn is not None else []
-            yield from run_agentic_pai_stream(
-                tenant_id,
-                question,
-                model=pai_model,
-                model_settings=pai_settings,
-                judge_model=get_chat_model(http_request),
-                tools=tools,
-                tool_gateway=ToolGateway(registry),
-                memories=memories,
-                history=history,
-                reasoning=request.reasoning,
-                context_limit=settings.chat_num_ctx,
-                budget=AgenticBudget(
-                    max_tool_rounds=settings.chat_agentic_max_tool_rounds,
-                    max_llm_calls=settings.chat_agentic_max_llm_calls,
-                    max_wall_seconds=settings.chat_agentic_max_wall_seconds,
-                ),
-                answer_language=resolve_answer_language(question, request.query_language),
-            )
-            return
-        # Agentic model bundle unavailable (e.g. egress block) -> Deep pipeline keeps chat working.
+        yield from _agentic_events(request, http_request, tenant_id, question, history, recall_fn)
+        return
+    yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn)
+
+
+def _agentic_events(
+    request: ChatRequest,
+    http_request: Request,
+    tenant_id: str,
+    question: str,
+    history: list[ChatTurn],
+    recall_fn: Callable[[str], Sequence[str]] | None,
+) -> Iterator[ChatEvent]:
+    settings = http_request.app.state.settings
+    bundle = get_agentic_model_bundle(http_request)
+    if bundle is not None:
+        pai_model, pai_settings = bundle
+        registry = get_tool_registry(
+            http_request, enable_memory=_memory_read_enabled(request), enable_web=True
+        )
+        tools = [t for n in registry.names() if (t := registry.get(n)) is not None]
+        memories = list(recall_fn(question)) if recall_fn is not None else []
+        yield from run_agentic_pai_stream(
+            tenant_id,
+            question,
+            model=pai_model,
+            model_settings=pai_settings,
+            judge_model=get_chat_model(http_request),
+            tools=tools,
+            tool_gateway=ToolGateway(registry),
+            memories=memories,
+            history=history,
+            reasoning=request.reasoning,
+            context_limit=settings.chat_num_ctx,
+            budget=AgenticBudget(
+                max_tool_rounds=settings.chat_agentic_max_tool_rounds,
+                max_llm_calls=settings.chat_agentic_max_llm_calls,
+                max_wall_seconds=settings.chat_agentic_max_wall_seconds,
+            ),
+            answer_language=resolve_answer_language(question, request.query_language),
+        )
+        return
     yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn)
 
 

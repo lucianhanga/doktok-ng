@@ -33,6 +33,8 @@ import { InfoHint } from "./InfoHint";
 import { DocumentDetail } from "./DocumentDetail";
 import { aggregateCitations } from "./DocumentsUsedBar";
 import { ChatNarrationStream } from "./ChatNarrationStream";
+import { ChatSpineLadder } from "./ChatSpineLadder";
+import { DocumentBucket } from "./DocumentBucket";
 import {
   narrationWithReasoning,
   narrationWithStep,
@@ -192,6 +194,12 @@ interface TurnView {
 }
 
 /** Render the inferred retrieval filters (category / date range) as a short readable phrase. */
+function bucketTitleForQuestion(question: string): string {
+  const cleaned = question.replace(/[?？]+\s*$/, "").trim();
+  if (!cleaned) return "Relevant documents";
+  return cleaned.length > 64 ? `${cleaned.slice(0, 61)}…` : cleaned;
+}
+
 function describeFilters(f: QueryFilters | null): string | null {
   if (!f) return null;
   const parts: string[] = [];
@@ -533,7 +541,7 @@ function AnswerBlock({
       : undefined;
 
   return (
-    <div className="chat-answer-block chat-b-turn">
+    <div className={mode === "simple" ? "chat-answer-block chat-b-turn cs-simple-turn" : "chat-answer-block chat-b-turn"}>
       <div className="chat-user-bubble">
         <p
           className={`chat-question${isLongQuestion && !questionExpanded ? " is-clamped" : ""}`}
@@ -656,10 +664,19 @@ function AnswerBlock({
       </div>
       {!collapsed && (
         <div className="chat-b-ai">
-          <div className="chat-ai-head">
-            <span className="chat-ai-avatar" aria-hidden="true">D</span>
-            <span className="chat-turn-who chat-turn-who--ai">DokTok</span>
-          </div>
+          {mode === "advanced" && (
+            <div className="chat-ai-head">
+              <span className="chat-ai-avatar" aria-hidden="true">D</span>
+              <span className="chat-turn-who chat-turn-who--ai">DokTok</span>
+            </div>
+          )}
+          {mode === "simple" ? (
+            <ChatSpineLadder
+              steps={turn.steps}
+              liveTextById={turn.stepLiveText}
+              streaming={turn.streaming}
+            />
+          ) : (
           <ChatNarrationStream
             steps={turn.steps}
             segments={turn.segments}
@@ -673,6 +690,7 @@ function AnswerBlock({
             filtersText={describeFilters(turn.filters)}
             metrics={turn.metrics}
           />
+          )}
           <div
             className={!ungrounded || turn.streaming ? "answer" : "answer empty"}
             aria-live={turn.streaming ? "polite" : undefined}
@@ -696,8 +714,25 @@ function AnswerBlock({
               Generation stopped.
             </p>
           )}
-          <MemorySourcesStrip memories={turn.memories} savedMemories={turn.savedMemories} />
-          {!turn.streaming && <InlineSourcesS1 citations={turn.citations} onOpenDocument={onOpenDocument} />}
+          {mode === "simple" ? (
+            <>
+              {!turn.streaming && turn.citations.length > 0 && (
+                <DocumentBucket
+                  citations={turn.citations}
+                  title={bucketTitleForQuestion(turn.question)}
+                  onOpenDocument={onOpenDocument}
+                />
+              )}
+              {!turn.streaming && turn.citations.length === 0 && turn.memories.length > 0 && (
+                <p className="cs-memory-note muted">Answered from memory</p>
+              )}
+            </>
+          ) : (
+            <>
+              <MemorySourcesStrip memories={turn.memories} savedMemories={turn.savedMemories} />
+              {!turn.streaming && <InlineSourcesS1 citations={turn.citations} onOpenDocument={onOpenDocument} />}
+            </>
+          )}
           {mode === "advanced" && !turn.streaming && turn.metrics && metricsTotalTokens(turn.metrics) > 0 && (
             <p
               className="muted chat-usage"
@@ -1204,11 +1239,14 @@ export function ChatPanel({
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "instant" });
     setAtBottom(true); // we are now at the end; the scroll handler won't fire when not scrollable
   }
-  // Auto-scroll to bottom on each streamed chunk — but only if the user is already at the bottom.
-  // Dependency: streaming answer text only; scrollTranscriptToBottom uses a ref (stable).
+  const simpleLiveChars =
+    mode === "simple" && streaming
+      ? Object.values(streaming.stepLiveText ?? {}).reduce((n, txt) => n + txt.length, 0)
+      : 0;
+  // Auto-scroll on answer tokens and (in Simple) live expanded trace progress while following.
   useEffect(() => {
-    if (atBottom) scrollTranscriptToBottom();
-  }, [streaming?.answer]);
+    if (atBottom || (mode === "simple" && streaming !== null)) scrollTranscriptToBottom();
+  }, [streaming?.answer, streaming?.steps.length, simpleLiveChars]);
 
   const LOCAL_KEY = "__local__"; // stream key when persistence is unavailable (no thread id)
   const currentKey = () => threadRef.current ?? LOCAL_KEY;
@@ -1403,7 +1441,7 @@ export function ChatPanel({
           },
           controller.signal,
           tid,
-          chatMode,
+          mode === "simple" ? "auto" : chatMode,
           (memoryRead || memoryWrite) && !incognito,
           {
             memory_read: memoryRead && !incognito,
@@ -1799,10 +1837,11 @@ export function ChatPanel({
             </button>
             {hasTitle && <span className="chat-mobile-title ellip">{columnTitle}</span>}
           </div>
-          <div className="chat-col-topbar">
+          <div className={mode === "simple" ? "chat-col-topbar chat-col-topbar-simple" : "chat-col-topbar"}>
             <span className="chat-topbar-title ellip" title={hasTitle ? columnTitle : undefined}>
               {hasTitle ? columnTitle : "New conversation"}
             </span>
+            {mode === "advanced" && (
             <div className="chat-level-group" role="group" aria-label="Chat level">
               {CHAT_LEVEL_OPTIONS.map((opt) => (
                 <button
@@ -1817,7 +1856,10 @@ export function ChatPanel({
                 </button>
               ))}
             </div>
+            )}
             <div className="chat-col-topbar-right">
+              {mode === "advanced" && (
+              <>
               <span className="chat-mode-hint muted">
                 {CHAT_LEVEL_OPTIONS.find((o) => o.value === chatMode)?.hint}
               </span>
@@ -1842,6 +1884,8 @@ export function ChatPanel({
               >
                 Sources
               </button>
+              </>
+              )}
               {mode === "advanced" && (
                 <button
                   type="button"
@@ -2075,6 +2119,68 @@ export function ChatPanel({
               </div>
             )}
 
+            {mode === "simple" ? (
+              <div className="chat-simple-composer">
+                {listening && (
+                  <div className="chat-simple-listening" role="status">
+                    Listening ({labelForLangCode(voiceLang)}): {voiceLiveText || voiceInterim || "…"}
+                  </div>
+                )}
+                <div className="chat-simple-row">
+                  <button
+                    type="button"
+                    className="chat-options-btn"
+                    aria-label="Composer options"
+                    aria-expanded={optionsOpen}
+                    title="Memory, incognito &amp; voice options"
+                    onClick={() => setOptionsOpen((o) => !o)}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    className={`chat-simple-mic${listening ? " is-on" : ""}`}
+                    aria-label={listening ? "Stop voice dictation" : "Start voice dictation"}
+                    aria-pressed={listening}
+                    disabled={streaming !== null && !listening}
+                    onClick={toggleVoiceInput}
+                    title={listening ? "Stop and send question" : `Speak your question in ${labelForLangCode(voiceLang)}`}
+                  >
+                    {listening ? (
+                      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
+                    ) : (
+                      MIC_ICON
+                    )}
+                  </button>
+                  <textarea
+                    ref={inputRef}
+                    className="chat-ask-input"
+                    rows={1}
+                    value={question}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        if (streaming === null && question.trim()) ask(e);
+                      }
+                    }}
+                    placeholder="Ask or speak…"
+                    aria-label="Question"
+                    disabled={streaming !== null}
+                  />
+                  {streaming !== null ? (
+                    <button type="button" onClick={stop} className="chat-ask-submit is-stop">
+                      Stop
+                    </button>
+                  ) : (
+                    <button type="submit" className="chat-ask-submit csc-send" aria-label="Ask" title="Send">
+                      ↑
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+            <>
             <div className="chat-input-header">
               <div className="chat-ws-toggle" role="group" aria-label="Input method">
                 <button
@@ -2242,6 +2348,8 @@ export function ChatPanel({
                 </div>
               </div>
             )}
+            </>
+            )}
           </form>
 
           {voiceError && (
@@ -2271,9 +2379,11 @@ export function ChatPanel({
             </p>
           )}
 
-          <p className="chat-local-footer muted">
-            Local-first. Network egress is disabled by default.
-          </p>
+          {mode === "advanced" && (
+            <p className="chat-local-footer muted">
+              Local-first. Network egress is disabled by default.
+            </p>
+          )}
         </div>
         {mobileThreadsOpen && (
           <div className="chat-mobile-drawer-wrap">

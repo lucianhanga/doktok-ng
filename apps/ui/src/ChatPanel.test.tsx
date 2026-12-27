@@ -1513,7 +1513,9 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   render(<ChatPanel mode="simple" />);
   openOptionsMenu();
   expect(screen.getByRole("region", { name: "Composer options menu" })).toBeInTheDocument();
-  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Chat level" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Speak" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Write" })).toBeNull();
   expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Use memories" })).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Learn memories" })).toBeInTheDocument();
@@ -1523,7 +1525,7 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByText(/The total is 42/)).toBeInTheDocument());
 
-  expect(screen.getByRole("button", { name: /Sources 1 document/ })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: /Document bucket:/ })).toBeInTheDocument();
   openL2Summaries();
   expect(screen.queryByText(/searched for: invoice total/)).not.toBeInTheDocument();
   expect(screen.queryByText(/filtered to: Finance/)).not.toBeInTheDocument();
@@ -1532,7 +1534,7 @@ test("simple mode hides advanced controls and per-turn diagnostics but keeps dai
   expect(screen.getByRole("log", { name: "Conversation" })).not.toHaveTextContent("350 tok");
 });
 
-test("simple mode uses the selected chat level and omits reasoning", async () => {
+test("Simple mode always sends agent_mode=auto (auto-cascade), ignoring stored level", async () => {
   localStorage.setItem("doktok.chat.mode", '"agent"');
   let streamBody: Record<string, unknown> | null = null;
   vi.stubGlobal(
@@ -1541,7 +1543,7 @@ test("simple mode uses the selected chat level and omits reasoning", async () =>
       streamBody = JSON.parse((init?.body as string) ?? "{}");
       return sseResponse([
         frame("meta", {}),
-        frame("token", { delta: "Classic answer." }),
+        frame("token", { delta: "Auto answer." }),
         frame("sources", { citations: [] }),
         frame("done", { grounded: true }),
       ]);
@@ -1549,12 +1551,12 @@ test("simple mode uses the selected chat level and omits reasoning", async () =>
   );
 
   render(<ChatPanel mode="simple" />);
-  await userEvent.type(screen.getByLabelText("Question"), "use which mode?");
+  expect(screen.queryByRole("group", { name: "Chat level" })).toBeNull();
+  await userEvent.type(screen.getByLabelText("Question"), "auto mode question");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
 
-  await waitFor(() => expect(screen.getByText("Classic answer.")).toBeInTheDocument());
-  expect(streamBody).not.toBeNull();
-  expect(streamBody!.agent_mode).toBe("agentic");
+  await waitFor(() => expect(screen.getByText("Auto answer.")).toBeInTheDocument());
+  expect(streamBody!.agent_mode).toBe("auto");
   expect(streamBody!).not.toHaveProperty("reasoning");
 });
 
@@ -1564,7 +1566,7 @@ test("switching UI mode preserves the composer draft and changes the visible con
   await userEvent.type(screen.getByLabelText("Question"), "Draft worth keeping");
   openOptionsMenu();
   expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
-  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Chat level" })).toBeNull();
 
   rerender(<ChatPanel mode="advanced" />);
   expect(screen.getByLabelText("Question")).toHaveValue("Draft worth keeping");
@@ -1573,7 +1575,7 @@ test("switching UI mode preserves the composer draft and changes the visible con
 
   rerender(<ChatPanel mode="simple" />);
   expect(screen.getByLabelText("Question")).toHaveValue("Draft worth keeping");
-  expect(screen.getByRole("group", { name: "Chat level" })).toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Chat level" })).toBeNull();
   expect(screen.queryByRole("checkbox", { name: "Show reasoning" })).not.toBeInTheDocument();
 });
 
@@ -1643,7 +1645,7 @@ async function askForOneSourceAnswer() {
   await waitFor(() => expect(screen.getByText(/See the invoice/)).toBeInTheDocument());
 }
 
-test("simple mode hides Activity and opens and closes Sources on demand", async () => {
+test("simple mode hides Activity and shows T1 bucket with thumbnails, list and lightbox (#1081)", async () => {
   stubOneSourceAnswer();
   render(<ChatPanel mode="simple" />);
   expect(screen.queryByRole("complementary", { name: "Activity" })).not.toBeInTheDocument();
@@ -1651,33 +1653,37 @@ test("simple mode hides Activity and opens and closes Sources on demand", async 
 
   await askForOneSourceAnswer();
   expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
-  const s1Toggle = screen.getByRole("button", { name: /Sources 1 document/ });
-  await userEvent.click(s1Toggle);
-  expect(s1Toggle).toHaveAttribute("aria-expanded", "true");
-  const s1Region = screen.getByRole("region", { name: "Used sources" });
-  expect(within(s1Region).getByText("invoice.txt")).toBeInTheDocument();
-  expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("tab", { name: "Activity" })).not.toBeInTheDocument();
+  expect(screen.getByRole("group", { name: /Document bucket:/ })).toBeInTheDocument();
+  const thumbBtn = screen.getByRole("button", { name: "Thumbnails" });
+  expect(thumbBtn).toHaveAttribute("aria-pressed", "true");
 
-  await userEvent.click(s1Toggle);
-  expect(s1Toggle).toHaveAttribute("aria-expanded", "false");
-  expect(screen.queryByRole("region", { name: "Used sources" })).not.toBeInTheDocument();
+  // Lightbox opens full-size preview on thumbnail click and closes cleanly.
+  await userEvent.click(screen.getByRole("button", { name: "Inspect invoice.txt" }));
+  expect(screen.getByRole("dialog", { name: /Preview invoice\.txt/ })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Close preview" }));
+  expect(screen.queryByRole("dialog", { name: /Preview invoice/ })).toBeNull();
+
+  // List toggle shows rows and opens right-pane Document preview.
+  await userEvent.click(screen.getByRole("button", { name: "List" }));
+  expect(screen.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(screen.getByRole("button", { name: /invoice\.txt/ }));
+  expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
+  expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
 });
 
-test("simple sources still open when the advanced right pane was previously collapsed", async () => {
+test("simple sources open preview from lightbox even when right pane was collapsed", async () => {
   localStorage.setItem("doktok.chat.rightPaneCollapsed", "true");
   stubOneSourceAnswer();
   render(<ChatPanel mode="simple" />);
   await askForOneSourceAnswer();
 
-  await userEvent.click(screen.getByRole("button", { name: /Sources 1 document/ }));
-  const s1Region = screen.getByRole("region", { name: "Used sources" });
-  await userEvent.click(within(s1Region).getByRole("button", { name: /invoice\.txt/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Inspect invoice.txt" }));
+  await userEvent.click(screen.getByRole("button", { name: "Open document" }));
   expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
   expect(localStorage.getItem("doktok.chat.rightPaneCollapsed")).toBe("true");
 });
 
-test("advanced on-demand rail closes cleanly and Simple opens its own sources and preview", async () => {
+test("advanced on-demand rail closes cleanly and Simple opens its own preview", async () => {
   stubOneSourceAnswer();
   const { rerender } = render(<ChatPanel mode="advanced" />);
   await askForOneSourceAnswer();
@@ -1690,10 +1696,8 @@ test("advanced on-demand rail closes cleanly and Simple opens its own sources an
 
   rerender(<ChatPanel mode="simple" />);
   expect(screen.queryByRole("complementary", { name: "Sources" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("complementary", { name: "Activity" })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: /Sources 1 document/ }));
-  const s1Region = screen.getByRole("region", { name: "Used sources" });
-  await userEvent.click(within(s1Region).getByRole("button", { name: /invoice\.txt/ }));
+  await userEvent.click(screen.getByRole("button", { name: "List" }));
+  await userEvent.click(screen.getByRole("button", { name: /invoice\.txt/ }));
   expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
 });
 
@@ -1701,9 +1705,8 @@ test("simple document preview closes to the transcript without exposing Activity
   stubOneSourceAnswer();
   render(<ChatPanel mode="simple" />);
   await askForOneSourceAnswer();
-  await userEvent.click(screen.getByRole("button", { name: /Sources 1 document/ }));
-  const s1Region = screen.getByRole("region", { name: "Used sources" });
-  await userEvent.click(within(s1Region).getByRole("button", { name: /invoice\.txt/ }));
+  await userEvent.click(screen.getByRole("button", { name: "List" }));
+  await userEvent.click(screen.getByRole("button", { name: /invoice\.txt/ }));
   expect(screen.getByRole("complementary", { name: "Document preview" })).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Close document preview" }));
@@ -2017,46 +2020,69 @@ test("unchecking Show reasoning sends reasoning=false explicitly in advanced mod
 });
 
 
-test("Simple mode can switch Quick/Deep/Agentic from topbar and sends selected mode", async () => {
-  let streamBody: Record<string, unknown> | null = null;
+test("Simple spine ladder renders expanded numbered stages with rich detail (#1081)", async () => {
   vi.stubGlobal(
     "fetch",
-    stubChat((init) => {
-      streamBody = JSON.parse((init?.body as string) ?? "{}");
-      return sseResponse([
+    stubChat(() =>
+      sseResponse([
         frame("meta", {}),
-        frame("token", { delta: "Agentic answer." }),
+        frame("step_start", { trace_step: { id: "s1", kind: "understand", label: "Understand, correct & translate", status: "running", detail: "working", at: new Date().toISOString() } }),
+        frame("step_progress", { step_id: "s1", delta: "Live draft" }),
+        frame("step", { trace_step: { id: "s1", kind: "understand", label: "Understand, correct & translate", status: "done", detail: "Standalone: Viviana Cotirlea citizenship\nKAG: Viviana Cotirlea —[RESIDES_IN]→ Berlin", at: new Date().toISOString(), duration_ms: 820, input_tokens: 100, output_tokens: 30 } }),
+        frame("step", { trace_step: { id: "s2", kind: "draft", label: "Try answer & self-check", status: "done", detail: "Self-check: complete", at: new Date().toISOString(), duration_ms: 1100 } }),
+        frame("token", { delta: "Final answer text." }),
         frame("sources", { citations: [] }),
         frame("done", { grounded: true }),
-      ]);
-    }),
+      ]),
+    ),
   );
-
   render(<ChatPanel mode="simple" />);
-  const group = screen.getByRole("group", { name: "Chat level" });
-  await userEvent.click(within(group).getByRole("button", { name: "Quick" }));
-  expect(within(group).getByRole("button", { name: "Quick" })).toHaveAttribute("aria-pressed", "true");
-  await userEvent.click(within(group).getByRole("button", { name: "Agentic" }));
-  expect(within(group).getByRole("button", { name: "Agentic" })).toHaveAttribute("aria-pressed", "true");
-
-  await userEvent.type(screen.getByLabelText("Question"), "try agentic");
+  await userEvent.type(screen.getByLabelText("Question"), "tell me about viviana");
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
-  await waitFor(() => expect(screen.getByText("Agentic answer.")).toBeInTheDocument());
-  expect(streamBody!.agent_mode).toBe("agentic");
+  await waitFor(() => expect(screen.getByText("Final answer text.")).toBeInTheDocument());
+
+  const ladder = screen.getByTestId("chat-spine-ladder");
+  expect(within(ladder).getByText("1. Understand, correct & translate")).toBeInTheDocument();
+  expect(within(ladder).getByText("2. Try answer & self-check")).toBeInTheDocument();
+  // Rich flow detail is visible WITHOUT clicking expand drawers (kept expanded).
+  expect(within(ladder).getByText(/KAG: Viviana Cotirlea/)).toBeInTheDocument();
+  expect(within(ladder).getByText("Self-check: complete")).toBeInTheDocument();
+  const heads = within(ladder).getAllByRole("button", { expanded: true });
+  expect(heads.length).toBeGreaterThanOrEqual(2);
 });
 
-test("topbar Sources button opens the evidence dock on demand in Workspace Dock", async () => {
+test("Bucket Good and Favorite actions update shared favorites list (#1081)", async () => {
   stubOneSourceAnswer();
   render(<ChatPanel mode="simple" />);
+  await askForOneSourceAnswer();
+  const goodBtn = screen.getByRole("button", { name: "Good" });
+  const favBtn = screen.getByRole("button", { name: "Favorite" });
+  expect(goodBtn).toHaveAttribute("aria-pressed", "false");
+  expect(favBtn).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(goodBtn);
+  await userEvent.click(favBtn);
+  expect(screen.getByRole("button", { name: "Good" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "Favorite" })).toHaveAttribute("aria-pressed", "true");
+
+  const { getFavoriteBuckets } = await import("./chatBucketPrefs");
+  const favs = getFavoriteBuckets();
+  expect(favs).toHaveLength(1);
+  expect(favs[0].good).toBe(true);
+  expect(favs[0].docIds).toEqual(["d1"]);
+});
+
+test("topbar Sources button opens the evidence dock in Advanced", async () => {
+  stubOneSourceAnswer();
+  render(<ChatPanel mode="advanced" />);
   await askForOneSourceAnswer();
   const topSources = screen.getByRole("button", { name: "Sources" });
   await userEvent.click(topSources);
   expect(screen.getByRole("complementary", { name: "Sources" })).toBeInTheDocument();
 });
 
-test("Speak language pills render full language names on desktop and codes on narrow screens", async () => {
+test("Speak language pills render full names in Advanced composer", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
-  render(<ChatPanel mode="simple" />);
+  render(<ChatPanel mode="advanced" />);
   await userEvent.click(screen.getByRole("button", { name: "Speak" }));
   expect(screen.getByRole("button", { name: "Voice language Deutsch" })).toHaveTextContent("Deutsch");
   expect(screen.getByRole("button", { name: "Voice language Română" })).toHaveTextContent("Română");

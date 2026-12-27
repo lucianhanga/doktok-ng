@@ -20,6 +20,7 @@ import {
 } from "./api";
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
 import { PhoneScanner } from "./PhoneScanner";
+import { FavoritesListModal } from "./FavoritesListModal";
 import { currentUser } from "./session";
 import { useInterval, useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";
@@ -742,6 +743,7 @@ export function OverviewPanel({
   onOpenActivity,
   onStatsRefreshChange,
   onOpenChat,
+  onOpenDocument,
 }: {
   mode?: UiMode;
   active?: boolean;
@@ -750,11 +752,13 @@ export function OverviewPanel({
   onOpenActivity?: (eventId: string) => void;
   onStatsRefreshChange?: (refreshing: boolean) => void;
   onOpenChat?: () => void;
+  onOpenDocument?: (id: string) => void;
 }) {
   const statsCacheKey = `doktok.ov.stats.${currentUser()?.tenant_id ?? "default"}`;
   const [initialSnapshot] = useState(() => readStatsSnapshot(statsCacheKey));
   const isPhone = useMediaQuery("(max-width: 640px)");
   const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
+  const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [, setLoading] = useState(false);
   const pendingLoads = useRef(0);
@@ -1208,12 +1212,27 @@ export function OverviewPanel({
 
           <div className="ov-quick-tiles" role="group" aria-label="Quick tiles">
             {OV_QUICK_TILES.map((t) => (
-              <button key={t.key} type="button" className="ov-quick-tile" onClick={t.key === "chat" ? onOpenChat : undefined}>
+              <button
+                key={t.key}
+                type="button"
+                className="ov-quick-tile"
+                onClick={
+                  t.key === "chat"
+                    ? onOpenChat
+                    : t.key === "favorites"
+                      ? () => setFavoritesOpen(true)
+                      : undefined
+                }
+              >
                 {t.icon}
                 <span className="ov-quick-tile-label">{t.label}</span>
               </button>
             ))}
           </div>
+
+          {favoritesOpen && (
+            <FavoritesListModal onClose={() => setFavoritesOpen(false)} onOpenDocument={onOpenDocument} />
+          )}
 
           <UploadToast upload={upload} />
 

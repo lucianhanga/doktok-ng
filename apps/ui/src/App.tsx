@@ -290,6 +290,7 @@ export default function App() {
                 mode={uiMode}
                 active={view === "overview"}
                 onStatsRefreshChange={setOverviewStatsBusy}
+                onOpenDocument={setOpenDoc}
                 onOpenChat={() => {
                   changeUiMode("simple");
                   navigate("chat");

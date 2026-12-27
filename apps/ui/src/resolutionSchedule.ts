@@ -75,7 +75,7 @@ export function subscribeResolutionSchedule(
   };
 }
 
-export const DUPLICATES_BURNDOWN_COLOR = "color-mix(in srgb, var(--warning) 38%, transparent)";
+export const BURNDOWN_DIM_COLOR = "color-mix(in srgb, var(--warning) 38%, transparent)";
 
 /**
  * Duplicates-only countdown burndown (#1073): ONE dim amber line burning down from full (right
@@ -88,14 +88,14 @@ export function buildDuplicatesProgressProps(
 ): { frac: number; color: string; tooltip: string; dashed?: boolean; breathe?: boolean } {
   const status = state.status;
   if (!status) {
-    return { frac: 0, color: DUPLICATES_BURNDOWN_COLOR, tooltip: "Checking auto-merge schedule…" };
+    return { frac: 0, color: BURNDOWN_DIM_COLOR, tooltip: "Checking auto-merge schedule…" };
   }
   if (!status.enabled || !status.next_run_at) {
-    return { frac: 0, color: DUPLICATES_BURNDOWN_COLOR, tooltip: "Automatic merge paused or disabled" };
+    return { frac: 0, color: BURNDOWN_DIM_COLOR, tooltip: "Automatic merge paused or disabled" };
   }
   const nextMs = Date.parse(status.next_run_at);
   if (Number.isNaN(nextMs)) {
-    return { frac: 0, color: DUPLICATES_BURNDOWN_COLOR, tooltip: "Auto-merge schedule unavailable" };
+    return { frac: 0, color: BURNDOWN_DIM_COLOR, tooltip: "Auto-merge schedule unavailable" };
   }
 
   const intervalMs = Math.max(5_000, (status.interval_seconds || 60) * 1000);
@@ -111,7 +111,7 @@ export function buildDuplicatesProgressProps(
       ? `Next auto-merge in ${remainS}s · interval ${intervalLabel}`
       : "Auto-merge call starting…";
 
-  return { frac, color: DUPLICATES_BURNDOWN_COLOR, tooltip };
+  return { frac, color: BURNDOWN_DIM_COLOR, tooltip };
 }
 
 export function _resetResolutionScheduleForTests(): void {

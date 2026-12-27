@@ -629,3 +629,19 @@ test("Header hairline is contextual: Duplicates schedule only on Duplicates, ref
   });
   expect(screen.queryByTestId("app-header-progress")).toBeNull();
 });
+
+
+test("Overview header shows full-to-empty right-to-left burndown until next stats update (#1075)", async () => {
+  mockRoutes();
+  window.location.hash = "#/overview";
+  const { container } = render(<App />);
+  const bar = await screen.findByTestId("overview-header-burndown");
+  const header = container.querySelector(".app-header");
+  expect(header).not.toBeNull();
+  expect(header!.contains(bar)).toBe(true);
+  expect(bar).toHaveClass("header-edge-right");
+  expect(bar).toHaveTextContent("");
+  await waitFor(() => expect(bar.getAttribute("aria-label")).toMatch(/Next stats update in/));
+  // Duplicates-only burndown is not rendered on Overview.
+  expect(screen.queryByTestId("app-header-progress")).toBeNull();
+});

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AdvancedChatFavorite } from "./FavoriteInlineSelector";
@@ -30,14 +30,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function toggleButtons() {
-  return screen.getAllByRole("button", { name: /Toggle .* for favorite/ });
-}
-function pressedCount() {
-  return toggleButtons().filter((b) => b.getAttribute("aria-pressed") === "true").length;
-}
-
-test("DocumentBucket T1: cited pre-check, toggle sources, name & description, kept-only view, edit & Undo", () => {
+test("DocumentBucket R2: Relevant tab default, All sources checkboxes, single named save & Update with Undo", () => {
   render(
     <DocumentBucket
       citations={CS}
@@ -46,74 +39,64 @@ test("DocumentBucket T1: cited pre-check, toggle sources, name & description, ke
       answer={ANSWER_TEXT}
     />,
   );
+  const bucket = screen.getByRole("group", { name: /Document bucket:/ });
 
-  // Clean unsaved bucket shows all 4 sources and Favorite button (not yet favorited).
-  expect(screen.getByRole("button", { name: "Favorite" })).toHaveAttribute("aria-pressed", "false");
-  fireEvent.click(screen.getByRole("button", { name: "Favorite" }));
+  // Default Relevant tab shows cited sources only (d1, d2, d3); uncited d4 is hidden.
+  expect(within(bucket).getByRole("tab", { name: "Relevant (3)" })).toHaveAttribute("aria-selected", "true");
+  expect(within(bucket).getByRole("tab", { name: "All sources (4)" })).toHaveAttribute("aria-selected", "false");
+  expect(screen.getByRole("button", { name: "Inspect urkunde.pdf" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Inspect antrag.pdf" })).toBeNull();
 
-  // Inline editor open: 3 cited preselected, no modal dialog.
-  expect(screen.queryByRole("dialog", { name: /Save/ })).toBeNull();
-  expect(toggleButtons()).toHaveLength(4);
-  expect(pressedCount()).toBe(3);
-  expect(screen.getByRole("button", { name: /Save favorite \(3\)/ })).toBeInTheDocument();
+  // Exactly ONE favorite save button and an editable name input; no separate header Favorite button.
+  expect(within(bucket).queryByRole("button", { name: "Favorite" })).toBeNull();
+  expect(within(bucket).getAllByRole("button", { name: /^(Save|Update) favorite/ })).toHaveLength(1);
 
-  // Drop cited Tangential Third M, keep uncited Fourth A -> d1, d2, d4 (3 kept)
-  fireEvent.click(screen.getByRole("button", { name: "Toggle antrag.pdf for favorite" })); // 4
-  fireEvent.click(screen.getByRole("button", { name: "Toggle melde.pdf for favorite" })); // 3 (drops d3)
-  expect(pressedCount()).toBe(3);
+  // Switch to All sources: cited pre-ticked, uncited unticked; tick d4 and untick d3.
+  fireEvent.click(within(bucket).getByRole("tab", { name: "All sources (4)" }));
+  const boxes = within(bucket).getAllByRole("checkbox") as HTMLInputElement[];
+  expect(boxes).toHaveLength(4);
+  expect((within(bucket).getByRole("checkbox", { name: "Include urkunde.pdf" }) as HTMLInputElement).checked).toBe(true);
+  expect((within(bucket).getByRole("checkbox", { name: "Include best.pdf" }) as HTMLInputElement).checked).toBe(true);
+  expect((within(bucket).getByRole("checkbox", { name: "Include melde.pdf" }) as HTMLInputElement).checked).toBe(true);
+  expect((within(bucket).getByRole("checkbox", { name: "Include antrag.pdf" }) as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(within(bucket).getByRole("checkbox", { name: "Include antrag.pdf" }));
+  fireEvent.click(within(bucket).getByRole("checkbox", { name: "Include melde.pdf" }));
 
-  // Name + description Preview/edit
-  const nameIn = screen.getByRole("textbox", { name: "Favorite bucket name" });
+  const nameIn = within(bucket).getByRole("textbox", { name: "Favorite name" });
   fireEvent.change(nameIn, { target: { value: "Citizenship proof only" } });
-  fireEvent.click(screen.getByRole("button", { name: "Preview / edit" }));
-  const ta = screen.getByRole("textbox", { name: "Favorite description (answer)" });
-  expect(ta).toHaveValue(ANSWER_TEXT);
-  fireEvent.change(ta, { target: { value: "Custom answer description." } });
+  fireEvent.click(within(bucket).getByRole("button", { name: "Save favorite (3)" }));
 
-  fireEvent.click(screen.getByRole("button", { name: /Save favorite \(3\)/ }));
   let favs = getFavoriteBuckets();
   expect(favs).toHaveLength(1);
   expect(favs[0].docIds).toEqual(["d1", "d2", "d4"]);
   expect(favs[0].title).toBe("Citizenship proof only");
-  expect(favs[0].description).toBe("Custom answer description.");
+  expect(favs[0].description).toContain("14 March 2019");
 
-  // Post-save kept-only: Third M not shown in main grid; Show all reveals it; Hide hides again.
-  expect(screen.queryByRole("button", { name: "Inspect melde.pdf" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Inspect antrag.pdf" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Show all 4" }));
-  expect(screen.getByText(/Not in favorite/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Inspect melde.pdf" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Hide non-kept" }));
-  expect(screen.queryByRole("button", { name: "Inspect melde.pdf" })).toBeNull();
+  // After save: still ONE favorite action button, now Update favorite (3); Undo removes favorite.
+  expect(within(bucket).getByRole("button", { name: "Update favorite (3)" })).toBeInTheDocument();
+  expect(within(bucket).getAllByRole("button", { name: /^(Save|Update) favorite/ })).toHaveLength(1);
 
-  // Answer toggle shows description
-  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
-  expect(screen.getByText("Custom answer description.")).toBeInTheDocument();
-
-  // Edit favorite updates in place (no duplicate) and Undo restores prior title.
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-  const nameIn2 = screen.getByRole("textbox", { name: "Favorite bucket name" });
-  fireEvent.change(nameIn2, { target: { value: "Renamed after save" } });
-  fireEvent.click(screen.getByRole("button", { name: /Save favorite \(3\)/ }));
+  // Update favorite title via same name field
+  fireEvent.change(within(bucket).getByRole("textbox", { name: "Favorite name" }), {
+    target: { value: "Renamed after save" },
+  });
+  fireEvent.click(within(bucket).getByRole("button", { name: "Update favorite (3)" }));
   favs = getFavoriteBuckets();
   expect(favs).toHaveLength(1);
   expect(favs[0].title).toBe("Renamed after save");
+
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   expect(getFavoriteBuckets()[0].title).toBe("Citizenship proof only");
 });
 
-test("DocumentBucket Cancel does not save and create Undo removes favorite", () => {
+test("DocumentBucket R2 Unstar removes favorite with Undo restore", () => {
   render(<DocumentBucket citations={CS} title="T" question="When?" answer={ANSWER_TEXT} />);
-  fireEvent.click(screen.getByRole("button", { name: "Favorite" }));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(getFavoriteBuckets()).toHaveLength(0);
-  expect(screen.getByRole("button", { name: "Favorite" })).toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole("button", { name: "Favorite" }));
-  fireEvent.click(screen.getByRole("button", { name: /Save favorite \(3\)/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Save favorite (3)" }));
   expect(getFavoriteBuckets()).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Unstar" }));
   expect(getFavoriteBuckets()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(getFavoriteBuckets()).toHaveLength(1);
 });
 
 test("AdvancedChatFavorite inline source rows select cited subset and save with answer description", () => {
@@ -123,7 +106,6 @@ test("AdvancedChatFavorite inline source rows select cited subset and save with 
   expect(boxes).toHaveLength(4);
   expect(boxes.filter((b) => b.checked)).toHaveLength(3);
 
-  // Uncheck first -> 2 sources saved
   fireEvent.click(boxes[0]);
   fireEvent.click(screen.getByRole("button", { name: /Save favorite \(2\)/ }));
   const favs = getFavoriteBuckets();

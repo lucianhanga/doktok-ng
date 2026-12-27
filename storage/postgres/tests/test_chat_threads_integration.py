@@ -50,6 +50,19 @@ def test_ranking_and_metrics_roundtrip_and_thread_totals(db: Database) -> None:
     assert listed.total_inference_ms == 1234
 
 
+def test_list_threads_preview_is_first_user_question(db: Database) -> None:
+    repo = PostgresChatThreadRepository(db)
+    thread = repo.create_thread(TENANT)
+    repo.append_message(TENANT, thread.id, "user", "When did Viviana become a German citizen?")
+    repo.append_message(TENANT, thread.id, "assistant", "On 14 March 2019 [1].")
+    repo.append_message(TENANT, thread.id, "user", "And which page proves it?")
+    empty = repo.create_thread(TENANT)
+
+    by_id = {t.id: t for t in repo.list_threads(TENANT)}
+    assert by_id[thread.id].preview == "When did Viviana become a German citizen?"
+    assert by_id[empty.id].preview is None
+
+
 def test_thread_roundtrip_messages_and_title(db: Database) -> None:
     repo = PostgresChatThreadRepository(db)
     thread = repo.create_thread(TENANT)

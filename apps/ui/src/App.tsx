@@ -154,6 +154,8 @@ export default function App() {
   } | null>(null);
   // Unread badge on the Chat tab: set when a backgrounded answer finishes off-tab, cleared on visit.
   const [chatUnread, setChatUnread] = useState(false);
+  // Incremented by the Simple Overview Chat tile so the kept-mounted ChatPanel starts a new thread.
+  const [chatNewNonce, setChatNewNonce] = useState(0);
   // The activity event to highlight when opening the Activity tab from the Overview timeline.
   const [activityFocusId, setActivityFocusId] = useState<string | null>(null);
   const isPhone = useMediaQuery("(max-width: 640px)");
@@ -308,6 +310,7 @@ export default function App() {
                 onOpenDocument={setOpenDoc}
                 onOpenChat={() => {
                   changeUiMode("simple");
+                  setChatNewNonce((n) => n + 1);
                   navigate("chat");
                 }}
                 onOpenFavorites={() => navigate("favorites")}
@@ -349,6 +352,7 @@ export default function App() {
                 active={view === "chat" && !openDoc}
                 onBackgroundDone={() => setChatUnread(true)}
                 mode={uiMode}
+                newConversationNonce={chatNewNonce}
               />
             </div>
             {view === "activity" && (

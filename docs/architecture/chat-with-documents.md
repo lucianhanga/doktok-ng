@@ -59,18 +59,24 @@ chat keeps working. Full Simple cascade details:
 - **Simple (`mode="simple"`)** is the default UI mode and uses the **auto-cascade** backend
   (`chatStream` sends `agent_mode="auto"` and `reasoning=undefined`, so server reasoning settings
   apply). Its chrome is deliberately minimal:
-  - One slim composer row: `+` options menu (`Use memories`, `Learn memories`, `Incognito`, voice
-    settings…), **mic button with EN/DE/RO flag picker popover**, `<textarea aria-label="Question">`
+  - One slim composer row (#1118): **no `+` options menu** (memory/incognito/reasoning settings live in
+    Advanced only), an unbordered **`☰` conversations button outside-left on phone** (zero extra vertical
+    height), **mic button with EN/DE/RO flag picker popover**, `<textarea aria-label="Question">`
     (`Ask or speak…`, Enter sends / Shift+Enter newline), Stop while streaming else `↑` (`aria-label="Ask"`).
   - **Hidden controls:** the `.chat-level-group` Quick/Deep/Agentic picker (`role="group"` `"Chat level"`),
     `.chat-mode-hint` and level InfoHint, topbar **Sources** button (right-pane Sources rail), the
     Write/Speak switch row and DE/EN/RO voice language chips row, and `.chat-local-footer`. On phones
-    (`@media (max-width: 640px)`) CSS also hides `.chat-col-topbar-simple` so only the slim
-    `☰ Conversations` bar is shown (no double title bars).
-  - **Trace & sources display:** Option B **spine ladder** (`ChatSpineLadder.tsx`) with expanded rich
-    `TraceStep.detail` flow content, and **T1 Document Bucket** (`DocumentBucket.tsx`) for citations
-    (or a small *Answered from memory* note when citations are empty). Question rows render via
-    `.cs-simple-turn` as a thin left-border hairline (no bubble box, no `D` avatar header).
+    (`@media (max-width: 820px)`) both `.chat-mobile-topbar` and `.chat-col-topbar-simple` are replaced by
+    one thin 28px title line (`chat-simple-titleline`: truncated thread title + `+ New` link).
+  - **Phone Conversations (`PhoneConversationsFull.tsx`, L2):** the composer's `☰` opens a full-screen
+    in-app view with date groups (`Today` / `Yesterday` / `Last 7 days` / `Earlier`), search over title and
+    first question (`ChatThread.preview`, computed server-side in `list_threads` with no extra fetch),
+    title + 2-line question preview + message count / running / unread status, inline `Rename` and `Delete`,
+    `+ New` and Back (`‹`). Advanced keeps its existing slide-in drawer.
+  - **Trace & sources display:** collapsed-by-default **step ladder** (`ChatSpineLadder.tsx`, B1 + S2
+    outline source badges), and **R2 Document Bucket** (`DocumentBucket.tsx`) for citations (or a small
+    *Answered from memory* note when citations are empty). Question rows render via `.cs-simple-turn` as a
+    thin left-border hairline (no bubble box, no `D` avatar header).
 - **Advanced (`mode="advanced"`)** exposes chat level buttons (Quick/Deep/Agentic), `Show reasoning`
   toggle (`reasoning: true|false` override per turn), Write/Speak switch + DE/EN/RO language chips (with
   the Option E voice stage in Speak mode), topbar **Sources** rail button, Activity panel, token/time
@@ -500,54 +506,58 @@ Typical LLM calls per turn:
 - The router's `chat_stream` SSE loop appends a `TraceStep` into `chat_messages.steps` **only on
   `type == "step"`** frames. Completed cascade stages therefore persist server-side in Postgres with
   their messages and reload in thread history; `step_start` and `step_progress` are **live-only**.
-- **`AnswerBlock` renders by current UI `mode`:** turns displayed in Simple mode use the spine ladder +
-  T1 Document Bucket, and turns displayed in Advanced mode use classic steps + S1 sources. Switching a
+- **`AnswerBlock` renders by current UI `mode`:** turns displayed in Simple mode use the step ladder +
+  R2 Document Bucket, and turns displayed in Advanced mode use classic steps + S1 sources. Switching a
   thread's UI mode between Simple and Advanced switches the display format of its turns; old pre-update
   turns simply carry the classic steps they recorded at the time.
 
-### Option B spine ladder (`apps/ui/src/ChatSpineLadder.tsx`)
+### Simple step ladder (`apps/ui/src/ChatSpineLadder.tsx`, #1118)
 
-- Vertical hairline with numbered stages `1.`..`N.` and status dots (green done / pulsing blue running).
-- All sections are **expanded during the run AND kept expanded after finish** (`afterFinish: "keep"`
-  — user-chosen UX). Only a manual per-stage click collapses a stage (tracked in a `closedKeys` set);
-  starting a **new run resets `closedKeys`**.
-- Running stages show live draft/tool text from `liveTextById[step.id]`; completed stages show
-  `step.detail` lines (rich memory, KAG and RAG flow content), `duration_ms` (`formatStepMs`) and a
-  combined input+output token chip.
+- Hairline-separated rows numbered `1.`..`N.` with a disclosure chevron (`▸` / `▾`) and full step label;
+  no left node rail.
+- Every stage is **collapsed by default during AND after the run** (`openKeys` starts empty and streaming
+  never forces stages open). Clicking a row toggles it open/closed manually; running stages still show
+  the pulsing accent label and live elapsed timer (`LiveElapsed`) on the collapsed row.
+- Each row shows **S2 thin outline source badges** derived from `kind`, `label` and `detail` by
+  `stepSourceBadges()` (unit-tested pure function): `Memory` (purple), `Index` (cyan), `KAG` (indigo),
+  `RAG` (green), `Tools` (amber), `Web` (pink). Badges render as `<span>` chips next to the expand button
+  (no nested interactive elements), so narrow phone widths ellipsize the label cleanly.
+- Expanding a stage shows `step.detail` lines (or live draft/tool text from `liveTextById[step.id]` with
+  markers stripped while running), and completed rows show `duration_ms` (`formatStepMs`) and combined
+  input+output tokens in `.csl-meta`.
 - `ChatPanel` auto-scrolls the transcript during Simple runs on answer tokens, `steps.length` and
   `stepLiveText` character changes. Question rows use `.cs-simple-turn` (thin left-border hairline, no
   bubble box or `D` avatar header). Inline `[n]` Markdown citations stay clickable.
 
-### T1 Document Bucket, Good/Favorites & Favorites modal
+### R2 Document Bucket, Good/Favorites (#1118)
 
-- **`DocumentBucket.tsx`** replaces Simple's old collapsed `InlineSourcesS1` + `MemorySourcesStrip`
-  whenever citations are non-empty. Bucket title is derived from the question (trailing `?` removed,
-  ≤ 64 chars).
-- **List | Thumbnails toggle** (`aria-pressed`): defaults to `"big"` thumbnails; preference stored
-  globally in localStorage `doktok.chat.bucketViewMode`.
-- **Thumbnails mode:** 2-column big thumbnail grid rendered with `<AuthImg cached ...>` (shared bounded
-  concurrency + two-tier memory/Cache Storage thumbnail cache since **#1088**) using
-  `documentThumbnailUrl(docId)` with a fallback icon on failure, and `filename` + `p.X · match%` below.
-- **Lightbox modal:** clicking a thumbnail opens a full-size modal (`role="dialog"`; backdrop click, ✕
-  or Escape closes) with large thumbnail, best snippet, **Good** / **Favorite** buttons and an
-  **Open document** button. Clicking a **List** row opens the document preview rail via `onOpenDocument`
-  (`openInRail`).
-- **Good & Favorite prefs (`apps/ui/src/chatBucketPrefs.ts`):** persisted in localStorage under
-  per-tenant key `doktok.chat.buckets.v1.<tenant_id>`, where a bucket key is its sorted `docIds` joined
-  by `"|"`. Both buttons expose `aria-pressed`.
-  - **Good** toggles a quality flag on the bucket (and syncs the flag onto an existing favorite entry).
-  - **Favorite** adds or removes the whole bucket from the Favorites list (`getFavoriteBuckets()`,
-    sorted newest first) and broadcasts a custom `window` event so open views stay in sync.
-  - **Caveat:** Good flags and Favorite buckets are currently **browser-local (localStorage), not yet
-    server-synced** across devices or browsers. Thread answers, citations and steps **are** persisted
-    server-side in Postgres.
-- **Favorites list UI (`apps/ui/src/FavoritesListModal.tsx`):** modal (`role="dialog"`,
-  `aria-label="Favorites"`) listing favorited buckets with title, document count, Good badge, date,
-  thumbnail strip and an `Unstar` button to remove a favorite. Opened by the **Overview Simple Favorites
-  quick tile** (`OverviewPanel.tsx`); clicking a thumbnail inside calls App's `onOpenDocument`
-  (`setOpenDoc`) to open `DocumentDetail` directly and closes the modal. Overview's Simple **Chat** quick
-  tile navigates to Chat in Simple mode (`changeUiMode("simple")` + `navigate("chat")`, **#1079**); the
-  Search and History quick tiles remain placeholders.
+- **`DocumentBucket.tsx`** renders Simple answers whenever citations are non-empty. Header shows the
+  clean bucket title (`cleanBucketTitle(question || title)`), sub-label (saved state or document count),
+  and the **List | Thumbnails toggle** (`aria-pressed`, default `"big"`, persisted globally in localStorage
+  `doktok.chat.bucketViewMode`).
+- **Underline tabs (`role="tablist"`):**
+  - **`Relevant (N)` (default):** shows only relevant sources — cited documents (`cited` flag or `[n]` in
+    the answer via `defaultKeepDocIds`), falling back to the top 3 by relevance when none were cited.
+    Big thumbnails open the full-size lightbox (`Inspect <name>`); List rows call `onOpenDocument`
+    (`openInRail` preview). Documents already in the saved favorite carry a small `★` marker.
+  - **`All sources (M)`:** lists every retrieved source with **checkboxes** (list rows as `<label>` rows
+    plus thumbnail cards wrapped in `<label>` with a pick-dot and visually-hidden accessible checkbox),
+    pre-ticked from the current selection (cited sources initially, or the saved favorite's `docIds`).
+    Relevant items carry a small `Relevant` tag; `Reset to relevant` restores the cited subset.
+- **One favorite save bar (no duplicate Favorite buttons):** an always-visible editable
+  `Favorite name` input (pre-filled from `cleanBucketTitle`, or `savedFav.title` once saved) sits next to
+  the **single** save button — `Save favorite (N)` before saving, `Update favorite (N)` afterwards.
+  Ticks persist across tab switches. An optional `Description` toggle edits the saved description (default
+  = plain answer text), and `Unstar` removes the favorite. Save / Update / Unstar all show the standard
+  `ActionToast` with **5s Undo**.
+- **Good & Favorites prefs (`chatBucketPrefs.ts`):** per-tenant localStorage `doktok.chat.buckets.v1.<tenant_id>`
+  keyed by sorted `docIds` joined with `"|"`; `Good` flag and Favorite buckets stay browser-local (not yet
+  server-synced), while answers, citations and steps are persisted in Postgres.
+- **Overview Simple Chat quick tile (#1118):** `App.tsx` increments `chatNewNonce` in addition to
+  `changeUiMode("simple")` and `navigate("chat")`. `ChatPanel` compares `newConversationNonce` against a
+  ref (skipping initial mount) and calls `reset()` on change, so clicking the Overview Chat tile always
+  starts a fresh conversation on the kept-mounted `ChatPanel`, while switching tabs manually preserves the
+  open conversation.
 
 ---
 
@@ -567,7 +577,7 @@ skipping them).
 | `token` | Compose / refusal / shortcuts / Agentic post-judge | `delta` | Concatenated into `chat_messages.content` |
 | `memory` | **Router only**, once before first `token`/`reasoning`/`sources`/`done` | `memories: MemorySource[]`, `saved_memories: MemorySource[]` | Renders memory chips; `memories` persisted on message |
 | `ranking` | Pipelines before `sources` | `ranking: RankedChunk[]` | Saved on message (Advanced diagnostics) |
-| `sources` | End of turn / shortcuts (in Simple auto-cascade: once — early exit, draft pass or deduplicated stage 7) | `citations: Citation[]` (with `cited` flags) | Simple T1 Document Bucket (or *Answered from memory* note when empty) / Advanced S1 source cards + clickable inline `[n]`; saved on message |
+| `sources` | End of turn / shortcuts (in Simple auto-cascade: once — early exit, draft pass or deduplicated stage 7) | `citations: Citation[]` (with `cited` flags) | Simple R2 Document Bucket (or *Answered from memory* note when empty) / Advanced S1 source cards + clickable inline `[n]`; saved on message |
 | `metrics` | Just before `done` | `TurnMetrics` (`total_ms`, `prompt_tokens`, `answer_tokens`, `reasoning_ms`, etc.) | Saved on message |
 | `done` | Terminal success frame | `grounded: bool` | Completes turn (`grounded=false` on refusal/error/unverified) |
 | `error` | Router/pipeline catch-all | `message` | User-safe error banner; followed by `done(grounded=false)`; semaphore released |
@@ -613,8 +623,8 @@ upload, no Python speech library and no change to the Chat with Documents logic 
 In **Simple mode** the separate Write/Speak switch row and the DE/EN/RO voice language chips row are
 hidden. Voice lives directly on the single composer row:
 
-- **Composer row layout:** `+` button (`aria-label="Composer options"`, opening a menu with
-  `Use memories`, `Learn memories`, `Incognito` and voice settings) · **mic button** ·
+- **Composer row layout:** on phone an unbordered `☰` (`aria-label="Open conversations"`) outside-left ·
+  **mic button** (no `+` options button — removed in #1118; Advanced keeps `+`) ·
   `<textarea aria-label="Question">` (`Ask or speak…` placeholder, Enter sends / Shift+Enter newline,
   disabled while streaming) · **Stop** button while streaming else **↑** submit (`aria-label="Ask"`).
   While listening, a compact live status line (`Listening (<Lang>): …`) shows interim speech above the row.
@@ -731,4 +741,4 @@ OpenAI/off-host Ollama selection (`EgressBlocked` / Deep fallback).
 | Hybrid retrieval, folding & KAG | `retrieval/hybrid/doktok_retrieval_hybrid/retriever.py`, `core/doktok_core/knowledge_graph/retrieval.py`, `docs/architecture/search-and-extraction.md` |
 | Tools & web search | `core/doktok_core/tools/library.py`, `base.py`, `web_search.py`, `apps/backend/doktok_api/web_search.py` |
 | Frontend chat shell & voice | `apps/ui/src/ChatPanel.tsx`, `api.ts`, `speechRecognition.ts`, `tts.ts`, `chatNarration.ts`, `ChatNarrationStream.tsx`, `MemoryPanel.tsx`, `memoryPrefs.ts` |
-| Simple spine, T1 bucket & Favorites UI | `apps/ui/src/ChatSpineLadder.tsx`, `DocumentBucket.tsx`, `chatBucketPrefs.ts`, `FavoritesListModal.tsx`, `OverviewPanel.tsx` |
+| Simple step ladder, R2 bucket & Favorites UI | `apps/ui/src/ChatSpineLadder.tsx`, `DocumentBucket.tsx`, `chatBucketPrefs.ts`, `FavoritesListModal.tsx`, `OverviewPanel.tsx` |

@@ -2,13 +2,12 @@ import { useEffect, useState } from "react";
 import { ActionToast } from "./ActionToast";
 import { AuthImg } from "./AuthImg";
 import { documentThumbnailUrl, type Citation } from "./api";
-import { FavoriteInlineSelector } from "./FavoriteInlineSelector";
 import { aggregateCitations } from "./DocumentsUsedBar";
 import {
-  aggregateSourceRows,
   cleanBucketTitle,
   defaultKeepDocIds,
   plainAnswerForDescription,
+  aggregateSourceRows,
 } from "./favoriteCreation";
 import {
   bucketKeyForDocs,
@@ -39,11 +38,6 @@ const IC_THUMB = (
     <path d="M7 10v11H3V10h4zm0 0l4-7a2.4 2.4 0 0 1 2.3 2.4V9h4.7a2 2 0 0 1 1.9 2.6l-1.8 7A2 2 0 0 1 16.4 21H7" />
   </svg>
 );
-const IC_STAR = (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <polygon points="12 3 14.8 8.6 21 9.5 16.5 13.9 17.6 20.1 12 17.1 6.4 20.1 7.5 13.9 3 9.5 9.2 8.6 12 3" />
-  </svg>
-);
 const IC_DOC = (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6" />
@@ -51,10 +45,10 @@ const IC_DOC = (
 );
 
 /**
- * T1 bucket with inline selective favorite creation (#1109):
- * - Clean bucket by default; clicking ☆ Favorite reveals inline ticks (no modal).
- * - Pre-selects cited sources (`cited` flag / [n] markers), editable Name + full-answer description.
- * - After save (kept-only), chat bucket shows ONLY kept sources with Show all / Answer / Edit links.
+ * R2 document bucket (#1118):
+ * - Tabs: Relevant (default, cited sources) | All sources (all retrieved with tick boxes).
+ * - ONE favorite save/update button with an always-visible editable favorite name input.
+ * - List | Thumbnails toggle, thumbnail lightbox, Good toggle, Unstar and 5s Undo preserved.
  */
 export function DocumentBucket({
   citations,
@@ -73,21 +67,28 @@ export function DocumentBucket({
   const allDocIds = rows.map((r) => r.document_id);
   const key = bucketKeyForDocs(allDocIds);
   const srcRows = aggregateSourceRows(citations, answer || "");
+  const citedSet = new Set(srcRows.filter((r) => r.cited).map((r) => r.document_id));
+  const relevantIds = defaultKeepDocIds(srcRows);
   const cleanName = cleanBucketTitle(question || title);
-  const defaultDesc = () => plainAnswerForDescription(answer || "") || bestSnippet(rows[0]?.document_id ?? "") || "";
+  const defaultDesc = () =>
+    plainAnswerForDescription(answer || "") || bestSnippet(rows[0]?.document_id ?? "") || "";
 
   const [mode, setMode] = useState<"big" | "list">(() => getBucketViewMode());
   const [, setPrefsTick] = useState(0);
   const [zoomId, setZoomId] = useState<string | null>(null);
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
 
-  const [editing, setEditing] = useState(false);
-  const [selected, setSelected] = useState<Set<string>>(() => new Set(defaultKeepDocIds(srcRows)));
-  const [nameDraft, setNameDraft] = useState(cleanName);
+  const [tab, setTab] = useState<"relevant" | "all">("relevant");
+  const [selected, setSelected] = useState<Set<string>>(() => {
+    const fav = getFavoriteBucketByKey(key);
+    return new Set(fav ? fav.docIds : defaultKeepDocIds(srcRows));
+  });
+  const [nameDraft, setNameDraft] = useState(() => {
+    const fav = getFavoriteBucketByKey(key);
+    return fav ? fav.title : cleanName;
+  });
   const [descDraft, setDescDraft] = useState(defaultDesc);
   const [descOpen, setDescOpen] = useState(false);
-  const [showAllAfterSave, setShowAllAfterSave] = useState(false);
-  const [savedAnswerOpen, setSavedAnswerOpen] = useState(false);
   const [toast, setToast] = useState<{ id: number; message: string; undo?: () => void } | null>(null);
 
   useEffect(() => subscribeBucketPrefs(() => setPrefsTick((n) => n + 1)), []);
@@ -122,81 +123,62 @@ export function DocumentBucket({
     });
   }
 
-  function startEdit(fromSaved = false) {
-    if (fromSaved && savedFav) {
-      setNameDraft(savedFav.title);
-      setDescDraft(savedFav.description || defaultDesc());
-      setSelected(new Set(savedFav.docIds));
-    } else {
-      setNameDraft(cleanName);
-      setDescDraft(defaultDesc());
-      setSelected(new Set(defaultKeepDocIds(srcRows)));
-    }
-    setDescOpen(false);
-    setEditing(true);
-    setZoomId(null);
-  }
-
-  function saveEditor() {
+  function saveFavorite() {
     if (selected.size === 0) return;
     const orderedIds = allDocIds.filter((id) => selected.has(id));
+    const finalTitle = nameDraft.trim() || cleanName;
+    const finalDesc = descDraft.trim() || defaultDesc();
     const prev = savedFav
       ? { title: savedFav.title, description: savedFav.description || "", docIds: savedFav.docIds.slice() }
       : null;
     saveFavoriteFromChat({
       key,
-      title: nameDraft,
+      title: finalTitle,
       docIds: orderedIds,
-      description: descDraft.trim() || defaultDesc(),
+      description: finalDesc,
     });
-    setEditing(false);
-    setShowAllAfterSave(false);
+    setNameDraft(finalTitle);
     setToast({
       id: Date.now(),
       message: prev
-        ? `Updated “${nameDraft.trim() || key}” (${orderedIds.length} sources)`
+        ? `Updated “${finalTitle}” (${orderedIds.length} sources)`
         : `Saved to Favorites (${orderedIds.length} of ${allDocIds.length} sources)`,
       undo: () => {
-        if (prev) saveFavoriteFromChat({ key, ...prev });
-        else removeFavoriteBucket(key);
-        setEditing(false);
+        if (prev) {
+          saveFavoriteFromChat({ key, ...prev });
+          setNameDraft(prev.title);
+        } else {
+          removeFavoriteBucket(key);
+        }
       },
     });
   }
 
-  const markFailed = (id: string) =>
-    setFailedIds((prev) => new Set(prev).add(id));
+  const markFailed = (id: string) => setFailedIds((prev) => new Set(prev).add(id));
 
   const zoomRow = zoomId ? rows.find((r) => r.document_id === zoomId) ?? null : null;
-  const headerTitle = editing ? "Choose sources for favorite" : savedFav ? savedFav.title : (cleanName || title);
-  const headerSub = editing
-    ? "Tick the documents relevant to the answer"
-    : savedFav
-      ? `Saved favorite · ${savedFav.docIds.length} of ${allDocIds.length} sources`
-      : `Document bucket · ${rows.length} ${rows.length === 1 ? "document" : "documents"}`;
+  const headerTitle = savedFav ? savedFav.title : (cleanName || title);
+  const headerSub = savedFav
+    ? `Saved favorite · ${savedFav.docIds.length} of ${allDocIds.length} sources`
+    : `Document bucket · ${rows.length} ${rows.length === 1 ? "document" : "documents"}`;
 
-  function renderCards(subset: typeof rows, dimUnkept: boolean) {
+  const relevantIdSet = new Set(relevantIds);
+  const relevantRows = rows.filter((r) => relevantIdSet.has(r.document_id));
+
+  function renderRelevantCards(subset: typeof rows) {
     return subset.map((r) => {
       const pct = r.bestRelevance != null ? Math.round(r.bestRelevance * 100) : null;
       const failed = failedIds.has(r.document_id);
-      const isSel = selected.has(r.document_id);
-      const dim = editing ? !isSel : dimUnkept;
+      const inFav = savedFav?.docIds.includes(r.document_id);
       return (
-        <div key={r.document_id} className={`cdb-card${dim ? " cdb-card-dim" : ""}`}>
+        <div key={r.document_id} className="cdb-card">
           <button
             type="button"
-            className={`cdb-thumb-btn${editing ? " cdb-picking" : ""}`}
-            aria-label={editing ? `Toggle ${r.displayTitle} for favorite` : `Inspect ${r.displayTitle}`}
-            aria-pressed={editing ? isSel : undefined}
-            title={editing ? `${isSel ? "Selected — click to drop" : "Click to keep in favorite"}` : `Inspect ${r.displayTitle}`}
-            onClick={() => {
-              if (editing) toggleSelect(r.document_id);
-              else setZoomId(r.document_id);
-            }}
+            className="cdb-thumb-btn"
+            aria-label={`Inspect ${r.displayTitle}`}
+            title={`Inspect ${r.displayTitle}`}
+            onClick={() => setZoomId(r.document_id)}
           >
-            {editing && (
-              <span className={`cdb-pick-dot${isSel ? " on" : ""}`} aria-hidden="true">{isSel ? "✓" : ""}</span>
-            )}
             {failed ? (
               <span className="cdb-thumb-fallback">{IC_DOC}<small>No preview</small></span>
             ) : (
@@ -210,7 +192,10 @@ export function DocumentBucket({
               />
             )}
           </button>
-          <div className="cdb-name" title={r.displayTitle}>{r.displayTitle}</div>
+          <div className="cdb-name" title={r.displayTitle}>
+            {inFav && <span className="cdb-in-fav-star" title="In favorite">★ </span>}
+            {r.displayTitle}
+          </div>
           <div className="cdb-meta muted">
             {r.pageStart != null ? `p.${r.pageStart}` : "doc"}
             {pct != null ? ` · ${pct}% match` : ""}
@@ -220,38 +205,97 @@ export function DocumentBucket({
     });
   }
 
-  function renderListRows(subset: typeof rows, dimUnkept: boolean) {
-    return subset.map((r) => {
-      const isSel = selected.has(r.document_id);
-      const dim = editing ? !isSel : dimUnkept;
-      return (
-        <button
-          key={r.document_id}
-          type="button"
-          className={`cdb-row${dim ? " cdb-card-dim" : ""}`}
-          aria-pressed={editing ? isSel : undefined}
-          onClick={() => {
-            if (editing) toggleSelect(r.document_id);
-            else onOpenDocument?.(r.document_id);
-          }}
-        >
-          <span className="cdb-row-name">
-            {editing && <span className={`cdb-inline-check${isSel ? " on" : ""}`}>{isSel ? "✓" : ""}</span>}
-            {!editing && IC_DOC}
-            <span>{r.displayTitle}</span>
-          </span>
-          <span className="cdb-meta muted">
-            {r.pageStart != null ? `p.${r.pageStart}` : ""}
-            {r.bestRelevance != null ? ` ${Math.round(r.bestRelevance * 100)}%` : ""}
-          </span>
-        </button>
-      );
-    });
+  function renderRelevantList(subset: typeof rows) {
+    return subset.map((r) => (
+      <button
+        key={r.document_id}
+        type="button"
+        className="cdb-row"
+        onClick={() => onOpenDocument?.(r.document_id)}
+      >
+        <span className="cdb-row-name">
+          {IC_DOC}
+          <span>{r.displayTitle}</span>
+        </span>
+        <span className="cdb-meta muted">
+          {savedFav?.docIds.includes(r.document_id) ? "★ " : ""}
+          {r.pageStart != null ? `p.${r.pageStart}` : ""}
+          {r.bestRelevance != null ? ` ${Math.round(r.bestRelevance * 100)}%` : ""}
+        </span>
+      </button>
+    ));
   }
 
-  const keptSet = savedFav ? new Set(savedFav.docIds) : null;
-  const keptRows = savedFav ? rows.filter((r) => keptSet?.has(r.document_id)) : rows;
-  const nonKeptRows = savedFav ? rows.filter((r) => !keptSet?.has(r.document_id)) : [];
+  function renderPickGrid() {
+    return (
+      <div className="cdb-grid">
+        {rows.map((r) => {
+          const failed = failedIds.has(r.document_id);
+          const isSel = selected.has(r.document_id);
+          return (
+            <label
+              key={r.document_id}
+              className={`cdb-card cdb-pick-label${isSel ? "" : " cdb-card-dim"}`}
+              title={isSel ? "Selected — click to drop" : "Click to include in favorite"}
+            >
+              <span className="cdb-thumb-btn cdb-picking cdb-pick-media">
+                {failed ? (
+                  <span className="cdb-thumb-fallback">{IC_DOC}<small>No preview</small></span>
+                ) : (
+                  <AuthImg
+                    cached
+                    src={documentThumbnailUrl(r.document_id)}
+                    className="cdb-thumb-img"
+                    loading="lazy"
+                    alt=""
+                    onError={() => markFailed(r.document_id)}
+                  />
+                )}
+                <span className={`cdb-pick-dot${isSel ? " on" : ""}`} aria-hidden="true">{isSel ? "✓" : ""}</span>
+              </span>
+              <span className="cdb-name" title={r.displayTitle}>{r.displayTitle}</span>
+              <span className="cdb-meta muted">
+                {citedSet.has(r.document_id) ? "Relevant" : "Retrieved"}
+              </span>
+              <input
+                type="checkbox"
+                className="cdb-sr-chk"
+                aria-label={`Include ${r.displayTitle}`}
+                checked={isSel}
+                onChange={() => toggleSelect(r.document_id)}
+              />
+            </label>
+          );
+        })}
+      </div>
+    );
+  }
+
+  function renderPickList() {
+    return (
+      <div className="cdb-pick-list">
+        {rows.map((r) => {
+          const isSel = selected.has(r.document_id);
+          return (
+            <label key={r.document_id} className={`cdb-check-row${isSel ? " checked" : ""}`}>
+              <input
+                type="checkbox"
+                className="cdb-check-input"
+                aria-label={`Include ${r.displayTitle}`}
+                checked={isSel}
+                onChange={() => toggleSelect(r.document_id)}
+              />
+              <span className="cdb-check-name" title={r.displayTitle}>{r.displayTitle}</span>
+              {citedSet.has(r.document_id) && <span className="cdb-relevant-tag">Relevant</span>}
+            </label>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const relevantPanelId = `cdb-rel-${key.slice(0, 12)}`;
+  const allPanelId = `cdb-all-${key.slice(0, 12)}`;
 
   return (
     <section className="cdb-bucket" role="group" aria-label={`Document bucket: ${headerTitle}`}>
@@ -286,124 +330,140 @@ export function DocumentBucket({
         </div>
       </div>
 
-      {!editing && !savedFav && (
-        <div className="cdb-subrow">
-          <span className="cdb-hint muted">
-            {mode === "big" ? "Click a page to inspect full-size" : `${rows.length} source documents`}
-          </span>
-          <div className="cdb-actions">
-            <button
-              type="button"
-              className={`cdb-abtn${good ? " is-on-good" : ""}`}
-              aria-pressed={good}
-              title={good ? "Marked as good" : "Mark bucket as good"}
-              onClick={goodAction}
-            >
-              {IC_THUMB} <span>Good</span>
-            </button>
-            <button
-              type="button"
-              className="cdb-abtn"
-              aria-pressed={false}
-              title="Select sources and add to Favorites"
-              onClick={() => startEdit(false)}
-            >
-              {IC_STAR} <span>Favorite</span>
-            </button>
-          </div>
+      <div className="cdb-subrow">
+        <span className="cdb-hint muted">
+          {mode === "big" ? "Click a page to inspect full-size" : `${rows.length} source documents`}
+        </span>
+        <div className="cdb-actions">
+          <button
+            type="button"
+            className={`cdb-abtn${good ? " is-on-good" : ""}`}
+            aria-pressed={good}
+            title={good ? "Marked as good" : "Mark bucket as good"}
+            onClick={goodAction}
+          >
+            {IC_THUMB} <span>Good</span>
+          </button>
         </div>
-      )}
+      </div>
 
-      {!editing && savedFav && (
-        <div className="cdb-saved-bar">
-          <span className="cdb-saved-info">★ Kept <strong>{savedFav.docIds.length}</strong> of {allDocIds.length} sources</span>
-          <span className="cdb-saved-links">
-            {nonKeptRows.length > 0 && (
-              <button type="button" className="link-button" onClick={() => setShowAllAfterSave((v) => !v)}>
-                {showAllAfterSave ? "Hide non-kept" : `Show all ${allDocIds.length}`}
-              </button>
-            )}
-            <button type="button" className="link-button" onClick={() => setSavedAnswerOpen((v) => !v)}>
-              {savedAnswerOpen ? "Hide answer" : "Answer"}
-            </button>
-            <button type="button" className="link-button" onClick={() => startEdit(true)}>Edit</button>
-            <button
-              type="button"
-              className="link-button cdb-unstar-link"
-              onClick={() => {
-                const snap = removeFavoriteBucket(key);
-                if (snap) {
-                  setToast({
-                    id: Date.now(),
-                    message: `Removed “${savedFav.title}” from Favorites`,
-                    undo: () =>
-                      saveFavoriteFromChat({
-                        key: snap.bucket.key,
-                        title: snap.bucket.title,
-                        docIds: snap.bucket.docIds,
-                        description: snap.bucket.description,
-                      }),
-                  });
-                }
-              }}
-            >
-              Unstar
-            </button>
-          </span>
-        </div>
-      )}
-      {!editing && savedFav && savedAnswerOpen && savedFav.description && (
-        <p className="fav-desc-inline">{savedFav.description}</p>
-      )}
-
-      {editing && (
-        <FavoriteInlineSelector
-          rows={srcRows}
-          selected={selected}
-          onToggle={toggleSelect}
-          onSelectIds={(ids) => setSelected(new Set(ids))}
-          nameValue={nameDraft}
-          onNameChange={setNameDraft}
-          descValue={descDraft}
-          onDescChange={setDescDraft}
-          descPreviewOpen={descOpen}
-          onToggleDescPreview={() => setDescOpen((v) => !v)}
-          onCancel={() => setEditing(false)}
-          onSave={saveEditor}
-          layout="custom"
+      <div className="cdb-tabs" role="tablist" aria-label="Bucket sources">
+        <button
+          type="button"
+          role="tab"
+          id={`${relevantPanelId}-tab`}
+          aria-selected={tab === "relevant"}
+          aria-controls={relevantPanelId}
+          className={`cdb-tab${tab === "relevant" ? " active" : ""}`}
+          onClick={() => setTab("relevant")}
         >
-          {mode === "big" ? (
-            <div className="cdb-grid">{renderCards(rows, true)}</div>
-          ) : (
-            <div className="cdb-list" role="list" aria-label="Bucket documents">{renderListRows(rows, true)}</div>
-          )}
-        </FavoriteInlineSelector>
-      )}
+          Relevant ({relevantRows.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id={`${allPanelId}-tab`}
+          aria-selected={tab === "all"}
+          aria-controls={allPanelId}
+          className={`cdb-tab${tab === "all" ? " active" : ""}`}
+          onClick={() => setTab("all")}
+        >
+          All sources ({rows.length})
+        </button>
+      </div>
 
-      {!editing && (
-        mode === "big" ? (
-          <div className="cdb-grid">{renderCards(savedFav ? keptRows : rows, false)}</div>
-        ) : (
-          <div className="cdb-list" role="list" aria-label="Bucket documents">
-            {renderListRows(savedFav ? keptRows : rows, false)}
-          </div>
-        )
-      )}
-
-      {!editing && savedFav && showAllAfterSave && nonKeptRows.length > 0 && (
-        <>
-          <div className="cdb-not-kept-label muted tiny">
-            Not in favorite — retrieved context only ({nonKeptRows.length})
-          </div>
+      {tab === "relevant" ? (
+        <div role="tabpanel" id={relevantPanelId} aria-labelledby={`${relevantPanelId}-tab`}>
           {mode === "big" ? (
-            <div className="cdb-grid">{renderCards(nonKeptRows, true)}</div>
+            <div className="cdb-grid">{renderRelevantCards(relevantRows)}</div>
           ) : (
-            <div className="cdb-list" role="list" aria-label="Non-kept retrieved documents">
-              {renderListRows(nonKeptRows, true)}
+            <div className="cdb-list" role="list" aria-label="Relevant documents">
+              {renderRelevantList(relevantRows)}
             </div>
           )}
-        </>
+        </div>
+      ) : (
+        <div role="tabpanel" id={allPanelId} aria-labelledby={`${allPanelId}-tab`}>
+          <div className="cdb-fav-meta" style={{ marginTop: 6 }}>
+            <span className="cdb-saved-status">Tick sources to include ({selected.size} selected)</span>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => setSelected(new Set(relevantIds))}
+            >
+              Reset to relevant
+            </button>
+          </div>
+          {mode === "big" ? renderPickGrid() : renderPickList()}
+        </div>
       )}
+
+      <div className="cdb-fav-bar">
+        <div className="cdb-fav-row">
+          <input
+            type="text"
+            className="cdb-fav-input"
+            aria-label="Favorite name"
+            placeholder="Favorite name"
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+          />
+          <button
+            type="button"
+            className="cdb-fav-save"
+            disabled={selected.size === 0}
+            onClick={saveFavorite}
+          >
+            {savedFav ? `Update favorite (${selected.size})` : `Save favorite (${selected.size})`}
+          </button>
+        </div>
+        <div className="cdb-fav-meta">
+          <span className="cdb-saved-status">
+            {savedFav
+              ? `★ In Favorites (${savedFav.docIds.length} of ${allDocIds.length})`
+              : `${selected.size} of ${allDocIds.length} sources selected`}
+          </span>
+          <span>
+            <button type="button" className="link-button" onClick={() => setDescOpen((v) => !v)}>
+              {descOpen ? "Hide description" : "Description"}
+            </button>
+            {savedFav && (
+              <button
+                type="button"
+                className="link-button cdb-unstar-link"
+                onClick={() => {
+                  const snap = removeFavoriteBucket(key);
+                  if (snap) {
+                    setSelected(new Set(defaultKeepDocIds(srcRows)));
+                    setToast({
+                      id: Date.now(),
+                      message: `Removed “${snap.bucket.title}” from Favorites`,
+                      undo: () =>
+                        saveFavoriteFromChat({
+                          key: snap.bucket.key,
+                          title: snap.bucket.title,
+                          docIds: snap.bucket.docIds,
+                          description: snap.bucket.description,
+                        }),
+                    });
+                  }
+                }}
+              >
+                Unstar
+              </button>
+            )}
+          </span>
+        </div>
+        {descOpen && (
+          <textarea
+            className="fav-desc-textarea"
+            rows={3}
+            aria-label="Favorite description (answer)"
+            value={descDraft}
+            onChange={(e) => setDescDraft(e.target.value)}
+          />
+        )}
+      </div>
 
       {zoomRow && (
         <div className="cdb-lightbox-back" onClick={(e) => { if (e.target === e.currentTarget) setZoomId(null); }}>
@@ -436,14 +496,6 @@ export function DocumentBucket({
                 onClick={goodAction}
               >
                 {IC_THUMB} <span>Good</span>
-              </button>
-              <button
-                type="button"
-                className={`cdb-abtn${savedFav ? " is-on-fav" : ""}`}
-                aria-pressed={Boolean(savedFav)}
-                onClick={() => startEdit(Boolean(savedFav))}
-              >
-                {IC_STAR} <span>{savedFav ? "Edit favorite" : "Favorite"}</span>
               </button>
               {onOpenDocument && (
                 <button

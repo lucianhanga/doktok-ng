@@ -2312,6 +2312,7 @@ export interface ChatThread {
   created_at: string;
   updated_at: string;
   message_count: number;
+  preview?: string | null;
   title_source?: "auto" | "manual";
   total_tokens?: number;
   total_inference_ms?: number;

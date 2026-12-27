@@ -11,7 +11,7 @@ from typing import Any
 
 from doktok_contracts.ports import EmbeddingProvider
 from doktok_contracts.schemas import QueryFilters, SearchHit
-from doktok_core.chat.query_expansion import build_fts_tsquery
+from doktok_core.chat.query_expansion import build_and_tsquery, build_fts_tsquery
 from doktok_storage_postgres import Database
 from doktok_storage_postgres.repositories import to_vector_literal
 from psycopg.rows import dict_row
@@ -64,6 +64,24 @@ def _filter_sql(filters: QueryFilters | None) -> tuple[str, tuple[object, ...]]:
     return (" " + " ".join(clauses) if clauses else ""), tuple(params)
 
 
+def _fts_rank_select(tsq: str, and_ts: str) -> tuple[str, list[object]]:
+    """Length-normalized cover-density rank (flag 34 = 32|2) + title weight + AND boost (#1086)."""
+    expr = (
+        "(ts_rank_cd(c.tsv, to_tsquery('simple', %s), 34) "
+        "+ CASE WHEN d.title_tsv @@ to_tsquery('simple', %s) "
+        "THEN 0.5 + ts_rank_cd(d.title_tsv, to_tsquery('simple', %s), 34) * 4.0 ELSE 0 END"
+    )
+    params: list[object] = [tsq, tsq, tsq]
+    if and_ts:
+        expr += (
+            " + CASE WHEN c.tsv @@ to_tsquery('simple', %s) "
+            "THEN ts_rank_cd(c.tsv, to_tsquery('simple', %s), 34) * 3.0 ELSE 0 END"
+        )
+        params.extend([and_ts, and_ts])
+    expr += ") AS rank"
+    return expr, params
+
+
 class HybridPostgresRetriever:
     def __init__(self, db: Database, embedding_provider: EmbeddingProvider) -> None:
         self._db = db
@@ -86,16 +104,18 @@ class HybridPostgresRetriever:
         tsquery_str = build_fts_tsquery(phrases)
         if not tsquery_str:
             return []
+        and_ts = build_and_tsquery(phrases)
+        select_sql, select_params = _fts_rank_select(tsquery_str, and_ts)
         flt, fparams = _filter_sql(filters)
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             rows = cur.execute(
-                f"{_SELECT}, ts_rank(c.tsv, to_tsquery('simple', %s)) AS rank "
+                f"{_SELECT}, {select_sql} "
                 "FROM document_chunks c "
                 "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
                 "WHERE c.tenant_id = %s AND c.tsv @@ to_tsquery('simple', %s)"
                 f"{flt} ORDER BY rank DESC LIMIT %s",
-                (tsquery_str, tenant_id, tsquery_str, *fparams, limit),
+                (*select_params, tenant_id, tsquery_str, *fparams, limit),
             ).fetchall()
         return [
             SearchHit(
@@ -138,16 +158,20 @@ class HybridPostgresRetriever:
                 f"{flt} ORDER BY c.embedding <=> %s::vector LIMIT %s",
                 (query_vec, tenant_id, *fparams, query_vec, candidates),
             ).fetchall()
-            # 'simple' matches the chunk tsv config (migration 0014): language-agnostic, so German
-            # query terms recall German chunks (English stemming did not). Keep both sides aligned.
-            text_rows = cur.execute(
-                f"{_SELECT}, ts_rank(c.tsv, plainto_tsquery('simple', %s)) AS rank "
-                "FROM document_chunks c "
-                "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
-                "WHERE c.tenant_id = %s AND c.tsv @@ plainto_tsquery('simple', %s)"
-                f"{flt} ORDER BY rank DESC LIMIT %s",
-                (query, tenant_id, query, *fparams, candidates),
-            ).fetchall()
+            # Folded tsv + title weight + prefix/umlaut variants (#1086).
+            tsq = build_fts_tsquery([query])
+            text_rows: list[dict[str, Any]] = []
+            if tsq:
+                and_ts = build_and_tsquery([query])
+                select_sql, select_params = _fts_rank_select(tsq, and_ts)
+                text_rows = cur.execute(
+                    f"{_SELECT}, {select_sql} "
+                    "FROM document_chunks c "
+                    "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
+                    "WHERE c.tenant_id = %s AND c.tsv @@ to_tsquery('simple', %s)"
+                    f"{flt} ORDER BY rank DESC LIMIT %s",
+                    (*select_params, tenant_id, tsq, *fparams, candidates),
+                ).fetchall()
 
         return _fuse(vector_rows, text_rows, limit)
 

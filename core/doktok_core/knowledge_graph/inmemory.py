@@ -36,6 +36,7 @@ from doktok_core.knowledge_graph.entity_resolution import (
 from doktok_core.knowledge_graph.person_match import propose_all_merges
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import entity_resolution_key
+from doktok_core.search_fold import fold_search_text
 
 
 class InMemoryKnowledgeGraphRepository:
@@ -384,13 +385,23 @@ class InMemoryKnowledgeGraphRepository:
         if entity_type is not None:
             rows = [e for e in rows if e.entity_type == entity_type]
         if query is not None:
-            needle = query.lower()
-            rows = [
-                e
-                for e in rows
-                if needle in e.normalized_value.lower()
-                or (e.display_name or "").lower().find(needle) >= 0
-            ]
+            import difflib
+
+            fq = fold_search_text(query)
+            fuzzy = len(fq) >= 4
+
+            def _matches(ent: KgEntity) -> bool:
+                nv = fold_search_text(ent.normalized_value or "")
+                dn = fold_search_text(ent.display_name or "")
+                if fq in nv or fq in dn:
+                    return True
+                if fuzzy:
+                    return difflib.SequenceMatcher(None, nv, fq).ratio() >= 0.4 or (
+                        bool(dn) and difflib.SequenceMatcher(None, dn, fq).ratio() >= 0.4
+                    )
+                return False
+
+            rows = [e for e in rows if _matches(e)]
         rows.sort(key=lambda e: e.normalized_value)
         return [e.model_copy(deep=True) for e in rows[offset : offset + limit]]
 

@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <rect width="1200" height="620" rx="14" fill="#f8fafc"/>
+  <text x="28" y="38" font-size="20" font-weight="700" fill="#0f172a">NLP normalization for diacritics, umlauts &amp; OCR typos</text>
+  <text x="28" y="60" font-size="13" fill="#475569">Two umlaut conventions coexist: German ue-expansion (ü→ue, Elasticsearch german_normalization) AND base-vowel fold (ü→u).</text>
+
+  <defs>
+    <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+
+  <!-- Query forms left -->
+  <g font-size="13" fill="#0f172a">
+    <rect x="28" y="95" width="235" height="50" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+    <text x="42" y="125" font-family="monospace">User types “Führerschein”</text>
+    <rect x="28" y="155" width="235" height="50" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+    <text x="42" y="185" font-family="monospace">User types “Fuehrerschein”</text>
+    <rect x="28" y="215" width="235" height="50" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+    <text x="42" y="245" font-family="monospace">User types “Fuhrerschein”</text>
+    <rect x="28" y="275" width="235" height="50" rx="8" fill="#fef2f2" stroke="#ef4444" stroke-width="1.4"/>
+    <text x="42" y="305" font-family="monospace">Typo: “Fuhreschein”</text>
+  </g>
+
+  <line x1="263" y1="120" x2="310" y2="205" stroke="#475569" stroke-width="1.6"/>
+  <line x1="263" y1="180" x2="310" y2="215" stroke="#475569" stroke-width="1.6"/>
+  <line x1="263" y1="240" x2="310" y2="235" stroke="#475569" stroke-width="1.6"/>
+  <line x1="263" y1="300" x2="310" y2="275" stroke="#ef4444" stroke-width="1.6" stroke-dasharray="4 3"/>
+
+  <!-- Variant builder box -->
+  <rect x="315" y="105" width="330" height="245" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="330" y="130" font-size="14" font-weight="700" fill="#1d4ed8">query_umlaut_variants(word)</text>
+  <text x="330" y="155" font-size="12" font-family="monospace" fill="#0f172a">1. original:     führerschein</text>
+  <text x="330" y="178" font-size="12" font-family="monospace" fill="#0f172a">2. ue expansion: fuehrerschein</text>
+  <text x="330" y="201" font-size="12" font-family="monospace" fill="#0f172a">3. base fold:    fuhrerschein</text>
+  <text x="330" y="224" font-size="12" font-family="monospace" fill="#0f172a">4. ue→u bridge:  fuhrerschein</text>
+  <text x="330" y="254" font-size="12" fill="#1e293b">Plus prefix operator :* (len ≥ 5 chars)</text>
+  <text x="330" y="276" font-size="12" fill="#1e293b">and OCR suffix-trim hedge for long tokens.</text>
+  <text x="330" y="306" font-size="12" font-weight="600" fill="#1d4ed8">OR inside one concept group:</text>
+  <text x="330" y="326" font-size="11.5" font-family="monospace" fill="#1d4ed8">('fuhrerschein':* | 'fuehrerschein':* | …)</text>
+
+  <!-- Folded index -->
+  <rect x="705" y="105" width="465" height="245" rx="10" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5"/>
+  <text x="720" y="130" font-size="14" font-weight="700" fill="#15803d">Index side: IMMUTABLE doktok_fold(text)</text>
+  <text x="720" y="158" font-size="12" fill="#1e293b">Fold table (lower + translate, ß→ss first):</text>
+  <text x="720" y="182" font-size="12" font-family="monospace" fill="#0f172a">äàáâãå → a   öòóôõø → o   üùúû → u</text>
+  <text x="720" y="205" font-size="12" font-family="monospace" fill="#0f172a">éèêë → e   íìîï → i   ñ → n   ç → c</text>
+  <text x="720" y="228" font-size="12" font-family="monospace" fill="#0f172a">ă → a   ș/ş → s   ț/ţ → t   ß → ss</text>
+  <text x="720" y="262" font-size="12" fill="#1e293b">OCR page has FUHRERSCHEIN → folded lexeme <tspan font-family="monospace" font-weight="700">'fuhrerschein'</tspan></text>
+  <text x="720" y="286" font-size="12" fill="#1e293b">Query variant #3 matches it regardless of which</text>
+  <text x="720" y="308" font-size="12" fill="#1e293b">spelling the user typed. OR-variants only widen</text>
+  <text x="720" y="330" font-size="12" fill="#1e293b">recall — ranking separates true matches.</text>
+
+  <line x1="645" y1="220" x2="700" y2="220" stroke="#16a34a" stroke-width="3" marker-end="url(#arr2)">
+    <animate attributeName="stroke-dashoffset" from="16" to="0" dur="1s" repeatCount="indefinite"/>
+  </line>
+  <circle r="5" fill="#22c55e">
+    <animateMotion dur="2s" repeatCount="indefinite" path="M 650 220 L 700 220"/>
+  </circle>
+
+  <!-- Typo branch -->
+  <path d="M480 350 V390 H705" fill="none" stroke="#ef4444" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr2)"/>
+  <text x="492" y="378" font-size="11.5" fill="#b91c1c">typo not in lexeme → pg_trgm fuzzy fallback</text>
+
+  <!-- Bottom cards -->
+  <g>
+    <rect x="28" y="400" width="370" height="196" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="42" y="425" font-size="13.5" font-weight="700" fill="#0f172a">Trigram fuzzy OCR fallback (pg_trgm)</text>
+    <text x="42" y="449" font-size="11.5" fill="#334155">Indexes on doktok_fold(normalized_value) using</text>
+    <text x="42" y="467" font-size="11.5" fill="#334155">gin_trgm_ops — matches close spellings.</text>
+    <text x="42" y="495" font-size="12" font-family="monospace" fill="#0f172a">similarity('fuhrerschein','fuhreschein') high</text>
+    <text x="42" y="517" font-size="11.5" fill="#334155">Used for indexed-entity &amp; KG entity search</text>
+    <text x="42" y="536" font-size="11.5" fill="#334155">(threshold 0.35) and autocomplete tier 1.</text>
+    <text x="42" y="566" font-size="11.5" fill="#15803d" font-weight="600">Catches Fuhereschein / OCR misreads too.</text>
+
+    <rect x="415" y="400" width="370" height="196" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="429" y="425" font-size="13.5" font-weight="700" fill="#0f172a">Punctuation gluing &amp; Romanian diacritics</text>
+    <text x="429" y="449" font-size="11.5" fill="#334155">Driver-license OCR often has “Lucian.Cosmin”</text>
+    <text x="429" y="467" font-size="11.5" fill="#334155">without space → default parser indexes ONE</text>
+    <text x="429" y="485" font-size="11.5" fill="#334155">lexeme 'lucian.cosmin'.</text>
+    <text x="429" y="513" font-size="11.5" fill="#334155">Our tsv indexes fold(text) PLUS dot-split</text>
+    <text x="429" y="532" font-size="11.5" fill="#334155">text → both 'lucian.cosmin' AND 'lucian',</text>
+    <text x="429" y="550" font-size="11.5" fill="#334155">'cosmin' exist in the GIN tsvector.</text>
+    <text x="429" y="576" font-size="11.5" fill="#475569">Romanian ș/ş→s, ț/ţ→t, ă→a cover both comma</text>
+    <text x="429" y="590" font-size="11.5" fill="#475569">and cedilla Unicode codepoints.</text>
+
+    <rect x="802" y="400" width="370" height="196" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="816" y="425" font-size="13.5" font-weight="700" fill="#0f172a">Cross-lingual alias bridge</text>
+    <text x="816" y="449" font-size="11.5" fill="#334155">Query “driver license” (English) vs German</text>
+    <text x="816" y="467" font-size="11.5" fill="#334155">token “fuhrerschein” in OCR:</text>
+    <text x="816" y="495" font-size="12" font-family="monospace" fill="#1d4ed8">alias group → OR of Führerschein /</text>
+    <text x="816" y="514" font-size="12" font-family="monospace" fill="#1d4ed8">Fuehrerschein / Fahrerlaubnis variants</text>
+    <text x="816" y="542" font-size="11.5" fill="#334155">Added as extra recall group in FTS and as</text>
+    <text x="816" y="561" font-size="11.5" fill="#334155">exact alias tokens in entity suggestions.</text>
+    <text x="816" y="586" font-size="11.5" fill="#475569">Same helper serves RAG and entity filters.</text>
+  </g>
+</svg>

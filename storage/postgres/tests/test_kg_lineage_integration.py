@@ -175,7 +175,7 @@ def test_pg_resolver_runner_apply_and_second_run_zero(db: Database) -> None:
     canon_node = next(
         n for n in kg.list_entities(TENANT) if n.normalized_value == "viviana-cornelia cotirlea"
     )
-    assert canon_node.display_name == "Viviana (Cornelia) Cotirlea"
+    assert canon_node.display_name == "Viviana Cornelia Cotirlea"  # plain-space label (#1061)
 
 
 def test_pg_unite_entities_single_tx_merge_and_rollback(db: Database) -> None:

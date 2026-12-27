@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <rect width="1200" height="660" rx="14" fill="#f8fafc"/>
+  <text x="28" y="38" font-size="20" font-weight="700" fill="#0f172a">How documents become searchable — extraction → features → indexes</text>
+  <text x="28" y="60" font-size="13" fill="#475569">All channels stay tenant-scoped (tenant_id). Original file &amp; OCR text are never overwritten by normalization.</text>
+
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+  </defs>
+
+  <!-- Stage boxes -->
+  <g>
+    <rect x="28" y="90" width="210" height="120" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+    <text x="42" y="115" font-size="14" font-weight="700" fill="#0f172a">1. Staged intake</text>
+    <text x="42" y="138" font-size="12" fill="#334155">SHA-256 dedupe, MIME detect</text>
+    <text x="42" y="157" font-size="12" fill="#334155">Office → PDF via Gotenberg</text>
+    <text x="42" y="176" font-size="12" fill="#334155">original.pdf kept in storage</text>
+    <text x="42" y="195" font-size="11" fill="#64748b">ADR-0015 staged pipeline</text>
+
+    <rect x="278" y="90" width="220" height="120" rx="10" fill="#ffffff" stroke="#3b82f6" stroke-width="1.5"/>
+    <text x="292" y="115" font-size="14" font-weight="700" fill="#1d4ed8">2. Text extraction / OCR</text>
+    <text x="292" y="138" font-size="12" fill="#334155">PaddleOCR / RapidOCR / direct text</text>
+    <text x="292" y="157" font-size="12" fill="#334155">Full-res pages for best OCR quality</text>
+    <text x="292" y="176" font-size="12" fill="#334155">(compact WebP search PDF is a view)</text>
+    <text x="292" y="195" font-size="11" fill="#64748b">Page text + positions persisted</text>
+
+    <path d="M238 150 H276" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+    <line x1="238" y1="150" x2="276" y2="150" stroke="#3b82f6" stroke-width="2" stroke-dasharray="6 6" opacity="0.55">
+      <animate attributeName="stroke-dashoffset" from="24" to="0" dur="1.4s" repeatCount="indefinite"/>
+    </line>
+  </g>
+
+  <!-- Three extraction branches -->
+  <path d="M388 210 V262 M388 262 H150 V292" fill="none" stroke="#475569" stroke-width="1.6"/>
+  <path d="M388 262 H388 V292" fill="none" stroke="#475569" stroke-width="1.6"/>
+  <path d="M388 262 H646 V292" fill="none" stroke="#475569" stroke-width="1.6"/>
+  <path d="M150 292 V292" stroke="#475569" stroke-width="1.6" marker-end="url(#arr)"/>
+  <line x1="150" y1="272" x2="150" y2="290" stroke="#475569" stroke-width="1.6" marker-end="url(#arr)"/>
+  <line x1="388" y1="262" x2="388" y2="290" stroke="#475569" stroke-width="1.6" marker-end="url(#arr)"/>
+  <line x1="646" y1="262" x2="646" y2="290" stroke="#475569" stroke-width="1.6" marker-end="url(#arr)"/>
+
+  <rect x="30" y="294" width="290" height="172" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="44" y="318" font-size="14" font-weight="700" fill="#1d4ed8">Semantic vector channel</text>
+  <text x="44" y="340" font-size="12" fill="#1e293b">• Text split into chunks</text>
+  <text x="44" y="359" font-size="12" fill="#1e293b">• Ollama qwen3-embedding:0.6b</text>
+  <text x="44" y="378" font-size="12" fill="#1e293b">• 1024-dim float vectors</text>
+  <text x="44" y="403" font-size="12" font-weight="600" fill="#0f172a">document_chunks.embedding</text>
+  <text x="44" y="422" font-size="11.5" fill="#334155">HNSW index (vector_cosine_ops)</text>
+  <text x="44" y="448" font-size="11" fill="#475569">Language-agnostic meaning — struggles on</text>
+  <text x="44" y="463" font-size="11" fill="#475569">short noisy ID-card OCR text</text>
+
+  <rect x="340" y="294" width="290" height="172" rx="10" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.4"/>
+  <text x="354" y="318" font-size="14" font-weight="700" fill="#15803d">Entities &amp; knowledge graph</text>
+  <text x="354" y="340" font-size="12" fill="#1e293b">• NER (GLiNER etc.) + LLM extraction</text>
+  <text x="354" y="359" font-size="12" fill="#1e293b">• entity_text + normalized_value</text>
+  <text x="354" y="378" font-size="12" fill="#1e293b">• PERSON/ORG/GPE/dates/custom tokens</text>
+  <text x="354" y="403" font-size="12" font-weight="600" fill="#0f172a">document_entities (per-doc tokens)</text>
+  <text x="354" y="422" font-size="12" font-weight="600" fill="#0f172a">kg_entities / mentions / kg_edges</text>
+  <text x="354" y="447" font-size="11" fill="#475569">Alias folding &amp; manual Unite (lineage)</text>
+  <text x="354" y="463" font-size="11" fill="#475569">+ GIN trigram index on folded values</text>
+
+  <rect x="506" y="0" width="0" height="0"/>
+  <rect x="648" y="294" width="522" height="172" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.4"/>
+  <text x="662" y="318" font-size="14" font-weight="700" fill="#b45309">Lexical full-text indexes — diacritic/umlaut-folded (#1086)</text>
+  <text x="662" y="342" font-size="12" fill="#1e293b">SQL IMMUTABLE <tspan font-family="monospace" font-weight="700">doktok_fold(text)</tspan> (same mapping as Python fold_search_text)</text>
+  <text x="662" y="363" font-size="12" fill="#1e293b">• Chunks: tsv = to_tsvector('simple', fold(text) + dot-split words) — GIN index</text>
+  <text x="662" y="383" font-size="12" fill="#1e293b">• Documents: title_tsv = to_tsvector('simple', fold(title + filename)) — GIN</text>
+  <text x="662" y="403" font-size="12" fill="#1e293b">• Why not contrib unaccent()? It is STABLE → rejected in generated columns</text>
+  <text x="662" y="430" font-size="11.5" fill="#334155">Index keeps original OCR untouched; only search vectors fold characters.</text>
+  <text x="662" y="452" font-size="11.5" fill="#334155">Dot-split copy makes “Lucian.Cosmin” index both lucian.cosmin and lucian, cosmin.</text>
+
+  <!-- Bottom summary strip -->
+  <rect x="30" y="500" width="1140" height="136" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="46" y="526" font-size="14" font-weight="700" fill="#0f172a">Also extracted &amp; indexed at intake / feature passes</text>
+  <g font-size="12" fill="#334155">
+    <text x="46" y="552">• Title &amp; filename: LLM/enrichment title (e.g. “Deutscher Führerschein”) — now searchable via title_tsv and A-weighted at query time.</text>
+    <text x="46" y="575">• Metadata &amp; dates: document_date, category links, tags, document status / feature ledger (documents, document_features, document_tags).</text>
+    <text x="46" y="598">• Structured records: invoices/transactions (extracted_records) enabling exact SQL count &amp; sum shortcuts before semantic RAG.</text>
+    <text x="46" y="621">• Thumbnails &amp; search overlay: compact WebP page thumbnails + searchable PDF with invisible text layer (original bytes preserved).</text>
+  </g>
+</svg>

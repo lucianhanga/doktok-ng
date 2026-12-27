@@ -5,6 +5,7 @@ import App from "./App";
 import { AuthGate } from "./AuthGate";
 import { flushPreferencesNow } from "./persist";
 import { installAuthFetch, loadSession } from "./session";
+import { registerAppServiceWorker } from "./registerServiceWorker";
 import "./styles.css";
 
 const rootElement = document.getElementById("root");
@@ -17,6 +18,7 @@ if (!rootElement) {
 // between the login screen and the app, and owns preference hydration once authenticated (#558).
 loadSession();
 installAuthFetch();
+void registerAppServiceWorker();
 // Don't lose the last preference change when the tab closes/backgrounds inside the 500ms batch
 // window (#522): flush pending writes as the page hides.
 window.addEventListener("pagehide", flushPreferencesNow);

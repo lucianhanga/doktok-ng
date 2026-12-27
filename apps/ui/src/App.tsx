@@ -14,6 +14,7 @@ import { KgWindowStandalone } from "./KgWindowStandalone";
 import { KnowledgeGraphBottomNav, MobileBottomNav } from "./MobileBottomNav";
 import { kgInnerFromHash } from "./KnowledgeGraphSection";
 import { OverviewPanel } from "./OverviewPanel";
+import { useBackLayer } from "./backLayers";
 import { SettingsPanel } from "./SettingsPanel";
 import { StatusBar } from "./StatusBar";
 import { ModeToggle } from "./ModeToggle";
@@ -148,6 +149,8 @@ export default function App() {
   // Simple/advanced UI detail level (#848): persisted, simple is the default.
   const [uiMode, setUiMode] = useState<UiMode>(loadUiMode);
   const [openDoc, setOpenDoc] = useState<string | null>(null);
+  // Hardware/system Back closes an open document detail before changing tabs or leaving the app (#1120).
+  const closeOpenDocLayer = useBackLayer(openDoc !== null, () => setOpenDoc(null), "doc-detail");
   const [docsFilterLink, setDocsFilterLink] = useState<{
     preset: import("./documentsState").DocumentsFilterPreset;
     nonce: number;
@@ -293,7 +296,7 @@ export default function App() {
             <DocumentDetail
               id={openDoc}
               mode={uiMode}
-              onClose={() => setOpenDoc(null)}
+              onClose={closeOpenDocLayer}
               onOpenDocument={setOpenDoc}
             />
           )}

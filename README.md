@@ -25,7 +25,7 @@ inspired by [personal-ai](https://github.com/lucianhanga/personal-ai).
 | --- | --- | --- |
 | **Ingestion & OCR** | Folder & drag-and-drop upload (40 MB/file default), staged ledger with crash recovery and source preservation, PaddleOCR / RapidOCR / `glm-ocr`, Office → PDF via local Gotenberg, versioned re-derivable features | [ADR-0015](docs/adr/ADR-0015-staged-ingestion-pipeline.md) · [OCR ADR-0021](docs/adr/ADR-0021-pluggable-ocr-engines-and-device-aware-recommendation.md) · [Gotenberg ADR-0019](docs/adr/ADR-0019-office-documents-via-local-gotenberg.md) |
 | **Search & library** | Hybrid vector + Postgres FTS (RRF k=60) + local reranker; diacritic/umlaut-insensitive body & title FTS and fuzzy entity search; keyset-paginated list with search, token/category/tag/status filters, bulk selection & reprocess, List/Thumbnails views | [Search & extraction](docs/architecture/search-and-extraction.md) · [Interactive HTML](docs/architecture/search-and-extraction.html) · [ADR-0005](docs/adr/ADR-0005-hybrid-retrieval-first-search-milestone.md) · [Query ADR-0013](docs/adr/ADR-0013-document-list-query-contract.md) |
-| **Chat & voice** | **Simple auto-cascade** (`agent_mode="auto"`: 7-stage escalation with Option B spine ladder, T1 Document Bucket & Favorites) plus **Advanced** levels — **Quick** (multilingual DE/EN/RO plan), **Deep** (RAG + KAG + reranker + CRAG-lite), **Agentic** (Pydantic AI tools, budgets, web when egress allows, quote-grounded judge); exact SQL count/list/first-last/group shortcuts; **Chrome Web Speech dictation** with Simple voice flag picker & typed language auto-detect in EN/DE/RO + read-aloud | [Chat guide](docs/architecture/chat-with-documents.md) · [Interactive HTML](docs/architecture/chat-with-documents.html) · [ADR-0022](docs/adr/ADR-0022-agentic-chat-with-tools.md) |
+| **Chat & voice** | **Simple auto-cascade** (`agent_mode="auto"`: 7-stage escalation with collapsed step ladder + outline source badges, R2 Document Bucket & Favorites) plus **Advanced** levels — **Quick** (multilingual DE/EN/RO plan), **Deep** (RAG + KAG + reranker + CRAG-lite), **Agentic** (Pydantic AI tools, budgets, web when egress allows, quote-grounded judge); exact SQL count/list/first-last/group shortcuts; **Chrome Web Speech dictation** with Simple voice flag picker & typed language auto-detect in EN/DE/RO + read-aloud | [Chat guide](docs/architecture/chat-with-documents.md) · [Interactive HTML](docs/architecture/chat-with-documents.html) · [ADR-0022](docs/adr/ADR-0022-agentic-chat-with-tools.md) |
 | **Memory** | **Mem0 OSS** on PostgreSQL (no SQLite/Qdrant sidecars): separate recall vs learn toggles, `"Remember this:"` commands, version history, per-answer `Memory used` chips, user-scoped management | [ADR-0027](docs/adr/ADR-0027-mem0-long-term-memory.md) |
 | **Knowledge graph** | Clean PERSON identities, OCR-aware cascade, **Duplicates inbox** (batch Unite, Merge basket, custom names, lineage-backed Undo), **Canvas / Flow** views, A→B Trace path, Full screen & New window, KAG linking into chat | [KG entities & UI](docs/architecture/knowledge-graph-entities.md) |
 | **Interfaces** | Web UI (Overview, Documents, Insights, Chat, Activity, Settings, Admin), **Android app** (Expo), **read-only MCP** stdio server (`search_documents`, `list_documents`, `aggregate_records`) | [Mobile README](apps/mobile/README.md) · [MCP server](apps/mcp/doktok_mcp/server.py) |
@@ -98,6 +98,8 @@ docker compose -f docker-compose.prod.yml --env-file .env.production build backe
 docker compose -f docker-compose.prod.yml --env-file .env.production up -d
 ```
 
+- **Install on phone (standalone PWA):** [Android & iPhone install guide](docs/operations/install-mobile-app.md)
+  (no browser bars, safe areas, in-app Back layers, self-signed vs trusted HTTPS requirements).
 - **How-to runbooks:** [fresh-box deploy runbook](docs/operations/deploy-fresh-box-runbook.md) ·
   `make deploy-box` from a workstation ([deploy/deploy-to-box.sh](deploy/deploy-to-box.sh)) ·
   small-CPU hybrid setups ([N95 runbook](docs/operations/deployment-trigkey-n95.md) /
@@ -145,6 +147,7 @@ docs/                Architecture, ADRs, operations runbooks, interactive guides
 
 | Document | What it covers |
 | --- | --- |
+| [install-mobile-app.md](docs/operations/install-mobile-app.md) | Install DokTok standalone on Android/iPhone home screen, HTTPS/certificate trust notes, in-app Back behavior |
 | [running.md](docs/operations/running.md) | Local dev startup, Docker volumes, reboot persistence, model preflight, cron backups, login/tenant walkthrough, voice LAN/TLS notes |
 | [deploy-fresh-box-runbook.md](docs/operations/deploy-fresh-box-runbook.md) | Bootstrap a new server from scratch: SSH, packages, `.env.production`, image build, pgBackRest stanza, verification |
 | [deployment-trigkey-n95.md](docs/operations/deployment-trigkey-n95.md) | Small fanless CPU deployment and hybrid local/OpenAI model split |

@@ -36,6 +36,7 @@ import { ChatNarrationStream } from "./ChatNarrationStream";
 import { ChatSpineLadder } from "./ChatSpineLadder";
 import { DocumentBucket } from "./DocumentBucket";
 import { PhoneConversationsFull } from "./PhoneConversationsFull";
+import { useBackLayer } from "./backLayers";
 import { AdvancedChatFavorite } from "./FavoriteInlineSelector";
 import {
   narrationWithReasoning,
@@ -1120,21 +1121,32 @@ export function ChatPanel({
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
   const [mobileRailSheetOpen, setMobileRailSheetOpen] = useState(false);
   const isPhoneLayout = useMediaQuery("(max-width: 820px)");
+  const closeMobileThreadsLayer = useBackLayer(
+    mobileThreadsOpen,
+    () => setMobileThreadsOpen(false),
+    "chat-conversations",
+  );
+  const closeMobileRailSheetLayer = useBackLayer(
+    isPhoneLayout && mobileRailSheetOpen,
+    () => {
+      setRail({ mode: "none" });
+      setActivityOpen(false);
+      setMobileRailSheetOpen(false);
+    },
+    "chat-sheet",
+  );
   useEffect(() => {
     if (!optionsOpen && !mobileThreadsOpen && !mobileRailSheetOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOptionsOpen(false);
-        setMobileThreadsOpen(false);
-        if (mobileRailSheetOpen) {
-          setMobileRailSheetOpen(false);
-          setRail({ mode: "none" });
-        }
+        if (mobileThreadsOpen) closeMobileThreadsLayer();
+        if (mobileRailSheetOpen) closeMobileRailSheetLayer();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [optionsOpen, mobileThreadsOpen, mobileRailSheetOpen]);
+  }, [optionsOpen, mobileThreadsOpen, mobileRailSheetOpen, closeMobileThreadsLayer, closeMobileRailSheetLayer]);
   const pageRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -1652,7 +1664,7 @@ export function ChatPanel({
     if (newConversationNonce !== lastNewNonceRef.current) {
       lastNewNonceRef.current = newConversationNonce;
       reset();
-      setMobileThreadsOpen(false);
+      closeMobileThreadsLayer();
     }
   }, [newConversationNonce]);
 
@@ -1834,6 +1846,10 @@ export function ChatPanel({
     }));
   };
   const closeRail = () => {
+    if (isPhoneLayout && mobileRailSheetOpen) {
+      closeMobileRailSheetLayer();
+      return;
+    }
     setRail({ mode: "none" });
     setActivityOpen(false);
     setMobileRailSheetOpen(false);
@@ -2483,18 +2499,18 @@ export function ChatPanel({
             onDelete={removeThread}
             onRename={renameThread}
             onNew={reset}
-            onClose={() => setMobileThreadsOpen(false)}
+            onClose={closeMobileThreadsLayer}
           />
         )}
         {mobileThreadsOpen && mode !== "simple" && (
           <div className="chat-mobile-drawer-wrap">
-            <div className="chat-drawer-backdrop" onClick={() => setMobileThreadsOpen(false)} />
+            <div className="chat-drawer-backdrop" onClick={closeMobileThreadsLayer} />
             <div className="chat-mobile-drawer" role="dialog" aria-modal="true" aria-label="Conversations drawer">
               <button
                 type="button"
                 className="chat-drawer-close"
                 aria-label="Close conversations drawer"
-                onClick={() => setMobileThreadsOpen(false)}
+                onClick={closeMobileThreadsLayer}
               >
                 ×
               </button>
@@ -2504,11 +2520,11 @@ export function ChatPanel({
                 streamingIds={streamingThreads}
                 unreadIds={unreadThreads}
                 collapsed={false}
-                onToggleCollapse={() => setMobileThreadsOpen(false)}
-                onResume={(id) => { setMobileThreadsOpen(false); resume(id); }}
+                onToggleCollapse={closeMobileThreadsLayer}
+                onResume={(id) => { closeMobileThreadsLayer(); resume(id); }}
                 onDelete={removeThread}
                 onRename={renameThread}
-                onNew={() => { setMobileThreadsOpen(false); reset(); }}
+                onNew={() => { closeMobileThreadsLayer(); reset(); }}
               />
             </div>
           </div>

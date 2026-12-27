@@ -45,6 +45,7 @@ import { AuthImg } from "./AuthImg";
 import { downloadFile, openInNewTab } from "./authMedia";
 import { isDocumentStarred, subscribeBucketPrefs, toggleDocumentFavorite } from "./chatBucketPrefs";
 import { DocumentPreviewModal } from "./DocumentPreviewModal";
+import { useBackLayer } from "./backLayers";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";
 import type { UiMode } from "./mode";
 import { entityTypeMeta } from "./entityTypes";
@@ -1009,6 +1010,8 @@ export function DocumentDetail({
     () => new Set<Tab>(["content"]),
   );
   const [previewOpen, setPreviewOpen] = useState(false);
+  // Back closes the full-screen preview modal before closing the document detail (#1120).
+  const closePreviewLayer = useBackLayer(previewOpen, () => setPreviewOpen(false), "doc-preview");
   const [starred, setStarred] = useState<boolean>(() => isDocumentStarred(id));
   useEffect(() => {
     setStarred(isDocumentStarred(id));
@@ -2056,7 +2059,7 @@ export function DocumentDetail({
       )}
 
       {previewOpen && doc && (
-        <DocumentPreviewModal doc={doc} onClose={() => setPreviewOpen(false)} />
+        <DocumentPreviewModal doc={doc} onClose={closePreviewLayer} />
       )}
     </section>
   );

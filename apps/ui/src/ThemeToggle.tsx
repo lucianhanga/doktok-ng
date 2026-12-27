@@ -11,6 +11,9 @@ function currentTheme(): Theme {
 
 function apply(theme: Theme): void {
   document.documentElement.setAttribute("data-theme", theme);
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", theme === "light" ? "#fbfbfc" : "#14171c");
 }
 
 /**

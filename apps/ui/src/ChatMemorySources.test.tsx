@@ -68,7 +68,7 @@ test("streams memory sources and saved memory chips and shows texts when expande
   const region = screen.getByRole("region", { name: "Memory sources" });
   expect(region.textContent).toContain("Prefers answers in German");
   expect(region.textContent).toContain("Lives in Munich");
-  expect(screen.getByRole("link", { name: "Manage memories" })).toHaveAttribute("href", "#/insights/memory");
+  expect(screen.getByRole("link", { name: "Manage memories" })).toHaveAttribute("href", "#/memory");
 
   // Request carried fine-grained memory flags and not legacy reset-on-reload behavior.
   expect(bodies[0]).toContain('"memory_read":true');

@@ -189,7 +189,7 @@ describe("KnowledgeGraphPanel presentation controls (#991)", () => {
     render(<KgWindowStandalone />);
 
     expect(screen.getByText("Knowledge Graph — Explorer")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open in app" })).toHaveAttribute("href", "#/insights/graph");
+    expect(screen.getByRole("link", { name: "Open in app" })).toHaveAttribute("href", "#/graph");
     expect(screen.queryByRole("button", { name: "Open graph in new window" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Knowledge graph statistics")).not.toBeInTheDocument();

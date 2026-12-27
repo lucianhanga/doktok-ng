@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { MobileBottomNav, type SectionId } from "./MobileBottomNav";
+import { KnowledgeGraphBottomNav, MobileBottomNav, type SectionId } from "./MobileBottomNav";
 
 // jsdom 25 has no PointerEvent class; testing-library then builds a plain Event that drops clientX.
 if (typeof window.PointerEvent === "undefined") {
@@ -78,6 +78,8 @@ test("opens More sheet with Insights/Activity/Settings/Admin links and closes on
     "aria-expanded",
     "true",
   );
+  expect(within(dialog).getByRole("link", { name: "Knowledge Graph" })).toHaveAttribute("href", "#/graph");
+  expect(within(dialog).getByRole("link", { name: "Memory" })).toHaveAttribute("href", "#/memory");
   expect(within(dialog).getByRole("link", { name: "Insights" })).toHaveAttribute(
     "href",
     "#/insights",
@@ -169,4 +171,13 @@ test("More sheet Activity link navigates and More button is active while on Acti
   expect(actLink.className).toContain("active");
   fireEvent.click(actLink);
   expect(onNavClick).toHaveBeenCalledTimes(1);
+});
+
+test("KnowledgeGraphBottomNav renders contextual 4-item links with active inner state (#1054)", () => {
+  render(<KnowledgeGraphBottomNav inner="family" backHref="#/documents" />);
+  const nav = screen.getByRole("navigation", { name: "Knowledge graph navigation" });
+  expect(within(nav).getByRole("link", { name: "Back to previous section" })).toHaveAttribute("href", "#/documents");
+  expect(within(nav).getByRole("link", { name: "Graph" })).toHaveAttribute("href", "#/graph");
+  expect(within(nav).getByRole("link", { name: "Duplicates" })).toHaveAttribute("href", "#/graph/duplicates");
+  expect(within(nav).getByRole("link", { name: "Family" })).toHaveAttribute("aria-current", "page");
 });

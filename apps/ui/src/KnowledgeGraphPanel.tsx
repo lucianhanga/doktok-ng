@@ -26,6 +26,7 @@ import {
   type KgStats,
 } from "./api";
 import { ENTITY_TYPE_META } from "./entityTypes";
+import { ActionToast } from "./ActionToast";
 import { useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";
 import { KgFlowView } from "./KgFlowView";
@@ -2472,27 +2473,21 @@ export function KnowledgeGraphPanel({
           onCompleted={handleRailUniteCompleted}
         />
       )}
-      {railUndo && (
-        <div className="kgd-toast" role="status" aria-label="Graph merge result">
-          <span>{railUndo.message}</span>
-          <button
-            type="button"
-            className="kgd-undo-btn"
-            disabled={railUndoBusy}
-            onClick={() => void handleRailUndo()}
-          >
-            {railUndoBusy ? "Undoing…" : "Undo"}
-          </button>
-          <button
-            type="button"
-            className="kgd-icon-btn"
-            aria-label="Dismiss merge result"
-            onClick={() => setRailUndo(null)}
-          >
-            ✕
-          </button>
-        </div>
-      )}
+      <ActionToast
+        open={railUndo !== null}
+        message={railUndo?.message ?? ""}
+        actionLabel="Undo"
+        busyLabel="Undoing…"
+        onAction={railUndo ? handleRailUndo : null}
+        actionBusy={railUndoBusy}
+        onClose={() => setRailUndo(null)}
+        durationMs={5000}
+        pauseOnHover
+        showDrain
+        showClose
+        ariaLabel="Graph merge result"
+        closeLabel="Dismiss merge result"
+      />
     </>
   );
 }

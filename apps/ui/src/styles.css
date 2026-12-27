@@ -11082,10 +11082,6 @@ tr.row-selected {
 .kgd-ack-check { display: flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; margin-top: 0.85rem; cursor: pointer; }
 .kgd-ack-check input[type="checkbox"] { accent-color: var(--accent); }
 .kgd-modal-foot { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; padding: 0.75rem 1.1rem; border-top: 1px solid var(--border); background: var(--surface-2); }
-.kgd-toast { position: fixed; bottom: 1.2rem; right: 1.2rem; z-index: 1100; display: flex; align-items: center; gap: 0.75rem; background: var(--surface); border: 1px solid var(--success); border-radius: 10px; padding: 0.7rem 0.95rem; box-shadow: 0 10px 30px var(--shadow); max-width: min(520px, 92vw); font-size: 0.85rem; }
-.kgd-toast-content { flex: 1; }
-.kgd-toast-warn { color: var(--warning); font-size: 0.76rem; margin-top: 0.25rem; }
-.kgd-undo-btn { background: var(--surface-2); border: 1px solid var(--accent); color: var(--accent); border-radius: 7px; padding: 0.3rem 0.7rem; font-weight: 600; font-size: 0.82rem; cursor: pointer; }
 
 @media (max-width: 1100px) {
   .kgd-grid { grid-template-columns: 1fr; }
@@ -14261,14 +14257,6 @@ button.ov-warn-line:hover {
   min-height: 48px;
   font-size: 13.5px;
 }
-@media (max-width: 640px) {
-  .kgd-toast {
-    bottom: calc(56px + 64px + env(safe-area-inset-bottom, 0px));
-    left: 12px;
-    right: 12px;
-    max-width: none;
-  }
-}
 
 /* Desktop Overview Option A hairline restyle for Duplicates buttons & chips (structure unchanged). */
 .kgd-root .kgd-primary-btn {
@@ -14418,4 +14406,96 @@ button.ov-warn-line:hover {
 }
 .ov-meta-row .ov-refresh-mini {
   margin-left: auto;
+}
+
+/* Standard global ActionToast (Option A, #1071): 5s auto-dismiss, pause on hover/focus */
+.action-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 52px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(560px, calc(100vw - 24px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 9px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--shadow);
+  font-size: 0.84rem;
+  line-height: 1.35;
+  color: var(--text);
+  z-index: 1200;
+  overflow: hidden;
+}
+.action-toast-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.action-toast-detail {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.action-toast-action {
+  flex-shrink: 0;
+  background: transparent;
+  border: 0;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 0.86rem;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.action-toast-action:hover:not(:disabled) {
+  background: var(--hover-fill);
+  text-decoration: underline;
+}
+.action-toast-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.action-toast-close {
+  flex-shrink: 0;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  padding: 4px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1;
+}
+.action-toast-close:hover {
+  color: var(--text);
+  background: var(--hover-fill);
+}
+.action-toast-drain {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.action-toast--success .action-toast-drain {
+  background: var(--success);
+}
+.action-toast--danger .action-toast-drain {
+  background: var(--danger);
+}
+@media (max-width: 640px) {
+  .action-toast {
+    left: 12px;
+    right: 12px;
+    transform: none;
+    width: auto;
+    max-width: none;
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
 }

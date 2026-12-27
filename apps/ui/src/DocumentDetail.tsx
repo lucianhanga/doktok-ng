@@ -43,6 +43,7 @@ import {
 } from "./api";
 import { AuthImg } from "./AuthImg";
 import { downloadFile, openInNewTab } from "./authMedia";
+import { isDocumentStarred, subscribeBucketPrefs, toggleDocumentFavorite } from "./chatBucketPrefs";
 import { DocumentPreviewModal } from "./DocumentPreviewModal";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";
 import type { UiMode } from "./mode";
@@ -1008,6 +1009,11 @@ export function DocumentDetail({
     () => new Set<Tab>(["content"]),
   );
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [starred, setStarred] = useState<boolean>(() => isDocumentStarred(id));
+  useEffect(() => {
+    setStarred(isDocumentStarred(id));
+    return subscribeBucketPrefs(() => setStarred(isDocumentStarred(id)));
+  }, [id]);
   const [fullContent, setFullContent] = useState<string | null>(null);
   const [fullEntities, setFullEntities] = useState<DocEntity[] | null>(null);
   // Semantic neighbors (#730): null = loading/not requested, [] = none (section stays hidden).
@@ -1505,6 +1511,16 @@ export function DocumentDetail({
         </div>
         {doc && (
           <div className="doc-actions doc-detail-actions">
+            <button
+              type="button"
+              className={`doc-fav-btn${starred ? " is-starred" : ""}`}
+              aria-pressed={starred}
+              aria-label={starred ? "Remove from Favorites" : "Add to Favorites"}
+              title={starred ? "Remove from Favorites" : "Add to Favorites"}
+              onClick={() => toggleDocumentFavorite(id, doc.title || doc.original_filename || id)}
+            >
+              {starred ? "★" : "☆"} {starred ? "Favorited" : "Favorite"}
+            </button>
             <button
               type="button"
               className="primary-btn"

@@ -648,3 +648,15 @@ test("Overview header shows full-to-empty right-to-left burndown until next stat
   // Duplicates-only burndown is not rendered on Overview.
   expect(screen.queryByTestId("app-header-progress")).toBeNull();
 });
+
+
+test("Overview Simple Chat quick tile opens Chat in Simple mode (#1079)", async () => {
+  localStorage.setItem("doktok-ui-mode", '"simple"');
+  window.location.hash = "#/overview";
+  mockRoutes();
+  render(<App />);
+  const group = await screen.findByRole("group", { name: "Quick tiles" });
+  fireEvent.click(within(group).getByRole("button", { name: "Chat" }));
+  await waitFor(() => expect(window.location.hash).toBe("#/chat"));
+  expect(document.querySelector(".app-shell")).toHaveAttribute("data-mode", "simple");
+});

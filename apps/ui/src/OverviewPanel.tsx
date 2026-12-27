@@ -741,6 +741,7 @@ export function OverviewPanel({
   onShowDocumentsFilter,
   onOpenActivity,
   onStatsRefreshChange,
+  onOpenChat,
 }: {
   mode?: UiMode;
   active?: boolean;
@@ -748,6 +749,7 @@ export function OverviewPanel({
   onShowDocumentsFilter?: (preset: { needsAttention?: boolean; statuses?: string[] }) => void;
   onOpenActivity?: (eventId: string) => void;
   onStatsRefreshChange?: (refreshing: boolean) => void;
+  onOpenChat?: () => void;
 }) {
   const statsCacheKey = `doktok.ov.stats.${currentUser()?.tenant_id ?? "default"}`;
   const [initialSnapshot] = useState(() => readStatsSnapshot(statsCacheKey));
@@ -1206,7 +1208,7 @@ export function OverviewPanel({
 
           <div className="ov-quick-tiles" role="group" aria-label="Quick tiles">
             {OV_QUICK_TILES.map((t) => (
-              <button key={t.key} type="button" className="ov-quick-tile">
+              <button key={t.key} type="button" className="ov-quick-tile" onClick={t.key === "chat" ? onOpenChat : undefined}>
                 {t.icon}
                 <span className="ov-quick-tile-label">{t.label}</span>
               </button>

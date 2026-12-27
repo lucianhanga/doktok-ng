@@ -55,8 +55,15 @@
 			not header Authorization *
 			expression `{env.DOKTOK_API_TOKEN} != ''`
 		}
-		header @inject >Authorization "Bearer {env.DOKTOK_API_TOKEN}"
-		reverse_proxy {$DOKTOK_BACKEND_URL:backend:8000}
+		# Inject ONLY into the upstream request header_up (never the response header `header` (#1130)).
+		handle @inject {
+			reverse_proxy {$DOKTOK_BACKEND_URL:backend:8000} {
+				header_up Authorization "Bearer {env.DOKTOK_API_TOKEN}"
+			}
+		}
+		handle {
+			reverse_proxy {$DOKTOK_BACKEND_URL:backend:8000}
+		}
 	}
 
 	# Everything else is the SPA (client-side routing -> index.html fallback).

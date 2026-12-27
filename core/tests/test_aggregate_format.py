@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+import pytest
+from doktok_core.aggregation.format import format_aggregate_answer, format_aggregate_text
+from doktok_core.aggregation.query_executor import AggregateDocItem, AggregateResult
+from doktok_core.aggregation.query_plan import AggregatePlan
+from doktok_core.chat.language import is_refusal_text
+
+
+def _item(i: int) -> AggregateDocItem:
+    return AggregateDocItem(
+        document_id=f"doc-{i}",
+        title=f"Titel {i}" if i % 2 else None,
+        original_filename=f"file-{i}.pdf",
+        document_date=date(2026, 1, i),
+        created_at=datetime(2026, 2, 1, tzinfo=UTC),
+        snippet=f"snippet {i}",
+        page_start=1,
+        chunk_id=f"chunk-{i}",
+    )
+
+
+def _result(plan: AggregatePlan, items: list[AggregateDocItem]) -> AggregateResult:
+    return AggregateResult(
+        plan=plan,
+        operation=plan.operation,
+        total_count=65 if plan.operation == "list" else len(items),
+        returned_count=len(items),
+        items=items,
+        has_more=plan.operation == "list",
+        next_cursor="cursor-abc" if plan.operation == "list" else None,
+        scope_label="title/filename or full-text kind match",
+    )
+
+
+def test_count_zero_grounded_in_all_languages() -> None:
+    for lang, marker in (("en", "0"), ("de", "0"), ("ro", "0")):
+        plan = AggregatePlan(is_aggregate=True, operation="count", doc_type="invoice")
+        res = _result(plan, [])
+        res.total_count = 0
+        ans = format_aggregate_answer(plan, res, lang)
+        assert ans.grounded is True
+        assert marker in ans.answer
+        assert not is_refusal_text(ans.answer, lang)
+        assert ans.citations == []
+
+
+def test_list_numbered_lines_citations_and_honest_page_note() -> None:
+    plan = AggregatePlan(is_aggregate=True, operation="list", doc_type="invoice", limit=2)
+    res = _result(plan, [_item(1), _item(2)])
+    ans = format_aggregate_answer(plan, res, "en")
+    assert ans.grounded is True
+    assert "1. Titel 1 (file-1.pdf, 2026-01-01) [1]" in ans.answer
+    assert "2. file-2.pdf (file-2.pdf, 2026-01-02) [2]" in ans.answer
+    assert "65" in ans.answer
+    assert [c.index for c in ans.citations] == [1, 2]
+    assert all(c.cited and c.source_kind == "document" for c in ans.citations)
+    assert [c.document_id for c in ans.citations] == ["doc-1", "doc-2"]
+    assert ans.citations[0].chunk_id == "chunk-1" and ans.citations[0].page_start == 1
+
+
+def test_extremum_null_date_note_and_order_labels_de_en_ro() -> None:
+    for lang, date_marker, order_word in (
+        ("en", "no date on the document", "Latest"),
+        ("de", "kein Datum", "Letztes"),
+        ("ro", "nu au dată", "Ultimul"),
+    ):
+        plan = AggregatePlan(
+            is_aggregate=True,
+            operation="extremum",
+            doc_type="invoice",
+            order="desc",
+            limit=1,
+        )
+        res = _result(plan, [_item(1)])
+        res.total_count = 10
+        res.null_date_count = 3
+        ans = format_aggregate_answer(plan, res, lang)
+        assert date_marker in ans.answer
+        assert order_word in ans.answer
+        assert "3" in ans.answer and "[1]" in ans.answer
+
+    asc_plan = AggregatePlan(is_aggregate=True, operation="extremum", order="asc", limit=1)
+    asc_res = _result(asc_plan, [_item(1)])
+    assert "First" in format_aggregate_answer(asc_plan, asc_res, "en").answer
+
+
+def test_group_count_lines_and_assumptions_and_money_free() -> None:
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="group_count",
+        group_by="person",
+        assumptions=["Follow-up inherited passports"],
+    )
+    res = AggregateResult(
+        plan=plan,
+        operation="group_count",
+        total_count=6,
+        returned_count=0,
+        items=[],
+        has_more=False,
+        next_cursor=None,
+        scope_label="passport kind",
+        group_counts=[("Lucian", 4), ("Viviana", 2)],
+    )
+    for lang, label in (("en", "Assumptions"), ("de", "Annahmen"), ("ro", "Presupuneri")):
+        ans = format_aggregate_answer(plan, res, lang)
+        assert "Lucian: 4" in ans.answer and "Viviana: 2" in ans.answer
+        assert label in ans.answer and "Follow-up inherited passports" in ans.answer
+
+
+@pytest.mark.parametrize("lang", ["en", "de", "ro"])
+def test_tier_b_scope_labels_exact_math(lang: str) -> None:
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="count",
+        doc_type="invoice",
+        semantic_criteria="already paid by bank transfer",
+    )
+    res = AggregateResult(
+        plan=plan,
+        operation="count",
+        total_count=3,
+        returned_count=0,
+        items=[],
+        has_more=False,
+        next_cursor=None,
+        scope_label="semantic",
+        is_tier_b=True,
+        candidates_total=35,
+        candidates_checked=20,
+        candidates_unverified=15,
+        all_candidates_checked=False,
+    )
+    text = format_aggregate_text(plan, res, lang)
+    assert all(n in text for n in ("3", "20", "15", "35"))
+
+    res.all_candidates_checked = True
+    res.candidates_checked = 35
+    res.candidates_unverified = 0
+    full_text = format_aggregate_text(plan, res, lang)
+    assert "35" in full_text and "3" in full_text
+    assert full_text != text

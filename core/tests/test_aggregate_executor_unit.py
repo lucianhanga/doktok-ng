@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from typing import Any
+
+from doktok_core.aggregation.query_executor import (
+    decode_cursor,
+    encode_cursor,
+    execute_aggregate,
+)
+from doktok_core.aggregation.query_plan import AggregatePlan
+
+
+class _ScriptedRunner:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, list[Any]]] = []
+
+    def __call__(self, sql: str, params: Any) -> list[dict[str, Any]]:
+        self.calls.append((sql, list(params)))
+        if "FROM kg_entity_mentions" in sql and "SELECT DISTINCT m.document_id" in sql:
+            return [{"doc_id": "d1"}]
+        if "FROM kg_entities" in sql and "UNION" in sql:
+            return [{"cid": "canon-1"}]
+        if "COUNT(DISTINCT d.id)" in sql:
+            return [{"n": 2}]
+        if "SELECT d.id AS document_id" in sql:
+            return [
+                {
+                    "document_id": "d1",
+                    "title": "Reisepass A",
+                    "original_filename": "a.pdf",
+                    "document_date": date(2025, 1, 2),
+                    "created_at": datetime(2025, 2, 1, tzinfo=UTC),
+                    "snippet": "Pass 1",
+                    "page_start": 1,
+                    "chunk_id": "c1",
+                    "person_names": ["Lucian", "Lucian", "Viviana"],
+                },
+                {
+                    "document_id": "d2",
+                    "title": "Reisepass B",
+                    "original_filename": "b.pdf",
+                    "document_date": None,
+                    "created_at": datetime(2025, 2, 2, tzinfo=UTC),
+                    "snippet": "",
+                    "page_start": None,
+                    "chunk_id": None,
+                    "person_names": ["Lucian"],
+                },
+            ]
+        return []
+
+
+def test_cursor_roundtrip_and_invalid_cursor_safe() -> None:
+    cur = encode_cursor("2025-01-02", "doc-1")
+    assert isinstance(cur, str) and decode_cursor(cur) == ("2025-01-02", "doc-1")
+    assert decode_cursor("not-valid-base64!!!") is None
+    null_cur = encode_cursor(None, "doc-last")
+    assert decode_cursor(null_cur) == (None, "doc-last")
+
+
+def test_tier_a_count_person_kg_and_fold_sql() -> None:
+    runner = _ScriptedRunner()
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="count",
+        doc_type="passport",
+        type_terms=["Reisepass", "Führerschein"],
+        entity="Lucian Hanga",
+    )
+    res = execute_aggregate(plan, runner)
+    assert res.total_count == 2
+    assert set(res.sample_doc_ids) == {"d1", "d2"}
+    joined_sql = "\n".join(sql for sql, _ in runner.calls)
+    assert "doktok_fold" in joined_sql
+    assert "unaccent(" not in joined_sql.lower()
+    count_sql, count_params = next(
+        (sql, p) for sql, p in runner.calls if "COUNT(DISTINCT d.id)" in sql
+    )
+    assert "d.id = ANY(%s::text[])" in count_sql
+    assert ["d1"] in count_params or ["d1", "d2"] in count_params or "d1" in str(count_params)
+
+
+def test_group_count_person_dedupes_owner_per_doc() -> None:
+    runner = _ScriptedRunner()
+    plan = AggregatePlan(is_aggregate=True, operation="group_count", group_by="person")
+    res = execute_aggregate(plan, runner)
+    assert dict(res.group_counts).get("Lucian") == 2
+    assert dict(res.group_counts).get("Viviana") == 1
+
+
+def test_person_fallback_to_document_entities_passes_ids_to_filter() -> None:
+    calls: list[tuple[str, list[Any]]] = []
+
+    def fake(sql: str, params: Any) -> list[dict[str, Any]]:
+        calls.append((sql, list(params)))
+        if "FROM kg_entity_mentions" in sql:
+            return []
+        if "FROM document_entities" in sql and "SELECT DISTINCT document_id" in sql:
+            return [{"doc_id": "fallback-doc"}]
+        if "COUNT(DISTINCT d.id)" in sql:
+            return [{"n": 1}]
+        return []
+
+    plan = AggregatePlan(is_aggregate=True, operation="count", entity="Viviana")
+    res = execute_aggregate(plan, fake)
+    assert res.total_count == 1
+    count_params = next(p for sql, p in calls if "COUNT(DISTINCT d.id)" in sql)
+    flat_lists = [v for v in count_params if isinstance(v, list)]
+    assert ["fallback-doc"] in flat_lists
+
+
+def test_cursor_continuation_used_in_list_sql() -> None:
+    runner = _ScriptedRunner()
+    cur = encode_cursor("2025-01-02", "d1")
+    plan = AggregatePlan(is_aggregate=True, operation="list", cursor=cur, limit=10, order="asc")
+    execute_aggregate(plan, runner)
+    row_sql, row_params = next(
+        (sql, p) for sql, p in runner.calls if "SELECT d.id AS document_id" in sql
+    )
+    assert "NULLS LAST" in row_sql and "d.id ASC" in row_sql
+    assert "2025-01-02" in row_params and "d1" in row_params
+    assert row_params[-1] == 11  # fetch limit + 1 to compute has_more

@@ -258,6 +258,10 @@ no longer written by chat.
 - **Tuning env vars:** `DOKTOK_CHAT_MEMORY_RECALL_LIMIT` (default **5** memories per answer) and
   `DOKTOK_CHAT_MEMORY_MIN_SIMILARITY` (default **0.35** semantic cosine gate before Mem0's hybrid
   score fusion).
+- **Aggregate chat query budgets:** `DOKTOK_CHAT_AGGREGATE_CANDIDATE_CAP` (default **400** wide SQL
+candidates for Tier B semantic verification), `DOKTOK_CHAT_AGGREGATE_JUDGE_BATCH_SIZE` (default **20**
+candidates per judge batch) and `DOKTOK_CHAT_AGGREGATE_JUDGE_MAX_CALLS` (default **12** judge calls max;
+unchecked candidates are always reported in the answer scope, never silently dropped).
 - **Privacy / egress:** Mem0 telemetry (`MEM0_TELEMETRY=false`) and its spaCy model downloader are
   hard-disabled in code. Embedding calls and extraction LLM calls go through the same providers as
   Chat (Settings → AI model selection and `DOKTOK_NO_EGRESS` apply). `vector` columns are

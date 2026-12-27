@@ -44,6 +44,12 @@ from doktok_core.aggregation.enumeration import (
     looks_like_enumeration,
     run_enumeration_llm,
 )
+from doktok_core.aggregation.format import format_aggregate_answer
+from doktok_core.aggregation.query_executor import execute_aggregate
+from doktok_core.aggregation.query_plan import (
+    passes_aggregate_gate,
+    plan_document_aggregate,
+)
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.chat.agentic import AgenticBudget
 from doktok_core.chat.agentic_pai import run_agentic_pai_stream
@@ -64,6 +70,7 @@ from starlette.concurrency import iterate_in_threadpool
 from doktok_api.dependencies import (
     Tenant,
     get_agentic_model_bundle,
+    get_aggregate_query_runner,
     get_audit_repository,
     get_chat_model,
     get_chat_thread_repository,
@@ -145,12 +152,68 @@ def _try_aggregation(question: str, http_request: Request, tenant_id: str) -> Ra
         return None
 
 
-def _try_structured(question: str, http_request: Request, tenant_id: str) -> RagAnswer | None:
-    """The deterministic shortcuts, in precedence order: a document count first (most specific),
-    then record aggregation. None means neither matched - the caller falls back to semantic RAG."""
-    return _try_count(question, http_request, tenant_id) or _try_aggregation(
-        question, http_request, tenant_id
-    )
+def _try_document_aggregate(
+    question: str,
+    http_request: Request,
+    tenant_id: str,
+    history: Sequence[ChatTurn] = (),
+    answer_language: str = "en",
+) -> RagAnswer | None:
+    """Unified exact document aggregate shortcut (count/list/extremum/group_count).
+
+    Cheap multilingual gate first; LLM only fills typed AggregatePlan slots (with recent history),
+    SQL does all counting/sorting/pagination. Returns None on non-match or failure so callers fall
+    back to money aggregation and then semantic RAG. Exact 0 is a grounded answer.
+    """
+    if not passes_aggregate_gate(question):
+        return None
+    try:
+        model = get_quick_model(http_request)
+        plan = plan_document_aggregate(
+            question, model, history=history, answer_language=answer_language
+        )
+        if plan is None or not plan.is_aggregate:
+            return None
+        settings = http_request.app.state.settings
+        result = execute_aggregate(
+            plan,
+            get_aggregate_query_runner(http_request),
+            candidate_cap=int(getattr(settings, "chat_aggregate_candidate_cap", 400)),
+            judge_batch_size=int(getattr(settings, "chat_aggregate_judge_batch_size", 20)),
+            judge_max_calls=int(getattr(settings, "chat_aggregate_judge_max_calls", 12)),
+            tenant_id=tenant_id,
+        )
+        return format_aggregate_answer(plan, result, answer_language)
+    except Exception:  # noqa: BLE001 - routing is additive; never break chat
+        logger.debug("document aggregate routing failed; falling back", exc_info=True)
+        return None
+
+
+def _try_structured(
+    question: str,
+    http_request: Request,
+    tenant_id: str,
+    history: Sequence[ChatTurn] = (),
+    answer_language: str = "en",
+) -> RagAnswer | None:
+    """Structured shortcuts: unified document aggregate first, then money SUM/record aggregation."""
+    doc_agg = _try_document_aggregate(question, http_request, tenant_id, history, answer_language)
+    if doc_agg is not None:
+        return doc_agg
+    return _try_aggregation(question, http_request, tenant_id)
+
+
+def _structured_trace_steps(answer: RagAnswer) -> list[TraceStep]:
+    return [
+        TraceStep(
+            kind="count",
+            label="Exact document query (SQL)",
+            detail=answer.answer[:300],
+            status="done",
+            hit_count=len(answer.citations),
+            output_summary=answer.answer[:400],
+        )
+    ]
 
 
 def normalize_chat_mode(agent_mode: str) -> str:
@@ -540,8 +603,11 @@ def chat(
             incognito=request.incognito,
         )
         recalled: list[MemorySource] = []
-        structured = _try_structured(question, http_request, tenant_id)
+        answer_language = _auto_answer_language(request, question)
+        structured = _try_structured(question, http_request, tenant_id, history, answer_language)
+        structured_steps: list[TraceStep] | None = None
         if structured is not None:
+            structured_steps = _structured_trace_steps(structured)
             answer = structured.model_copy(
                 update={"memories": recalled, "saved_memories": saved_sources}
             )
@@ -571,6 +637,7 @@ def chat(
                 citations=answer.citations,
                 ranking=answer.ranking,
                 metrics=answer.metrics,
+                steps=structured_steps,
                 memories=list(recalled),
             )
         return answer
@@ -652,7 +719,8 @@ def chat_stream(
         recall_fn = _recall_fn_for(
             http_request, tenant_id, tenant.user_id, read_mem, captured_memories
         )
-        structured = _try_structured(question, http_request, tenant_id)
+        answer_language = _auto_answer_language(request, question)
+        structured = _try_structured(question, http_request, tenant_id, history, answer_language)
 
         def events() -> Generator[str, None, None]:
             try:
@@ -673,6 +741,9 @@ def chat_stream(
                             saved_memories=saved_sources,
                         )
                     )
+                    for st in _structured_trace_steps(structured):
+                        steps.append(st)
+                        yield _sse(ChatEvent(type="step", trace_step=st, delta=st.label))
                     yield _sse(ChatEvent(type="token", delta=structured.answer))
                     yield _sse(ChatEvent(type="sources", citations=structured.citations))
                     yield _sse(ChatEvent(type="done", grounded=structured.grounded))

@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
 from doktok_contracts.ports import (
@@ -802,6 +802,21 @@ def get_tool_registry(
             entities=get_entity_repository(request),
         ),
     )
+
+
+def get_aggregate_query_runner(
+    request: Request,
+) -> Callable[[str, Sequence[Any]], list[dict[str, Any]]]:
+    """Parameterized read-only SQL runner injected into core's AggregatePlan executor."""
+
+    def _run(sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
+        from psycopg.rows import dict_row
+
+        with _get_database(request).connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            return [dict(r) for r in cur.execute(sql, tuple(params)).fetchall()]
+
+    return _run
 
 
 def get_entity_merge_adjudicator(request: Request) -> EntityMergeAdjudicator | None:

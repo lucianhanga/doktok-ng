@@ -230,8 +230,11 @@ pinning the answer to German, English or Romanian (including localized refusal w
   microphone start (`not-allowed`) and the UI shows an actionable message. Options:
   1. Zero-config test via SSH tunnel to localhost: `ssh -N -L 18080:localhost:80 cloudadmin@<host>`
      then open `http://localhost:18080` (considered a secure context by Chrome).
-  2. Enable Caddy internal TLS in `apps/ui/Caddyfile` (`tls internal` + `https://` site address) and
-     install/trust Caddy's root CA on client machines.
+  2. Enable LAN self-signed HTTPS on `:443` (served alongside HTTP): run
+     `deploy/generate-selfsigned-certs.sh` and rebuild `caddy` in `docker-compose.prod.yml`, then open
+     `https://<lan-ip>` and download `http://<lan-ip>/doktok-root-ca.crt` to install/trust `DokTok NG
+     Local Root CA` on client devices (on iPhone also toggle full trust under Settings → General →
+     About → Certificate Trust Settings).
   3. For testing in Chrome: `chrome://flags/#unsafely-treat-insecure-origin-as-secure` → add the exact
      origin (e.g. `http://192.168.1.90`) → Relaunch Chrome, then allow microphone permission.
 - **Permissions-Policy:** `apps/ui/Caddyfile` explicitly sends `Permissions-Policy: microphone=(self)`.

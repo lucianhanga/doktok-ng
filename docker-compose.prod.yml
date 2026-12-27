@@ -291,6 +291,9 @@ services:
     volumes:
       # Persist issued certificates across restarts.
       - doktok-caddy:/data
+      # LAN self-signed root CA + server certs (#1111), generated on host by
+      # deploy/generate-selfsigned-certs.sh (outside git; keys never committed). Read-only in Caddy.
+      - ${DOKTOK_TLS_CERT_DIR:-/home/lh/doktok-certs}:/etc/caddy/certs:ro
     ports:
       - "${DOKTOK_HTTP_PORT:-80}:80"
       - "${DOKTOK_HTTPS_PORT:-443}:443"

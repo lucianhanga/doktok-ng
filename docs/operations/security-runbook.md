@@ -31,8 +31,10 @@ The full production variable list (REQUIRED vs optional) lives in the tracked
 [`.env.production.example`](../../.env.production.example) template; bootstrap `.env.production` from it
 once on the box per the [fresh-box runbook section 3](deploy-fresh-box-runbook.md).
 
-- [ ] TLS enforced: `DOKTOK_SITE_ADDRESS` is a domain (auto-HTTPS) or an `https://` host with
-      `tls internal`; nothing is served on plain HTTP to untrusted networks.
+- [ ] TLS available: `DOKTOK_SITE_ADDRESS` is a domain (auto-HTTPS) or LAN root-CA HTTPS on `:443`
+      via `deploy/generate-selfsigned-certs.sh` (`DOKTOK_TLS_CERT_DIR` mounted at `/etc/caddy/certs`).
+      Note: HTTP on `:80` stays enabled for root-CA bootstrap/legacy links (`auto_https
+      disable_redirects`) — restrict `:80` to trusted LAN only, never expose plain HTTP externally.
 - [ ] Tenant tokens rotated off the `dev-token-*` defaults; long and random. `DOKTOK_API_TOKEN`
       (the Caddy edge token) is one of `DOKTOK_TENANT_TOKENS`.
 - [ ] Edge trust boundary understood (#616, E-01): whenever `DOKTOK_API_TOKEN` is set, the Caddy

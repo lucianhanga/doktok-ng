@@ -1,17 +1,20 @@
 # Chat with documents — user guide & under-the-hood architecture
 
-How DokTok NG answers questions over your document library: deterministic SQL shortcuts, three
-complexity levels (**Quick**, **Deep**, **Agentic**), hybrid retrieval with Knowledge Graph (KAG) and
-**Mem0** personal memory, streaming (`SSE`), citations, privacy/no-egress rules and configuration.
+How DokTok NG answers questions over your document library: deterministic SQL shortcuts, the
+**Simple mode auto-cascade** (`agent_mode="auto"`, 7-stage spine ladder with memory direct-answer,
+Fast index+KAG and Deep/RAG self-checked drafts escalating to Agentic tools), and the three
+**Advanced** complexity levels (**Quick**, **Deep**, **Agentic**), hybrid retrieval with Knowledge
+Graph (KAG) and **Mem0** personal memory, streaming (`SSE`), citations, the **T1 Document Bucket** and
+Favorites, voice flag picker & typed language auto-detect, privacy/no-egress rules and configuration.
 
 > **Interactive version (recommended):** open
 > [`chat-with-documents.html`](chat-with-documents.html) directly in a browser — a single
 > **100% self-contained** HTML file (inline CSS, inline JS, inline SVGs, **zero network requests**,
 > works offline via `file://`). It includes an animated **pipeline player** with a simulated SSE
-> terminal, a **memory/privacy simulator**, a **scenario router**, searchable reference tables and
-> copyable `curl` recipes.
+> terminal (with a dedicated **Simple auto-cascade** tab), a **memory/privacy simulator**, a
+> **scenario router**, searchable reference tables and copyable `curl` recipes.
 >
-> **Regenerating / automation:** all four SVG diagrams and the HTML file are built deterministically by
+> **Regenerating / automation:** all five SVG diagrams and the HTML file are built deterministically by
 > `scripts/build_chat_docs.py` from shared stage data (`python3 scripts/build_chat_docs.py`).
 > Drift is guarded in CI/tests by `python3 scripts/build_chat_docs.py --check`
 > (`contracts/tests/test_chat_docs_generated.py` also checks XML validity of the SVGs and that the HTML
@@ -23,6 +26,7 @@ complexity levels (**Quick**, **Deep**, **Agentic**), hybrid retrieval with Know
 2. ![Pipeline comparison and streaming timing](diagrams/chat-pipelines-comparison.svg)
 3. ![Retrieval fusion and prompt assembly](diagrams/chat-retrieval-and-memory.svg)
 4. ![SSE streaming sequence and memory persistence](diagrams/chat-streaming-sequence.svg)
+5. ![Simple mode auto-cascade and early exits](diagrams/chat-simple-autocascade.svg)
 
 Related ADRs: [ADR-0018](../adr/ADR-0018-conversational-document-chat.md) (grounded conversational chat),
 [ADR-0022](../adr/ADR-0022-agentic-chat-with-tools.md) (agent & tools),
@@ -32,37 +36,67 @@ Related ADRs: [ADR-0018](../adr/ADR-0018-conversational-document-chat.md) (groun
 
 ## 1. Using Chat — user guide
 
-### Chat levels (mode picker)
+### Chat levels (Advanced mode picker)
 
-`ChatRequest.agent_mode` selects the pipeline (`routers/chat.py` `normalize_chat_mode`):
+In **Advanced** UI mode, `ChatRequest.agent_mode` selects the pipeline (`routers/chat.py`
+`normalize_chat_mode`). **Simple** UI mode does not show this picker — it always sends
+`agent_mode="auto"` (`normalize_chat_mode("auto") == "auto"`), which runs the auto-cascade below.
 
 | Level | `agent_mode` | Best for | Model calls per turn (typical) | When you see the answer |
 | --- | --- | --- | --- | --- |
+| **Auto (Simple)** | `"auto"` | Let the system escalate only as far as needed (memory → Fast index+KAG → Deep/RAG → Agentic) | 2 LLM calls on memory-only hit, 3 on Fast draft pass, 4 on Deep/RAG pass, 5+ on Agentic path | Drafts stream into spine `step_progress` trace bodies; clean verified answer streams via `token` |
 | **Quick (L1)** | `"quick"` | Fast lookups, follow-ups, cross-lingual keyword searches | 2 LLM calls (understand + compose) on the fast **`keg`** model | Answer tokens **stream live** during compose after ~1 short understand call + search |
-| **Deep (L2)** | `"deep"` (legacy `"classic"` maps here) | Complex document questions, cross-lingual nuance, multi-passage synthesis | Quick plan call (`keg`) + cross-encoder rerank + main answer call (`rag`) | Answer tokens **stream live** during compose after rerank (and optional CRAG-lite retry) |
+| **Deep (L2)** | `"deep"` (legacy `"classic"` maps here; any unknown mode also normalizes to `"deep"`) | Complex document questions, cross-lingual nuance, multi-passage synthesis | Quick plan call (`keg`) + cross-encoder rerank + main answer call (`rag`) | Answer tokens **stream live** during compose after rerank (and optional CRAG-lite retry) |
 | **Agentic (L3)** | `"agentic"` (aliases `"agent"`, `"multi"`) | Tool chains (exact counts, reading full pages, multi-step comparisons, internet search when allowed) + verification | Agentic model loop (bounded by budgets) + judge (`rag` model) + optional ≤1 revision | **Live** reasoning, tool steps and draft progress during the loop; the **final verified answer is emitted once** (in 30-char slices) **after** tools + judge |
 
 If no Pydantic AI agentic model bundle is available for the chosen model/posture (for example provider
 egress blocked or tool-calling unavailable), **Agentic automatically falls back to the Deep pipeline** so
-chat keeps working.
+chat keeps working. Full Simple cascade details:
+[Simple mode under the hood — auto-cascade](#8-simple-mode-under-the-hood--auto-cascadecoredoktok_corechatauto_cascadepy).
 
 ### Simple vs Advanced UI mode
 
-- **Simple** is the default UI mode: clean answer, inline sources disclosure, memory chips, compact step
-  status. Quick requests in Simple mode omit an explicit `reasoning` flag so server settings apply.
-- **Advanced** exposes chat level selection, `Show reasoning` toggle (`reasoning: true|false` override
-  per turn), token/time usage per answer, ranking trace and context composition details. Deep defaults
-  to `reasoning=True` on the backend unless overridden.
+- **Simple (`mode="simple"`)** is the default UI mode and uses the **auto-cascade** backend
+  (`chatStream` sends `agent_mode="auto"` and `reasoning=undefined`, so server reasoning settings
+  apply). Its chrome is deliberately minimal:
+  - One slim composer row: `+` options menu (`Use memories`, `Learn memories`, `Incognito`, voice
+    settings…), **mic button with EN/DE/RO flag picker popover**, `<textarea aria-label="Question">`
+    (`Ask or speak…`, Enter sends / Shift+Enter newline), Stop while streaming else `↑` (`aria-label="Ask"`).
+  - **Hidden controls:** the `.chat-level-group` Quick/Deep/Agentic picker (`role="group"` `"Chat level"`),
+    `.chat-mode-hint` and level InfoHint, topbar **Sources** button (right-pane Sources rail), the
+    Write/Speak switch row and DE/EN/RO voice language chips row, and `.chat-local-footer`. On phones
+    (`@media (max-width: 640px)`) CSS also hides `.chat-col-topbar-simple` so only the slim
+    `☰ Conversations` bar is shown (no double title bars).
+  - **Trace & sources display:** Option B **spine ladder** (`ChatSpineLadder.tsx`) with expanded rich
+    `TraceStep.detail` flow content, and **T1 Document Bucket** (`DocumentBucket.tsx`) for citations
+    (or a small *Answered from memory* note when citations are empty). Question rows render via
+    `.cs-simple-turn` as a thin left-border hairline (no bubble box, no `D` avatar header).
+- **Advanced (`mode="advanced"`)** exposes chat level buttons (Quick/Deep/Agentic), `Show reasoning`
+  toggle (`reasoning: true|false` override per turn), Write/Speak switch + DE/EN/RO language chips (with
+  the Option E voice stage in Speak mode), topbar **Sources** rail button, Activity panel, token/time
+  usage metrics and ranking/context diagnostics, inline **S1 Sources** disclosure and **Memory chips**.
+  Deep defaults to `reasoning=True` on the backend unless overridden.
+- **Mode-dependent rendering of history:** `AnswerBlock` in `ChatPanel.tsx` chooses its trace/source
+  layout from the **current UI `mode` at render time**. Switching a thread between Simple and Advanced
+  re-renders its turns in that mode's format; turns created before the auto-cascade update only contain
+  whatever classic `steps` they recorded when they ran.
 
 ### Sources, memory chips and multi-thread streaming
 
-- **Inline citations `[n]`** map 1:1 to the packed excerpt indices. Under the answer, the **S1 Sources**
-  disclosure shows **directly cited sources first** and also lists consulted sources with `cited` flags
-  (`include_consulted=True` in `citations_for_answer`); Agentic orders its sources cited-first too.
-  Clicking a document source opens it (`onOpenDocument`).
-- **Memory chips** (`Memory used (N)` and `Saved to memory (M)`) appear above sources when relevant. Click
-  to expand the exact memory texts used as personal context or saved this turn, plus a `Manage memories`
-  link to `Insights → Memory`.
+- **Inline citations `[n]`** map 1:1 to the packed excerpt indices and remain clickable in both UI modes
+  (`onOpenDocument`).
+- **Simple mode — T1 Document Bucket:** when a completed Simple answer has citations, Simple replaces
+  the old collapsed `InlineSourcesS1` + `MemorySourcesStrip` with `DocumentBucket` (see
+  [section 8](#8-simple-mode-under-the-hood--auto-cascadecoredoktok_corechatauto_cascadepy) for thumbnails,
+  lightbox and Good/Favorites). Memory-only answers (empty `citations`) show *Answered from memory*
+  instead of an empty source box.
+- **Advanced mode — S1 Sources & memory chips:** under the answer, the **S1 Sources** disclosure
+  (`InlineSourcesS1`) shows **directly cited sources first** and also lists consulted sources with `cited`
+  flags (`include_consulted=True` in `citations_for_answer`); Agentic orders its sources cited-first too.
+  **Memory chips** (`Memory used (N)` and `Saved to memory (M)`, `MemorySourcesStrip` / memory chips) appear
+  above sources when relevant: click to expand the exact memory texts used as personal context or saved
+  this turn, plus a `Manage memories` link to `Insights → Memory`. (The router still emits one `memory`
+  SSE frame per turn in both modes and persists `memories` on the assistant message.)
 - **Background streaming per thread:** switching threads while a stream is running does not cancel it.
   `ChatPanel.tsx` keeps a live accumulator and abort controller per thread key; a thread that finishes
   in the background gets an **unread badge**, and completing off the Chat tab sets the Chat tab unread
@@ -195,10 +229,18 @@ Exact numerical questions are handled in SQL, never by counting top-k passages:
   (`c.tenant_id = tenant AND d.tenant_id = tenant`):
   - **Dense vector:** `ORDER BY c.embedding <=> query_vec::vector LIMIT max(limit*4, 20)` (pgvector cosine
     distance; similarity = `1 - distance`).
-  - **Lexical FTS:** `ts_rank(c.tsv, plainto_tsquery('simple', query))` over `c.tsv @@ ...`. The `'simple'`
-    text search config (migration `0014`) is language-agnostic so German/Romanian terms are not mangled
-    by English stemming. `fts_or_search` additionally runs `build_fts_tsquery(phrases)` (`to_tsquery('simple', ...)`)
-    for cross-lingual OR-phrase recall.
+  - **Lexical FTS (Phase 1, #1086):** since #1086 the `tsv` column is built with the shared IMMUTABLE
+    diacritic/umlaut fold function `doktok_fold` (`fold_search_text` parity in Python and SQL, plus a
+    dot-split copy for glued OCR tokens like `Lucian.Cosmin`). Scoring uses **cover-density,
+    length-normalized `ts_rank_cd(c.tsv, or_tsquery, 34)`** (`34 = 32 | 2`, compressed into `[0,1)` and
+    divided by document length) **plus a title match bonus** (`0.5 + 4.0 * ts_rank_cd(title_tsv, ...)`,
+    boosting body-matching chunks of title-matching documents) **plus a `3.0`× `build_and_tsquery`
+    co-occurrence boost** for chunks matching all distinctive concepts. `fts_or_search` (aliased as
+    `fts_search` in the pipelines) runs `build_fts_tsquery(phrases)` (`to_tsquery('simple', ...)`), which
+    OR-s per-word **`query_umlaut_variants`** concept groups (`fuehrerschein` | `fuhrerschein` | prefix
+    `:*` forms), cross-lingual doc-term alias groups and OCR suffix hedges. See
+    [search-and-extraction.md](search-and-extraction.md) (or
+    [search-and-extraction.html](search-and-extraction.html)) for the full Phase 1 details.
 - **Fusion:** Reciprocal Rank Fusion with `_RRF_K = 60`: each chunk gets `Σ 1 / (60 + rank)` per list it
   appears in. RRF combines rankings rather than incompatible raw scores (cosine 0–1 vs ts_rank unbounded).
 - `QueryFilters` (category, date range) become SQL `WHERE` predicates.
@@ -284,7 +326,124 @@ System instructions enforce:
 
 ---
 
-## 8. SSE protocol reference
+## 8. Simple mode under the hood — auto-cascade (`core/doktok_core/chat/auto_cascade.py`)
+
+When the UI is in **Simple mode**, `ChatPanel.tsx` calls `chatStream` with `agent_mode="auto"` and
+`reasoning=undefined` (server settings apply). `normalize_chat_mode("auto")` returns `"auto"`, and the
+`level == "auto"` branch of `_level_events` in `apps/backend/doktok_api/routers/chat.py` delegates to
+**`run_auto_cascade_stream`** (also wrapped for non-streaming `POST /chat` via `drain_answer`).
+Both paths share the router's `_acquire_chat_slot` semaphore (HTTP 429 + `Retry-After: 5` on overflow)
+and `stream_with_disconnect_guard`. Introduced in **#1081** (plus language & voice flag work in **#1083**,
+`ue` umlaut prompt rule in **#1086**).
+
+### Pre-stage guards & answer language
+
+- **`match_capability(question)`** — pure-Python time/date capability shortcut runs **before stage 1**
+  and returns immediately with zero LLM or retrieval calls.
+- **Answer language (`_auto_answer_language` in `routers/chat.py`, #1083):**
+  - `request.query_language is not None` (spoken flag selection like `"de"`, `"ro"`, `"en"` or BCP-47
+    `"de-DE"`): `resolve_answer_language` pins that language — **the spoken choice always wins**, even
+    if the transcript looks like another language.
+  - `request.query_language is None` (typed text): `detect_question_language(question)` runs **seeded
+    `langdetect`** among `de`/`en`/`ro` candidates requiring probability **≥ 0.45** (samples shorter than
+    6 characters return `None`), with fallback **`"en"`**. Typed questions are answered in the language
+    they were written in. The resolved `answer_language` drives the prompt's strict language rule and
+    `is_refusal_text` / `refusal_for_language` localized refusals.
+
+### The 7 stages, models, SSE frames and early exits
+
+The UI spine ladder (`ChatSpineLadder`) prefixes each exact backend `TraceStep.label` below with
+`${idx + 1}. `.
+
+| # | `TraceStep.label` (`kind`) | LLM calls & retrieval | SSE events emitted | `detail` / flow content & early-exit condition |
+| --- | --- | --- | --- | --- |
+| 1 | `Understand, correct & translate` (`kind="understand"`) | `understand_model` = `get_quick_model` (`keg` purpose) runs `SEARCH_PLAN_PROMPT`: spelling/name correction, ambiguity/coreference, DE/EN/RO `terms_en/de/ro` + `search_queries` + entities + filters, including the German `ue` umlaut variant rule (#1086) | `step_start`, `step` (with `usage`), `meta` (`rewritten_query`, `filters`) | Search plan terms/queries summary; completed stage persists with token usage. Always runs unless capability shortcut matched. |
+| 2 | `Check memory for a direct answer` (`kind="recall"`) | Calls `recall_fn` once (router `_recall_fn_for` → Mem0 recall; respects `memory_read`/`remember` and `incognito`). When disabled (`recall_memories is None` → returns `[]`) the LLM memory check is **skipped** and cascade continues. Otherwise `answer_model.complete` with `_MEM_PROMPT` | `step_start`, `step`; on hit: `token` (clean answer in **24-char slices**), `sources` (`[]`), `metrics`, `done(grounded=True)` | `detail` includes actual memory texts (`Memory text: „…“`) + the LLM verdict line (`[[MEMORY_ANSWER:yes]]` / `:no`). **Early exit on memory direct answer: stages 3–7 skipped.** UI shows a small *Answered from memory* note instead of the bucket. |
+| 3 | `Build context from memory` (`kind="recall"`) | **No LLM call** — packages recalled memories into prompt context | `step_start`, `step` | `Context memory: …` lines (or a memory-empty note). |
+| 4 | `Gather Fast sources (index + KAG)` (`kind="retrieve"`) | **No LLM.** `ThreadPoolExecutor` **3-way parallel**: `multi_query_search` (hybrid vector + folded FTS with RRF) + `fts_search` (`fts_or_search`) + `_safe_graph` (KAG `GraphTriple`s) | `step_start`, `step` | `detail` has `Index terms: …`, `KAG: subject —[predicate]→ object` triple lines and top 2 `Index hit: <filename> — snippet` lines. |
+| 5 | `Try answer & self-check` (`kind="draft"`) | `answer_model` (`get_chat_model`, `rag` purpose) with `build_answer_prompt(..., concise=True)` + `_SUFFIX_RULE` (`[[SUFFICIENT:yes]]` / `[[SUFFICIENT:no]]`); reuses memory context + Fast sources | Draft chunks via **`step_progress`** (`step_id` = step 5 id); `step` (`verdict="pass"` or `"revise"`, `usage`); on pass: `token`, `ranking`, `sources` (`citations_for_answer` with `include_consulted=True`), `metrics`, `done(grounded=True)` | `detail`: `Draft: „…“` excerpt + self-check verdict. Sufficiency also checks `is_refusal_text(clean, answer_language)`. **Early exit if sufficient: stages 6–7 skipped.** |
+| 6 | `Add Deep / RAG sources & try again` (`kind="draft"`) | Wider RAG pool: `multi_query_search` at `retrieve_k`, wide `retriever.search`, graph triples, merged with Fast hits and ranked via `reranker.rerank` (**graceful fallback to pool order** on reranker exception). Second LLM draft via `answer_model` + marker self-check | Second draft streamed via `step_progress`; on pass: `step`, clean `token`, `ranking`, `sources`, `metrics`, `done(grounded=True)` | `detail` lists `RAG pool: N candidates → M selected`, `RAG doc: <filename> ( p.X) — „snippet“` lines, draft excerpt and verdict. **Early exit if sufficient: stage 7 skipped.** |
+| 7 | `Agentic investigation (tools · web · judge)` (`kind="tool"`) | Consumes router `agent_runner` → `_agentic_events` (shared with manual `agentic` level: `get_agentic_model_bundle` → Pydantic AI `run_agentic_pai_stream` with `get_tool_registry` memory + web tools, `ToolGateway`, `chat_agentic_max_*` budgets, judge model). **If bundle unavailable, falls back to `_deep_events` (Deep pipeline).** | Forwards inner `token` live to answer stream; turns inner `step`/`step_start` into `step_progress` lines for stage 7; emits completed stage 7 `step`, then **`sources` once, single `metrics` and single `done(grounded=…)`** | Wrapper **suppresses inner `meta`/`done`/`sources`/`ranking`/`metrics` duplicates** and collects tool/judge lines into stage 7 `detail` (`Tool/judge: …`). Fallback when `agent_runner` is `None`: emits best `clean6` or localized refusal with a single `done`. |
+
+Across the whole cascade, the SSE frame types used are `meta`, `step_start`, `step_progress`, `step`,
+`token`, `ranking`, `sources`, `metrics`, `done` — plus the router-injected `memory` frame (once per turn)
+and `error` on mid-stream failure (followed by `done(grounded=False)` and semaphore release).
+
+Typical LLM calls per turn:
+- **Memory-only path: 2** (understand + memory answer).
+- **Fast path: 3** (understand + memory check + Fast draft). *Note:* if memory recall is disabled in
+  settings, stage 2 skips its LLM call so the fast path costs fewer LLM calls.
+- **Deep/RAG path: 4** (+ RAG draft).
+- **Full path: 5+** (understand + memory check + 2 drafts + agent loop and judge calls).
+
+### Draft streaming vs answer streaming (`step_progress` vs `token`)
+
+- Stages 5 and 6 stream their **unverified drafts** via **`step_progress`** events keyed to the active
+  step's `id` (`step_id`). In `ChatSpineLadder`, `liveTextById[step.id]` (`stepLiveText`) renders those
+  deltas inside the **running trace step's body** with `[[SUFFICIENT:…]]` markers stripped client-side as
+  well. **Draft text never enters the visible answer box.**
+- When self-check passes (or memory answers directly), the cascade strips the marker server-side with a
+  regex (`_SUFF_RE` / `_MEM_ANS_RE`) and emits only the **clean final answer** as **`token`** events into
+  the answer stream. Stage 7 forwards inner Agentic `token` events live because the inner pipeline's
+  own answer flow is already the judged/final text it emits.
+
+### Persistence, reload & display format
+
+- The router's `chat_stream` SSE loop appends a `TraceStep` into `chat_messages.steps` **only on
+  `type == "step"`** frames. Completed cascade stages therefore persist server-side in Postgres with
+  their messages and reload in thread history; `step_start` and `step_progress` are **live-only**.
+- **`AnswerBlock` renders by current UI `mode`:** turns displayed in Simple mode use the spine ladder +
+  T1 Document Bucket, and turns displayed in Advanced mode use classic steps + S1 sources. Switching a
+  thread's UI mode between Simple and Advanced switches the display format of its turns; old pre-update
+  turns simply carry the classic steps they recorded at the time.
+
+### Option B spine ladder (`apps/ui/src/ChatSpineLadder.tsx`)
+
+- Vertical hairline with numbered stages `1.`..`N.` and status dots (green done / pulsing blue running).
+- All sections are **expanded during the run AND kept expanded after finish** (`afterFinish: "keep"`
+  — user-chosen UX). Only a manual per-stage click collapses a stage (tracked in a `closedKeys` set);
+  starting a **new run resets `closedKeys`**.
+- Running stages show live draft/tool text from `liveTextById[step.id]`; completed stages show
+  `step.detail` lines (rich memory, KAG and RAG flow content), `duration_ms` (`formatStepMs`) and a
+  combined input+output token chip.
+- `ChatPanel` auto-scrolls the transcript during Simple runs on answer tokens, `steps.length` and
+  `stepLiveText` character changes. Question rows use `.cs-simple-turn` (thin left-border hairline, no
+  bubble box or `D` avatar header). Inline `[n]` Markdown citations stay clickable.
+
+### T1 Document Bucket, Good/Favorites & Favorites modal
+
+- **`DocumentBucket.tsx`** replaces Simple's old collapsed `InlineSourcesS1` + `MemorySourcesStrip`
+  whenever citations are non-empty. Bucket title is derived from the question (trailing `?` removed,
+  ≤ 64 chars).
+- **List | Thumbnails toggle** (`aria-pressed`): defaults to `"big"` thumbnails; preference stored
+  globally in localStorage `doktok.chat.bucketViewMode`.
+- **Thumbnails mode:** 2-column big thumbnail grid rendered with `<AuthImg cached ...>` (shared bounded
+  concurrency + two-tier memory/Cache Storage thumbnail cache since **#1088**) using
+  `documentThumbnailUrl(docId)` with a fallback icon on failure, and `filename` + `p.X · match%` below.
+- **Lightbox modal:** clicking a thumbnail opens a full-size modal (`role="dialog"`; backdrop click, ✕
+  or Escape closes) with large thumbnail, best snippet, **Good** / **Favorite** buttons and an
+  **Open document** button. Clicking a **List** row opens the document preview rail via `onOpenDocument`
+  (`openInRail`).
+- **Good & Favorite prefs (`apps/ui/src/chatBucketPrefs.ts`):** persisted in localStorage under
+  per-tenant key `doktok.chat.buckets.v1.<tenant_id>`, where a bucket key is its sorted `docIds` joined
+  by `"|"`. Both buttons expose `aria-pressed`.
+  - **Good** toggles a quality flag on the bucket (and syncs the flag onto an existing favorite entry).
+  - **Favorite** adds or removes the whole bucket from the Favorites list (`getFavoriteBuckets()`,
+    sorted newest first) and broadcasts a custom `window` event so open views stay in sync.
+  - **Caveat:** Good flags and Favorite buckets are currently **browser-local (localStorage), not yet
+    server-synced** across devices or browsers. Thread answers, citations and steps **are** persisted
+    server-side in Postgres.
+- **Favorites list UI (`apps/ui/src/FavoritesListModal.tsx`):** modal (`role="dialog"`,
+  `aria-label="Favorites"`) listing favorited buckets with title, document count, Good badge, date,
+  thumbnail strip and an `Unstar` button to remove a favorite. Opened by the **Overview Simple Favorites
+  quick tile** (`OverviewPanel.tsx`); clicking a thumbnail inside calls App's `onOpenDocument`
+  (`setOpenDoc`) to open `DocumentDetail` directly and closes the modal. Overview's Simple **Chat** quick
+  tile navigates to Chat in Simple mode (`changeUiMode("simple")` + `navigate("chat")`, **#1079**); the
+  Search and History quick tiles remain placeholders.
+
+---
+
+## 9. SSE protocol reference
 
 SSE frames are formatted by `_sse` in `chat.py` as `event: <type>\ndata: <json>\n\n` (the UI parser
 `parseSse` in `api.ts` splits on blank lines and reads `data:` lines, tolerating malformed frames by
@@ -294,13 +453,13 @@ skipping them).
 | --- | --- | --- | --- |
 | `meta` | Pipelines / shortcuts | `rewritten_query`, `filters` | UI filter/rewrite pills; turn shell |
 | `step_start` | Pipelines, Agentic tools, Judge | `trace_step` (`status="running"`), `delta` | Live step row with timer (not persisted alone) |
-| `step_progress` | Agentic draft / step updates | `step_id`, `delta` | Live step body text (not persisted alone) |
+| `step_progress` | Agentic draft / step updates; Simple auto-cascade stages 5–6 drafts and stage 7 tool/judge lines | `step_id`, `delta` | Live step body text (Simple spine shows it live, markers stripped; not persisted alone) |
 | `step` | Completed stage / tool / judge | `trace_step` (`status`, `duration_ms`, summaries, `hit_count`, token usage), `verdict` | Appended to persisted `steps` list (once per step) |
 | `reasoning` | Models when reasoning on | `delta` | Live reasoning buffer; saved in `chat_messages.reasoning` |
 | `token` | Compose / refusal / shortcuts / Agentic post-judge | `delta` | Concatenated into `chat_messages.content` |
 | `memory` | **Router only**, once before first `token`/`reasoning`/`sources`/`done` | `memories: MemorySource[]`, `saved_memories: MemorySource[]` | Renders memory chips; `memories` persisted on message |
 | `ranking` | Pipelines before `sources` | `ranking: RankedChunk[]` | Saved on message (Advanced diagnostics) |
-| `sources` | End of turn / shortcuts | `citations: Citation[]` (with `cited` flags) | S1 source cards + clickable inline `[n]`; saved on message |
+| `sources` | End of turn / shortcuts (in Simple auto-cascade: once — early exit, draft pass or deduplicated stage 7) | `citations: Citation[]` (with `cited` flags) | Simple T1 Document Bucket (or *Answered from memory* note when empty) / Advanced S1 source cards + clickable inline `[n]`; saved on message |
 | `metrics` | Just before `done` | `TurnMetrics` (`total_ms`, `prompt_tokens`, `answer_tokens`, `reasoning_ms`, etc.) | Saved on message |
 | `done` | Terminal success frame | `grounded: bool` | Completes turn (`grounded=false` on refusal/error/unverified) |
 | `error` | Router/pipeline catch-all | `message` | User-safe error banner; followed by `done(grounded=false)`; semaphore released |
@@ -311,7 +470,7 @@ opening `#/chat?thread=<id>` restores the same answer, trace and memory chips.
 
 ---
 
-## 9. Memory integration (summary — full details in ADR-0027)
+## 10. Memory integration (summary — full details in ADR-0027)
 
 - **Recall (`Use memories` / `memory_read`):** router builds a `recall_memories` callback that calls
   `Mem0LongTermMemoryService.recall` (Mem0 hybrid search with `threshold` =
@@ -328,7 +487,7 @@ opening `#/chat?thread=<id>` restores the same answer, trace and memory chips.
 
 ---
 
-## 10. Voice input (Chrome Web Speech API) & answer language
+## 11. Voice input (Chrome Web Speech API), flag picker & answer language
 
 DokTok's chat supports **browser voice dictation** through Chrome's Web Speech API — no server audio
 upload, no Python speech library and no change to the Chat with Documents logic after transcription:
@@ -340,29 +499,66 @@ upload, no Python speech library and no change to the Chat with Documents logic 
   the instance's `results` list; when Chrome closes a recognition session after silence and the session
   auto-restarts, already-finalized text is folded into `committedBase` so earlier words are neither lost
   nor repeated.
-- **Option E voice mode stage (user-chosen UX, #1005):** a dedicated **Voice mode** stage above the
-  composer with `DE` / `EN` / `RO` language chips, a large breathing mic/stop orb, state headline
-  (`Ready` / `Listening · <Lang>` / `Searching & thinking…` / `Answering…`), live transcript in the
-  stage (`final` + italic `interim`), `Type instead` text toggle and two stage switches:
-  **Read answers aloud** (default **on**) and **Hands-free continue listening** (default **off**).
-  **Auto-send on stop** is default **on** (also adjustable in `+` options).
-- **Into normal Chat:** stopping the orb sends the transcript through normal Chat with Documents
-  (auto-send on), passing `query_language` so answers and read-aloud speech use the spoken language.
-  With auto-send turned off, the transcript is placed in the text composer for review instead.
-  **Read aloud** uses Chrome `speechSynthesis` (`tts.ts`, `cleanTextForSpeech` strips `[n]` citation
-  markers and markdown), selects a matching system voice for `de-DE`/`en-US`/`ro-RO` and supports
-  **barge-in** (starting a new dictation or switching/resetting a thread stops speech immediately).
-  Unchecking `Read answers aloud` stops speech instantly. **Hands-free continue listening**, when
-  enabled, re-opens dictation after the spoken answer ends (after the `speechSynthesis` `end` event
-  when reading aloud, or after completion when muted). `chatStream` passes the voice language as
-  `ChatRequest.query_language` (e.g. `"de"`). Between transcription and streaming answer it runs the
-  exact same pipeline (SQL shortcuts, Quick/Deep/Agentic, retrieval, tools, SSE, memory).
-- **Answer in the asked language (`query_language` → `answer_language`):** `resolve_answer_language`
-  (`core/doktok_core/chat/language.py`) resolves the ISO code (or detects from text via seeded
-  `langdetect` when hint is non-empty/unknown). `build_answer_prompt` (Quick/Deep) and the Pydantic AI
-  Agentic instructions add a strict rule to answer **entirely in that language** even when excerpts or
-  web results are in another language. Refusal sentences are localized for `de`/`en`/`ro` and
-  `is_refusal_text` recognizes all three so `grounded=false` and source withholding stay correct.
+
+### Simple mode voice flag picker & slim composer (#1083)
+
+In **Simple mode** the separate Write/Speak switch row and the DE/EN/RO voice language chips row are
+hidden. Voice lives directly on the single composer row:
+
+- **Composer row layout:** `+` button (`aria-label="Composer options"`, opening a menu with
+  `Use memories`, `Learn memories`, `Incognito` and voice settings) · **mic button** ·
+  `<textarea aria-label="Question">` (`Ask or speak…` placeholder, Enter sends / Shift+Enter newline,
+  disabled while streaming) · **Stop** button while streaming else **↑** submit (`aria-label="Ask"`).
+  While listening, a compact live status line (`Listening (<Lang>): …`) shows interim speech above the row.
+- **Mic states:** idle `aria-label="Speak question (choose language)"` with `aria-haspopup="menu"`;
+  while listening `aria-label="Stop voice dictation"` with a red active state (`is-on`).
+- **Voice flag picker popover:** clicking the idle mic in Simple toggles a compact popover
+  `.voice-lang-pop` (`role="menu"`, `aria-label="Voice language"`) above the composer with three flag
+  buttons (each `role="menuitem"`):
+  - 🇬🇧 **EN** — `aria-label="Speak in English"` (`en` / `en-US`)
+  - 🇩🇪 **DE** — `aria-label="Speak in Deutsch"` (`de` / `de-DE`)
+  - 🇷🇴 **RO** — `aria-label="Speak in Română"` (`ro` / `ro-RO`)
+
+  The current `voiceLang` is highlighted (`.active`). **Outside click** or **Escape** closes the popover
+  **without** starting speech recognition.
+- **Immediate start with explicit override:** choosing a flag calls `selectVoiceLang(code)` (persists
+  localStorage `doktok.voice.lang`), closes the popover and calls `toggleVoiceInput(code)`. The explicit
+  `langOverride` parameter starts dictation **immediately in the chosen language**, avoiding stale React
+  `voiceLang` state on the same tick.
+- **Stop & auto-send:** while listening, clicking the mic calls `toggleVoiceInput()` to stop and
+  **auto-send** the transcript (respecting `autoSendVoice`, default **true** — adjustable in `+` options;
+  when false the transcript fills the composer for review instead). The request carries
+  `ChatRequest.query_language` (e.g. `"de"`), and with TTS enabled the answer is spoken aloud in the
+  spoken language.
+
+### Advanced Write/Speak & Option E voice stage
+
+In **Advanced** mode the classic **Write / Speak** switch and DE/EN/RO language chips remain visible. In
+Speak mode an **Option E voice mode stage** (`role="region" aria-label="Voice mode"`, #1005) renders above
+the composer with `DE` / `EN` / `RO` chips, a large mic/stop orb, state headline (`Ready` /
+`Listening · <Lang>` / `Searching & thinking…` / `Answering…`), live transcript, `Type instead` toggle
+and **Read answers aloud** (default on) / **Hands-free continue listening** (default off) switches.
+**Read aloud** uses Chrome `speechSynthesis` (`tts.ts`, `cleanTextForSpeech` strips `[n]` citation
+markers and markdown), selects a matching system voice for `de-DE`/`en-US`/`ro-RO` and supports
+**barge-in** (starting a new dictation or switching/resetting a thread stops speech immediately).
+`chatStream` passes the voice language as `ChatRequest.query_language`. Between transcription and the
+streaming answer both UI modes run the exact same pipeline (SQL shortcuts, Simple auto-cascade or
+Advanced Quick/Deep/Agentic, retrieval, tools, SSE, memory).
+
+### Answer language resolution & typed auto-detect (#1083)
+
+- **`resolve_answer_language` / `_auto_answer_language` (`core/doktok_core/chat/language.py` and
+  `routers/chat.py`):**
+  - For a spoken flag choice (`ChatRequest.query_language` non-None, e.g. `"de"`, `"ro"`, `"en"` or
+    `"de-DE"`), `resolve_answer_language` pins that language — **the spoken choice always wins**.
+  - For typed Simple-mode text (`query_language is None`), `_auto_answer_language` calls
+    `detect_question_language(question)` (seeded `langdetect` among `de`/`en`/`ro`, probability ≥ **0.45**,
+    min 6 chars) with fallback **`"en"`** so typed questions are answered in the language they were
+    written in.
+  - `build_answer_prompt` (Quick/Deep/auto-cascade drafts) and the Pydantic AI Agentic instructions add a
+    strict rule to answer **entirely in that language** even when excerpts or web results are in another
+    language. Refusal sentences are localized for `de`/`en`/`ro` and `is_refusal_text` recognizes all three
+    so `grounded=false` and source withholding stay correct.
 - **Permissions-Policy:** the Caddy SPA config sends `Permissions-Policy: microphone=(self), camera=(self),
   geolocation=()` (camera allowed for same-origin document scanner; script-src includes `'wasm-unsafe-eval' 'unsafe-eval'` for OpenCV WASM/embind).
 
@@ -384,7 +580,7 @@ upload, no Python speech library and no change to the Chat with Documents logic 
   language- and browser-dependent (Chrome documents `de-DE` and `en-US` packs; `ro-RO` on-device support
   varies — the UI checks and reports availability honestly). Audio never touches DokTok's server.
 
-## 10. Configuration & deployment notes
+## 12. Configuration & deployment notes
 
 See the filterable table in the [interactive HTML](chat-with-documents.html#config) or the env vars below
 (prefix `DOKTOK_` in `core/doktok_core/config.py`):
@@ -411,15 +607,17 @@ enumeration slot-filling, Quick answers and Mem0 extraction; `rag` purpose drive
 judge and titles; the agentic bundle drives Level 3 loop steps. Tenant `no_egress` posture overrides
 OpenAI/off-host Ollama selection (`EgressBlocked` / Deep fallback).
 
-## 11. Source code map
+## 13. Source code map
 
 | Area | Files |
 | --- | --- |
-| Chat endpoints, SSE & persistence | `apps/backend/doktok_api/routers/chat.py` |
+| Chat endpoints, SSE, `_auto_answer_language` & persistence | `apps/backend/doktok_api/routers/chat.py` |
 | Self-scoped memory endpoints | `apps/backend/doktok_api/routers/memory.py` |
+| Simple auto-cascade & answer language | `core/doktok_core/chat/auto_cascade.py`, `core/doktok_core/chat/language.py` |
 | Quick / Deep / Agentic pipelines | `core/doktok_core/chat/quick.py`, `deep.py`, `agentic_pai.py`, `agentic.py` |
 | Prompt, citations, expansion, summary | `core/doktok_core/chat/pipeline_common.py`, `query_expansion.py`, `summary.py`, `capabilities.py` (`rag/`) |
 | Mem0 engine & Postgres store | `core/doktok_core/memory/service.py`, `storage/postgres/doktok_storage_postgres/mem0_store.py` |
-| Hybrid retrieval & KAG | `retrieval/hybrid/doktok_retrieval_hybrid/retriever.py`, `core/doktok_core/knowledge_graph/retrieval.py` |
+| Hybrid retrieval, folding & KAG | `retrieval/hybrid/doktok_retrieval_hybrid/retriever.py`, `core/doktok_core/knowledge_graph/retrieval.py`, `docs/architecture/search-and-extraction.md` |
 | Tools & web search | `core/doktok_core/tools/library.py`, `base.py`, `web_search.py`, `apps/backend/doktok_api/web_search.py` |
-| Frontend | `apps/ui/src/ChatPanel.tsx`, `api.ts`, `chatNarration.ts`, `ChatNarrationStream.tsx`, `MemoryPanel.tsx`, `memoryPrefs.ts` |
+| Frontend chat shell & voice | `apps/ui/src/ChatPanel.tsx`, `api.ts`, `speechRecognition.ts`, `tts.ts`, `chatNarration.ts`, `ChatNarrationStream.tsx`, `MemoryPanel.tsx`, `memoryPrefs.ts` |
+| Simple spine, T1 bucket & Favorites UI | `apps/ui/src/ChatSpineLadder.tsx`, `DocumentBucket.tsx`, `chatBucketPrefs.ts`, `FavoritesListModal.tsx`, `OverviewPanel.tsx` |

@@ -2421,6 +2421,44 @@ export async function deleteMemory(id: string): Promise<void> {
   if (!r.ok) throw friendlyHttpError(r.status);
 }
 
+export async function fetchTurnMemorySaves(body: {
+  question: string;
+  answer: string;
+}): Promise<MemorySource[]> {
+  const r = await fetch("/api/v1/chat/memories/turn-saves", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw friendlyHttpError(r.status);
+  return (await r.json()) as MemorySource[];
+}
+
+export async function forgetTurnMemories(body: {
+  question: string;
+  answer: string;
+}): Promise<Memory[]> {
+  const r = await fetch("/api/v1/chat/memories/forget-turn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw friendlyHttpError(r.status);
+  return (await r.json()) as Memory[];
+}
+
+export async function unsuppressTurnMemories(body: {
+  question: string;
+  answer: string;
+}): Promise<void> {
+  const r = await fetch("/api/v1/chat/memories/unsuppress-turn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw friendlyHttpError(r.status);
+}
+
 export async function forgetAllMemories(): Promise<void> {
   const r = await fetch("/api/v1/chat/memories", { method: "DELETE" });
   if (!r.ok) throw friendlyHttpError(r.status);

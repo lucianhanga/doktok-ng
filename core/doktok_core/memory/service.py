@@ -19,6 +19,7 @@ Design:
 from __future__ import annotations
 
 import builtins
+import hashlib
 import logging
 import os
 import tempfile
@@ -88,6 +89,13 @@ def principal_key(tenant_id: str, user_id: str | None) -> str:
     """Opaque non-whitespace Mem0 ``user_id`` combining tenant + user principal."""
     raw = f"{tenant_id}:u:{user_id}" if user_id else f"{tenant_id}:tenant"
     return "_".join(raw.split())
+
+
+def turn_key_for(question: str, answer: str) -> str:
+    """Deterministic id for one Q&A turn (matches learn_from_turn's message slicing)."""
+    q = (question or "").strip()[:2000]
+    a = (answer or "").strip()[:4000]
+    return hashlib.sha256(f"{q}\n{a}".encode()).hexdigest()[:24]
 
 
 def session_scope_for_principal(principal: str) -> str:
@@ -168,6 +176,21 @@ class MemoryStatusTracker:
         self._last_error: str | None = None
         self._last_consolidation_at: datetime | None = None
         self._total_saved: int = 0
+        self._suppressed_turns: set[tuple[str, str]] = set()
+
+    def suppress_turn(self, tenant_id: str, turn_key: str) -> None:
+        with self._lock:
+            self._suppressed_turns.add((tenant_id, turn_key))
+            if len(self._suppressed_turns) > 4096:
+                self._suppressed_turns = set(list(self._suppressed_turns)[2048:])
+
+    def unsuppress_turn(self, tenant_id: str, turn_key: str) -> None:
+        with self._lock:
+            self._suppressed_turns.discard((tenant_id, turn_key))
+
+    def is_turn_suppressed(self, tenant_id: str, turn_key: str) -> bool:
+        with self._lock:
+            return (tenant_id, turn_key) in self._suppressed_turns
 
     def record_success(self, saved: int) -> None:
         with self._lock:
@@ -583,8 +606,11 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
         a = (answer or "").strip()
         if len(q) < 12 or len(a) < 12 or is_refusal_text(a):
             return []
+        turn_key = turn_key_for(q, a)
+        if self._tracker.is_turn_suppressed(tenant_id, turn_key):
+            return []
         try:
-            metadata: dict[str, Any] = {"origin": "auto"}
+            metadata: dict[str, Any] = {"origin": "auto", "turn_key": turn_key}
             if thread_id:
                 metadata["thread_id"] = thread_id
             engine, principal = self._engine_for(tenant_id, user_id)
@@ -619,12 +645,25 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
                 saved.append(self._to_memory(tenant_id, VectorHit(id=mid, payload=payload)))
                 if len(saved) >= 5:
                     break
+            if self._tracker.is_turn_suppressed(tenant_id, turn_key):
+                for m in saved:
+                    self.delete_memory(tenant_id, user_id, m.id)
+                return []
             self._tracker.record_success(len(saved))
             return saved
         except Exception as exc:  # noqa: BLE001 - background learning must not break the turn
             self._tracker.record_error(str(exc))
             logger.warning("Mem0 memory consolidation failed: %s", exc)
             return []
+
+    def turn_memories(self, tenant_id: str, user_id: str | None, turn_key: str) -> list[Memory]:
+        principal = principal_key(tenant_id, user_id)
+        hits = self._store.vector_list(
+            tenant_id, principal, filters={"turn_key": turn_key}, top_k=20
+        )
+        return [
+            self._to_memory(tenant_id, h) for h in hits if str(h.payload.get("data") or "").strip()
+        ]
 
     def list_memories(
         self,

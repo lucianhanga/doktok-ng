@@ -550,6 +550,17 @@ Typical LLM calls per turn:
   Ticks persist across tab switches. An optional `Description` toggle edits the saved description (default
   = plain answer text), and `Unstar` removes the favorite. Save / Update / Unstar all show the standard
   `ActionToast` with **5s Undo**.
+- **Good / Not good & memory feedback (#1124):** `Good` and `Not good` are mutually exclusive per-bucket
+  ratings persisted in `chatBucketPrefs` (`notGood` map alongside `good`). **Not good** suppresses this
+  turn's pending background auto-learning and deletes already-learned memories of that turn
+  (`POST /api/v1/chat/memories/forget-turn` plus deleting explicit `saved_memories` via
+  `DELETE /chat/memories/{id}`), with a standard **5s Undo** toast that lifts suppression and re-creates
+  deleted items. Background auto-learned memories are tagged with `turn_key` (`turn_key_for(question,
+  answer)`, SHA-256 24 hex) in `learn_from_turn`; the Simple bucket polls
+  `POST /api/v1/chat/memories/turn-saves` to show a purple outline `Saved to memory (N)` chip (click to
+  expand texts) and a `Saved to memory` toast with **Undo** (= forget) when new items are learned after
+  mount. Composer `☰` sits outside the bordered pill (`chat-simple-outer` + `chat-simple-pill`), `↑` send
+  and mic are 32px aligned, and bucket lightbox / phone sheet are constrained inside `100vw`.
 - **Good & Favorites prefs (`chatBucketPrefs.ts`):** per-tenant localStorage `doktok.chat.buckets.v1.<tenant_id>`
   keyed by sorted `docIds` joined with `"|"`; `Good` flag and Favorite buckets stay browser-local (not yet
   server-synced), while answers, citations and steps are persisted in Postgres.

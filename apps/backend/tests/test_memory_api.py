@@ -276,3 +276,55 @@ def test_explicit_remember_command_and_incognito(monkeypatch: pytest.MonkeyPatch
     assert inc_mem_ev["memories"] == []
     assert len(client.get("/api/v1/chat/memories", headers=h1).json()) == 1
     assert len(threads.get_messages("tenant-a", tid)) == before_count
+
+
+def test_turn_saves_forget_and_unsuppress_endpoints_are_principal_scoped() -> None:
+    from doktok_core.memory.service import MemoryStatusTracker, turn_key_for
+
+    q = "Wann hat Viviana die deutsche Staatsbürgerschaft erhalten?"
+    a = "Viviana erhielt die deutsche Staatsbürgerschaft am 14.03.2019."
+    tk = turn_key_for(q, a)
+
+    class _LearnLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, prompt: str) -> str:
+            self.calls += 1
+            return '{"memory": [{"text": "Viviana wurde am 14.03.2019 eingebürgert"}]}'
+
+    llm = _LearnLLM()
+    tracker = MemoryStatusTracker()
+    msvc = Mem0LongTermMemoryService(
+        store=InMemoryLongTermMemoryStore(),
+        llm_factory=lambda: llm,
+        embedder=_HashEmbedder(),
+        tracker=tracker,
+    )
+    learned = msvc.learn_from_turn("tenant-a", "u1", q, a, thread_id="t1")
+    assert len(learned) == 1
+
+    client, _ = _client(msvc_override=msvc)
+    h1 = _bearer("u1")
+    h2 = _bearer("u2")
+    body = {"question": q, "answer": a}
+
+    r1 = client.post("/api/v1/chat/memories/turn-saves", json=body, headers=h1)
+    assert r1.status_code == 200 and [x["id"] for x in r1.json()] == [learned[0].id]
+    # Another user cannot see or forget u1's turn memories
+    assert client.post("/api/v1/chat/memories/turn-saves", json=body, headers=h2).json() == []
+    assert client.post("/api/v1/chat/memories/forget-turn", json=body, headers=h2).json() == []
+    assert client.post("/api/v1/chat/memories/turn-saves", json=body, headers=h1).status_code == 200
+
+    # forget-turn suppresses future background learn AND deletes current saved items
+    rf = client.post("/api/v1/chat/memories/forget-turn", json=body, headers=h1)
+    assert rf.status_code == 200 and len(rf.json()) == 1
+    assert client.post("/api/v1/chat/memories/turn-saves", json=body, headers=h1).json() == []
+    calls_before = llm.calls
+    assert msvc.learn_from_turn("tenant-a", "u1", q, a, thread_id="t1") == []
+    assert llm.calls == calls_before
+    assert tracker.is_turn_suppressed("tenant-a", tk)
+
+    # unsuppress-turn lifts the suppression
+    ru = client.post("/api/v1/chat/memories/unsuppress-turn", json=body, headers=h1)
+    assert ru.status_code == 200 and not tracker.is_turn_suppressed("tenant-a", tk)

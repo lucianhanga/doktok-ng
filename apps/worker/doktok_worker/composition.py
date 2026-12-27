@@ -42,6 +42,7 @@ from doktok_core.ingestion.extract_stage import ExtractStage
 from doktok_core.ingestion.layout import FilesystemLayout
 from doktok_core.ingestion.pipeline import IngestionServices
 from doktok_core.knowledge_graph.alias import resolve_tenant_aliases
+from doktok_core.knowledge_graph.resolver import run_auto_unite_pass
 from doktok_core.security.egress import (
     EgressBlocked,
     openai_egress_allowed,
@@ -889,9 +890,17 @@ def build_services(
     def post_reconcile() -> None:
         nonlocal last_kg_auto_merge
         for tenant_id in watched_tenants:
-            resolve_tenant_aliases(knowledge_graph_repo, tenant_id)
-        # Optional ongoing Tier-A PERSON auto-merge (#970): OFF by default so silent background
-        # merges never run before the user approves the initial dry-run wave via the API/UI.
+            try:
+                resolve_tenant_aliases(
+                    knowledge_graph_repo,
+                    tenant_id,
+                    audit=audit_log,
+                    actor="kg-alias-worker",
+                    actor_kind="worker",
+                )
+            except Exception:  # noqa: BLE001 - never let one tenant's fold stop maintenance
+                logger.exception("alias pass failed for tenant %s", tenant_id)
+
         import time as _time
 
         now = _time.monotonic()
@@ -900,27 +909,30 @@ def build_services(
             and now - last_kg_auto_merge >= settings.kg_auto_merge_interval_seconds
         ):
             last_kg_auto_merge = now
-            from doktok_core.knowledge_graph.resolver import run_person_resolution
-
             for tenant_id in watched_tenants:
                 try:
-                    res = run_person_resolution(
+                    summary = run_auto_unite_pass(
                         knowledge_graph_repo,
+                        audit_log,
                         tenant_id,
-                        apply=True,
-                        include_llm=False,
                         actor="kg-auto-merge-worker",
+                        actor_kind="worker",
+                        trigger="worker_schedule",
                     )
-                    if res.merged_count:
+                    if summary.merged_groups:
                         logger.info(
-                            "kg auto-merge tenant %s: folded %d person node(s)",
+                            "kg auto-merge scheduled: folded %d alias(es) across %d group(s) "
+                            "for tenant %s (logged in Activity)",
+                            summary.merged_aliases,
+                            summary.merged_groups,
                             tenant_id,
-                            res.merged_count,
                         )
                 except RuntimeError:
                     logger.info(
                         "kg auto-merge skipped for tenant %s (another run active)", tenant_id
                     )
+                except Exception:  # noqa: BLE001 - one tenant failure must not stop others
+                    logger.exception("scheduled auto-merge failed for tenant %s", tenant_id)
 
     # Insights embedding map (ADR-0016, M7.1): a tenant-aggregate projection job, drained from the
     # recompute queue. The reducer reuses the chunk repo's embeddings; projections are cached.

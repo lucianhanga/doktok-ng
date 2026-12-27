@@ -1,7 +1,12 @@
+from doktok_contracts.schemas import AuditEvent, EntityType, KgEntity, KgEntityMention
+from doktok_core.config import Settings
+from doktok_core.knowledge_graph.alias import resolve_tenant_aliases
+from doktok_core.knowledge_graph.inmemory import InMemoryKnowledgeGraphRepository
 from doktok_core.knowledge_graph.resolver import (
     ResolutionCluster,
     cluster_group_docs,
     qualifies_for_auto_unite,
+    run_auto_unite_pass,
 )
 
 
@@ -24,22 +29,23 @@ def _cl(
 
 
 def test_docs_threshold_is_strictly_greater_than_5() -> None:
-    # Total 5 docs with 80% on survivor: NOT eligible (needs > 5).
+    # Total 5 docs with high share: NOT eligible (needs > 5).
     c5 = _cl(4, (1,))
     assert cluster_group_docs(c5) == 5
     assert qualifies_for_auto_unite(c5) is False
-    # Total 6 docs with > 75% on survivor: eligible.
+    # Total 6 docs with > 70% on survivor: eligible.
     c6 = _cl(5, (1,))
     assert cluster_group_docs(c6) == 6
     assert qualifies_for_auto_unite(c6) is True
 
 
-def test_share_threshold_is_strictly_greater_than_75_percent() -> None:
-    # Exactly 0.75 (6 of 8) is NOT eligible; above 0.75 is eligible.
-    eq = _cl(6, (2,))
-    assert eq.canonical_docs / cluster_group_docs(eq) == 0.75
+def test_share_threshold_is_strictly_greater_than_70_percent() -> None:
+    # Exactly 0.70 (7 of 10) is NOT eligible; above 0.70 (5 of 7 = 71.4%) IS eligible.
+    eq = _cl(7, (3,))
+    assert eq.canonical_docs / cluster_group_docs(eq) == 0.7
     assert qualifies_for_auto_unite(eq) is False
-    above = _cl(7, (1,))
+    above = _cl(5, (2,))
+    assert 5 / 7 > 0.7
     assert qualifies_for_auto_unite(above) is True
 
 
@@ -52,3 +58,120 @@ def test_custom_thresholds_respected() -> None:
     c = _cl(3, (1,))
     assert qualifies_for_auto_unite(c, min_docs_exclusive=3, min_share_exclusive=0.5) is True
     assert qualifies_for_auto_unite(c, min_docs_exclusive=4, min_share_exclusive=0.5) is False
+
+
+class _Audit:
+    def __init__(self) -> None:
+        self.events: list[AuditEvent] = []
+
+    def record(self, event: AuditEvent) -> None:
+        self.events.append(event)
+
+    def list_events(self, tenant_id: str, **kwargs: object) -> list[AuditEvent]:
+        return [e for e in self.events if e.tenant_id == tenant_id]
+
+
+def _person(eid: str, name: str) -> KgEntity:
+    return KgEntity(
+        id=eid,
+        tenant_id="tenant-a",
+        entity_type=EntityType.PERSON,
+        normalized_value=name.lower(),
+        display_name=name,
+    )
+
+
+def _mention(doc_id: str, eid: str, val: str) -> KgEntityMention:
+    return KgEntityMention(
+        mention_id=f"{doc_id}-{eid}",
+        tenant_id="tenant-a",
+        canonical_entity_id=eid,
+        document_id=doc_id,
+        entity_type=EntityType.PERSON,
+        normalized_value=val,
+    )
+
+
+def test_run_auto_unite_pass_audits_worker_merges_and_is_idempotent() -> None:
+    kg = InMemoryKnowledgeGraphRepository()
+    kg.upsert_entities(
+        [
+            _person("canon", "viviana-cornelia cotirlea"),
+            _person("v1", "frau viviana cotirlea"),
+            _person("v2", "cotirleaviviana"),
+        ]
+    )
+    for i in range(5):
+        kg.replace_mentions_for_document(
+            "tenant-a", f"d{i}", [_mention(f"d{i}", "canon", "viviana-cornelia cotirlea")]
+        )
+    kg.replace_mentions_for_document(
+        "tenant-a", "dv1", [_mention("dv1", "v1", "frau viviana cotirlea")]
+    )
+    audit = _Audit()
+
+    summary = run_auto_unite_pass(
+        kg,
+        audit,
+        "tenant-a",
+        actor="kg-auto-merge-worker",
+        actor_kind="worker",
+        trigger="worker_schedule",
+    )
+    assert summary.merged_groups == 1
+    assert summary.merged_aliases >= 1
+    auto = [e for e in audit.events if e.event_type == "entity.auto_merged"]
+    assert len(auto) == 1
+    ev = auto[0]
+    assert ev.actor == "kg-auto-merge-worker"
+    assert ev.actor_kind == "worker"
+    assert ev.metadata["trigger"] == "worker_schedule"
+    assert ev.record_kind == "entity"
+
+    again = run_auto_unite_pass(kg, audit, "tenant-a", trigger="worker_schedule")
+    assert again.merged_groups == 0
+    assert len([e for e in audit.events if e.event_type == "entity.auto_merged"]) == 1
+
+
+def test_resolve_tenant_aliases_logs_every_fold_in_activity() -> None:
+    kg = InMemoryKnowledgeGraphRepository()
+    kg.upsert_entities(
+        [
+            KgEntity(
+                id="a1",
+                tenant_id="tenant-a",
+                entity_type=EntityType.ORG,
+                normalized_value="m-net",
+            ),
+            KgEntity(
+                id="c1",
+                tenant_id="tenant-a",
+                entity_type=EntityType.ORG,
+                normalized_value="m-net telekommunikations gmbh",
+            ),
+        ]
+    )
+    audit = _Audit()
+    merged = resolve_tenant_aliases(
+        kg, "tenant-a", audit=audit, actor="kg-alias-worker", actor_kind="worker"
+    )
+    assert merged == 1
+    auto = [e for e in audit.events if e.event_type == "entity.auto_merged"]
+    assert len(auto) == 1
+    assert auto[0].metadata["method"] == "alias_containment"
+    assert auto[0].metadata["trigger"] == "worker_alias_pass"
+    assert auto[0].actor_kind == "worker"
+
+    assert resolve_tenant_aliases(kg, "tenant-a", audit=audit) == 0
+    assert len([e for e in audit.events if e.event_type == "entity.auto_merged"]) == 1
+
+
+def test_settings_defaults_are_minute_auto_merge_enabled() -> None:
+    st = Settings(
+        env="test",
+        tenant_tokens={},
+        ollama_base_url="http://127.0.0.1:9",
+        _env_file=None,
+    )  # type: ignore[call-arg]
+    assert st.kg_auto_merge is True
+    assert st.kg_auto_merge_interval_seconds == 60.0

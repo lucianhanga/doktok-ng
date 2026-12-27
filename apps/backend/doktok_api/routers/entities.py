@@ -38,8 +38,7 @@ from doktok_core.knowledge_graph.resolver import (
     AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE,
     AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE,
     ResolutionCluster,
-    cluster_group_docs,
-    qualifies_for_auto_unite,
+    run_auto_unite_pass,
     run_person_resolution,
     unite_warnings,
 )
@@ -406,36 +405,6 @@ class ResolutionAutoMergeBody(BaseModel):
     max_groups_per_run: Annotated[int, Field(ge=1, le=200)] = 100
 
 
-def _auto_unite_cluster(
-    kg: KnowledgeGraphRepository,
-    tenant_id: str,
-    canonical_id: str,
-    alias_ids: list[str],
-    actor: str,
-) -> int:
-    """Fold alias roots into canonical via the transactional unite repository path (undoable)."""
-    unite_fn = getattr(kg, "unite_entities", None)
-    merged_total = 0
-    if callable(unite_fn):
-        for start in range(0, len(alias_ids), 49):
-            chunk = alias_ids[start : start + 49]
-            merged_total += int(
-                unite_fn(
-                    tenant_id,
-                    canonical_id,
-                    chunk,
-                    display_name=None,
-                    actor=actor,
-                    method="auto_unite",
-                )
-            )
-        return merged_total
-    for aid in alias_ids:
-        if kg.merge_entities(tenant_id, canonical_id, aid, method="auto_unite", actor=actor):
-            merged_total += 1
-    return merged_total
-
-
 @router.post("/resolution/auto-merge", response_model=ResolutionReportOut)
 def auto_merge_duplicate_groups(
     body: ResolutionAutoMergeBody,
@@ -445,14 +414,24 @@ def auto_merge_duplicate_groups(
 ) -> ResolutionReportOut:
     """Auto-unite high-confidence PERSON duplicate groups without showing them in the inbox (#1056).
 
-    Rule (defaults): group document support > 5 AND suggested survivor share > 75%. Uses the pure
+    Rule (defaults): group document support > 5 AND suggested survivor share > 70%. Uses the pure
     Tier-A planner for selection and transactional ``unite_entities`` for folding (aliases stay
     searchable, lineage-backed and undoable via split). Each merged group writes one
     ``entity.auto_merged`` audit event; response returns the remaining (unmerged) groups.
     """
     tid = tenant.tenant_id
     try:
-        initial = run_person_resolution(kg, tid, apply=False)
+        summary = run_auto_unite_pass(
+            kg,
+            audit,
+            tid,
+            min_docs_exclusive=body.min_docs_exclusive,
+            min_survivor_share_exclusive=body.min_survivor_share_exclusive,
+            actor=actor_identity(tenant),
+            actor_kind="user",
+            trigger="duplicates_inbox",
+            max_groups_per_run=body.max_groups_per_run,
+        )
     except RuntimeError as exc:
         if "kg_resolution_busy" in str(exc):
             raise HTTPException(
@@ -460,61 +439,6 @@ def auto_merge_duplicate_groups(
                 detail="an entity resolution run is already in progress",
             ) from exc
         raise
-
-    candidates = [
-        cl
-        for cl in initial.clusters
-        if qualifies_for_auto_unite(
-            cl,
-            min_docs_exclusive=body.min_docs_exclusive,
-            min_share_exclusive=body.min_survivor_share_exclusive,
-        )
-    ][: body.max_groups_per_run]
-
-    actor = actor_identity(tenant)
-    auto_groups = 0
-    auto_aliases = 0
-    for cl in candidates:
-        total_docs = cluster_group_docs(cl)
-        share = cl.canonical_docs / total_docs if total_docs else 0.0
-        merged = _auto_unite_cluster(kg, tid, cl.canonical_id, list(cl.alias_ids), actor)
-        if merged <= 0:
-            continue
-        auto_groups += 1
-        auto_aliases += merged
-        result = kg.get_entity(tid, cl.canonical_id)
-        result_label = (
-            (result.display_name or result.normalized_value) if result else cl.canonical_label
-        )
-        record_activity(
-            audit,
-            tid,
-            AuditEventType.ENTITY_AUTO_MERGED,
-            actor=actor,
-            actor_kind="user",
-            record_kind="entity",
-            record_id=result.id if result else cl.canonical_id,
-            description=(
-                f'Auto-united {merged} variant(s) into "{result_label}" — {total_docs} group docs '
-                f"(> {body.min_docs_exclusive}), {share * 100:.1f}% on suggested survivor "
-                f"(> {round(body.min_survivor_share_exclusive * 100)}%)"
-            ),
-            details={
-                "method": "auto_unite",
-                "trigger": "duplicates_inbox",
-                "canonical_id": result.id if result else cl.canonical_id,
-                "canonical_label": result_label,
-                "alias_ids": list(cl.alias_ids),
-                "alias_labels": list(cl.alias_labels),
-                "total_docs": total_docs,
-                "canonical_docs": cl.canonical_docs,
-                "survivor_share": round(share, 4),
-                "min_docs_exclusive": body.min_docs_exclusive,
-                "min_survivor_share_exclusive": body.min_survivor_share_exclusive,
-                "merged_count": merged,
-                "reversible_via": "entity.split",
-            },
-        )
 
     try:
         remaining = run_person_resolution(kg, tid, apply=False)
@@ -533,8 +457,8 @@ def auto_merge_duplicate_groups(
         clusters=[_cluster_out(c) for c in remaining.clusters],
         review=list(remaining.review),
         adjudicated_count=remaining.adjudicated_count,
-        auto_merged_groups=auto_groups,
-        auto_merged_aliases=auto_aliases,
+        auto_merged_groups=summary.merged_groups,
+        auto_merged_aliases=summary.merged_aliases,
     )
 
 

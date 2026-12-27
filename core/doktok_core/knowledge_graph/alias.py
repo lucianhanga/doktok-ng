@@ -28,9 +28,10 @@ from __future__ import annotations
 
 import logging
 
-from doktok_contracts.ports import KnowledgeGraphRepository
-from doktok_contracts.schemas import AliasFold, KgEntity
+from doktok_contracts.ports import AuditLogRepository, KnowledgeGraphRepository
+from doktok_contracts.schemas import AliasFold, AuditEventType, KgEntity
 
+from doktok_core.audit.logger import record_activity
 from doktok_core.knowledge_graph.entity_resolution import is_ordinal_token
 
 logger = logging.getLogger("doktok.kag.alias")
@@ -100,7 +101,14 @@ def compute_alias_folds(entities: list[KgEntity]) -> list[AliasFold]:
     return folds
 
 
-def resolve_tenant_aliases(kg_repo: KnowledgeGraphRepository, tenant_id: str) -> int:
+def resolve_tenant_aliases(
+    kg_repo: KnowledgeGraphRepository,
+    tenant_id: str,
+    *,
+    audit: AuditLogRepository | None = None,
+    actor: str = "kg-alias-worker",
+    actor_kind: str = "worker",
+) -> int:
     """Run the alias-folding pass for one tenant; returns how many nodes were folded.
 
     Cross-document and tenant-level (NOT a per-document feature): it reads every node, computes the
@@ -115,4 +123,33 @@ def resolve_tenant_aliases(kg_repo: KnowledgeGraphRepository, tenant_id: str) ->
     merged = kg_repo.resolve_aliases(tenant_id, folds)
     if merged:
         logger.info("kag alias pass: folded %d entity alias(es) for tenant %s", merged, tenant_id)
+        if audit is not None:
+            by_id = {e.id: e for e in entities}
+            label_by_id = {eid: (e.display_name or e.normalized_value) for eid, e in by_id.items()}
+            for fold in folds:
+                target_name = label_by_id.get(fold.canonical_id, fold.canonical_id)
+                record_activity(
+                    audit,
+                    tenant_id,
+                    AuditEventType.ENTITY_AUTO_MERGED,
+                    actor=actor,
+                    actor_kind=actor_kind,
+                    record_kind="entity",
+                    record_id=fold.canonical_id,
+                    description=(
+                        f'Auto-folded prefix alias "{fold.alias_normalized}" '
+                        f'into "{target_name}" (unique token prefix)'
+                    ),
+                    details={
+                        "method": "alias_containment",
+                        "trigger": "worker_alias_pass",
+                        "canonical_id": fold.canonical_id,
+                        "canonical_label": target_name,
+                        "alias_ids": [fold.alias_id],
+                        "alias_labels": [fold.alias_normalized],
+                        "alias_type": fold.alias_type,
+                        "rule": "unique_longest_token_prefix",
+                        "reversible_via": "entity.split",
+                    },
+                )
     return merged

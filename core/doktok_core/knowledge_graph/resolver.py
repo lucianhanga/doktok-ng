@@ -22,9 +22,14 @@ import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from doktok_contracts.ports import EntityMergeAdjudicator, KnowledgeGraphRepository
-from doktok_contracts.schemas import EntityType, KgEntity, KgMergeSuggestion
+from doktok_contracts.ports import (
+    AuditLogRepository,
+    EntityMergeAdjudicator,
+    KnowledgeGraphRepository,
+)
+from doktok_contracts.schemas import AuditEventType, EntityType, KgEntity, KgMergeSuggestion
 
+from doktok_core.audit.logger import record_activity
 from doktok_core.knowledge_graph.adjudication import adjudicate_suggestions
 from doktok_core.knowledge_graph.entity_resolution import (
     METHOD_TOKEN_SET,
@@ -37,10 +42,10 @@ from doktok_core.knowledge_graph.person_name import clean_person_name
 
 TIER_B_MIN_CONFIDENCE = 0.90
 
-# Auto-unite of high-confidence duplicate groups (#1056): strictly >5 group docs and strictly >75%
+# Auto-unite of high-confidence duplicate groups (#1056): strictly >5 group docs and strictly >70%
 # of document support on the suggested survivor.
 AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE = 5
-AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE = 0.75
+AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE = 0.7
 
 
 @dataclass(frozen=True)
@@ -307,6 +312,120 @@ def qualifies_for_auto_unite(
     if total_docs <= min_docs_exclusive or total_docs <= 0 or not cl.alias_ids:
         return False
     return (cl.canonical_docs / total_docs) > min_share_exclusive
+
+
+@dataclass(frozen=True)
+class AutoUniteSummary:
+    merged_groups: int
+    merged_aliases: int
+
+
+def _fold_auto_unite_cluster(
+    kg: KnowledgeGraphRepository,
+    tenant_id: str,
+    canonical_id: str,
+    alias_ids: list[str],
+    actor: str,
+) -> int:
+    """Fold alias roots via the transactional unite path (undoable, alias table preserved)."""
+    unite_fn = getattr(kg, "unite_entities", None)
+    merged_total = 0
+    if callable(unite_fn):
+        for start in range(0, len(alias_ids), 49):
+            chunk = alias_ids[start : start + 49]
+            merged_total += int(
+                unite_fn(
+                    tenant_id,
+                    canonical_id,
+                    chunk,
+                    display_name=None,
+                    actor=actor,
+                    method="auto_unite",
+                )
+            )
+        return merged_total
+    for aid in alias_ids:
+        if kg.merge_entities(tenant_id, canonical_id, aid, method="auto_unite", actor=actor):
+            merged_total += 1
+    return merged_total
+
+
+def run_auto_unite_pass(
+    kg: KnowledgeGraphRepository,
+    audit: AuditLogRepository | None,
+    tenant_id: str,
+    *,
+    min_docs_exclusive: int = AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE,
+    min_survivor_share_exclusive: float = AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE,
+    actor: str = "kg-auto-merge-worker",
+    actor_kind: str = "worker",
+    trigger: str = "worker_schedule",
+    max_groups_per_run: int = 100,
+) -> AutoUniteSummary:
+    """One automatic duplicate-unite pass: fold qualifying groups and audit EVERY change (#1059).
+
+    Uses the pure Tier-A planner dry-run for selection (non-blocking _RUN_LOCK inside
+    ``run_person_resolution``) and transactional ``unite_entities`` for the fold. Writes one
+    ``entity.auto_merged`` audit event per merged group when ``audit`` is provided; writes nothing
+    when no groups qualify. Does not run a second dry-run (HTTP callers that need remaining
+    clusters can run their own).
+    """
+    initial = run_person_resolution(kg, tenant_id, apply=False)
+    candidates = [
+        cl
+        for cl in initial.clusters
+        if qualifies_for_auto_unite(
+            cl,
+            min_docs_exclusive=min_docs_exclusive,
+            min_share_exclusive=min_survivor_share_exclusive,
+        )
+    ][:max_groups_per_run]
+
+    auto_groups = 0
+    auto_aliases = 0
+    for cl in candidates:
+        total_docs = cluster_group_docs(cl)
+        share = cl.canonical_docs / total_docs if total_docs else 0.0
+        merged = _fold_auto_unite_cluster(kg, tenant_id, cl.canonical_id, list(cl.alias_ids), actor)
+        if merged <= 0:
+            continue
+        auto_groups += 1
+        auto_aliases += merged
+        result = kg.get_entity(tenant_id, cl.canonical_id)
+        result_label = (
+            (result.display_name or result.normalized_value) if result else cl.canonical_label
+        )
+        if audit is not None:
+            record_activity(
+                audit,
+                tenant_id,
+                AuditEventType.ENTITY_AUTO_MERGED,
+                actor=actor,
+                actor_kind=actor_kind,
+                record_kind="entity",
+                record_id=result.id if result else cl.canonical_id,
+                description=(
+                    f'Auto-united {merged} variants into "{result_label}" '
+                    f"({total_docs} docs > {min_docs_exclusive}; "
+                    f"{share * 100:.1f}% survivor > {round(min_survivor_share_exclusive * 100)}%)"
+                ),
+                details={
+                    "method": "auto_unite",
+                    "trigger": trigger,
+                    "canonical_id": result.id if result else cl.canonical_id,
+                    "canonical_label": result_label,
+                    "alias_ids": list(cl.alias_ids),
+                    "alias_labels": list(cl.alias_labels),
+                    "total_docs": total_docs,
+                    "canonical_docs": cl.canonical_docs,
+                    "survivor_share": round(share, 4),
+                    "min_docs_exclusive": min_docs_exclusive,
+                    "min_survivor_share_exclusive": min_survivor_share_exclusive,
+                    "merged_count": merged,
+                    "reversible_via": "entity.split",
+                },
+            )
+    return AutoUniteSummary(merged_groups=auto_groups, merged_aliases=auto_aliases)
 
 
 def _support_for(kg: KnowledgeGraphRepository, tenant_id: str) -> dict[str, tuple[int, int]]:

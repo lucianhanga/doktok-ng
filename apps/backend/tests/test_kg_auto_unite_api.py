@@ -76,7 +76,7 @@ def _seed_kg() -> InMemoryKnowledgeGraphRepository:
     kg = InMemoryKnowledgeGraphRepository()
     kg.upsert_entities(
         [
-            # Group A: 9 total docs, 7/9 = 77.8% on survivor -> qualifies (>5 & >75%)
+            # Group A: 7 total docs, 5/7 = 71.4% on survivor -> qualifies (>5 & >70%, also <75%)
             _p("canon", "viviana-cornelia cotirlea"),
             _p("v1", "frau viviana cotirlea"),
             _p("v2", "cotirleaviviana"),
@@ -89,7 +89,7 @@ def _seed_kg() -> InMemoryKnowledgeGraphRepository:
             _p("j2", "berger josef"),
         ]
     )
-    _seed_docs(kg, "canon", "viviana-cornelia cotirlea", 7, "a")
+    _seed_docs(kg, "canon", "viviana-cornelia cotirlea", 5, "a")
     _seed_docs(kg, "v1", "frau viviana cotirlea", 1, "av1")
     _seed_docs(kg, "v2", "cotirleaviviana", 1, "av2")
     _seed_docs(kg, "b1", "barbara schmidt", 2, "bb1")
@@ -134,7 +134,7 @@ def test_auto_merge_unites_only_qualifying_groups_and_writes_audit() -> None:
     assert amap[("PERSON", "frau viviana cotirlea")] == "canon"
     assert amap[("PERSON", "cotirleaviviana")] == "canon"
     support = kg.node_support_counts(TENANT)
-    assert support["canon"][0] == 9
+    assert support["canon"][0] == 7
 
     # One entity.auto_merged audit event with full rule + lineage detail.
     auto_events = [e for e in audit.events if e.event_type == "entity.auto_merged"]
@@ -145,12 +145,14 @@ def test_auto_merge_unites_only_qualifying_groups_and_writes_audit() -> None:
     assert ev.severity == "info"
     assert ev.phase == "user"
     assert ev.metadata["method"] == "auto_unite"
-    assert ev.metadata["total_docs"] == 9
-    assert ev.metadata["canonical_docs"] == 7
-    assert ev.metadata["survivor_share"] == round(7 / 9, 4)
+    assert ev.metadata["trigger"] == "duplicates_inbox"
+    assert ev.actor_kind == "user"
+    assert ev.metadata["total_docs"] == 7
+    assert ev.metadata["canonical_docs"] == 5
+    assert ev.metadata["survivor_share"] == round(5 / 7, 4)
     assert set(ev.metadata["alias_ids"]) == {"v1", "v2", "v3"}
     assert ev.metadata["min_docs_exclusive"] == 5
-    assert ev.metadata["min_survivor_share_exclusive"] == 0.75
+    assert ev.metadata["min_survivor_share_exclusive"] == 0.7
     assert "Auto-united" in ev.description
 
     # Idempotent: re-running merges nothing new and adds no duplicate audit rows.

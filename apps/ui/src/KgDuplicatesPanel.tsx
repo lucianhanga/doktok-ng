@@ -254,7 +254,7 @@ export function KgDuplicatesPanel({
         let data: KgResolutionReport;
         try {
           data = await autoMergeSuggestedDuplicates(
-            { minDocsExclusive: 5, minSurvivorShareExclusive: 0.75 },
+            { minDocsExclusive: 5, minSurvivorShareExclusive: 0.7 },
             signal,
           );
           const ag = data.auto_merged_groups ?? 0;
@@ -670,7 +670,7 @@ export function KgDuplicatesPanel({
           <>
             {autoNote && (
               <div className="kgd-auto-info" role="status">
-                Auto-united {autoNote.groups} group{autoNote.groups === 1 ? "" : "s"} ({autoNote.aliases} variant{autoNote.aliases === 1 ? "" : "s"} folded) automatically — rule: &gt;5 docs, &gt;75% on survivor.
+                Auto-united {autoNote.groups} group{autoNote.groups === 1 ? "" : "s"} ({autoNote.aliases} variant{autoNote.aliases === 1 ? "" : "s"} folded) automatically — rule: &gt;5 docs, &gt;70% on survivor.
               </div>
             )}
             <div className="kgd-big-stat">
@@ -1078,7 +1078,7 @@ export function KgDuplicatesPanel({
 
       {autoNote && (
         <div className="kgd-auto-info" role="status">
-          Automatically united {autoNote.groups} high-confidence group{autoNote.groups === 1 ? "" : "s"} ({autoNote.aliases} variant{autoNote.aliases === 1 ? "" : "s"} folded into their suggested survivor — rule: &gt;5 documents in group and &gt;75% on survivor). Recorded as <code>entity.auto_merged</code> in Activity; undoable via Unmerge.
+          Automatically united {autoNote.groups} high-confidence group{autoNote.groups === 1 ? "" : "s"} ({autoNote.aliases} variant{autoNote.aliases === 1 ? "" : "s"} folded into their suggested survivor — rule: &gt;5 documents in group and &gt;70% on survivor). Recorded as <code>entity.auto_merged</code> in Activity; undoable via Unmerge.
         </div>
       )}
 

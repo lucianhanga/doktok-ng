@@ -42,7 +42,6 @@ from doktok_core.ingestion.extract_stage import ExtractStage
 from doktok_core.ingestion.layout import FilesystemLayout
 from doktok_core.ingestion.pipeline import IngestionServices
 from doktok_core.knowledge_graph.alias import resolve_tenant_aliases
-from doktok_core.knowledge_graph.resolver import run_auto_unite_pass
 from doktok_core.security.egress import (
     EgressBlocked,
     openai_egress_allowed,
@@ -884,11 +883,10 @@ def build_services(
 
     # KAG alias folding: a tenant-level, cross-document maintenance pass run by the worker after the
     # per-document features drain. It folds entity surface variants into one canonical node and is
-    # idempotent, so re-running is a no-op once the graph is stable.
-    last_kg_auto_merge = 0.0
+    # idempotent, so re-running is a no-op once the graph is stable. Scheduled auto-merge lives
+    # in the backend scheduler (#1064) so /resolution/status can report live progress.
 
     def post_reconcile() -> None:
-        nonlocal last_kg_auto_merge
         for tenant_id in watched_tenants:
             try:
                 resolve_tenant_aliases(
@@ -900,39 +898,6 @@ def build_services(
                 )
             except Exception:  # noqa: BLE001 - never let one tenant's fold stop maintenance
                 logger.exception("alias pass failed for tenant %s", tenant_id)
-
-        import time as _time
-
-        now = _time.monotonic()
-        if (
-            settings.kg_auto_merge
-            and now - last_kg_auto_merge >= settings.kg_auto_merge_interval_seconds
-        ):
-            last_kg_auto_merge = now
-            for tenant_id in watched_tenants:
-                try:
-                    summary = run_auto_unite_pass(
-                        knowledge_graph_repo,
-                        audit_log,
-                        tenant_id,
-                        actor="kg-auto-merge-worker",
-                        actor_kind="worker",
-                        trigger="worker_schedule",
-                    )
-                    if summary.merged_groups:
-                        logger.info(
-                            "kg auto-merge scheduled: folded %d alias(es) across %d group(s) "
-                            "for tenant %s (logged in Activity)",
-                            summary.merged_aliases,
-                            summary.merged_groups,
-                            tenant_id,
-                        )
-                except RuntimeError:
-                    logger.info(
-                        "kg auto-merge skipped for tenant %s (another run active)", tenant_id
-                    )
-                except Exception:  # noqa: BLE001 - one tenant failure must not stop others
-                    logger.exception("scheduled auto-merge failed for tenant %s", tenant_id)
 
     # Insights embedding map (ADR-0016, M7.1): a tenant-aggregate projection job, drained from the
     # recompute queue. The reducer reuses the chunk repo's embeddings; projections are cached.

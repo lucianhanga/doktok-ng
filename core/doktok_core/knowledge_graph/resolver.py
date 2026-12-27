@@ -19,7 +19,7 @@ Survivorship & safety design (MDM / entity-resolution best practices):
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from doktok_contracts.ports import (
@@ -380,6 +380,7 @@ def run_auto_unite_pass(
     actor_kind: str = "worker",
     trigger: str = "worker_schedule",
     max_groups_per_run: int = 100,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> AutoUniteSummary:
     """One automatic duplicate-unite pass: fold qualifying groups and audit EVERY change (#1059).
 
@@ -400,9 +401,11 @@ def run_auto_unite_pass(
         )
     ][:max_groups_per_run]
 
+    if on_progress is not None:
+        on_progress(0, len(candidates))
     auto_groups = 0
     auto_aliases = 0
-    for cl in candidates:
+    for index, cl in enumerate(candidates):
         total_docs = cluster_group_docs(cl)
         share = cl.canonical_docs / total_docs if total_docs else 0.0
         member_entities = kg.get_entities(tenant_id, [cl.canonical_id, *cl.alias_ids])
@@ -414,6 +417,8 @@ def run_auto_unite_pass(
             kg, tenant_id, cl.canonical_id, list(cl.alias_ids), actor, best_label or None
         )
         if merged <= 0:
+            if on_progress is not None:
+                on_progress(index + 1, len(candidates))
             continue
         auto_groups += 1
         auto_aliases += merged
@@ -452,6 +457,8 @@ def run_auto_unite_pass(
                     "reversible_via": "entity.split",
                 },
             )
+        if on_progress is not None:
+            on_progress(index + 1, len(candidates))
     return AutoUniteSummary(merged_groups=auto_groups, merged_aliases=auto_aliases)
 
 
@@ -474,6 +481,11 @@ class ResolutionRunResult:
 
 
 _RUN_LOCK = threading.Lock()
+
+
+def is_resolution_running() -> bool:
+    """True while any in-process ``run_person_resolution`` pass holds the run lock."""
+    return _RUN_LOCK.locked()
 
 
 def run_person_resolution(

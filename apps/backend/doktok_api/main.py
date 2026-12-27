@@ -23,6 +23,7 @@ from starlette.datastructures import State
 
 from doktok_api import __version__
 from doktok_api.dependencies import AdminUser, get_app_settings_repository
+from doktok_api.kg_auto_merge_scheduler import get_or_create_scheduler
 from doktok_api.routers import (
     admin,
     aggregate,
@@ -158,11 +159,17 @@ def _warm_tenant_registry(app: FastAPI) -> None:
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     _record_service_started(app, actor="backend")
     _warm_tenant_registry(app)
-    yield
-    # Close a lazily-created database pool, if one was opened during the app's lifetime.
-    database = getattr(app.state, "database", None)
-    if database is not None:
-        database.close()
+    scheduler = get_or_create_scheduler(app)
+    if app.state.settings.env != "test" and app.state.settings.kg_auto_merge:
+        scheduler.start_background()
+    try:
+        yield
+    finally:
+        scheduler.stop()
+        # Close a lazily-created database pool, if one was opened during the app's lifetime.
+        database = getattr(app.state, "database", None)
+        if database is not None:
+            database.close()
 
 
 def _record_service_started(app: FastAPI, *, actor: str) -> None:
@@ -222,6 +229,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     )
     app.state.settings = settings
     app.state.registry = registry
+    get_or_create_scheduler(app)
 
     # CORS origins are configurable (APP-10; loopback dev origins by default). The bearer token is
     # the real control (ADR-0008); allow_credentials stays False (header auth, no cookie CSRF).

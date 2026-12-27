@@ -748,3 +748,102 @@ test("phone pair Swap toggles survivor used by Approve (#1061)", async () => {
     expect(uc[0].body?.alias_ids).toEqual(["canon-x"]);
   });
 });
+
+function statusPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    running: false,
+    run_phase: null,
+    run_progress: 0,
+    run_started_at: null,
+    next_run_at: new Date(Date.now() + 50_000).toISOString(),
+    server_time: new Date().toISOString(),
+    interval_seconds: 60,
+    guard_active: false,
+    last_duration_ms: 420,
+    last_finished_at: null,
+    last_scheduled_finished_at: null,
+    last_merged_groups: 0,
+    last_merged_aliases: 0,
+    last_trigger: "schedule",
+    last_error: null,
+    enabled: true,
+    ...overrides,
+  };
+}
+
+test("Advanced groups hairline is a pure line with numbers only in tooltip (#1064)", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/resolution/status")) {
+        return new Response(JSON.stringify(statusPayload({ guard_active: true })), { status: 200 });
+      }
+      if (url.includes("/resolution/auto-merge") || url.includes("/resolution/preview")) {
+        return new Response(JSON.stringify(makeReport()), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }),
+  );
+  render(<KgDuplicatesPanel mode="advanced" />);
+  const bar = await screen.findByTestId("kg-resolution-hairline");
+  await waitFor(() =>
+    expect(bar.getAttribute("aria-label")).toMatch(/waiting \(resolution guard active\)/),
+  );
+  expect(bar).toHaveTextContent("");
+  const fill = screen.getByTestId("kg-resolution-hairline-fill");
+  expect(fill.style.backgroundImage).toContain("repeating-linear-gradient");
+});
+
+test("Scheduled auto-merge completion refreshes groups via read-only preview, not auto-merge (#1064)", async () => {
+  let statusCalls = 0;
+  const calls: Array<{ url: string; method: string }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method });
+      if (url.includes("/resolution/status")) {
+        statusCalls += 1;
+        const finished = statusCalls >= 2 ? "2026-12-27T11:00:00Z" : null;
+        return new Response(
+          JSON.stringify(
+            statusPayload({
+              last_scheduled_finished_at: finished,
+              last_finished_at: finished,
+              last_merged_groups: 1,
+              last_merged_aliases: 2,
+            }),
+          ),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/resolution/auto-merge") || url.includes("/resolution/preview")) {
+        return new Response(JSON.stringify(makeReport()), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }),
+  );
+  render(<KgDuplicatesPanel mode="advanced" />);
+  await screen.findByText("Viviana (Cornelia) Cotirlea", { selector: "strong" });
+  await waitFor(
+    () => {
+      const previewPosts = calls.filter(
+        (c) => c.method === "POST" && c.url.includes("/resolution/preview"),
+      );
+      expect(previewPosts.length).toBeGreaterThanOrEqual(1);
+    },
+    { timeout: 5000 },
+  );
+  const autoPosts = calls.filter(
+    (c) => c.method === "POST" && c.url.includes("/resolution/auto-merge"),
+  );
+  expect(autoPosts.length).toBe(1);
+}, 7000);
+
+test("Simple mode does not render the auto-merge hairline (#1064)", () => {
+  installFetchMock();
+  render(<KgDuplicatesPanel mode="simple" />);
+  expect(screen.queryByTestId("kg-resolution-hairline")).toBeNull();
+});

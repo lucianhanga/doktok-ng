@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -38,11 +39,10 @@ from doktok_core.knowledge_graph.resolver import (
     AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE,
     AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE,
     ResolutionCluster,
-    run_auto_unite_pass,
     run_person_resolution,
     unite_warnings,
 )
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from doktok_api.dependencies import (
@@ -53,6 +53,7 @@ from doktok_api.dependencies import (
     get_entity_repository,
     get_knowledge_graph_repository,
 )
+from doktok_api.kg_auto_merge_scheduler import get_or_create_scheduler
 
 router = APIRouter(prefix="/api/v1/entities", tags=["entities"])
 
@@ -405,9 +406,57 @@ class ResolutionAutoMergeBody(BaseModel):
     max_groups_per_run: Annotated[int, Field(ge=1, le=200)] = 100
 
 
+class ResolutionStatusOut(BaseModel):
+    running: bool
+    run_phase: str | None
+    run_progress: float
+    run_started_at: datetime | None
+    next_run_at: datetime | None
+    server_time: datetime
+    interval_seconds: float
+    guard_active: bool
+    last_duration_ms: int | None
+    last_finished_at: datetime | None
+    last_scheduled_finished_at: datetime | None
+    last_merged_groups: int
+    last_merged_aliases: int
+    last_trigger: str | None
+    last_error: str | None
+    enabled: bool
+
+
+def _iso_from_epoch(ts: float | None) -> datetime | None:
+    return datetime.fromtimestamp(ts, UTC) if ts is not None else None
+
+
+@router.get("/resolution/status", response_model=ResolutionStatusOut)
+def get_resolution_status(request: Request, tenant: Tenant) -> ResolutionStatusOut:
+    """Live schedule/progress snapshot for the auto-merge hairline indicator (#1064)."""
+    snap = get_or_create_scheduler(request.app).snapshot(tenant.tenant_id)
+    return ResolutionStatusOut(
+        running=bool(snap["running"]),
+        run_phase=snap["run_phase"],
+        run_progress=float(snap["run_progress"]),
+        run_started_at=_iso_from_epoch(snap["run_started_at"]),
+        next_run_at=_iso_from_epoch(snap["next_run_at"]),
+        server_time=_iso_from_epoch(snap["server_time"]) or datetime.now(UTC),
+        interval_seconds=float(snap["interval_seconds"]),
+        guard_active=bool(snap["guard_active"]),
+        last_duration_ms=snap["last_duration_ms"],
+        last_finished_at=_iso_from_epoch(snap["last_finished_at"]),
+        last_scheduled_finished_at=_iso_from_epoch(snap["last_scheduled_finished_at"]),
+        last_merged_groups=int(snap["last_merged_groups"]),
+        last_merged_aliases=int(snap["last_merged_aliases"]),
+        last_trigger=snap["last_trigger"],
+        last_error=snap["last_error"],
+        enabled=bool(snap["enabled"]),
+    )
+
+
 @router.post("/resolution/auto-merge", response_model=ResolutionReportOut)
 def auto_merge_duplicate_groups(
     body: ResolutionAutoMergeBody,
+    request: Request,
     tenant: Tenant,
     kg: KgRepo,
     audit: Audit,
@@ -420,17 +469,18 @@ def auto_merge_duplicate_groups(
     ``entity.auto_merged`` audit event; response returns the remaining (unmerged) groups.
     """
     tid = tenant.tenant_id
+    scheduler = get_or_create_scheduler(request.app)
     try:
-        summary = run_auto_unite_pass(
-            kg,
-            audit,
+        summary = scheduler.run_tracked(
             tid,
-            min_docs_exclusive=body.min_docs_exclusive,
-            min_survivor_share_exclusive=body.min_survivor_share_exclusive,
+            trigger="duplicates_inbox",
             actor=actor_identity(tenant),
             actor_kind="user",
-            trigger="duplicates_inbox",
+            min_docs_exclusive=body.min_docs_exclusive,
+            min_survivor_share_exclusive=body.min_survivor_share_exclusive,
             max_groups_per_run=body.max_groups_per_run,
+            kg=kg,
+            audit=audit,
         )
     except RuntimeError as exc:
         if "kg_resolution_busy" in str(exc):

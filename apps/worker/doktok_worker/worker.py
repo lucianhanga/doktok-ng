@@ -55,7 +55,7 @@ class IngestionWorker:
         ai_reload: Callable[[], None] | None = None,
         ai_reload_interval: float = 15.0,
         post_reconcile: Callable[[], None] | None = None,
-        post_reconcile_interval: float = 60.0,
+        post_reconcile_interval: float = 30.0,
         heartbeat: Callable[[], None] | None = None,
         heartbeat_interval: float = 15.0,
         is_quiesced: Callable[[], bool] | None = None,

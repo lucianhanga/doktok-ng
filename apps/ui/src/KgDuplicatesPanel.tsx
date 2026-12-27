@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadJSON, saveJSON } from "./persist";
-import { useMediaQuery } from "./hooks";
+import { useInterval, useMediaQuery } from "./hooks";
+import { HairlineProgress } from "./HairlineProgress";
 import type { UiMode } from "./mode";
 import { bestPlainDisplayLabel, plainLabel, summarizeFamilyHints, type FamilyHintSummary } from "./duplicatesStats";
 
@@ -12,8 +13,10 @@ import {
   entityDisplayName,
   fetchFamilySuggestions,
   fetchKgNodes,
+  fetchResolutionScheduleStatus,
   bulkMergeDecisions,
   previewKgResolution,
+  type ResolutionScheduleStatus,
   renameEntity,
   splitEntity,
   uniteKgEntities,
@@ -158,6 +161,68 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "Request failed - please try again.";
 }
 
+export function buildResolutionHairlineProps(
+  status: ResolutionScheduleStatus | null,
+  nowMs: number,
+): { frac: number; color: string; tooltip: string; dashed?: boolean; breathe?: boolean } {
+  if (!status) {
+    return {
+      frac: 0,
+      color: "var(--muted)",
+      tooltip: "Checking auto-merge schedule…",
+    };
+  }
+  const intervalMs = Math.max(5_000, (status.interval_seconds || 60) * 1000);
+  const intervalLabel =
+    intervalMs % 60_000 === 0 ? `${intervalMs / 60_000} min` : `${Math.round(intervalMs / 1000)} s`;
+  const lastMsText =
+    status.last_duration_ms !== null
+      ? ` · last run ${(status.last_duration_ms / 1000).toFixed(1)}s`
+      : "";
+
+  if (status.running) {
+    const frac = Math.max(0.03, Math.min(1, status.run_progress || 0.05));
+    const pct = Math.round(frac * 100);
+    const startedMs = status.run_started_at ? Date.parse(status.run_started_at) : null;
+    const elapsedS = startedMs !== null ? Math.max(0, Math.round((nowMs - startedMs) / 1000)) : 0;
+    return {
+      frac,
+      color: "var(--accent)",
+      tooltip: `Auto-merge running (${status.run_phase ?? "planning"}) · ${pct}% · ${elapsedS}s elapsed`,
+    };
+  }
+
+  const lastFinMs = status.last_finished_at ? Date.parse(status.last_finished_at) : null;
+  if (lastFinMs !== null && nowMs - lastFinMs >= -1000 && nowMs - lastFinMs < 4000) {
+    return {
+      frac: 1,
+      color: "var(--success)",
+      tooltip: `Last auto-merge finished · ${status.last_merged_groups} group(s), ${status.last_merged_aliases} variant(s) united${lastMsText}`,
+    };
+  }
+
+  const nextMs = status.next_run_at ? Date.parse(status.next_run_at) : null;
+  if (!status.enabled || nextMs === null) {
+    return {
+      frac: 0,
+      color: "var(--muted)",
+      tooltip: "Automatic merge paused or disabled",
+    };
+  }
+
+  const remainingMs = nextMs - nowMs;
+  const remainS = Math.max(0, Math.ceil(remainingMs / 1000));
+  const frac = Math.max(0.02, Math.min(1, 1 - remainingMs / intervalMs));
+  return {
+    frac,
+    color: "var(--warning)",
+    dashed: status.guard_active,
+    tooltip: status.guard_active
+      ? `Auto-merge waiting (resolution guard active) · interval ${intervalLabel}${lastMsText}`
+      : `Next auto-merge in ${remainS}s · interval ${intervalLabel}${lastMsText}`,
+  };
+}
+
 export function KgDuplicatesPanel({
   mode = "advanced",
   onSwitchToAdvanced,
@@ -248,26 +313,34 @@ export function KgDuplicatesPanel({
   }, []);
 
   const loadPreview = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoading(true);
-      setError(null);
+    async (signal?: AbortSignal, opts?: { skipAutoMerge?: boolean }) => {
+      const silent = opts?.skipAutoMerge === true;
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
       try {
         let data: KgResolutionReport;
-        try {
-          data = await autoMergeSuggestedDuplicates(
-            { minDocsExclusive: 5, minSurvivorShareExclusive: 0.7 },
-            signal,
-          );
-          const ag = data.auto_merged_groups ?? 0;
-          const aa = data.auto_merged_aliases ?? 0;
-          if (!signal?.aborted && mountedRef.current) setAutoNote(ag > 0 ? { groups: ag, aliases: aa } : null);
-        } catch {
-          if (signal?.aborted) return;
-          // Fallback to read-only dry-run if auto-merge is busy (409) or unavailable.
+        if (silent) {
+          // Background refresh after a scheduled run: read-only dry-run, never a second merge.
           data = await previewKgResolution({ use_llm: false }, signal);
-          if (mountedRef.current) setAutoNote(null);
+        } else {
+          try {
+            data = await autoMergeSuggestedDuplicates(
+              { minDocsExclusive: 5, minSurvivorShareExclusive: 0.7 },
+              signal,
+            );
+            const ag = data.auto_merged_groups ?? 0;
+            const aa = data.auto_merged_aliases ?? 0;
+            if (!signal?.aborted && mountedRef.current) setAutoNote(ag > 0 ? { groups: ag, aliases: aa } : null);
+          } catch {
+            if (signal?.aborted) return;
+            // Fallback to read-only dry-run if auto-merge is busy (409) or unavailable.
+            data = await previewKgResolution({ use_llm: false }, signal);
+            if (mountedRef.current) setAutoNote(null);
+          }
         }
-        if (useLlm) {
+        if (useLlm && !silent) {
           const llmRes = await previewKgResolution({ use_llm: true }, signal);
           data = { ...data, review: llmRes.review, adjudicated_count: llmRes.adjudicated_count };
         }
@@ -276,21 +349,42 @@ export function KgDuplicatesPanel({
         const review = Array.isArray(data.review) ? data.review : [];
         const cleanReport: KgResolutionReport = { ...data, clusters, review };
         setReport(cleanReport);
-        const checks: Record<string, boolean> = {};
-        review.forEach((s) => {
-          checks[pairKey(s)] = true;
-        });
-        setReviewChecked(checks);
-        const picks: Record<string, string> = {};
-        clusters.forEach((cl) => {
-          picks[cl.canonical_id] = cl.canonical_id;
-        });
-        setGroupPicks(picks);
-        setSelectedGroupIds(new Set());
+        if (!silent) {
+          const checks: Record<string, boolean> = {};
+          review.forEach((s) => {
+            checks[pairKey(s)] = true;
+          });
+          setReviewChecked(checks);
+          const picks: Record<string, string> = {};
+          clusters.forEach((cl) => {
+            picks[cl.canonical_id] = cl.canonical_id;
+          });
+          setGroupPicks(picks);
+          setSelectedGroupIds(new Set());
+        } else {
+          setReviewChecked((prev) => {
+            const next = { ...prev };
+            review.forEach((s) => {
+              if (!(pairKey(s) in next)) next[pairKey(s)] = true;
+            });
+            return next;
+          });
+          setGroupPicks((prev) => {
+            const next = { ...prev };
+            clusters.forEach((cl) => {
+              if (!next[cl.canonical_id]) next[cl.canonical_id] = cl.canonical_id;
+            });
+            return next;
+          });
+          setSelectedGroupIds((prev) => {
+            const ids = new Set(clusters.map((c) => c.canonical_id));
+            return new Set([...prev].filter((id) => ids.has(id)));
+          });
+        }
       } catch (err) {
-        if (!signal?.aborted && mountedRef.current) setError(errorMessage(err));
+        if (!silent && !signal?.aborted && mountedRef.current) setError(errorMessage(err));
       } finally {
-        if (mountedRef.current) setLoading(false);
+        if (!silent && mountedRef.current) setLoading(false);
       }
     },
     [useLlm],
@@ -301,6 +395,56 @@ export function KgDuplicatesPanel({
     void loadPreview(controller.signal);
     return () => controller.abort();
   }, [loadPreview]);
+
+  const [schedStatus, setSchedStatus] = useState<ResolutionScheduleStatus | null>(null);
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const serverOffsetRef = useRef(0);
+  const prevScheduledFinishRef = useRef<string | null | undefined>(undefined);
+  const silentRefreshInFlightRef = useRef(false);
+  const refreshGroupsFromServer = useCallback(async () => {
+    if (silentRefreshInFlightRef.current || !mountedRef.current) return;
+    silentRefreshInFlightRef.current = true;
+    try {
+      await loadPreview(undefined, { skipAutoMerge: true });
+    } finally {
+      silentRefreshInFlightRef.current = false;
+    }
+  }, [loadPreview]);
+
+  const pollStatus = useCallback(async () => {
+    try {
+      const data = await fetchResolutionScheduleStatus();
+      if (!mountedRef.current) return;
+      if (!data || typeof data !== "object" || typeof data.running !== "boolean") return;
+      setSchedStatus(data);
+      const now = Date.now();
+      const serverMs = Date.parse(data.server_time);
+      if (!Number.isNaN(serverMs)) serverOffsetRef.current = serverMs - now;
+      setClockMs(now);
+      const prev = prevScheduledFinishRef.current;
+      const cur = data.last_scheduled_finished_at ?? null;
+      prevScheduledFinishRef.current = cur;
+      if (prev !== undefined && prev !== cur && cur !== null) {
+        void refreshGroupsFromServer();
+      }
+    } catch {
+      // Keep last known hairline state on transient status poll failures.
+    }
+  }, [refreshGroupsFromServer]);
+
+  useEffect(() => {
+    if (mode !== "advanced") return;
+    void pollStatus();
+  }, [mode, pollStatus]);
+  useInterval(() => {
+    void pollStatus();
+  }, mode === "advanced" ? 2000 : null);
+  useInterval(() => setClockMs(Date.now()), mode === "advanced" ? 1000 : null);
+
+  const resolutionHairlineProps = buildResolutionHairlineProps(
+    schedStatus,
+    clockMs + serverOffsetRef.current,
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query), 250);
@@ -767,6 +911,9 @@ export function KgDuplicatesPanel({
 
         {phoneSec === "groups" && (
           <>
+            <div className="kgd-hairline-wrap">
+              <HairlineProgress testId="kg-resolution-hairline" {...resolutionHairlineProps} />
+            </div>
             <div className="kgd-phone-body">
               {loading && !report ? (
                 <p role="status" className="muted">Computing duplicate clusters…</p>
@@ -1156,6 +1303,10 @@ export function KgDuplicatesPanel({
                   </button>
                 )}
               </div>
+            </div>
+
+            <div className="kgd-hairline-wrap">
+              <HairlineProgress testId="kg-resolution-hairline" {...resolutionHairlineProps} />
             </div>
 
             {clusters.length > 0 && (

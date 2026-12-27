@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
-  buildHeaderProgressProps,
+  buildDuplicatesProgressProps,
   EMPTY_SCHEDULE_STATE,
   _resetResolutionScheduleForTests,
   subscribeResolutionSchedule,
@@ -35,28 +35,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("header progress phases: running > overview refresh > done flash > amber countdown", () => {
+test("duplicates progress phases: running > done flash > amber countdown", () => {
   const base = { ...EMPTY_SCHEDULE_STATE, status: status() };
-  const cd = buildHeaderProgressProps(base, false, Date.now());
+  const cd = buildDuplicatesProgressProps(base, Date.now());
   expect(cd.color).toBe("var(--warning)");
   expect(cd.tooltip).toMatch(/Next auto-merge in/);
 
-  const busy = buildHeaderProgressProps(base, true, Date.now());
-  expect(busy.color).toBe("var(--accent)");
-  expect(busy.breathe).toBe(true);
-
-  const running = buildHeaderProgressProps(
+  const running = buildDuplicatesProgressProps(
     { ...base, status: status({ running: true, run_phase: "folding", run_progress: 0.5 }) },
-    true,
     Date.now(),
   );
   expect(running.color).toBe("var(--accent)");
   expect(running.frac).toBe(0.5);
   expect(running.tooltip).toContain("50%");
 
-  const done = buildHeaderProgressProps(
+  const done = buildDuplicatesProgressProps(
     { ...base, doneClientAtMs: 10_000 },
-    false,
     12_000,
   );
   expect(done.color).toBe("var(--success)");
@@ -64,9 +58,8 @@ test("header progress phases: running > overview refresh > done flash > amber co
 });
 
 test("guard_active renders dashed amber hairline", () => {
-  const props = buildHeaderProgressProps(
+  const props = buildDuplicatesProgressProps(
     { ...EMPTY_SCHEDULE_STATE, status: status({ guard_active: true }) },
-    false,
     Date.now(),
   );
   expect(props.dashed).toBe(true);

@@ -88,10 +88,9 @@ export function subscribeResolutionSchedule(
   };
 }
 
-/** Pure hairline props for the global header bottom-border progress line (#1067). */
-export function buildHeaderProgressProps(
+/** Pure hairline props for the Duplicates auto-merge progress on the header bottom border (#1067). */
+export function buildDuplicatesProgressProps(
   state: ResolutionScheduleState,
-  overviewBusy: boolean,
   nowMs: number,
 ): { frac: number; color: string; tooltip: string; dashed?: boolean; breathe?: boolean } {
   const status = state.status;
@@ -107,15 +106,6 @@ export function buildHeaderProgressProps(
       frac,
       color: "var(--accent)",
       tooltip: `Auto-merge running (${status.run_phase ?? "planning"}) · ${pct}%`,
-    };
-  }
-
-  if (overviewBusy) {
-    return {
-      frac: 0.65,
-      color: "var(--accent)",
-      breathe: true,
-      tooltip: "Updating Overview stats in background…",
     };
   }
 

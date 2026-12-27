@@ -20,7 +20,7 @@ import { ThemeToggle } from "./ThemeToggle";
 import { fetchHealth } from "./api";
 import { useInterval, useMediaQuery } from "./hooks";
 import { HairlineProgress } from "./HairlineProgress";
-import { buildHeaderProgressProps, EMPTY_SCHEDULE_STATE, subscribeResolutionSchedule, type ResolutionScheduleState } from "./resolutionSchedule";
+import { buildDuplicatesProgressProps, EMPTY_SCHEDULE_STATE, subscribeResolutionSchedule, type ResolutionScheduleState } from "./resolutionSchedule";
 import { loadUiMode, saveUiMode, type UiMode } from "./mode";
 
 /** Small header status dot: green=connected, amber=connecting, red=unreachable. */
@@ -134,13 +134,17 @@ export default function App() {
   const [schedState, setSchedState] = useState<ResolutionScheduleState>(EMPTY_SCHEDULE_STATE);
   const [overviewStatsBusy, setOverviewStatsBusy] = useState(false);
   const [clockMs, setClockMs] = useState(() => Date.now());
-  useEffect(() => subscribeResolutionSchedule(setSchedState), []);
-  useInterval(() => setClockMs(Date.now()), 1000);
-  const headerProgress = buildHeaderProgressProps(
-    schedState,
-    view === "overview" && openDoc === null && overviewStatsBusy,
-    clockMs,
-  );
+  // Header border hairline is contextual (#1069): auto-merge only on KG > Duplicates; Overview
+  // stats refresh only while Overview is visible and refreshing. Other tabs show plain border.
+  const onDuplicates =
+    view === "graph" && openDoc === null && kgInnerFromHash() === "duplicates";
+  const showOverviewBusy = view === "overview" && openDoc === null && overviewStatsBusy;
+  useEffect(() => {
+    if (!onDuplicates) return;
+    return subscribeResolutionSchedule(setSchedState);
+  }, [onDuplicates]);
+  useInterval(() => setClockMs(Date.now()), onDuplicates ? 1000 : null);
+  const duplicatesProgress = buildDuplicatesProgressProps(schedState, clockMs);
 
   // The hash drives the active section. Reacting to `hashchange` covers link clicks, back/forward,
   // and a freshly opened tab landing on "#/chat". The per-view side effects that navigation used to
@@ -235,7 +239,19 @@ export default function App() {
             </div>
           </div>
         </div>
-        <HairlineProgress className="header-edge" testId="app-header-progress" {...headerProgress} />
+        {onDuplicates && (
+          <HairlineProgress className="header-edge" testId="app-header-progress" {...duplicatesProgress} />
+        )}
+        {showOverviewBusy && (
+          <HairlineProgress
+            className="header-edge"
+            testId="app-header-progress"
+            frac={0.65}
+            color="var(--accent)"
+            breathe
+            tooltip="Updating Overview stats in background…"
+          />
+        )}
       </header>
 
       <main className="app-main">

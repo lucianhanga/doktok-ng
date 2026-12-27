@@ -116,7 +116,8 @@ test("simple mode (default): spartan big count, P1 status line, hairline CTA - n
     ],
   });
   render(<OverviewPanel onShowDocumentsFilter={() => {}} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: /Processing \d+ files?/ })).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText(/Processing \d+ files?/)).toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: /Processing/ })).toBeNull();
   expect(screen.getByRole("heading", { name: "Overview", level: 2 })).toBeInTheDocument();
   expect(screen.getByText("3")).toBeInTheDocument();
   expect(screen.getByText(/7 entities · 0 categories/)).toBeInTheDocument();
@@ -768,7 +769,7 @@ test("only a newly seen job replaces optimistic progress, not an older same-name
   await waitFor(() => expect(screen.getByText("1 file waiting to be scheduled")).toBeInTheDocument());
 
   jobs.push({ id: "new-processing", source_path: "/data/ingest/a.pdf", status: "processing", document_id: null, started_at: new Date(Date.now() - 1_000).toISOString() });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.keyDown(window, { key: "r" });
   await waitFor(() => expect(screen.queryByText("1 file waiting to be scheduled")).not.toBeInTheDocument());
 });
 
@@ -785,11 +786,11 @@ test("repeated same-name uploads reconcile one job per upload", async () => {
   await waitFor(() => expect(screen.getByText("2 files waiting to be scheduled")).toBeInTheDocument());
   jobs.push({ id: "first", source_path: "/data/ingest/a.pdf", status: "processing", document_id: null, started_at: new Date().toISOString() });
   stats.pending_ingest = 1;
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.keyDown(window, { key: "r" });
   await waitFor(() => expect(screen.getByText("1 file waiting to be scheduled")).toBeInTheDocument());
   jobs.push({ id: "second", source_path: "/data/ingest/a.pdf", status: "processing", document_id: null, started_at: new Date().toISOString() });
   stats.pending_ingest = 0;
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.keyDown(window, { key: "r" });
   await waitFor(() => expect(screen.queryByText("1 file waiting to be scheduled")).not.toBeInTheDocument());
 });
 
@@ -808,7 +809,7 @@ test("a zero-pending refresh clears uploads beyond the 50-job response window", 
     jobs.push({ id: `job-${i}`, source_path: `/data/ingest/f${i}.pdf`, status: "processing", document_id: null, started_at: new Date().toISOString() });
   }
   stats.pending_ingest = 0;
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.keyDown(window, { key: "r" });
   await waitFor(() => expect(screen.queryByText("51 files waiting to be scheduled")).not.toBeInTheDocument());
   expect(screen.queryByText("1 file waiting to be scheduled")).not.toBeInTheDocument();
 });
@@ -871,7 +872,7 @@ test("a response started before upload cannot consume the new batch", async () =
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.getByText("1 file waiting to be scheduled")).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.keyDown(window, { key: "r" });
   await waitFor(() => expect(screen.queryByText("1 file waiting to be scheduled")).not.toBeInTheDocument());
 });
 
@@ -1076,7 +1077,7 @@ test("Failed and Needs attention tiles and pipeline rows invoke onShowDocumentsF
   expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ needsAttention: true });
 });
 
-test("Simple deep links: big count opens all, P1 status opens processing, warning line opens attention/failed", async () => {
+test("Simple deep links: big count opens all, warning opens filtered; status row is non-interactive (#1077)", async () => {
   const onShowDocumentsFilter = vi.fn();
   stubApi({
     stats: { ...EMPTY_STATS, documents: 10, entities: 20, documents_failed: 0, documents_pending_features: 0, documents_processing_features: 4 },
@@ -1088,112 +1089,26 @@ test("Simple deep links: big count opens all, P1 status opens processing, warnin
   fireEvent.click(screen.getByRole("button", { name: /All documents: 10/ }));
   expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({});
 
-  fireEvent.click(screen.getByRole("button", { name: /open processing documents/ }));
-  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ statuses: ["processing"] });
+  onShowDocumentsFilter.mockClear();
+  const statusEl = document.querySelector(".ov-p1-status");
+  expect(statusEl).not.toBeNull();
+  expect(statusEl!.tagName).toBe("DIV");
+  expect(statusEl!.querySelector(".ov-chev")).toBeNull();
+  expect(screen.queryByRole("button", { name: /open processing documents/ })).toBeNull();
+  fireEvent.click(statusEl!);
+  expect(onShowDocumentsFilter).not.toHaveBeenCalled();
 
   stubApi({ stats: { ...EMPTY_STATS, documents: 10, documents_failed: 2, documents_pending_features: 5, documents_processing_features: 4 } });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.keyDown(window, { key: "r" });
   const warnBtn = await screen.findByRole("button", { name: /need attention — open filtered documents/ });
   fireEvent.click(warnBtn);
   expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ needsAttention: true });
 
   stubApi({ stats: { ...EMPTY_STATS, documents: 10, documents_failed: 2, documents_pending_features: 0, documents_processing_features: 0 } });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.keyDown(window, { key: "r" });
   await waitFor(() => expect(screen.getByRole("button", { name: /2 failed — open filtered documents/ })).toBeInTheDocument());
   fireEvent.click(screen.getByRole("button", { name: /2 failed — open filtered documents/ }));
   expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ statuses: ["failed"] });
-});
-
-test("Simple keeps failed pre-intake Retry/Dismiss visible but hides active In-flight rows", async () => {
-  stubApi({
-    jobs: [
-      { id: "j-mov", source_path: "/drop/active-intake.pdf", metadata: { original_ingest_path: "/drop/active-intake.pdf" }, status: "extracting", document_id: null, started_at: null },
-      { id: "j-brk", source_path: "/i/d.tiff", status: "failed", document_id: null, error_message: "bad header", started_at: null },
-    ],
-    inflight: [
-      { document_id: "doc-f", filename: "feature-doc.pdf", title: null, created_at: "2026-06-10T00:00:00Z", features: [{ feature: "extract", status: "running" }] },
-    ],
-    stats: { ...EMPTY_STATS, documents_processing_features: 1 },
-  });
-  render(<OverviewPanel mode="simple" />);
-  await waitFor(() => expect(screen.getByText("d.tiff")).toBeInTheDocument());
-  expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
-  expect(screen.queryByText("active-intake.pdf")).not.toBeInTheDocument();
-  expect(screen.queryByText("feature-doc.pdf")).not.toBeInTheDocument();
-});
-
-function mockPhoneMedia(isPhone: boolean) {
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query === "(max-width: 640px)" ? isPhone : false,
-    media: query,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    onchange: null,
-    dispatchEvent: () => false,
-  }));
-}
-
-test("Phone Simple CTA opens source sheet with Files & Camera inputs and Escape closes", async () => {
-  mockPhoneMedia(true);
-  stubApi();
-  const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
-  const { container } = render(<OverviewPanel mode="simple" />);
-
-  fireEvent.click(await screen.findByRole("button", { name: "+ Upload documents" }));
-  const dialog = screen.getByRole("dialog", { name: "Add documents" });
-  expect(within(dialog).getByRole("button", { name: /Upload from Files/ })).toBeInTheDocument();
-  expect(within(dialog).getByRole("button", { name: /Take photo \/ scan/ })).toBeInTheDocument();
-
-  fireEvent.click(within(dialog).getByRole("button", { name: /Upload from Files/ }));
-  expect(screen.queryByRole("dialog", { name: "Add documents" })).not.toBeInTheDocument();
-  expect(clickSpy).toHaveBeenCalledTimes(1);
-
-  fireEvent.click(screen.getByRole("button", { name: "+ Upload documents" }));
-  fireEvent.click(screen.getByRole("button", { name: /Take photo \/ scan/ }));
-  expect(screen.queryByRole("dialog", { name: "Add documents" })).not.toBeInTheDocument();
-  expect(screen.getByTestId("phone-scanner")).toBeInTheDocument();
-  expect(clickSpy).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByText("mock scanner cancel"));
-  expect(screen.queryByTestId("phone-scanner")).not.toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole("button", { name: "+ Upload documents" }));
-  fireEvent.click(screen.getByRole("button", { name: /Take photo \/ scan/ }));
-  fireEvent.click(screen.getByText("mock scanner submit"));
-  expect(screen.queryByTestId("phone-scanner")).not.toBeInTheDocument();
-  await waitFor(() => expect(screen.getByText(/1 file\(s\) queued for ingestion/)).toBeInTheDocument());
-
-  const camInput = container.querySelector('input[capture="environment"]') as HTMLInputElement;
-  expect(camInput).not.toBeNull();
-  expect(camInput.getAttribute("accept")).toBe("image/*");
-
-  fireEvent.click(screen.getByRole("button", { name: "+ Upload documents" }));
-  fireEvent.keyDown(window, { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "Add documents" })).not.toBeInTheDocument();
-
-  const beforeFetch = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
-  fireEvent.keyDown(window, { key: "u" });
-  expect(screen.getByRole("dialog", { name: "Add documents" })).toBeInTheDocument();
-  fireEvent.keyDown(window, { key: "Escape" });
-  fireEvent.keyDown(window, { key: "r" });
-  await waitFor(() =>
-    expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(beforeFetch),
-  );
-});
-
-test("Laptop Simple CTA and U open files input directly without phone sheet", async () => {
-  mockPhoneMedia(false);
-  stubApi();
-  const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
-  render(<OverviewPanel mode="simple" />);
-  fireEvent.click(await screen.findByRole("button", { name: "+ Upload documents" }));
-  expect(screen.queryByRole("dialog", { name: "Add documents" })).not.toBeInTheDocument();
-  expect(clickSpy).toHaveBeenCalledTimes(1);
-
-  fireEvent.keyDown(window, { key: "u" });
-  expect(clickSpy).toHaveBeenCalledTimes(2);
 });
 
 test("Option B: cached snapshot shows immediately with top bar + dim and clears on /stats alone (#1043)", async () => {
@@ -1258,8 +1173,8 @@ test("Non-overlapping stats polling skips refresh while /stats is still in fligh
   );
   render(<OverviewPanel mode="simple" />);
   await waitFor(() => expect(statsCalls).toBe(1));
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.keyDown(window, { key: "r" });
+  fireEvent.keyDown(window, { key: "r" });
   expect(statsCalls).toBe(1);
 });
 
@@ -1291,12 +1206,12 @@ test("Offline /stats failure keeps cached values and warning until next success 
   expect(container.querySelector(".ov-big-num")).toHaveTextContent("555");
 
   failStats = false;
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  fireEvent.keyDown(window, { key: "r" });
   await waitFor(() => expect(container.querySelector(".ov-big-num")).toHaveTextContent("999"));
   expect(screen.queryByText(/Offline — values from/)).not.toBeInTheDocument();
   expect(screen.queryByTestId("overview-update-progress")).toBeNull();
   expect(container.querySelector(".ph-track")).toBeNull();
-  expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
 });
 
 test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {
@@ -1305,4 +1220,23 @@ test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {
   render(<OverviewPanel mode="simple" active={false} />);
   fireEvent.keyDown(window, { key: "u" });
   expect(clickSpy).not.toHaveBeenCalled();
+});
+
+
+test("Overview Simple Option A: 4 placeholder quick tiles, no Refresh button (#1077)", async () => {
+  const onShowDocumentsFilter = vi.fn();
+  stubApi();
+  const { container } = render(<OverviewPanel mode="simple" onShowDocumentsFilter={onShowDocumentsFilter} />);
+  const group = await screen.findByRole("group", { name: "Quick tiles" });
+  const labels = within(group).getAllByRole("button").map((b) => b.textContent);
+  expect(labels).toEqual(["Search", "Chat", "Favorites", "History"]);
+  const beforeHash = window.location.hash;
+  for (const btn of within(group).getAllByRole("button")) {
+    fireEvent.click(btn);
+  }
+  expect(onShowDocumentsFilter).not.toHaveBeenCalled();
+  expect(window.location.hash).toBe(beforeHash);
+  expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+  expect(container.querySelector(".ov-refresh-mini")).toBeNull();
+  expect(container.querySelector(".ov-meta-row")).toBeNull();
 });

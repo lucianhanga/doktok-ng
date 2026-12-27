@@ -14404,9 +14404,6 @@ button.ov-warn-line:hover {
   height: 2px;
   border-radius: 0;
 }
-.ov-meta-row .ov-refresh-mini {
-  margin-left: auto;
-}
 
 /* Standard global ActionToast (Option A, #1071): 5s auto-dismiss, pause on hover/focus */
 .action-toast {
@@ -14502,4 +14499,39 @@ button.ov-warn-line:hover {
 
 .ph-track.header-edge-right {
   justify-content: flex-end;
+}
+
+/* Overview Simple Option A quick tiles & non-interactive status (#1077) */
+.ov-quick-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.ov-quick-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 14px 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: default;
+  font-family: inherit;
+}
+.ov-quick-tile-label {
+  font-size: 12px;
+  line-height: 1.2;
+}
+.ov-p1-status.ov-status-plain {
+  cursor: default;
+}
+@media (max-width: 640px) {
+  .ov-quick-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
 }

@@ -1223,11 +1223,12 @@ test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {
 });
 
 
-test("Overview Simple Option A: Chat tile calls onOpenChat, other 3 placeholder tiles inert (#1077, #1079)", async () => {
+test("Overview Simple Option A: Chat & Favorites tiles call handlers, Search/History inert (#1077, #1079, #1101)", async () => {
   const onShowDocumentsFilter = vi.fn();
   const onOpenChat = vi.fn();
+  const onOpenFavorites = vi.fn();
   stubApi();
-  const { container } = render(<OverviewPanel mode="simple" onShowDocumentsFilter={onShowDocumentsFilter} onOpenChat={onOpenChat} />);
+  const { container } = render(<OverviewPanel mode="simple" onShowDocumentsFilter={onShowDocumentsFilter} onOpenChat={onOpenChat} onOpenFavorites={onOpenFavorites} />);
   const group = await screen.findByRole("group", { name: "Quick tiles" });
   const btns = within(group).getAllByRole("button");
   expect(btns.map((b) => b.textContent)).toEqual(["Search", "Chat", "Favorites", "History"]);
@@ -1236,9 +1237,9 @@ test("Overview Simple Option A: Chat tile calls onOpenChat, other 3 placeholder 
   fireEvent.click(btns[3]);
   expect(onOpenChat).not.toHaveBeenCalled();
   fireEvent.click(btns[2]);
-  expect(screen.getByRole("dialog", { name: "Favorites" })).toBeInTheDocument();
+  expect(onOpenFavorites).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog", { name: "Favorites" })).toBeNull();
   expect(onOpenChat).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Close favorites" }));
   fireEvent.click(btns[1]);
   expect(onOpenChat).toHaveBeenCalledTimes(1);
   expect(onShowDocumentsFilter).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ import { AdminPanel } from "./AdminPanel";
 import { ChatPanel } from "./ChatPanel";
 import { DocumentDetail } from "./DocumentDetail";
 import { DocumentsPanel } from "./DocumentsPanel";
+import { FavoritesPanel } from "./FavoritesPanel";
 import { GlobalDropOverlay } from "./GlobalDropOverlay";
 import { InsightsPanel } from "./InsightsPanel";
 import { KnowledgeGraphSection } from "./KnowledgeGraphSection";
@@ -58,7 +59,7 @@ function BackendDot() {
   );
 }
 
-type View = "overview" | "documents" | "chat" | "graph" | "memory" | "insights" | "activity" | "settings" | "admin";
+type View = "overview" | "documents" | "chat" | "graph" | "memory" | "insights" | "activity" | "settings" | "admin" | "favorites";
 
 const TABS: { id: View; label: string }[] = [
   { id: "overview", label: "Overview" },
@@ -72,7 +73,7 @@ const TABS: { id: View; label: string }[] = [
   { id: "admin", label: "Admin" },
 ];
 
-const TAB_IDS = new Set<string>(TABS.map((t) => t.id));
+const TAB_IDS = new Set<string>([...TABS.map((t) => t.id), "favorites"]);
 
 /** The URL hash IS the active section, so the menu items are real links: right-click "Open in new
  * tab", cmd/middle-click, deep-linking, back/forward all work. "#/chat" -> "chat"; unknown/empty
@@ -258,6 +259,20 @@ export default function App() {
               </nav>
             )}
             <div className="app-header-end">
+              {!isPhone && (
+                <a
+                  href={hrefFor("favorites")}
+                  className={`fav-header-star${view === "favorites" && !openDoc ? " active" : ""}`}
+                  aria-label="Favorites"
+                  aria-current={view === "favorites" && !openDoc ? "page" : undefined}
+                  title="Favorites"
+                  onClick={(e) => onNavClick(e, "favorites")}
+                >
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill={view === "favorites" && !openDoc ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+                    <polygon points="12 3 14.8 8.6 21 9.5 16.5 13.9 17.6 20.1 12 17.1 6.4 20.1 7.5 13.9 3 9.5 9.2 8.6 12 3" />
+                  </svg>
+                </a>
+              )}
               <BackendDot />
               <ModeToggle mode={uiMode} onChange={changeUiMode} />
               <ThemeToggle />
@@ -295,6 +310,7 @@ export default function App() {
                   changeUiMode("simple");
                   navigate("chat");
                 }}
+                onOpenFavorites={() => navigate("favorites")}
                 onShowPendingFeatures={showPendingFeatures}
                 onShowDocumentsFilter={openDocumentsWithPreset}
                 onOpenActivity={openActivity}
@@ -320,6 +336,9 @@ export default function App() {
             )}
             {view === "insights" && (
               <InsightsPanel onFilterByCategory={showCategoryFilter} />
+            )}
+            {view === "favorites" && (
+              <FavoritesPanel mode={uiMode} onOpenDocument={setOpenDoc} />
             )}
             {/* Chat stays MOUNTED across tab switches (hidden when inactive) so a streamed answer
                 keeps running in the background and the transcript survives; an answer that finishes

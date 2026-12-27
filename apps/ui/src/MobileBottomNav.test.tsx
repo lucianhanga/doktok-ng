@@ -181,3 +181,15 @@ test("KnowledgeGraphBottomNav renders contextual 4-item links with active inner 
   expect(within(nav).getByRole("link", { name: "Duplicates" })).toHaveAttribute("href", "#/graph/duplicates");
   expect(within(nav).getByRole("link", { name: "Family" })).toHaveAttribute("aria-current", "page");
 });
+
+
+test("More sheet pins Favorites at top with #/favorites link and active state (#1099)", () => {
+  const { container } = renderNav({ view: "favorites" });
+  fireEvent.click(screen.getByRole("button", { name: "More sections" }));
+  const dialog = container.querySelector("dialog.mobile-more-sheet") as HTMLDialogElement;
+  const links = within(dialog).getAllByRole("link");
+  expect(links[0]).toHaveTextContent("Favorites");
+  expect(links[0]).toHaveAttribute("href", "#/favorites");
+  expect(links[0]).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "More sections" }).className).toContain("active");
+});

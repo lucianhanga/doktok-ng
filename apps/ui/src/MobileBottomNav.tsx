@@ -17,7 +17,8 @@ export type SectionId =
   | "chat"
   | "activity"
   | "settings"
-  | "admin";
+  | "admin"
+  | "favorites";
 
 // bottom4 shell (#1034, chosen in Epic #1032 Round 3): Overview, Documents, Chat + More.
 // Activity lives inside the More sheet together with Insights, Settings, and Admin.
@@ -28,6 +29,7 @@ const MAIN_ITEMS: { id: SectionId; label: string }[] = [
 ];
 
 const MORE_ITEMS: { id: SectionId; label: string }[] = [
+  { id: "favorites", label: "Favorites" },
   { id: "graph", label: "Knowledge Graph" },
   { id: "memory", label: "Memory" },
   { id: "insights", label: "Insights" },
@@ -73,6 +75,12 @@ function NavIcon({ id }: { id: SectionId | "more" }) {
           <circle cx="5" cy="18" r="2.5" />
           <circle cx="19" cy="18" r="2.5" />
           <path d="M10.5 7.3 6.5 15.8M13.5 7.3l4 8.5M7.5 18h9" />
+        </svg>
+      );
+    case "favorites":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+          <polygon points="12 3 14.8 8.6 21 9.5 16.5 13.9 17.6 20.1 12 17.1 6.4 20.1 7.5 13.9 3 9.5 9.2 8.6 12 3" />
         </svg>
       );
     case "memory":

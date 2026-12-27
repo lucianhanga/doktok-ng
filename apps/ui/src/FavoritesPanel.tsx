@@ -1,0 +1,649 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { ActionToast } from "./ActionToast";
+import { documentThumbnailUrl, fetchDocument, type DokDocument } from "./api";
+import {
+  addDocsToFavoriteBucket,
+  getFavoriteBuckets,
+  refreshFavoritesFromServer,
+  removeFavoriteBucket,
+  renameFavoriteBucket,
+  restoreFavoriteBucket,
+  subscribeBucketPrefs,
+  toggleBucketGood,
+  updateFavoriteBucketDocs,
+  type FavoriteBucket,
+} from "./chatBucketPrefs";
+import { FavoritesAddDocsModal } from "./FavoritesAddDocsModal";
+import { AuthImg } from "./AuthImg";
+import type { UiMode } from "./mode";
+
+type FavSort = "newest" | "name" | "count";
+
+interface DocSummary {
+  title: string;
+  filename: string;
+}
+
+const docSummaryCache = new Map<string, DocSummary>();
+const inFlightIds = new Set<string>();
+
+function useDocSummaries(ids: string[]): Record<string, DocSummary> {
+  const [rev, setRev] = useState(0);
+  const key = ids.join("|");
+  useEffect(() => {
+    let cancelled = false;
+    const missing = Array.from(new Set(ids)).filter(
+      (id) => !docSummaryCache.has(id) && !inFlightIds.has(id),
+    );
+    if (missing.length === 0) return;
+    missing.forEach((id) => inFlightIds.add(id));
+    let idx = 0;
+    const worker = async () => {
+      while (idx < missing.length) {
+        const id = missing[idx++];
+        try {
+          const d: DokDocument = await fetchDocument(id);
+          docSummaryCache.set(id, {
+            title: d.title || d.original_filename || id,
+            filename: d.original_filename || id,
+          });
+        } catch {
+          // Leave uncached so a later mount can retry; render falls back to short id.
+        } finally {
+          inFlightIds.delete(id);
+        }
+      }
+    };
+    const workers = Array.from({ length: Math.min(4, missing.length) }, () => worker());
+    void Promise.all(workers).then(() => {
+      if (!cancelled) setRev((r) => r + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [key]);
+  void rev;
+  const out: Record<string, DocSummary> = {};
+  for (const id of ids) {
+    const s = docSummaryCache.get(id);
+    if (s) out[id] = s;
+  }
+  return out;
+}
+
+function docWord(n: number): string {
+  return `${n} ${n === 1 ? "document" : "documents"}`;
+}
+function shortDocWord(n: number): string {
+  return `${n} ${n === 1 ? "doc" : "docs"}`;
+}
+function relTime(ts: number): string {
+  const h = Math.floor(Math.max(0, Date.now() - ts) / 3600e3);
+  if (h < 1) return "just now";
+  if (h < 24) return `${h}h ago`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? "yesterday" : `${d}d ago`;
+}
+function groupLabel(ts: number): string {
+  const age = Math.max(0, Date.now() - ts);
+  if (age < 20 * 3600e3) return "Today";
+  if (age < 48 * 3600e3) return "Yesterday";
+  if (age < 7 * 86400e3) return "This week";
+  return "Earlier";
+}
+
+const STAR_OUTLINE = (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <polygon points="12 3 14.8 8.6 21 9.5 16.5 13.9 17.6 20.1 12 17.1 6.4 20.1 7.5 13.9 3 9.5 9.2 8.6 12 3" />
+  </svg>
+);
+const STAR_FILLED = (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
+    <polygon points="12 3 14.8 8.6 21 9.5 16.5 13.9 17.6 20.1 12 17.1 6.4 20.1 7.5 13.9 3 9.5 9.2 8.6 12 3" />
+  </svg>
+);
+const PENCIL_ICON = (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+    <path d="M12 20h9" />
+    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+  </svg>
+);
+
+function ThumbItem({
+  docId,
+  label,
+  filename,
+  showRemove,
+  onOpen,
+  onRemove,
+}: {
+  docId: string;
+  label: string;
+  filename: string;
+  showRemove: boolean;
+  onOpen: (id: string) => void;
+  onRemove?: () => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="fav-thumb-cell">
+      <div className="fav-thumb-box">
+        <button
+          type="button"
+          className="fav-thumb-open"
+          onClick={() => onOpen(docId)}
+          aria-label={`Open ${label}`}
+          title={label}
+        >
+          {failed ? (
+            <span className="fav-thumb-missing muted">{filename}</span>
+          ) : (
+            <AuthImg
+              cached
+              src={documentThumbnailUrl(docId)}
+              className="fav-thumb-img"
+              alt={label}
+              onError={() => setFailed(true)}
+            />
+          )}
+        </button>
+        {showRemove && onRemove && (
+          <button
+            type="button"
+            className="fav-thumb-remove"
+            onClick={onRemove}
+            aria-label={`Remove ${filename} from bucket`}
+            title="Remove from bucket"
+          >
+            ×
+          </button>
+        )}
+      </div>
+      <div className="fav-thumb-cap muted" title={filename}>{filename}</div>
+    </div>
+  );
+}
+
+export function FavoritesPanel({
+  mode = "simple",
+  onOpenDocument,
+}: {
+  mode?: UiMode;
+  onOpenDocument?: (id: string) => void;
+}) {
+  const isSimple = mode === "simple";
+  const [favs, setFavs] = useState<FavoriteBucket[]>(() => getFavoriteBuckets());
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<FavSort>("newest");
+  const [bucketView, setBucketView] = useState<"grid" | "list">("grid");
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [openPageKey, setOpenPageKey] = useState<string | null>(null);
+  const [renamingKey, setRenamingKey] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [pickerKey, setPickerKey] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ id: number; message: string; undo?: () => void } | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeBucketPrefs(() => setFavs(getFavoriteBuckets()));
+    void refreshFavoritesFromServer().then(() => setFavs(getFavoriteBuckets()));
+    return unsub;
+  }, []);
+
+  const allDocIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const f of favs) for (const id of f.docIds) s.add(id);
+    return Array.from(s);
+  }, [favs]);
+  const summaries = useDocSummaries(allDocIds);
+  const titleOf = useCallback(
+    (id: string) => summaries[id]?.title || summaries[id]?.filename || id,
+    [summaries],
+  );
+  const filenameOf = useCallback(
+    (id: string) => summaries[id]?.filename || id,
+    [summaries],
+  );
+
+  const list = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let out = favs.slice();
+    if (q) {
+      out = out.filter(
+        (f) =>
+          f.title.toLowerCase().includes(q) ||
+          f.docIds.some((id) => titleOf(id).toLowerCase().includes(q)),
+      );
+    }
+    if (sort === "name") out.sort((a, b) => a.title.localeCompare(b.title));
+    else if (sort === "count") out.sort((a, b) => b.docIds.length - a.docIds.length);
+    else out.sort((a, b) => b.createdAt - a.createdAt);
+    return out;
+  }, [favs, search, sort, titleOf]);
+
+  const selected = list.find((f) => f.key === selectedKey) ?? list[0] ?? null;
+  const openPageFav = openPageKey ? favs.find((f) => f.key === openPageKey) ?? null : null;
+  const pickerBucket = pickerKey ? favs.find((f) => f.key === pickerKey) ?? null : null;
+
+  function showUndoToast(message: string, undo?: () => void) {
+    setToast({ id: Date.now() + Math.random(), message, undo });
+  }
+
+  function handleUnstar(key: string, closePage = false) {
+    const snap = removeFavoriteBucket(key);
+    if (!snap) return;
+    if (closePage) setOpenPageKey(null);
+    showUndoToast(`Removed “${snap.bucket.title}” from Favorites`, () => {
+      restoreFavoriteBucket(snap);
+    });
+  }
+
+  function handleRemoveDoc(favKey: string, docId: string) {
+    const f = favs.find((x) => x.key === favKey);
+    if (!f) return;
+    const prev = f.docIds.slice();
+    const next = f.docIds.filter((d) => d !== docId);
+    updateFavoriteBucketDocs(favKey, next);
+    showUndoToast(`Removed document from “${f.title}”`, () => {
+      updateFavoriteBucketDocs(favKey, prev);
+    });
+  }
+
+  function startRename(f: FavoriteBucket) {
+    setRenamingKey(f.key);
+    setRenameValue(f.title);
+  }
+
+  function commitRename(key: string) {
+    renameFavoriteBucket(key, renameValue);
+    setRenamingKey(null);
+  }
+
+  function renameForm(f: FavoriteBucket, compact = false) {
+    return (
+      <form
+        className={`fav-rename-form${compact ? " compact" : ""}`}
+        onSubmit={(e) => {
+          e.preventDefault();
+          commitRename(f.key);
+        }}
+      >
+        <input
+          className="fav-name-input"
+          aria-label="Favorite name"
+          value={renameValue}
+          onChange={(e) => setRenameValue(e.target.value)}
+          autoFocus
+        />
+        <button type="submit" className="fav-mini-btn primary">Save</button>
+        <button type="button" className="fav-mini-btn" onClick={() => setRenamingKey(null)}>Cancel</button>
+      </form>
+    );
+  }
+
+  function renderViewSwitch() {
+    return (
+      <div className="fav-view-seg" role="group" aria-label="Bucket view">
+        <button type="button" className={bucketView === "grid" ? "on" : ""} onClick={() => setBucketView("grid")}>
+          Thumbnails
+        </button>
+        <button type="button" className={bucketView === "list" ? "on" : ""} onClick={() => setBucketView("list")}>
+          List
+        </button>
+      </div>
+    );
+  }
+
+  function renderDocBody(f: FavoriteBucket, showRemove: boolean) {
+    if (f.docIds.length === 0) {
+      return <p className="muted fav-empty-note">No documents in this bucket yet.</p>;
+    }
+    if (bucketView === "grid") {
+      return (
+        <div className="fav-doc-grid">
+          {f.docIds.map((id) => (
+            <ThumbItem
+              key={id}
+              docId={id}
+              label={titleOf(id)}
+              filename={filenameOf(id)}
+              showRemove={showRemove}
+              onOpen={(docId) => onOpenDocument?.(docId)}
+              onRemove={() => handleRemoveDoc(f.key, id)}
+            />
+          ))}
+        </div>
+      );
+    }
+    return (
+      <div className="fav-doc-list">
+        {f.docIds.map((id) => (
+          <div key={id} className="fav-doc-row">
+            <span className="fav-doc-row-title">
+              {titleOf(id)} <span className="muted">· {filenameOf(id)}</span>
+            </span>
+            <button type="button" className="link-button" onClick={() => onOpenDocument?.(id)}>
+              Open
+            </button>
+            {showRemove && (
+              <button
+                type="button"
+                className="fav-icon-btn"
+                onClick={() => handleRemoveDoc(f.key, id)}
+                aria-label={`Remove ${filenameOf(id)} from bucket`}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  const overlays = (
+    <>
+      {pickerBucket && (
+        <FavoritesAddDocsModal
+          bucket={pickerBucket}
+          onClose={() => setPickerKey(null)}
+          onAdd={(ids) => {
+            const added = addDocsToFavoriteBucket(pickerBucket.key, ids);
+            if (added.length) {
+              showUndoToast(`Added ${docWord(added.length)} to “${pickerBucket.title}”`, () => {
+                const cur = getFavoriteBuckets().find((x) => x.key === pickerBucket.key);
+                if (cur) updateFavoriteBucketDocs(cur.key, cur.docIds.filter((d) => !added.includes(d)));
+              });
+            }
+          }}
+        />
+      )}
+      <ActionToast
+        key={toast?.id ?? 0}
+        open={toast !== null}
+        message={toast?.message ?? ""}
+        onAction={toast?.undo ?? null}
+        onClose={() => setToast(null)}
+        durationMs={5000}
+      />
+    </>
+  );
+
+  if (openPageFav) {
+    const f = openPageFav;
+    return (
+      <section className="fav-page fav-phone-page" aria-label="Favorites bucket">
+        <button type="button" className="fav-back-btn" onClick={() => setOpenPageKey(null)}>
+          ‹ Favorites
+        </button>
+        <div className="fav-detail-head">
+          <div className="fav-detail-title-box">
+            {renamingKey === f.key ? renameForm(f) : <h2 className="fav-d-title">{f.title}</h2>}
+            <div className="muted fav-meta">{docWord(f.docIds.length)} · {relTime(f.createdAt)}</div>
+          </div>
+          <button
+            type="button"
+            className="fav-icon-btn is-star"
+            onClick={() => handleUnstar(f.key, true)}
+            aria-label={`Remove ${f.title} from Favorites`}
+          >
+            {STAR_FILLED}
+          </button>
+        </div>
+        {renderDocBody(f, !isSimple)}
+        <div className="fav-bottom-actions">
+          {renamingKey !== f.key && (
+            <button type="button" className="link-button" onClick={() => startRename(f)}>Rename</button>
+          )}
+          <span style={{ flex: 1 }} />
+          <button type="button" className="link-button fav-danger" onClick={() => handleUnstar(f.key, true)}>
+            Remove from Favorites
+          </button>
+        </div>
+        {overlays}
+      </section>
+    );
+  }
+
+  return (
+    <section className="fav-page" aria-label="Favorites">
+      <div className="fav-view-head">
+        <h1 className="fav-h1">
+          Favorites <span className="fav-count">{list.length} {list.length === 1 ? "favorite" : "favorites"}</span>
+        </h1>
+      </div>
+
+      <div className="fav-toolbar">
+        <input
+          className="fav-search"
+          placeholder="Filter favorites…"
+          aria-label="Filter favorites"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <select
+          className="fav-sort"
+          aria-label="Sort favorites"
+          value={sort}
+          onChange={(e) => setSort(e.target.value as FavSort)}
+        >
+          <option value="newest">Newest first</option>
+          <option value="name">Name A–Z</option>
+          <option value="count">Most documents</option>
+        </select>
+        <div className="fav-phone-expand-link">
+          {!isSimple && favs.length > 0 && (
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                if (expanded.size) setExpanded(new Set());
+                else setExpanded(new Set(favs.map((f) => f.key)));
+              }}
+            >
+              {expanded.size ? "Collapse all" : "Expand all"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {list.length === 0 ? (
+        <div className="fav-empty">
+          <p className="fav-empty-star" aria-hidden="true">☆</p>
+          <p className="fav-empty-title">No favorites to show</p>
+          <p className="muted fav-empty-hint">
+            Star a document above with “Favorite”, or in Simple chat tap <strong>Favorite</strong> on a document bucket to save it here.
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Laptop B1 Balanced split */}
+          <div className="fav-desktop-split">
+            <div className="fav-master">
+              <div className="muted fav-master-cap">Favorites ({list.length})</div>
+              {list.map((f) => {
+                const isSel = selected?.key === f.key;
+                return (
+                  <button
+                    key={f.key}
+                    type="button"
+                    className={`fav-master-item${isSel ? " sel" : ""}`}
+                    aria-current={isSel ? "true" : undefined}
+                    onClick={() => {
+                      setSelectedKey(f.key);
+                      setRenamingKey(null);
+                    }}
+                  >
+                    <span className="fav-master-star">{STAR_OUTLINE}</span>
+                    <span className="fav-master-text">
+                      <span className="fav-master-name">{f.title}</span>
+                      {!isSimple && (
+                        <span className="muted fav-master-sub">
+                          {shortDocWord(f.docIds.length)}{f.good ? " · Good" : ""}
+                        </span>
+                      )}
+                    </span>
+                    {isSimple && <span className="muted fav-master-count">{f.docIds.length}</span>}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="fav-detail">
+              {selected && (
+                <>
+                  <div className="fav-detail-head">
+                    <div className="fav-detail-title-box">
+                      {renamingKey === selected.key
+                        ? renameForm(selected)
+                        : <h2 className="fav-d-title">{selected.title}</h2>}
+                      <div className="muted fav-meta">
+                        {docWord(selected.docIds.length)} · {relTime(selected.createdAt)}
+                      </div>
+                    </div>
+                    <div className="fav-detail-tools">
+                      {renderViewSwitch()}
+                      <button
+                        type="button"
+                        className="fav-icon-btn"
+                        aria-label="Rename favorite"
+                        title="Rename"
+                        onClick={() => startRename(selected)}
+                      >
+                        {PENCIL_ICON}
+                      </button>
+                    </div>
+                  </div>
+                  {isSimple ? (
+                    <div className="fav-simple-actions">
+                      <span style={{ flex: 1 }} />
+                      <button
+                        type="button"
+                        className="link-button fav-danger"
+                        onClick={() => handleUnstar(selected.key)}
+                      >
+                        Remove favorite
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="fav-detail-actions">
+                      <button
+                        type="button"
+                        className={`fav-good-btn${selected.good ? " on" : ""}`}
+                        aria-pressed={selected.good}
+                        onClick={() => toggleBucketGood(selected.key)}
+                      >
+                        {selected.good ? "Good ✓" : "Mark Good"}
+                      </button>
+                      <span style={{ flex: 1 }} />
+                      <button type="button" className="fav-mini-btn" onClick={() => setPickerKey(selected.key)}>
+                        + Add docs
+                      </button>
+                      <button
+                        type="button"
+                        className="link-button fav-danger"
+                        onClick={() => handleUnstar(selected.key)}
+                      >
+                        Remove favorite
+                      </button>
+                    </div>
+                  )}
+                  {renderDocBody(selected, !isSimple)}
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Phone E5 Collapsible Rows feed */}
+          <div className="fav-mobile-feed">
+            {(["Today", "Yesterday", "This week", "Earlier"] as const).map((g) => {
+              const items = list.filter((f) => groupLabel(f.createdAt) === g);
+              if (!items.length) return null;
+              return (
+                <div key={g} className="fav-group">
+                  <div className="fav-g-label muted">
+                    <span>{g}</span>
+                    <span>{items.length}</span>
+                  </div>
+                  {items.map((f) => {
+                    const open = expanded.has(f.key);
+                    return (
+                      <div key={f.key} className="fav-c-item">
+                        <div className="fav-c-row">
+                          <button
+                            type="button"
+                            className="fav-c-chev"
+                            aria-label={`${open ? "Collapse" : "Expand"} ${f.title}`}
+                            aria-expanded={open}
+                            onClick={() => {
+                              const next = new Set(expanded);
+                              if (next.has(f.key)) next.delete(f.key);
+                              else next.add(f.key);
+                              setExpanded(next);
+                            }}
+                          >
+                            {open ? "⌃" : "⌄"}
+                          </button>
+                          <button
+                            type="button"
+                            className="fav-c-title"
+                            aria-expanded={open}
+                            onClick={() => {
+                              const next = new Set(expanded);
+                              if (next.has(f.key)) next.delete(f.key);
+                              else next.add(f.key);
+                              setExpanded(next);
+                            }}
+                          >
+                            {f.title}
+                          </button>
+                          <span className="muted fav-c-count">{f.docIds.length}</span>
+                          <button
+                            type="button"
+                            className="fav-icon-btn is-star fav-star-touch"
+                            onClick={() => handleUnstar(f.key)}
+                            aria-label={`Remove ${f.title} from Favorites`}
+                          >
+                            {STAR_FILLED}
+                          </button>
+                        </div>
+                        {open && (
+                          <div className="fav-c-body">
+                            {renamingKey === f.key && renameForm(f, true)}
+                            <div className="fav-doc-grid two">
+                              {f.docIds.map((id) => (
+                                <ThumbItem
+                                  key={id}
+                                  docId={id}
+                                  label={titleOf(id)}
+                                  filename={filenameOf(id)}
+                                  showRemove={false}
+                                  onOpen={(docId) => onOpenDocument?.(docId)}
+                                />
+                              ))}
+                            </div>
+                            <div className="fav-c-actions">
+                              <button type="button" className="link-button" onClick={() => setOpenPageKey(f.key)}>
+                                Open full view
+                              </button>
+                              {renamingKey !== f.key && (
+                                <button type="button" className="link-button" onClick={() => startRename(f)}>
+                                  Rename
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+      {overlays}
+    </section>
+  );
+}

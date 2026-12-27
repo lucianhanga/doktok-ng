@@ -660,3 +660,18 @@ test("Overview Simple Chat quick tile opens Chat in Simple mode (#1079)", async 
   await waitFor(() => expect(window.location.hash).toBe("#/chat"));
   expect(document.querySelector(".app-shell")).toHaveAttribute("data-mode", "simple");
 });
+
+
+test("Favorites star link in laptop header and hash route open Favorites view (#1099, #1101)", async () => {
+  mockRoutes();
+  window.location.hash = "#/favorites";
+  render(<App />);
+  const starLink = await screen.findByRole("link", { name: "Favorites" });
+  expect(starLink).toHaveAttribute("href", "#/favorites");
+  await waitFor(() =>
+    expect(starLink).toHaveAttribute("aria-current", "page"),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("region", { name: "Favorites" })).toBeInTheDocument(),
+  );
+});

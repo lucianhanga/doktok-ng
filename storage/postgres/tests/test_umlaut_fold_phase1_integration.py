@@ -104,10 +104,12 @@ def test_umlaut_phase1_end_to_end(db: Database) -> None:
 
     retr = HybridPostgresRetriever(db, _Emb())
 
-    # English driver license finds German license via alias + title/folded FTS.
-    hits_en = retr.fts_or_search(TENANT, ["driver license"], limit=5)
-    assert hits_en, "expected fts_or_search hits for driver license"
-    assert hits_en[0].document_id == LUCIAN_LICENSE_ID
+    # Cross-lingual German terms come from LLM search-plan phrases (#1087), not static groups.
+    hits_de = retr.fts_or_search(
+        TENANT, ["driver license", "Führerschein", "Fuehrerschein"], limit=5
+    )
+    assert hits_de, "expected fts_or_search hits with German terms"
+    assert hits_de[0].document_id == LUCIAN_LICENSE_ID
 
     # Fuehrerschein (ue form) and Führerschein both find FUHRERSCHEIN body/title.
     for q in ("Fuehrerschein", "Führerschein"):
@@ -123,7 +125,7 @@ def test_umlaut_phase1_end_to_end(db: Database) -> None:
     assert hits_both[0].text_score is not None and hits_both[0].text_score > 0
 
     # Hybrid search with uniform embeddings still surfaces target via boosted FTS rows.
-    hyb = retr.search(TENANT, "Führerschein Lucian", limit=8)
+    hyb = retr.search(TENANT, "Führerschein", limit=8)
     assert any(h.document_id == LUCIAN_LICENSE_ID for h in hyb)
 
     # 3) Indexed tokens (document_entities) + KG entity search fuzzy/diacritic-insensitive.

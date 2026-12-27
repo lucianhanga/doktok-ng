@@ -1,4 +1,9 @@
-"""Shared diacritic/umlaut folding and multilingual doc-term aliases (#1086).
+"""Shared diacritic/umlaut folding and token-suggestion aliases (#1086, #1087).
+
+``DOC_TERM_GROUPS`` is used ONLY by ``alias_token_folds`` for indexed-token autocomplete
+(``suggest_tokens``). Retrieval ranking/query expansion deliberately does NOT use it (#1087):
+cross-lingual recall comes from LLM search-plan translation, umlaut folding, the KG entity-mention
+bridge and graph alias feedback, and corpus-learned spell correction.
 
 ``fold_search_text`` mirrors the IMMUTABLE SQL function ``doktok_fold`` in migration 0065 exactly
 (same single-character lowercase translate table + ``ß -> ss`` pre-replace). Postgres indexes and
@@ -179,14 +184,4 @@ def alias_token_folds(query: str) -> list[str]:
             fv_direct = fold_search_text(tok)
             if fv_direct not in out:
                 out.append(fv_direct)
-    return out
-
-
-def alias_covered_folded_words(query: str) -> set[str]:
-    """Folded trigger words already represented by an alias group (excluded from strict AND)."""
-    out: set[str] = set()
-    for g in matched_doc_term_groups([query]):
-        for ph in g.phrases:
-            for w in re.findall(r"\w+", ph.lower()):
-                out.add(fold_search_text(w))
     return out

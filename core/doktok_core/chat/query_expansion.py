@@ -13,12 +13,7 @@ from doktok_contracts.ports import Retriever
 from doktok_contracts.schemas import QueryFilters, SearchHit
 
 from doktok_core.chat.pipeline_common import merge_candidate_hits, parse_first_json
-from doktok_core.search_fold import (
-    alias_covered_folded_words,
-    fold_search_text,
-    matched_doc_term_groups,
-    query_umlaut_variants,
-)
+from doktok_core.search_fold import fold_search_text, query_umlaut_variants
 
 SEARCH_PLAN_PROMPT = """You prepare document-search plans for a corpus containing German,
 English and Romanian documents (older OCR text may omit umlauts, e.g. "Einburgerung"). Your job is
@@ -310,18 +305,6 @@ def build_fts_tsquery(
             groups.append(group)
         if len(groups) >= max_groups:
             break
-    # Cross-lingual doc-type synonym group (e.g. driver license -> Fuehrerschein):
-    # OR of synonym lexemes appended as extra recall groups, never crowding out the user's terms.
-    for g in matched_doc_term_groups(terms):
-        alias_exprs: list[str] = []
-        for tok in g.tokens:
-            expr = _lex_expr(tok)
-            if expr and expr not in alias_exprs:
-                alias_exprs.append(expr)
-        if alias_exprs:
-            alias_group = f"({' | '.join(alias_exprs)})"
-            if alias_group not in groups:
-                groups.append(alias_group)
     return " | ".join(groups)
 
 
@@ -384,23 +367,8 @@ def build_and_tsquery(terms: Sequence[str], *, max_concepts: int = 5) -> str:
             seen_folded.add(fk)
             raw_words.append(w)
 
-    groups = matched_doc_term_groups(terms)
-    covered = alias_covered_folded_words(" ".join(terms)) if groups else set()
-    if covered:
-        raw_words = [w for w in raw_words if fold_search_text(w) not in covered]
-
     raw_words.sort(key=lambda w: (-len(w), w.lower()))
     parts = [_lex_expr(w) for w in raw_words[:max_concepts]]
-    for g in groups:
-        alias_exprs: list[str] = []
-        for tok in g.tokens:
-            expr = _lex_expr(tok)
-            if expr and expr not in alias_exprs:
-                alias_exprs.append(expr)
-        if alias_exprs:
-            ag = f"({' | '.join(alias_exprs)})"
-            if ag not in parts:
-                parts.append(ag)
     return " & ".join(parts)
 
 

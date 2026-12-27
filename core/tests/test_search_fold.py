@@ -18,17 +18,25 @@ def test_umlaut_variants_cover_original_ue_and_u_forms() -> None:
     assert "fuehrerschein" in v2 and "fuhrerschein" in v2
 
 
-def test_build_fts_and_and_tsquery_driver_license_andersons() -> None:
+def test_tsquery_umlaut_variants_and_generic_and_query() -> None:
     tsq = build_fts_tsquery(["Führerschein"])
     assert "fuehrerschein" in tsq and "fuhrerschein" in tsq
 
+    and_q = build_and_tsquery(["Lucian Müller Reisepass"])
+    assert "lucian" in and_q and "muller" in and_q and " & " in and_q
+    assert "reisepass" in and_q
+
+
+def test_static_doc_term_groups_removed_from_retrieval_tsquery() -> None:
+    # Static DOC_TERM_GROUPS stay only for suggest_tokens autocomplete, never retrieval (#1087).
+    tsq = build_fts_tsquery(["driver license"])
+    assert "fuehrerschein" not in tsq and "fuhrerschein" not in tsq
+    assert "'driver'" in tsq and "'license'" in tsq
     and_q = build_and_tsquery(["Lucian driver license"])
-    assert "lucian" in and_q and " & " in and_q
-    # Strict AND uses alias group instead of English 'driver' & 'license'.
-    assert "'driver'" not in and_q and "'license'" not in and_q
-    assert "fuehrerschein" in and_q or "fuhrerschein" in and_q
+    assert "'driver'" in and_q and "'license'" in and_q and "lucian" in and_q
+    assert "fuehrerschein" not in and_q
 
 
-def test_alias_token_folds_driver_license_maps_to_fuhrerschein() -> None:
+def test_alias_token_folds_kept_only_for_token_suggestions() -> None:
     aliases = alias_token_folds("driver license")
     assert "fuhrerschein" in aliases and "fuehrerschein" in aliases

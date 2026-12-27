@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from doktok_contracts.schemas import AuditEventType, Memory, MemoryRevision
+from doktok_contracts.schemas import AuditEventType, Memory, MemoryRevision, MemorySource
 from doktok_core.audit.logger import actor_identity, record_activity
+from doktok_core.memory.service import Mem0LongTermMemoryService, turn_key_for
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
@@ -33,6 +34,21 @@ class MemoryCreateBody(BaseModel):
 
 class MemoryUpdateBody(BaseModel):
     text: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class TurnMemoryBody(BaseModel):
+    question: Annotated[str, Field(min_length=1, max_length=4000)]
+    answer: Annotated[str, Field(min_length=1, max_length=8000)]
+
+
+def _turn_memories(
+    http_request: Request, tenant: Tenant, body: TurnMemoryBody
+) -> tuple[str, list[Memory]]:
+    svc = get_long_term_memory_service(http_request)
+    tk = turn_key_for(body.question, body.answer)
+    if isinstance(svc, Mem0LongTermMemoryService):
+        return tk, svc.turn_memories(tenant.tenant_id, tenant.user_id, tk)
+    return tk, []
 
 
 @router.get("/memories/status")
@@ -126,3 +142,43 @@ def forget_all_memories(tenant: Tenant, http_request: Request) -> None:
         actor_kind="user",
         details={"all": True, "deleted_count": count},
     )
+
+
+@router.post("/memories/turn-saves", response_model=list[MemorySource])
+def turn_saves(body: TurnMemoryBody, tenant: Tenant, http_request: Request) -> list[MemorySource]:
+    """Memory items learned from this specific Q&A turn (explicit + background auto-learn)."""
+    _, items = _turn_memories(http_request, tenant, body)
+    return [MemorySource(id=m.id, text=m.text, score=m.score) for m in items]
+
+
+@router.post("/memories/forget-turn", response_model=list[Memory])
+def forget_turn(body: TurnMemoryBody, tenant: Tenant, http_request: Request) -> list[Memory]:
+    """Suppress this turn's pending background learning and delete its saved auto memories."""
+    tk, items = _turn_memories(http_request, tenant, body)
+    get_memory_status_tracker(http_request).suppress_turn(tenant.tenant_id, tk)
+    svc = get_long_term_memory_service(http_request)
+    if isinstance(svc, Mem0LongTermMemoryService):
+        svc.tracker.suppress_turn(tenant.tenant_id, tk)
+    deleted: list[Memory] = []
+    for m in items:
+        if svc.delete_memory(tenant.tenant_id, tenant.user_id, m.id):
+            deleted.append(m)
+    record_activity(
+        get_audit_repository(http_request),
+        tenant.tenant_id,
+        AuditEventType.CHAT_MEMORY_DELETED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        details={"reason": "chat_not_good", "turn_key": tk, "count": len(deleted)},
+    )
+    return deleted
+
+
+@router.post("/memories/unsuppress-turn")
+def unsuppress_turn(body: TurnMemoryBody, tenant: Tenant, http_request: Request) -> dict[str, bool]:
+    tk = turn_key_for(body.question, body.answer)
+    get_memory_status_tracker(http_request).unsuppress_turn(tenant.tenant_id, tk)
+    svc = get_long_term_memory_service(http_request)
+    if isinstance(svc, Mem0LongTermMemoryService):
+        svc.tracker.unsuppress_turn(tenant.tenant_id, tk)
+    return {"ok": True}

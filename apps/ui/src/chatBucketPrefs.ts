@@ -12,6 +12,7 @@ export interface FavoriteBucket {
 
 interface BucketPrefsState {
   good: Record<string, boolean>;
+  notGood: Record<string, boolean>;
   favorites: FavoriteBucket[];
 }
 
@@ -35,11 +36,15 @@ function migratedFlagKey(): string {
 }
 
 function sanitizeState(raw: unknown): BucketPrefsState {
-  if (!raw || typeof raw !== "object") return { good: {}, favorites: [] };
+  if (!raw || typeof raw !== "object") return { good: {}, notGood: {}, favorites: [] };
   const p = raw as Partial<BucketPrefsState>;
   const good: Record<string, boolean> = {};
   if (p.good && typeof p.good === "object") {
     for (const [k, v] of Object.entries(p.good)) if (typeof v === "boolean") good[k] = v;
+  }
+  const notGood: Record<string, boolean> = {};
+  if (p.notGood && typeof p.notGood === "object") {
+    for (const [k, v] of Object.entries(p.notGood)) if (typeof v === "boolean") notGood[k] = v;
   }
   const favorites: FavoriteBucket[] = [];
   const seen = new Set<string>();
@@ -60,7 +65,7 @@ function sanitizeState(raw: unknown): BucketPrefsState {
       });
     }
   }
-  return { good, favorites };
+  return { good, notGood, favorites };
 }
 
 /** One-time merge of legacy per-tenant localStorage favorites into the per-user v2 store.
@@ -89,7 +94,7 @@ function ensureMigrated(): void {
     const legacy = sanitizeState(legacyRaw);
     const keys = new Set(base.favorites.map((f) => f.key));
     const mergedFavs = [...base.favorites, ...legacy.favorites.filter((f) => !keys.has(f.key))];
-    next = { favorites: mergedFavs, good: { ...legacy.good, ...base.good } };
+    next = { favorites: mergedFavs, good: { ...legacy.good, ...base.good }, notGood: { ...legacy.notGood, ...base.notGood } };
   }
   if (legacyRaw || !hasV2) {
     saveJSON(v2Key(), next);
@@ -173,10 +178,20 @@ export function updateFavoriteBucketDescription(key: string, description: string
 }
 
 export function toggleBucketGood(key: string): void {
+  setBucketRating(key, isBucketGood(key) ? null : "good");
+}
+
+export function isBucketNotGood(key: string): boolean {
+  return Boolean(readState().notGood[key]);
+}
+
+/** Mutually exclusive Good / Not good rating for a bucket (#1124). */
+export function setBucketRating(key: string, rating: "good" | "bad" | null): void {
   const s = readState();
-  const next = !s.good[key];
-  s.good[key] = next;
-  s.favorites = s.favorites.map((f) => (f.key === key ? { ...f, good: next } : f));
+  const isGood = rating === "good";
+  s.good[key] = isGood;
+  s.notGood[key] = rating === "bad";
+  s.favorites = s.favorites.map((f) => (f.key === key ? { ...f, good: isGood } : f));
   writeState(s);
 }
 

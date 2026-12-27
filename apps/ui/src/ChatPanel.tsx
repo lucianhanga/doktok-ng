@@ -726,6 +726,7 @@ function AnswerBlock({
                   title={bucketTitleForQuestion(turn.question)}
                   question={turn.question}
                   answer={turn.answer}
+                  savedMemories={turn.savedMemories}
                   onOpenDocument={onOpenDocument}
                 />
               )}
@@ -2198,7 +2199,7 @@ export function ChatPanel({
                     Listening ({labelForLangCode(voiceLang)}): {voiceLiveText || voiceInterim || "…"}
                   </div>
                 )}
-                <div className="chat-simple-row">
+                <div className="chat-simple-outer">
                   <button
                     type="button"
                     className="chat-simple-conv-btn"
@@ -2208,6 +2209,7 @@ export function ChatPanel({
                   >
                     ☰
                   </button>
+                  <div className="chat-simple-pill">
                   {voicePickerOpen && !listening && (
                     <div className="voice-lang-pop" role="menu" aria-label="Voice language">
                       {(
@@ -2281,6 +2283,7 @@ export function ChatPanel({
                       ↑
                     </button>
                   )}
+                  </div>
                 </div>
               </div>
             ) : (

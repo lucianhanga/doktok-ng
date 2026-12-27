@@ -202,3 +202,32 @@ def test_low_quality_filter_bounds() -> None:
     assert is_low_quality_auto_memory("User is interested in car insurance")
     assert is_low_quality_auto_memory("short")
     assert not is_low_quality_auto_memory("User prefers answers in English")
+
+
+def test_learn_from_turn_tags_turn_key_and_honors_suppression() -> None:
+    from doktok_core.memory.service import turn_key_for
+
+    q = "Wann hat Viviana die deutsche Staatsbürgerschaft bekommen?"
+    a = "Viviana erhielt die deutsche Staatsbürgerschaft am 14.03.2019."
+    tk = turn_key_for(q, a)
+
+    # Suppressed BEFORE background job runs -> nothing learned at all
+    tracker = MemoryStatusTracker()
+    llm1 = _ScriptedLLM([{"memory": [{"text": "Viviana wurde am 14.03.2019 eingebürgert"}]}])
+    svc1 = _service(llm=llm1, tracker=tracker)
+    tracker.suppress_turn("t1", tk)
+    assert svc1.learn_from_turn("t1", "u1", q, a, thread_id="th-1") == []
+    assert llm1.prompts == []  # no LLM extraction call wasted
+
+    # Not suppressed -> learned with turn_key tag and findable via turn_memories
+    llm2 = _ScriptedLLM([{"memory": [{"text": "Viviana wurde am 14.03.2019 eingebürgert"}]}])
+    svc2 = _service(llm=llm2, tracker=MemoryStatusTracker())
+    learned = svc2.learn_from_turn("t1", "u1", q, a, thread_id="th-1")
+    assert len(learned) == 1
+    found = svc2.turn_memories("t1", "u1", tk)
+    assert len(found) == 1 and found[0].text == "Viviana wurde am 14.03.2019 eingebürgert"
+    # Isolated per tenant / principal
+    assert svc2.turn_memories("t2", "u1", tk) == []
+    assert svc2.turn_memories("t1", "other-user", tk) == []
+    # Lift suppression -> can learn again
+    svc2.tracker.unsuppress_turn("t1", tk)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
@@ -268,8 +268,12 @@ def parse_search_plan(raw: str, question: str, *, keep_standalone: bool = False)
     return SearchPlan(standalone, search_queries, phrases, entities, filters)
 
 
-def _lex_expr(word: str) -> str:
+def _lex_expr(word: str, extra_variants: Sequence[str] = ()) -> str:
     variants: list[str] = list(query_umlaut_variants(word))
+    for extra in extra_variants:
+        for v in query_umlaut_variants(extra):
+            if v not in variants:
+                variants.append(v)
     for v in list(variants):
         if len(v) >= 8 and v[:-2] not in variants:
             variants.append(v[:-2])
@@ -277,8 +281,18 @@ def _lex_expr(word: str) -> str:
     return f"({' | '.join(parts)})" if len(parts) > 1 else parts[0]
 
 
+def _spell_for(word: str, spell_variants: Mapping[str, Sequence[str]] | None) -> Sequence[str]:
+    if not spell_variants:
+        return ()
+    return spell_variants.get(fold_search_text(word)) or spell_variants.get(word.lower()) or ()
+
+
 def build_fts_tsquery(
-    terms: Sequence[str], *, max_groups: int = 12, max_words_per_group: int = 4
+    terms: Sequence[str],
+    *,
+    max_groups: int = 12,
+    max_words_per_group: int = 4,
+    spell_variants: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
     """OR of per-phrase AND-groups for ``to_tsquery('simple', ...)`` (never exact ``<->`` phrases).
 
@@ -299,7 +313,7 @@ def build_fts_tsquery(
         if not words:
             continue
         words.sort(key=lambda w: (-len(w), w.lower()))
-        exprs = [_lex_expr(w) for w in words[:max_words_per_group]]
+        exprs = [_lex_expr(w, _spell_for(w, spell_variants)) for w in words[:max_words_per_group]]
         group = f"({' & '.join(exprs)})" if len(exprs) > 1 else exprs[0]
         if group not in groups:
             groups.append(group)
@@ -347,7 +361,12 @@ _AND_EXTRA_STOP = frozenset(
 )
 
 
-def build_and_tsquery(terms: Sequence[str], *, max_concepts: int = 5) -> str:
+def build_and_tsquery(
+    terms: Sequence[str],
+    *,
+    max_concepts: int = 5,
+    spell_variants: Mapping[str, Sequence[str]] | None = None,
+) -> str:
     """Strict AND query across distinct content concepts (umlaut variants ORed per concept).
 
     Used as a high-weight rank boost alongside the OR recall query: chunks matching ALL concepts
@@ -368,7 +387,7 @@ def build_and_tsquery(terms: Sequence[str], *, max_concepts: int = 5) -> str:
             raw_words.append(w)
 
     raw_words.sort(key=lambda w: (-len(w), w.lower()))
-    parts = [_lex_expr(w) for w in raw_words[:max_concepts]]
+    parts = [_lex_expr(w, _spell_for(w, spell_variants)) for w in raw_words[:max_concepts]]
     return " & ".join(parts)
 
 

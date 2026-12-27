@@ -10,6 +10,7 @@ other's rows.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from doktok_contracts.schemas import EntityType
 
@@ -62,6 +63,32 @@ def split_postal_place(value: str) -> tuple[str, str] | None:
     if match is None:
         return None
     return match.group(1), match.group(2).strip()
+
+
+_NON_LATIN_SCRIPT_MARKERS = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "BOPOMOFO")
+
+
+def is_plausible_person_surface(text: str) -> bool:
+    """True when a PERSON mention uses mostly Latin letters and no CJK/Kana/Hangul glyphs.
+
+    Filters OCR/MRZ script noise (e.g. Chinese characters ``玉惠`` extracted from a German
+    driver's license card) from PERSON rows while keeping umlaut/diacritic Latin names.
+    """
+    s = (text or "").strip()
+    if not s:
+        return False
+    letters = [ch for ch in s if ch.isalpha()]
+    if not letters:
+        return False
+    non_latin = 0
+    for ch in letters:
+        uname = unicodedata.name(ch, "")
+        if "LATIN" in uname:
+            continue
+        if any(marker in uname for marker in _NON_LATIN_SCRIPT_MARKERS):
+            return False
+        non_latin += 1
+    return non_latin <= len(letters) // 8
 
 
 def normalize_ner_name(name: str) -> str:

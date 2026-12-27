@@ -22,6 +22,9 @@ from doktok_core.entities.ner import normalize_entity_name
 _SUBTOKEN_RE = re.compile(r"\w+")
 _CONJUNCTION_RE = re.compile(r"\s+(?:und|u\.|si|și)\s+|\s*&\s*", re.IGNORECASE)
 _SEPARATORS_RE = re.compile(r"[/,;:()\[\]{}@=+_\\|]")
+# Split glued interior dots between letters ("lucian.cosmin" -> "lucian cosmin",
+# "daniel..anga" -> "daniel anga") without touching spaced initials ("J. R.") or decimals.
+_INTERIOR_DOT_RE = re.compile(r"(?<=[^\W\d_])\.+(?=[^\W\d_])")
 # Split title dots ("dr.med." -> "dr med") without breaking initials ("J. R.").
 _TITLE_DOT_RE = re.compile(
     r"\b(dr|prof|med|mag|dipl|jur|dent|phil|rer|univ|frau|herr)\.\s*(?=[a-zA-ZÄÖÜäöü])",
@@ -113,6 +116,7 @@ def _clean_words(text: str) -> tuple[list[str], bool]:
         if nxt == src:
             break
         src = nxt
+    src = _INTERIOR_DOT_RE.sub(" ", src)
     src = _SEPARATORS_RE.sub(" ", src)
     raw_words = [w.strip(".-'’") for w in src.split() if w.strip(".-'’")]
 

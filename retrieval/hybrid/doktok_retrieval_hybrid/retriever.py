@@ -19,10 +19,12 @@ from doktok_core.knowledge_graph.entity_bridge import (
     EntityCandidate,
     bounded_mention_doc_weights,
     bridge_query_token_info,
+    bridge_query_tokens,
     rank_entity_seeds,
     select_alias_feedback_surfaces,
 )
 from doktok_core.search_fold import fold_search_text
+from doktok_core.spell_correction import select_spell_corrections
 from doktok_storage_postgres import Database
 from doktok_storage_postgres.repositories import to_vector_literal
 from psycopg.rows import dict_row
@@ -160,6 +162,66 @@ class HybridPostgresRetriever:
         self._embeddings = embedding_provider
         self._bridge_lock = threading.Lock()
         self._bridge_cache: dict[tuple[str, str], tuple[float, list[str], dict[str, float]]] = {}
+        self._spell_lock = threading.Lock()
+        self._spell_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
+
+    def _spell_variants(self, tenant_id: str, text: str) -> dict[str, list[str]]:
+        """Corpus-learned spelling variants for rare/absent query words (#1087).
+
+        Only words with low corpus document frequency get trigram + bounded-Levenshtein
+        candidates; results are cached per word for 30s. Never drops original query words.
+        """
+        words = [
+            t
+            for t in dict.fromkeys(bridge_query_tokens(text, max_tokens=10))
+            if len(t) >= 4 and t.isascii() and t.isalpha()
+        ][:8]
+        if not words:
+            return {}
+        now = time.monotonic()
+        out: dict[str, list[str]] = {}
+        uncached: list[str] = []
+        with self._spell_lock:
+            for w in words:
+                hit = self._spell_cache.get((tenant_id, w))
+                if hit is not None and hit[0] > now:
+                    if hit[1]:
+                        out[w] = list(hit[1])
+                elif w not in uncached:
+                    uncached.append(w)
+        if not uncached:
+            return out
+        try:
+            with self._db.connection() as conn, conn.transaction():
+                cur = conn.cursor(row_factory=dict_row)
+                cur.execute("SELECT set_config('pg_trgm.similarity_threshold', '0.45', true)")
+                found: dict[str, list[str]] = {}
+                for w in uncached[:4]:
+                    rows = cur.execute(
+                        "SELECT doktok_fold(normalized_value) AS fv, "
+                        "COUNT(DISTINCT document_id) AS dc "
+                        "FROM document_entities "
+                        "WHERE tenant_id = %s "
+                        "AND length(doktok_fold(normalized_value)) BETWEEN 4 AND 24 "
+                        "AND (doktok_fold(normalized_value) %% %s "
+                        "OR doktok_fold(normalized_value) = %s) "
+                        "GROUP BY 1 ORDER BY dc DESC LIMIT 25",
+                        (tenant_id, w, w),
+                    ).fetchall()
+                    pairs = [(str(r["fv"]), int(r["dc"])) for r in rows]
+                    corr = select_spell_corrections(w, pairs)
+                    found[w] = corr
+                    if corr:
+                        out[w] = corr
+        except Exception:  # noqa: BLE001 - spell correction is additive; never break search
+            logger.debug("corpus spell correction lookup failed", exc_info=True)
+            return out
+        with self._spell_lock:
+            if len(self._spell_cache) > 1024:
+                self._spell_cache = {k: v for k, v in self._spell_cache.items() if v[0] > now}
+            for w in uncached[:4]:
+                self._spell_cache[(tenant_id, w)] = (now + 30.0, list(found.get(w, [])))
+        return out
 
     def _bridge_context(self, tenant_id: str, text: str) -> tuple[list[str], dict[str, float]]:
         key = (tenant_id, fold_search_text(" ".join(text.split()))[:300])
@@ -362,11 +424,16 @@ class HybridPostgresRetriever:
         """
         bridge_text = " ".join(p for p in list(phrases)[:8] if p)
         alias_phrases, seed_weights = self._bridge_context(tenant_id, bridge_text)
+        spell_map = self._spell_variants(tenant_id, bridge_text)
         all_phrases = [*alias_phrases, *list(phrases)] if alias_phrases else list(phrases)
-        tsquery_str = build_fts_tsquery(all_phrases, max_groups=max(12, 12 + len(alias_phrases)))
+        tsquery_str = build_fts_tsquery(
+            all_phrases,
+            max_groups=max(12, 12 + len(alias_phrases)),
+            spell_variants=spell_map or None,
+        )
         if not tsquery_str:
             return []
-        and_ts = build_and_tsquery(phrases)
+        and_ts = build_and_tsquery(phrases, spell_variants=spell_map or None)
         select_sql, select_params = _fts_rank_select(tsquery_str, and_ts)
         flt, fparams = _filter_sql(filters)
         with self._db.connection() as conn:
@@ -399,8 +466,13 @@ class HybridPostgresRetriever:
         flt, fparams = _filter_sql(filters)
 
         alias_phrases, seed_weights = self._bridge_context(tenant_id, query)
+        spell_map = self._spell_variants(tenant_id, query)
         tsq_terms = [query, *alias_phrases] if alias_phrases else [query]
-        tsq = build_fts_tsquery(tsq_terms, max_groups=max(12, 12 + len(alias_phrases)))
+        tsq = build_fts_tsquery(
+            tsq_terms,
+            max_groups=max(12, 12 + len(alias_phrases)),
+            spell_variants=spell_map or None,
+        )
 
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
@@ -415,7 +487,7 @@ class HybridPostgresRetriever:
             # Folded tsv + title weight + prefix/umlaut variants (#1086).
             text_rows: list[dict[str, Any]] = []
             if tsq:
-                and_ts = build_and_tsquery([query])
+                and_ts = build_and_tsquery([query], spell_variants=spell_map or None)
                 select_sql, select_params = _fts_rank_select(tsq, and_ts)
                 text_rows = cur.execute(
                     f"{_SELECT}, {select_sql} "

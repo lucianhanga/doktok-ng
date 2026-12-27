@@ -185,3 +185,18 @@ def test_feature_is_registered_in_catalog() -> None:
     spec = next((s for s in FEATURE_CATALOG if s.name == EntityGraphFeature.name), None)
     assert spec is not None
     assert spec.version == EntityGraphFeature.version
+
+
+def test_entity_graph_feature_skips_cjk_person_and_cleans_dots() -> None:
+    entities = InMemoryEntityRepository()
+    entities.add_entities(
+        [
+            _mention("t1", "d1", EntityType.PERSON, "玉惠"),
+            _mention("t1", "d1", EntityType.PERSON, "lucian.cosmin hanga"),
+        ]
+    )
+    feature, kg = _feature(entities)
+    feature.process("t1", "d1")
+    values = [e.normalized_value for e in kg.list_entities_page("t1")]
+    assert "玉惠" not in values
+    assert any("lucian" in v and "." not in v for v in values)

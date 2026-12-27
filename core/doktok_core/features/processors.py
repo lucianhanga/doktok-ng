@@ -65,6 +65,7 @@ from doktok_core.entities.ner import (
     POSTAL_PLACE_TYPE_KEY,
     POSTAL_SOURCE_KEY,
     POSTAL_SOURCE_NER,
+    is_plausible_person_surface,
     normalize_ner_name,
     split_postal_place,
 )
@@ -414,6 +415,10 @@ class NerFeature:
             normalized: str,
             metadata: dict[str, str] | None = None,
         ) -> None:
+            if entity_type == EntityType.PERSON and not is_plausible_person_surface(
+                entity_text or normalized
+            ):
+                return
             key = (entity_type.value, normalized)
             if not normalized or key in aggregated:
                 return
@@ -511,6 +516,8 @@ class EntityGraphFeature:
             display_name: str | None = None
             metadata: dict[str, Any] = {}
             if etype == EntityType.PERSON:
+                if not is_plausible_person_surface(mention.entity_text or value):
+                    continue
                 clean = clean_person_name(value, mention.entity_text)
                 if clean.is_joint or not clean.words or not clean.sort_key:
                     continue  # skip joint 'X und Y' blobs / empty title-only surfaces (#968)

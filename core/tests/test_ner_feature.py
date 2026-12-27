@@ -177,3 +177,24 @@ def test_skips_when_no_content_but_clears_stale_ner() -> None:
 
     assert ner.seen is None  # model never called on empty content
     assert shared.list_for_document("t1", "d1") == []  # stale NER cleared
+
+
+def test_ner_feature_skips_cjk_person_noise() -> None:
+    repo = InMemoryDocumentRepository()
+    repo.add(_doc())
+    files = FakeFileStorage({"/store/d1/content.md": "Hanga Lucian 玉惠".encode()})
+    ner = FakeNer(
+        [
+            _occ("Hanga Lucian", EntityType.PERSON),
+            _occ("玉惠", EntityType.PERSON),
+        ]
+    )
+    shared = InMemoryEntityRepository()
+    NerFeature(repo, files, lambda _t: ner, shared).process("t1", "d1")
+    persons = [
+        str(e.normalized_value or "")
+        for e in shared.list_for_document("t1", "d1")
+        if e.entity_type == EntityType.PERSON
+    ]
+    assert "玉惠" not in [p.casefold() for p in persons]
+    assert any("lucian" in p.casefold() for p in persons)

@@ -218,17 +218,33 @@ Cross-lingual retrieval does **not** rely on a hardcoded synonym table for ranki
   `PERSON`/`ORG`/`GPE`/`LOCATION`, PERSON/ORG first, shortest clean surfaces first) plus
   `kg_entity_aliases` prefixes, and ranks a small capped set of
   canonical seed entities (`rank_entity_seeds` in `knowledge_graph/entity_bridge.py`). Clean canonical
-  display surfaces and a few 2–4-word alias surfaces of those seeds that add new words are injected as
-  high-precision OR groups in `build_fts_tsquery` (`and_ts` stays built from the original query only).
+  normalized surfaces and a few 2–4-word aliases of top seeds that add new words (honorific/glued/fragment
+  surfaces rejected, aliases must be within edit distance ≤1 of canonical name words) are injected as
+  high-precision OR groups in `build_fts_tsquery` (`and_ts` built from original query words + variants).
 - **Entity → document mention bridge**: for those seed entities (including mentions attached to child
   nodes via `canonical_id`), `kg_entity_mentions` rows are grouped by document, weighted by seed score
   with a per-document mention cap (`sqrt(min(cnt, 5))`), and the best lexical chunk (or page 1 fallback)
   of the top ~18 documents is added as a third RRF channel (`mention_weight ≈ 1.35` in `search`, `0.9` in
   `fts_or_search`). This is a **soft ranking boost, never a hard filter**: unlinked documents still rank
   normally. Seed lookups are cached in-process for 20 s and degrade gracefully on any error.
+- **Corpus-learned spell correction** (`core/doktok_core/spell_correction.py`): for content words that
+  are rare or absent in the corpus (`document_entities` distinct-document count `< 3`), the retriever
+  queries `pg_trgm` candidates on `doktok_fold(normalized_value)` (threshold `0.45`, GIN-indexed) and
+  scores frequent spellings (`dc >= 3`) with a noisy-channel rule `log(dc + 1) - 1.2 * edit_distance`
+  (bounded Levenshtein: ≤1 edit for 4–7 char words, ≤2 for 8+ char words, length ratio ≤0.25). Accepted
+  variants (top 1–2) are OR-ed into `_lex_expr` alongside the original umlaut variants in **both**
+  `build_fts_tsquery` and `build_and_tsquery`, so recall is only ever widened. Cached 30 s per word
+  (≤4 SQL lookups per query), no LLM or external dictionary, degrades gracefully on error.
 - **Token autocomplete only**: `DOC_TERM_GROUPS` / `alias_token_folds` remain used **only** in
   `suggest_tokens` so typing `driver license` offers the stored token `fuhrerschein`. They are no longer
   used in `build_fts_tsquery` / `build_and_tsquery` retrieval.
+- **Person-name hygiene (no backfill)**:
+  - `clean_person_name` splits interior letter-to-letter dots (`lucian.cosmin` → `lucian cosmin`,
+    `daniel..anga..` → `daniel anga`) after title-dot handling, preserving spaced initials (`J. R.`).
+  - `is_plausible_person_surface` (`entities/ner.py`) rejects PERSON mentions containing CJK/Kana/Hangul
+    glyphs (e.g. `玉惠` from card MRZ noise) or predominantly non-Latin script. Applied at NER write
+    (`NerFeature._aggregate`) and at KG node/mention build (`EntityGraphFeature`), so new and reprocessed
+    documents stop minting CJK person nodes and `prune_orphan_entities` removes old orphans.
 
 ### 2.8 Vector + lexical hybrid fusion and reranking
 
@@ -323,16 +339,19 @@ Postgres integration test `storage/postgres/tests/test_umlaut_fold_phase1_integr
 
 ---
 
-## 5. Known boundaries and Phase 2 follow-ups
+## 5. Known boundaries and follow-ups
 
-Phase 1 fixes **lexical normalization, title weighting, fuzzy matching and query-side cross-lingual
-bridging**. Remaining structural items are tracked in [issue #1087](https://github.com/lucianhanga/doktok-ng/issues/1087):
+Phase 1 fixed lexical normalization, title weighting, fuzzy matching and query-side cross-lingual
+bridging. Phase 2 (#1087) added the KG entity-mention bridge, graph→text alias feedback, corpus-learned
+spell correction and PERSON script/name hygiene without any backfill or re-embedding. Remaining
+structural items:
 
 1. **Document-type entities & holder links in KG** — explicitly typing documents as `driver_license`,
    `passport`, `id_card` and linking holder PERSON → document so `person + doc-type` retrieval is a
    deterministic graph walk (KAG), independent of OCR words.
-2. **NER script sanity filtering** — OCR noise like Chinese characters from card/MRZ artifacts (seen as
-   `玉惠` PERSON entity on Lucian's card) should be filtered from Latin-name entity types.
+2. **NER script sanity filtering** — *Implemented in #1087 for new/reprocessed documents* (CJK/Kana/Hangul
+   and non-Latin PERSON surfaces gated at NER and KG write); existing untouched historical nodes only
+   disappear once their source documents are reprocessed.
 3. **Domain form-label OCR dictionary normalization** — indexing a corrected side-channel for frequent
    German form labels (`Führerscheinnummer`, `Fahrerlaubnisklasse`, `Ausstellungsbehörde`) while keeping
    raw OCR untouched.
@@ -352,7 +371,8 @@ bridging**. Remaining structural items are tracked in [issue #1087](https://gith
   `build_and_tsquery`, `SEARCH_PLAN_PROMPT`).
 - Retriever: `retrieval/hybrid/doktok_retrieval_hybrid/retriever.py` (`HybridPostgresRetriever.search`,
   `fts_or_search`, `_fts_rank_select`, `_fuse`, `_bridge_context`, `_mention_chunk_rows`); entity bridge
-  pure helpers in `core/doktok_core/knowledge_graph/entity_bridge.py`.
+  pure helpers in `core/doktok_core/knowledge_graph/entity_bridge.py`; corpus spell scoring in
+  `core/doktok_core/spell_correction.py`; person script gate in `core/doktok_core/entities/ner.py`.
 - Migration: `storage/postgres/migrations/0065_umlaut_fold_fts_and_trigram.sql` (note: adding stored
   generated `tsv`/`title_tsv` and trigram indexes rewrites `document_chunks`/`documents` once on deploy;
   schedule a few minutes of migration at backend startup).

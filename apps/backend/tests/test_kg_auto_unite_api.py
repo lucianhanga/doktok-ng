@@ -163,3 +163,31 @@ def test_auto_merge_unites_only_qualifying_groups_and_writes_audit() -> None:
 
     # Fold is undoable via split (lineage preserved by unite_entities).
     assert bool(kg.split_entity(TENANT, "v1"))
+
+
+def test_manual_unite_without_display_name_sets_clean_plain_label() -> None:
+    kg = InMemoryKnowledgeGraphRepository()
+    kg.upsert_entities(
+        [
+            _p("blob", "dr.med.grigorecipriandeaconescu"),
+            KgEntity(
+                id="clean",
+                tenant_id=TENANT,
+                entity_type=EntityType.PERSON,
+                normalized_value="Grigore Ciprian Deaconescu",
+                display_name="Grigore (Ciprian) Deaconescu",
+            ),
+        ]
+    )
+    audit = _Audit()
+    client = _client(kg, audit)
+    headers = {"Authorization": "Bearer tok-a"}
+    # Fold clean alias INTO blob survivor with display_name=None -> clean plain label.
+    r = client.post(
+        "/api/v1/entities/unite",
+        json={"canonical_id": "blob", "alias_ids": ["clean"], "display_name": None},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["canonical"]["display_name"] == "Grigore Ciprian Deaconescu"
+    assert audit.events[-1].metadata.get("display_name") == "Grigore Ciprian Deaconescu"

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadJSON, saveJSON } from "./persist";
 import { useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";
-import { summarizeFamilyHints, type FamilyHintSummary } from "./duplicatesStats";
+import { bestPlainDisplayLabel, plainLabel, summarizeFamilyHints, type FamilyHintSummary } from "./duplicatesStats";
 
 import { UniteEntitiesModal, manualUniteWarning } from "./UniteEntitiesModal";
 import type { UniteCandidate, UniteCompletedInfo } from "./UniteEntitiesModal";
@@ -208,6 +208,7 @@ export function KgDuplicatesPanel({
   const [phoneSec, setPhoneSec] = useState<"groups" | "pairs" | "basket">("groups");
   const [deckIdx, setDeckIdx] = useState(0);
   const [pairIdx, setPairIdx] = useState(0);
+  const [pairSurvOverrides, setPairSurvOverrides] = useState<Record<string, string>>({});
   const [renameOpen, setRenameOpen] = useState(false);
   const [phoneName, setPhoneName] = useState("");
   const [phoneNameEdited, setPhoneNameEdited] = useState(false);
@@ -334,7 +335,7 @@ export function KgDuplicatesPanel({
   const basketSurvivorItem = basket.find((b) => b.id === effectiveBasketSurvivor);
   const effectiveBasketName = basketNameEdited
     ? basketName
-    : (basketSurvivorItem?.label ?? "");
+    : plainLabel(basketSurvivorItem?.label ?? "");
   const basketWarning = manualUniteWarning(basket);
 
 
@@ -500,7 +501,7 @@ export function KgDuplicatesPanel({
       const survId = groupPicks[cl.canonical_id] ?? cl.canonical_id;
       const members = clusterMembers(cl);
       const otherIds = members.map((m) => m.id).filter((id) => id !== survId);
-      const finalLabel = members.find((m) => m.id === survId)?.label || null;
+      const finalLabel = plainLabel(members.find((m) => m.id === survId)?.label || "") || null;
       setBatchProgress(`Uniting group ${i + 1} of ${targets.length}…`);
       try {
         const res = await uniteKgEntities({
@@ -706,7 +707,7 @@ export function KgDuplicatesPanel({
     const curMembers = curCluster ? clusterMembers(curCluster) : [];
     const curSurvId = curCluster ? (groupPicks[curCluster.canonical_id] ?? curCluster.canonical_id) : "";
     const curSurvItem = curMembers.find((m) => m.id === curSurvId) ?? curMembers[0];
-    const curName = phoneNameEdited ? phoneName : (curSurvItem?.label ?? curCluster?.canonical_label ?? "");
+    const curName = phoneNameEdited ? phoneName : plainLabel(curSurvItem?.label ?? curCluster?.canonical_label ?? "");
     const curTotalDocs = curCluster ? Math.max(1, groupDocsTotal(curCluster)) : 1;
     const activePairIdx = review.length > 0 ? pairIdx % review.length : 0;
     const curPair = review[activePairIdx] ?? null;
@@ -881,22 +882,47 @@ export function KgDuplicatesPanel({
               {!curPair ? (
                 <p className="muted" style={{ padding: "14px 4px" }}>No extra candidate pairs in this dry-run.</p>
               ) : (
-                <>
-                  <div className="muted small" style={{ marginTop: 4 }}>Pair {activePairIdx + 1} of {review.length}</div>
-                  <div className="kgd-b4-name" style={{ fontSize: 19, marginBottom: 2 }}>{curPair.alias_value}</div>
-                  <div className="small muted">folds into</div>
-                  <div style={{ fontSize: 18, fontWeight: 600, color: "var(--accent)", margin: "4px 0 10px" }}>{curPair.canonical_value}</div>
-                  <div className="kgd-stat-line"><span className="muted">Match method</span><strong style={{ fontSize: 13 }}>{methodChipLabel(curPair.method)}</strong></div>
-                  <div className="kgd-stat-line"><span className="muted">Score</span><strong className="kgd-tabnum">{curPair.score.toFixed(2)}</strong></div>
-                  <button
-                    type="button"
-                    className="kgd-p-btn"
-                    style={{ width: "100%", marginTop: 14 }}
-                    onClick={() => openModalForSuggestion(curPair)}
-                  >
-                    Rename &amp; merge…
-                  </button>
-                </>
+                (() => {
+                  const pItems = pairBasketItems(curPair);
+                  const pk = pairKey(curPair);
+                  const chosenSurvId = pairSurvOverrides[pk] ?? curPair.canonical_id;
+                  const chosenSurvLabel =
+                    pItems.find((i) => i.id === chosenSurvId)?.label ?? curPair.canonical_value;
+                  const foldLabels = pItems.filter((i) => i.id !== chosenSurvId).map((i) => i.label);
+                  return (
+                    <>
+                      <div className="kgd-phone-meta-row" style={{ marginTop: 4 }}>
+                        <span className="muted small">Pair {activePairIdx + 1} of {review.length}</span>
+                        <button
+                          type="button"
+                          className="kgd-p-textbtn"
+                          aria-label="Swap merge direction"
+                          onClick={() =>
+                            setPairSurvOverrides((prev) => ({
+                              ...prev,
+                              [pk]: chosenSurvId === curPair.canonical_id ? curPair.alias_id : curPair.canonical_id,
+                            }))
+                          }
+                        >
+                          Swap
+                        </button>
+                      </div>
+                      <div className="kgd-b4-name" style={{ fontSize: 19, marginBottom: 2 }}>{foldLabels.join(" · ")}</div>
+                      <div className="small muted">folds into</div>
+                      <div style={{ fontSize: 18, fontWeight: 600, color: "var(--accent)", margin: "4px 0 10px" }}>{chosenSurvLabel}</div>
+                      <div className="kgd-stat-line"><span className="muted">Match method</span><strong style={{ fontSize: 13 }}>{methodChipLabel(curPair.method)}</strong></div>
+                      <div className="kgd-stat-line"><span className="muted">Score</span><strong className="kgd-tabnum">{curPair.score.toFixed(2)}</strong></div>
+                      <button
+                        type="button"
+                        className="kgd-p-btn"
+                        style={{ width: "100%", marginTop: 14 }}
+                        onClick={() => openModalForSuggestion(curPair)}
+                      >
+                        Rename &amp; merge…
+                      </button>
+                    </>
+                  );
+                })()
               )}
             </div>
             <div className="kgd-phone-bar">
@@ -924,7 +950,15 @@ export function KgDuplicatesPanel({
                 style={{ flex: 1.5 }}
                 disabled={!curPair || busy !== null}
                 onClick={() => {
-                  if (curPair) void executeUnite(pairBasketItems(curPair), curPair.canonical_id, "", false);
+                  if (!curPair) return;
+                  const pItems = pairBasketItems(curPair);
+                  const chosenSurvId = pairSurvOverrides[pairKey(curPair)] ?? curPair.canonical_id;
+                  void executeUnite(
+                    pItems,
+                    chosenSurvId,
+                    bestPlainDisplayLabel(pItems.map((i) => i.label)),
+                    false,
+                  );
                 }}
               >
                 Approve
@@ -1320,14 +1354,15 @@ export function KgDuplicatesPanel({
                           type="button"
                           className="kgd-approve-btn"
                           disabled={busy !== null}
-                          onClick={() =>
+                          onClick={() => {
+                            const items = pairBasketItems(s);
                             void executeUnite(
-                              pairBasketItems(s),
+                              items,
                               s.canonical_id,
-                              "",
+                              bestPlainDisplayLabel(items.map((i) => i.label)),
                               false,
-                            )
-                          }
+                            );
+                          }}
                         >
                           Approve
                         </button>

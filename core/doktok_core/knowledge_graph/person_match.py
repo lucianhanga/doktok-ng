@@ -333,10 +333,6 @@ def _score_person_pair(
     return None
 
 
-def _person_rank(tokens: frozenset[str], rare_count: int, value: str) -> tuple[int, int, int]:
-    return (-rare_count, len(tokens), len(value))
-
-
 class PersonOcrCascade:
     """Blocked PERSON candidate generator over canonical KgEntity nodes (#969)."""
 
@@ -424,10 +420,12 @@ class PersonOcrCascade:
             if decision is None:
                 continue
             method, score = decision
-            # Direction: cleaner (fewer rare tokens), then more informative token count, then id.
-            ra = _person_rank(a_node.tokens, a_node.rare_count, a_node.entity.normalized_value)
-            rb = _person_rank(b_node.tokens, b_node.rare_count, b_node.entity.normalized_value)
-            if ra > rb or (ra == rb and a_node.entity.id < b_node.entity.id):
+            # Direction (#1061): readability-first (same junk penalty as groups), never raw length.
+            from doktok_core.knowledge_graph.person_name import person_junk_penalty
+
+            ka = (person_junk_penalty(a_node.entity), -len(a_node.clean.words), a_node.entity.id)
+            kb = (person_junk_penalty(b_node.entity), -len(b_node.clean.words), b_node.entity.id)
+            if ka <= kb:
                 canon_n, alias_n = a_node.entity, b_node.entity
             else:
                 canon_n, alias_n = b_node.entity, a_node.entity

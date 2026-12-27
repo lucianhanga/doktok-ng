@@ -664,3 +664,87 @@ describe("Duplicates auto-unite integration & #1057 Simple / phone B4 UX", () =>
     expect(screen.getByRole("button", { name: "Empty" })).toBeDisabled();
   });
 });
+
+test("phone pair Approve passes best clean plain display_name and Swap flips survivor (#1061)", async () => {
+  mockPhoneMatch(true);
+  const pairReport = {
+    ...makeReport(),
+    clusters: [],
+    review: [
+      {
+        entity_type: "PERSON",
+        canonical_id: "blob-c",
+        canonical_value: "dr.med.grigorecipriandeaconescu",
+        alias_id: "clean-a",
+        alias_value: "Grigore Ciprian Deaconescu",
+        method: "token_subset",
+        score: 0.85,
+      },
+    ],
+  };
+  const calls = stubCustomFetch((url, method) => {
+    if (url.includes("/resolution/auto-merge") && method === "POST") {
+      return new Response(JSON.stringify(pairReport), { status: 200 });
+    }
+    if (url.endsWith("/api/v1/entities/unite") && method === "POST") {
+      return new Response(JSON.stringify({
+        canonical: { id: "clean-a", tenant_id: "t1", entity_type: "PERSON", normalized_value: "grigore", display_name: "Grigore Ciprian Deaconescu", metadata: {} },
+        merged_count: 1, skipped: 0, warnings: [],
+      }), { status: 200 });
+    }
+    return null;
+  });
+  render(<KgDuplicatesPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("tab", { name: /Pairs/ }));
+  await screen.findByText(/Pair 1 of 1/);
+
+  // Backend sent blob as canonical (old data / review fallback): Approve still sends clean label.
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await waitFor(() => {
+    const uc = calls.filter((c) => c.url.endsWith("/entities/unite"));
+    expect(uc.length).toBe(1);
+    expect(uc[0].body?.display_name).toBe("Grigore Ciprian Deaconescu");
+  });
+});
+
+test("phone pair Swap toggles survivor used by Approve (#1061)", async () => {
+  mockPhoneMatch(true);
+  const pairReport = {
+    ...makeReport(),
+    clusters: [],
+    review: [
+      {
+        entity_type: "PERSON",
+        canonical_id: "canon-x",
+        canonical_value: "Canonical One",
+        alias_id: "alias-y",
+        alias_value: "Alias Two",
+        method: "fuzzy_trgm",
+        score: 0.7,
+      },
+    ],
+  };
+  const calls = stubCustomFetch((url, method) => {
+    if (url.includes("/resolution/auto-merge") && method === "POST") {
+      return new Response(JSON.stringify(pairReport), { status: 200 });
+    }
+    if (url.endsWith("/api/v1/entities/unite") && method === "POST") {
+      return new Response(JSON.stringify({
+        canonical: { id: "alias-y", tenant_id: "t1", entity_type: "PERSON", normalized_value: "alias two", display_name: "Alias Two", metadata: {} },
+        merged_count: 1, skipped: 0, warnings: [],
+      }), { status: 200 });
+    }
+    return null;
+  });
+  render(<KgDuplicatesPanel mode="advanced" />);
+  fireEvent.click(await screen.findByRole("tab", { name: /Pairs/ }));
+  await screen.findByText(/Pair 1 of 1/);
+  fireEvent.click(screen.getByRole("button", { name: "Swap merge direction" }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await waitFor(() => {
+    const uc = calls.filter((c) => c.url.endsWith("/entities/unite"));
+    expect(uc.length).toBe(1);
+    expect(uc[0].body?.canonical_id).toBe("alias-y");
+    expect(uc[0].body?.alias_ids).toEqual(["canon-x"]);
+  });
+});

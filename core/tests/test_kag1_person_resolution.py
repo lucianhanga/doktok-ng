@@ -51,7 +51,7 @@ def test_middle_name_clean_display_name() -> None:
     entities.add_entities([_m("d1", "Cotirlea, Viviana-Cornelia")])
     EntityGraphFeature(entities, kg).process("t1", "d1")
     node = kg.list_entities("t1")[0]
-    assert node.display_name == "Viviana (Cornelia) Cotirlea"
+    assert node.display_name == "Viviana Cornelia Cotirlea"
     assert node.normalized_value == "Viviana Cornelia Cotirlea"
 
 

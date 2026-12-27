@@ -224,8 +224,9 @@ Cross-lingual retrieval does **not** rely on a hardcoded synonym table for ranki
 - **Entity → document mention bridge**: for those seed entities (including mentions attached to child
   nodes via `canonical_id`), `kg_entity_mentions` rows are grouped by document, weighted by seed score
   with a per-document mention cap (`sqrt(min(cnt, 5))`), and the best lexical chunk (or page 1 fallback)
-  of the top ~18 documents is added as a third RRF channel (`mention_weight ≈ 1.35` in `search`, `0.9` in
-  `fts_or_search`). This is a **soft ranking boost, never a hard filter**: unlinked documents still rank
+  of the top ~18 documents is added as a third RRF channel (`mention_weight = 0.7` in `search`, `0.6` in
+  `fts_or_search` — kept `< 1` so mention-only docs never displace top vector/lexical hits, while docs
+  matching multiple channels rise to the top). This is a **soft ranking boost, never a hard filter**: unlinked documents still rank
   normally. Seed lookups are cached in-process for 20 s and degrade gracefully on any error.
 - **Corpus-learned spell correction** (`core/doktok_core/spell_correction.py`): for content words that
   are rare or absent in the corpus (`document_entities` distinct-document count `< 3`), the retriever

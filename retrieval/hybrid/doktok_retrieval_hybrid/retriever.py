@@ -122,9 +122,13 @@ def _fuse_fts(
     mention_rows: list[dict[str, Any]],
     limit: int,
     *,
-    mention_weight: float = 0.9,
+    mention_weight: float = 0.6,
 ) -> list[SearchHit]:
-    """Fuse lexical FTS rows with mention-bridge rows (used only when mention rows exist)."""
+    """Fuse lexical FTS rows with mention-bridge rows (used only when mention rows exist).
+
+    ``mention_weight`` must stay < 1.0 so a mention-only row can never outrank the #1 lexical
+    row on its own; it lifts documents present in both channels and only fills remaining slots.
+    """
     if not mention_rows:
         return _hits_from_fts_rows(text_rows)
     fused: dict[str, dict[str, Any]] = {}
@@ -508,7 +512,7 @@ def _fuse(
     limit: int,
     *,
     mention_rows: Sequence[dict[str, Any]] = (),
-    mention_weight: float = 1.35,
+    mention_weight: float = 0.7,
 ) -> list[SearchHit]:
     fused: dict[str, dict[str, Any]] = {}
 

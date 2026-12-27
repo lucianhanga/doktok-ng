@@ -259,14 +259,14 @@
     <text x="429" y="590" font-size="11.5" fill="#475569">and cedilla Unicode codepoints.</text>
 
     <rect x="802" y="400" width="370" height="196" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
-    <text x="816" y="425" font-size="13.5" font-weight="700" fill="#0f172a">Cross-lingual alias bridge</text>
-    <text x="816" y="449" font-size="11.5" fill="#334155">Query “driver license” (English) vs German</text>
-    <text x="816" y="467" font-size="11.5" fill="#334155">token “fuhrerschein” in OCR:</text>
-    <text x="816" y="495" font-size="12" font-family="monospace" fill="#1d4ed8">alias group → OR of Führerschein /</text>
-    <text x="816" y="514" font-size="12" font-family="monospace" fill="#1d4ed8">Fuehrerschein / Fahrerlaubnis variants</text>
-    <text x="816" y="542" font-size="11.5" fill="#334155">Added as extra recall group in FTS and as</text>
-    <text x="816" y="561" font-size="11.5" fill="#334155">exact alias tokens in entity suggestions.</text>
-    <text x="816" y="586" font-size="11.5" fill="#475569">Same helper serves RAG and entity filters.</text>
+    <text x="816" y="425" font-size="13.5" font-weight="700" fill="#0f172a">KG entity bridge &amp; corpus spell</text>
+    <text x="816" y="449" font-size="11.5" fill="#334155">Query tokens link to canonical KG entities</text>
+    <text x="816" y="467" font-size="11.5" fill="#334155">(partial names + alias surfaces, no LLM):</text>
+    <text x="816" y="495" font-size="12" font-family="monospace" fill="#1d4ed8">kg_entity_mentions → soft RRF boost</text>
+    <text x="816" y="514" font-size="12" font-family="monospace" fill="#1d4ed8">clean aliases → extra OR groups</text>
+    <text x="816" y="542" font-size="11.5" fill="#334155">Rare/absent words get pg_trgm + Levenshtein</text>
+    <text x="816" y="561" font-size="11.5" fill="#334155">corpus spell variants (never hard filter).</text>
+    <text x="816" y="586" font-size="11.5" fill="#475569">Curated alias map: token autocomplete only.</text>
   </g>
 </svg>
 </div>
@@ -275,7 +275,7 @@
     <li><strong>Romanian diacritics done properly</strong>: both Unicode comma-below (<code>ș</code>, <code>ț</code>) and legacy cedilla (<code>ş</code>, <code>ţ</code>) map to <code>s</code>/<code>t</code>, plus <code>ă→a</code>.</li>
     <li><strong><code>ts_rank_cd(..., 34)</code></strong>: cover density (proximity) + length normalization (flag <code>2</code>) + rank compression (<code>32</code>). Long insurance letters repeating a word lose to compact cards whose title and body both match.</li>
     <li><strong>pg_trgm fuzzy matching</strong>: GIN <code>gin_trgm_ops</code> indexes on <code>doktok_fold(normalized_value)</code> catch OCR typos like <code>fuhreschein</code> / <code>Fuhereschein</code> at threshold <code>0.35</code> for strings ≥ 4 chars.</li>
-    <li><strong>Cross-lingual alias bridge</strong>: small curated doc-type synonym groups (<code>driver license ↔ Führerschein / Fuehrerschein / Fahrerlaubnis</code>, passport, ID card, naturalisation, certificates, permits) feed both FTS synonym OR-groups and token autocomplete aliases.</li>
+    <li><strong>Cross-lingual recall &amp; KG bridge (#1087)</strong>: LLM search-plan DE/EN/RO translation supplies cross-language terms; the KG entity bridge links query tokens to canonical entities and boosts documents mentioning them via <code>kg_entity_mentions</code> (soft RRF channel, never a hard filter) and adds clean alias surfaces as OR groups. Rare/absent query words also get corpus-learned spell variants from frequent <code>document_entities</code> tokens (pg_trgm candidates + bounded Levenshtein + document-count prior). Curated <code>DOC_TERM_GROUPS</code> serve token autocomplete only.</li>
   </ul>
 </section>
 

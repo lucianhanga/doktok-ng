@@ -363,8 +363,8 @@ upload, no Python speech library and no change to the Chat with Documents logic 
   Agentic instructions add a strict rule to answer **entirely in that language** even when excerpts or
   web results are in another language. Refusal sentences are localized for `de`/`en`/`ro` and
   `is_refusal_text` recognizes all three so `grounded=false` and source withholding stay correct.
-- **Permissions-Policy:** the Caddy SPA config sends `Permissions-Policy: microphone=(self), camera=(),
-  geolocation=()`.
+- **Permissions-Policy:** the Caddy SPA config sends `Permissions-Policy: microphone=(self), camera=(self),
+  geolocation=()` (camera allowed for same-origin document scanner; script-src includes `'wasm-unsafe-eval' 'unsafe-eval'` for OpenCV WASM/embind).
 
 ### Browser secure-context & privacy notes (important on a LAN)
 

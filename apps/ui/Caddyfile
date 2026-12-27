@@ -51,9 +51,11 @@
 			X-Content-Type-Options "nosniff"
 			X-Frame-Options "DENY"
 			Referrer-Policy "no-referrer"
-			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+			# OpenCV.js needs WASM compilation ('wasm-unsafe-eval') and embind Function() wrappers ('unsafe-eval');
+			# inline <script> from HTML remains blocked (no 'unsafe-inline' in script-src).
+			Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 			Strict-Transport-Security "max-age=31536000; includeSubDomains"
-			Permissions-Policy "microphone=(self), camera=(), geolocation=()"
+			Permissions-Policy "microphone=(self), camera=(self), geolocation=()"
 			-Server
 		}
 		# Hashed Vite assets are immutable; HTML (including try_files SPA fallback, which rewrites

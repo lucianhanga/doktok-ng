@@ -12,6 +12,7 @@ import re
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 from doktok_contracts.ports import (
     CategoryRepository,
@@ -25,9 +26,12 @@ from doktok_contracts.ports import (
     StatsRepository,
 )
 from doktok_contracts.schemas import AggregationIntent, Citation, RagAnswer, SearchHit
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from doktok_core.aggregation.counting import CountIntent, count_answer, count_documents
+from doktok_core.aggregation.format import format_aggregate_answer, format_aggregate_text
+from doktok_core.aggregation.query_executor import AggregateResult
+from doktok_core.aggregation.query_plan import AggregatePlan
 from doktok_core.aggregation.router import aggregation_answer
 from doktok_core.chat.pipeline_common import merge_candidate_hits
 from doktok_core.knowledge_graph.retrieval import looks_relational
@@ -106,6 +110,124 @@ class CountDocumentsTool:
         if answer is None:
             return ToolResult(self.name, summary="No matching documents found.", data=data)
         return ToolResult(self.name, summary=answer.answer, data=data, citations=answer.citations)
+
+
+# --- query_documents -----------------------------------------------------------------------------
+
+AggregateRunnerFn = Callable[[str, AggregatePlan], AggregateResult]
+
+
+class QueryDocumentsArgs(BaseModel):
+    operation: Literal["count", "list", "extremum", "group_count"] = Field(
+        default="count",
+        description=("count exact total; list documents; extremum first/last/top-N; group_count."),
+    )
+    doc_type: str | None = Field(default=None, description="Canonical kind e.g. invoice, passport.")
+    type_terms: list[str] = Field(
+        default_factory=list,
+        max_length=12,
+        description=(
+            "Kind keywords across DE/EN/RO (e.g. Rechnung, invoice, factură); [] for all docs."
+        ),
+    )
+    exclude_terms: list[str] = Field(
+        default_factory=list, max_length=12, description="Ancillary title terms to exclude."
+    )
+    entity: str | None = Field(default=None, description="Person/org name filter.")
+    entity_role: str = Field(default="person", description="person/owner/holder vs mention/org.")
+    date_from: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    date_to: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    category: str | None = None
+    tags: list[str] = Field(default_factory=list, max_length=10)
+    time_field: Literal["document_date", "created_at"] = Field(
+        default="document_date",
+        description="document_date for date on paper; created_at for uploaded/imported/added.",
+    )
+    order: Literal["asc", "desc"] = Field(
+        default="desc", description="asc for first/oldest, desc for last/latest/newest."
+    )
+    limit: int = Field(
+        default=50, ge=1, le=200, description="Page size (1 for single first/last, <=200 max)."
+    )
+    group_by: Literal["person", "month", "year", "category"] | None = None
+    cursor: str | None = Field(
+        default=None, description="next_cursor from previous response to fetch the next page."
+    )
+    offset: int = Field(default=0, ge=0)
+    semantic_criteria: str | None = Field(
+        default=None,
+        description=(
+            "Content-meaning criterion (e.g. 'already paid by bank transfer') triggering budgeted "
+            "Tier B candidate verification. Leave null for pure structured/keyword filters."
+        ),
+    )
+
+    @field_validator("date_from", "date_to")
+    @classmethod
+    def _valid_date(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        date.fromisoformat(v)
+        return v
+
+
+class QueryDocumentsTool:
+    name = "query_documents"
+    description = (
+        "Exact corpus document queries: how-many counts, exhaustive lists, first/last or top-N "
+        "documents, group counts, and semantic criteria checks. NEVER estimate counts from "
+        "passages. Paginate full lists with cursor=next_cursor until has_more is false. "
+        "time_field='created_at' means upload/import date, 'document_date' means date on paper."
+    )
+    args_model: type[BaseModel] = QueryDocumentsArgs
+
+    def __init__(self, *, runner: AggregateRunnerFn) -> None:
+        self._runner = runner
+
+    def run(self, tenant_id: str, args: QueryDocumentsArgs) -> ToolResult:
+        plan = AggregatePlan.model_validate({"is_aggregate": True, **args.model_dump()})
+        if plan.operation == "extremum" and "limit" not in args.model_fields_set:
+            plan = plan.model_copy(update={"limit": 1})
+        result = self._runner(tenant_id, plan)
+        summary = format_aggregate_text(plan, result, "en")
+        if result.has_more and result.next_cursor:
+            summary += (
+                f"\nPagination required for full coverage: has_more=true, "
+                f"next_cursor={result.next_cursor}. Call query_documents again with "
+                "cursor=<next_cursor> and the same filters/limit until has_more=false; "
+                "do not present only the first page as the complete list."
+            )
+        items_data = [
+            {
+                "document_id": it.document_id,
+                "title": it.title,
+                "original_filename": it.original_filename,
+                "document_date": it.document_date.isoformat() if it.document_date else None,
+                "created_at": it.created_at.isoformat() if it.created_at else None,
+                "snippet": it.snippet[:300],
+            }
+            for it in result.items
+        ]
+        data: dict[str, object] = {
+            "operation": plan.operation,
+            "total_count": result.total_count,
+            "returned_count": result.returned_count,
+            "has_more": result.has_more,
+            "next_cursor": result.next_cursor,
+            "items": items_data,
+            "group_counts": [{"group": g, "count": n} for g, n in result.group_counts],
+            "assumptions": [*result.assumptions, *plan.assumptions],
+            "scope_note": summary.split("\n\n")[0],
+            "scope_label": result.scope_label,
+            "is_tier_b": result.is_tier_b,
+            "candidates_total": result.candidates_total,
+            "candidates_checked": result.candidates_checked,
+            "candidates_unverified": result.candidates_unverified,
+            "all_candidates_checked": result.all_candidates_checked,
+            "rolled_back_steps": result.rolled_back_steps,
+        }
+        citations = format_aggregate_answer(plan, result, "en").citations
+        return ToolResult(tool=self.name, summary=summary, data=data, citations=citations, ok=True)
 
 
 # --- retrieve_passages ---------------------------------------------------------------------------
@@ -548,6 +670,7 @@ def build_default_registry(
     files: FileStorage | None = None,
     read_bytes: Callable[[str], bytes] | None = None,
     document_enumerator: Callable[[str, str, str | None], RagAnswer | None] | None = None,
+    aggregate_query_runner: AggregateRunnerFn | None = None,
     web_searcher: Callable[[str, int], list[WebSearchHit]] | None = None,
 ) -> ToolRegistry:
     """Wire the standard read-only tool set with a tenant's repositories (from composition)."""
@@ -560,6 +683,8 @@ def build_default_registry(
         CorpusStatsTool(stats),
         ListCategoriesTool(categories),
     ]
+    if aggregate_query_runner is not None:
+        tools.append(QueryDocumentsTool(runner=aggregate_query_runner))
     if memory_recall is not None:
         tools.append(MemorySearchTool(memory_recall))
     if web_searcher is not None:

@@ -178,6 +178,7 @@ def _try_document_aggregate(
         result = execute_aggregate(
             plan,
             get_aggregate_query_runner(http_request),
+            judge=model.complete,
             candidate_cap=int(getattr(settings, "chat_aggregate_candidate_cap", 400)),
             judge_batch_size=int(getattr(settings, "chat_aggregate_judge_batch_size", 20)),
             judge_max_calls=int(getattr(settings, "chat_aggregate_judge_max_calls", 12)),

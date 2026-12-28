@@ -82,7 +82,11 @@ beforeEach(() => {
     value: {
       speak: () => {},
       cancel: () => { synthCancelCount++; },
-      getVoices: () => [],
+      getVoices: () => [
+        { lang: "de-DE", name: "Anna DE", localService: true } as SpeechSynthesisVoice,
+        { lang: "en-US", name: "Samantha EN", localService: true } as SpeechSynthesisVoice,
+        { lang: "ro-RO", name: "Ioana RO", localService: true } as SpeechSynthesisVoice,
+      ],
     },
   });
   vi.stubGlobal(

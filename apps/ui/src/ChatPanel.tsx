@@ -1236,6 +1236,9 @@ export function ChatPanel({
   const voicePickerRef = useRef<HTMLDivElement>(null);
   const [voiceInterim, setVoiceInterim] = useState("");
   const [lastVoiceAnswer, setLastVoiceAnswer] = useState("");
+  const [lastVoiceLang, setLastVoiceLang] = useState<VoiceLangCode | null>(null);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+  const ttsNoticeTimerRef = useRef<number | null>(null);
   const [preferOnDevice, setPreferOnDevice] = useState<boolean>(() =>
     loadJSON<boolean>(VOICE_ONDEVICE_KEY, false),
   );
@@ -1261,6 +1264,7 @@ export function ChatPanel({
     return () => {
       voiceSessionRef.current?.dispose();
       voiceSessionRef.current = null;
+      if (ttsNoticeTimerRef.current !== null) window.clearTimeout(ttsNoticeTimerRef.current);
       stopSpeaking();
     };
   }, []);
@@ -1522,6 +1526,38 @@ export function ChatPanel({
     );
   }
 
+  function clearTtsNotice() {
+    if (ttsNoticeTimerRef.current !== null) {
+      window.clearTimeout(ttsNoticeTimerRef.current);
+      ttsNoticeTimerRef.current = null;
+    }
+    setTtsNotice(null);
+  }
+
+  function showTtsNotice(lang: VoiceLangCode) {
+    if (ttsNoticeTimerRef.current !== null) window.clearTimeout(ttsNoticeTimerRef.current);
+    const message =
+      lang === "de"
+        ? "Keine deutsche Stimme auf diesem Gerät verfügbar — Antwort wird nur als Text angezeigt."
+        : lang === "ro"
+          ? "Nicio voce română disponibilă pe acest dispozitiv — răspunsul este afișat doar ca text."
+          : "No English voice available on this device — showing text only.";
+    setTtsNotice(message);
+    ttsNoticeTimerRef.current = window.setTimeout(() => {
+      ttsNoticeTimerRef.current = null;
+      setTtsNotice(null);
+    }, 8000);
+  }
+
+  function replayLastVoiceAnswer() {
+    if (!lastVoiceAnswer) return;
+    const lang = lastVoiceLang ?? voiceLang;
+    clearTtsNotice();
+    speakAnswerAloud(lastVoiceAnswer, lang, undefined, undefined, {
+      onUnavailable: () => showTtsNotice(lang),
+    });
+  }
+
   function completeStream(key: string, grounded: boolean, agentMode: string | null = null) {
     controllersRef.current.delete(key);
     const acc = liveRef.current.get(key);
@@ -1549,13 +1585,17 @@ export function ChatPanel({
       const answerForTts = acc.answer.trim();
       const langForTts = acc.voiceTtsLang;
       setLastVoiceAnswer(answerForTts);
+      setLastVoiceLang(langForTts);
       const maybeLoop = () => {
         if (handsFreeRef.current && liveRef.current.size === 0) {
           window.setTimeout(() => startVoiceIdleRef.current?.(), 350);
         }
       };
       if (ttsEnabledRef.current) {
-        speakAnswerAloud(answerForTts, langForTts, maybeLoop);
+        clearTtsNotice();
+        speakAnswerAloud(answerForTts, langForTts, maybeLoop, undefined, {
+          onUnavailable: () => showTtsNotice(langForTts),
+        });
       } else if (handsFreeRef.current) {
         window.setTimeout(maybeLoop, 500);
       }
@@ -1592,9 +1632,16 @@ export function ChatPanel({
       stopped: false,
       startedAt: Date.now(),
       voiceTtsLang:
-        opts?.ttsLang ?? (isVoiceLangCode(draftVoiceLang) ? draftVoiceLang : undefined),
+        opts?.ttsLang ??
+        (isVoiceLangCode(draftVoiceLang)
+          ? draftVoiceLang
+          : isVoiceLangCode(voiceLang)
+            ? voiceLang
+            : undefined),
     };
+    clearTtsNotice();
     setLastVoiceAnswer("");
+    setLastVoiceLang(null);
     setStreaming(init); // instant feedback in the current view
 
     void (async () => {
@@ -2766,6 +2813,19 @@ export function ChatPanel({
                         </em>
                       )}
                     </div>
+                    {lastVoiceAnswer && streaming === null ? (
+                      <div>
+                        <button
+                          type="button"
+                          className="chat-options-btn"
+                          aria-label="Listen again"
+                          title="Antwort erneut vorlesen (Listen again)"
+                          onClick={replayLastVoiceAnswer}
+                        >
+                          🔊
+                        </button>
+                      </div>
+                    ) : null}
                     <div className="chat-ask-controls-row chat-speak-controls-row">
                       <button
                         type="button"
@@ -2817,6 +2877,20 @@ export function ChatPanel({
                 className="chat-voice-dismiss"
                 aria-label="Dismiss voice message"
                 onClick={() => setVoiceError(null)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {ttsNotice && (
+            <div role="status" className="chat-voice-error">
+              <span>{ttsNotice}</span>
+              <button
+                type="button"
+                className="chat-voice-dismiss"
+                aria-label="Dismiss voice hint"
+                onClick={clearTtsNotice}
               >
                 ×
               </button>

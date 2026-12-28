@@ -2823,6 +2823,44 @@ export interface KgSurnameGroup {
    * (#608) or dismissed as "not family" (#609). Each is a sorted [id_a, id_b].
    */
   hidden_pairs: string[][];
+  /** Present when a focus list is active (#1148): only these undecided pairs qualify. */
+  focus_pairs?: string[][] | null;
+}
+
+/** A user-curated person on the family-hints focus list (#1148). */
+export interface FamilyFocusPerson {
+  id: string;
+  label: string;
+  entity_id: string | null;
+}
+
+export function fetchFamilyFocus(signal?: AbortSignal): Promise<FamilyFocusPerson[]> {
+  return getJson<FamilyFocusPerson[]>("/api/v1/entities/family-focus", signal);
+}
+
+export async function addFamilyFocus(
+  label: string,
+  entityId?: string | null,
+): Promise<FamilyFocusPerson> {
+  const response = await fetch("/api/v1/entities/family-focus", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label, entity_id: entityId || null }),
+  });
+  if (!response.ok) {
+    throw friendlyHttpError(response.status);
+  }
+  return (await response.json()) as FamilyFocusPerson;
+}
+
+export async function removeFamilyFocus(focusId: string): Promise<void> {
+  const response = await fetch(
+    `/api/v1/entities/family-focus/${encodeURIComponent(focusId)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    throw friendlyHttpError(response.status);
+  }
 }
 
 /** Fetch shared-surname "possible family" hint groups (each has >= 2 members). */

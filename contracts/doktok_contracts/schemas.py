@@ -119,6 +119,8 @@ class AuditEventType(StrEnum):
     ENTITY_RENAMED = "entity.renamed"  # display-name override
     ENTITY_RELATED = "entity.related"  # #532: user confirmed a manual RELATED_TO edge
     ENTITY_FAMILY_DISMISSED = "entity.family_dismissed"  # #609: dismissed a shared-surname pair
+    ENTITY_FAMILY_FOCUS_ADDED = "entity.family_focus_added"  # #1148: added a focus person
+    ENTITY_FAMILY_FOCUS_REMOVED = "entity.family_focus_removed"  # #1148: removed a focus person
     # Tenant / user administration (#559). Security-sensitive: creating members, changing roles,
     # resetting passwords, and issuing/revoking API tokens are all audited with the admin as actor.
     TENANT_CREATED = "tenant.created"
@@ -828,6 +830,22 @@ class KgSurnameGroup(BaseModel):
     # shows undecided pairs and converges to empty. A group is omitted entirely when every pair is
     # resolved.
     hidden_pairs: list[list[str]] = Field(default_factory=list)
+    # When a focus list is active (#1148), the undecided pairs that cross-reference the focus list
+    # (via at least one matching member). None means no focus filter is active. Never stored.
+    focus_pairs: list[list[str]] | None = None
+
+
+class FamilyFocusPerson(BaseModel):
+    """A user-curated person on the family-hints focus list (#1148).
+
+    ``entity_id`` is optional: set when added from a KG PERSON node (matched by canonical identity
+    across merges), or None for a free-text name/partial name (matched by folded tokens, initials
+    and small edit-distance spelling variants).
+    """
+
+    id: str
+    label: str
+    entity_id: str | None = None
 
 
 class SearchHit(BaseModel):

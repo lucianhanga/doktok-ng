@@ -224,11 +224,21 @@ from the identity machinery:
   (`family_pair_key`), so they are direction-independent. **Same person** instead folds one
   node into the other (`POST /unite`, never a `RELATED_TO` edge), with a 5s Undo toast
   (`/split` + `/rename`).
+- **Focus person list (#1148).** The Family tab keeps a persistent, tenant-scoped list of
+  **focus people** (`kg_family_focus`, CRUD at `GET`/`POST /family-focus` and
+  `DELETE /family-focus/{id}`). Entries are either linked KG `PERSON` nodes (`entity_id` set —
+  resolved through `get_entity` so tracking survives merges) or free-text names / partial names.
+  While the list is non-empty, `GET /family-suggestions` returns only undecided pairs touching at
+  least one focus person (`focus_pairs` on each group restricts rendering and Simple-mode stats);
+  an empty focus list returns all shared-surname hints. Cross-referencing (`core/.../family_focus.py`)
+  is deterministic: diacritic/umlaut folding, title stripping, token-subset partial names and
+  initials, and bounded Levenshtein spelling variants (distance 1 for 4–7 chars, 2 for 8+). Migration
+  `0066` cleared the pre-focus `kg_family_dismissal` rows once on upgrade.
 - **Manual Rescan after merges (#1146).** Merging duplicates elsewhere collapses some hints
   (nodes merged into one disappear from canonical-only groups). The **Rescan family hints**
-  button re-fetches `GET /family-suggestions` from current canonical nodes and drops local
-  optimistic hidden/confirmed state so the server's `hidden_pairs` drives the list. Completing
-  or undoing a Same-person merge from the panel also refreshes automatically.
+  button re-fetches `GET /family-suggestions` (which applies the current focus list server-side)
+  and drops local optimistic hidden/confirmed state so the server's `hidden_pairs` / `focus_pairs`
+  drive the list. Completing or undoing a Same-person merge from the panel also refreshes automatically.
 - **The panel converges to empty.** A pair already linked by a `manual_family` `RELATED_TO` edge
   or dismissed is returned in the group's `hidden_pairs` and not offered again; a group whose
   every pair is resolved is omitted entirely.
@@ -426,7 +436,8 @@ Opened via `Insights → Knowledge Graph → Duplicates inbox`. Uses a dry-run p
 | `POST /{alias_id}/split` | Undo a merge of `alias_id` via lineage-backed `split_entity` |
 | `POST /{entity_id}/decompose` | Split a fused entity into two parts joined by a predicate edge |
 | `POST /{entity_id}/rename` | Set or clear `display_name` override (`display_name_auto=False` on set) |
-| `GET /family-suggestions` + `/confirm`, `/dismiss` | Shared-surname hint review queue (never merge inputs) |
+| `GET /family-suggestions` + `/confirm`, `/dismiss` | Shared-surname hint review queue (never merge inputs); focus-list filtered when focus list non-empty |
+| `GET`/`POST /family-focus`, `DELETE /family-focus/{id}` | Tenant focus-person list for family hints (#1148) |
 
 ## Invariants to preserve
 

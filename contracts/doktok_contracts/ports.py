@@ -61,6 +61,7 @@ from doktok_contracts.schemas import (
     EntityType,
     EntityTypeCount,
     ExtractedRecord,
+    FamilyFocusPerson,
     FeatureMetrics,
     GraphRetrieval,
     IngestionJob,
@@ -1255,6 +1256,25 @@ class KnowledgeGraphRepository(Protocol):
 
     def dismissed_family_pairs(self, tenant_id: str) -> set[str]:
         """The set of dismissed shared-surname ``pair_key`` values for a tenant (#609)."""
+        ...
+
+    def list_family_focus(self, tenant_id: str) -> list[FamilyFocusPerson]:
+        """The tenant's family-hints focus person list, ordered by label (#1148)."""
+        ...
+
+    def add_family_focus(
+        self,
+        tenant_id: str,
+        label: str,
+        *,
+        entity_id: str | None = None,
+        actor: str = "user",
+    ) -> FamilyFocusPerson:
+        """Add (or return existing, case-insensitively by label) a focus-list entry (#1148)."""
+        ...
+
+    def remove_family_focus(self, tenant_id: str, focus_id: str) -> bool:
+        """Remove a focus-list entry by id; returns True if a row was deleted (#1148)."""
         ...
 
     def alias_map(self, tenant_id: str) -> dict[tuple[str, str], str]:

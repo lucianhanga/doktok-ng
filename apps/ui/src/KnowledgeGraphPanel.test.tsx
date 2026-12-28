@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { KgFamilyHintsPanel } from "./KgFamilyHintsPanel";
 import { KnowledgeGraphPanel, pickLabeledNodeIds, tierFor } from "./KnowledgeGraphPanel";
 import type {
+  FamilyFocusPerson,
   KgEdge,
   KgEntity,
   KgMergeSuggestion,
@@ -134,6 +135,7 @@ function stubFetch(opts: {
   familyErr?: boolean;
   confirmErr?: boolean;
   getFamily?: () => KgSurnameGroup[];
+  focus?: FamilyFocusPerson[];
   onFetch?: (url: string) => void;
 } = {}): FetchMock {
   const {
@@ -153,8 +155,10 @@ function stubFetch(opts: {
     familyErr = false,
     confirmErr = false,
     getFamily,
+    focus = [],
     onFetch,
   } = opts;
+  const focusRows: FamilyFocusPerson[] = focus.map(f => ({ ...f }));
 
   const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input.toString();
@@ -217,6 +221,29 @@ function stubFetch(opts: {
         status: 200,
         headers: { "content-type": "application/json" },
       });
+    }
+    if (url.includes("/family-focus/") && init?.method === "DELETE") {
+      const fid = decodeURIComponent(url.split("/family-focus/")[1]);
+      const idx = focusRows.findIndex(f => f.id === fid);
+      if (idx >= 0) focusRows.splice(idx, 1);
+      return new Response(null, { status: 204 });
+    }
+    if (url.endsWith("/entities/family-focus")) {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { label: string; entity_id?: string | null };
+        const found = focusRows.find(f => f.label.toLowerCase() === body.label.toLowerCase());
+        if (found) {
+          return new Response(JSON.stringify(found), { status: 201, headers: { "content-type": "application/json" } });
+        }
+        const created: FamilyFocusPerson = {
+          id: `f-${focusRows.length + 1}`,
+          label: body.label,
+          entity_id: body.entity_id ?? null,
+        };
+        focusRows.push(created);
+        return new Response(JSON.stringify(created), { status: 201, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify(focusRows), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (url.includes("/family-suggestions/confirm")) {
       if (confirmErr) return new Response(null, { status: 400 });
@@ -881,6 +908,87 @@ describe("KgFamilyHintsPanel - possible family (shared surname)", () => {
         ([u]) => String(u).includes("/entities/p2/rename"),
       );
       expect(renameCalls.length).toBe(1);
+    });
+  });
+
+  it("honors server focus_pairs so only focus-relevant pairs render", async () => {
+    const three: KgSurnameGroup = {
+      family_name: "Hanga",
+      members: [
+        HANGA_A,
+        HANGA_B,
+        { id: "p3", tenant_id: "t1", entity_type: "PERSON", normalized_value: "Ana Hanga", metadata: { family_name: "Hanga" } },
+      ],
+      hidden_pairs: [],
+      focus_pairs: [["p1", "p2"]],
+    };
+    stubFetch({ family: [three] });
+    render(<KgFamilyHintsPanel />);
+    await waitFor(() => screen.getByText("Daniel Dennis Hanga"));
+    expect(screen.getAllByRole("button", { name: /as same person/i })).toHaveLength(1);
+    expect(screen.queryByText("Ana Hanga")).not.toBeInTheDocument();
+  });
+
+  it("adds a free-text focus person and refreshes hints from the server", async () => {
+    const mockFetch = stubFetch({ family: [HANGA_GROUP] });
+    render(<KgFamilyHintsPanel />);
+    await waitFor(() => screen.getByText("Daniel Dennis Hanga"));
+
+    fireEvent.change(screen.getByLabelText("Add focus person"), { target: { value: "Viviana" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() => screen.getByText("Viviana"));
+    const postCalls = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(
+      ([u, init]) => String(u).endsWith("/family-focus") && init?.method === "POST",
+    );
+    expect(postCalls).toHaveLength(1);
+    expect(String(postCalls[0][1]?.body)).toContain('"label":"Viviana"');
+    const listGets = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(
+      ([u]) => String(u).includes("/family-suggestions?"),
+    );
+    expect(listGets.length).toBe(2);
+  });
+
+  it("offers KG person suggestions while typing and links entity_id when picked", async () => {
+    const kgPerson: KgEntity = {
+      id: "kg-kirsten",
+      tenant_id: "t1",
+      entity_type: "PERSON",
+      normalized_value: "Kirsten Aigner",
+      metadata: { family_name: "Aigner" },
+    };
+    const mockFetch = stubFetch({ family: [HANGA_GROUP], nodes: [kgPerson] });
+    render(<KgFamilyHintsPanel />);
+    await waitFor(() => screen.getByText("Daniel Dennis Hanga"));
+
+    fireEvent.change(screen.getByLabelText("Add focus person"), { target: { value: "Kirst" } });
+    const pick = await screen.findByRole("button", { name: "Kirsten Aigner" }, { timeout: 2000 });
+    fireEvent.click(pick);
+
+    await waitFor(() => {
+      const postCalls = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(
+        ([u, init]) => String(u).endsWith("/family-focus") && init?.method === "POST",
+      );
+      expect(postCalls).toHaveLength(1);
+      expect(String(postCalls[0][1]?.body)).toContain('"entity_id":"kg-kirsten"');
+    });
+  });
+
+  it("removes a focus chip and refetches family hints", async () => {
+    const mockFetch = stubFetch({
+      family: [HANGA_GROUP],
+      focus: [{ id: "f-9", label: "Lucian Hanga", entity_id: null }],
+    });
+    render(<KgFamilyHintsPanel />);
+    const removeBtn = await screen.findByRole("button", { name: "Remove Lucian Hanga from focus list" });
+    fireEvent.click(removeBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Lucian Hanga")).not.toBeInTheDocument();
+      const delCalls = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(
+        ([u, init]) => String(u).includes("/family-focus/f-9") && init?.method === "DELETE",
+      );
+      expect(delCalls).toHaveLength(1);
     });
   });
 });

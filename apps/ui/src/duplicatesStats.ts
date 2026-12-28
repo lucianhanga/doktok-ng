@@ -13,18 +13,30 @@ export function summarizeFamilyHints(groups: KgSurnameGroup[]): FamilyHintSummar
   const people = new Set<string>();
   for (const g of (Array.isArray(groups) ? groups : [])) {
     const hidden = new Set((g.hidden_pairs ?? []).map((p) => [...p].sort().join("|")));
+    const allowed = g.focus_pairs
+      ? new Set(g.focus_pairs.map((p) => [...p].sort().join("|")))
+      : null;
     let groupPairs = 0;
+    const groupPeople = new Set<string>();
     const members = g.members ?? [];
     for (let i = 0; i < members.length; i++) {
       for (let j = i + 1; j < members.length; j++) {
         const key = [members[i].id, members[j].id].sort().join("|");
-        if (!hidden.has(key)) groupPairs += 1;
+        if (!hidden.has(key) && (!allowed || allowed.has(key))) {
+          groupPairs += 1;
+          groupPeople.add(members[i].id);
+          groupPeople.add(members[j].id);
+        }
       }
     }
     if (groupPairs > 0) {
       withPairs += 1;
       pairs += groupPairs;
-      for (const m of members) people.add(m.id);
+      if (allowed) {
+        for (const id of groupPeople) people.add(id);
+      } else {
+        for (const m of members) people.add(m.id);
+      }
     }
   }
   return { groups: withPairs, pairs, people: people.size };

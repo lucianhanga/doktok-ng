@@ -1219,6 +1219,7 @@ export function ChatPanel({
   const [onDeviceBusy, setOnDeviceBusy] = useState(false);
   const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
   const voiceAutoSendTimerRef = useRef<number | null>(null);
+  const voiceLoopTimersRef = useRef<Set<number>>(new Set());
   const voiceSessionGenRef = useRef(0);
   const mountedRef = useRef(true);
   const voiceFatalRef = useRef(false);
@@ -1238,6 +1239,7 @@ export function ChatPanel({
     return () => {
       mountedRef.current = false;
       clearVoiceAutoSendTimer();
+      clearVoiceLoopTimers();
       voiceSessionGenRef.current += 1;
       voiceSessionRef.current?.dispose();
       voiceSessionRef.current = null;
@@ -1325,7 +1327,13 @@ export function ChatPanel({
   const activeRef = useRef(active);
   activeRef.current = active;
   useEffect(() => {
-    if (!active) cancelVoiceCapture();
+    if (!active) {
+      cancelVoiceCapture();
+      clearVoiceLoopTimers();
+      stopSpeaking();
+      narratingRef.current = false;
+      if (mountedRef.current) setNarrating(false);
+    }
   }, [active]);
 
   function refreshThreads() {
@@ -1490,13 +1498,30 @@ export function ChatPanel({
     }, 8000);
   }
 
+  function clearVoiceLoopTimers() {
+    for (const id of voiceLoopTimersRef.current) window.clearTimeout(id);
+    voiceLoopTimersRef.current.clear();
+  }
+
+  function scheduleVoiceLoop(fn: () => void, ms: number) {
+    if (!mountedRef.current || !activeRef.current) return;
+    const id = window.setTimeout(() => {
+      voiceLoopTimersRef.current.delete(id);
+      if (!mountedRef.current || !activeRef.current) return;
+      fn();
+    }, ms);
+    voiceLoopTimersRef.current.add(id);
+  }
+
   function maybeLoopVoice() {
-    if (handsFreeRef.current && liveRef.current.size === 0) {
-      window.setTimeout(() => startVoiceIdleRef.current?.(), 350);
-    }
+    if (!mountedRef.current || !activeRef.current || !handsFreeRef.current) return;
+    // Only consider the current thread's in-flight stream, not other threads' background streams.
+    if (liveRef.current.has(currentKey())) return;
+    scheduleVoiceLoop(() => startVoiceIdleRef.current?.(), 350);
   }
 
   function startNarration(text: string, lang: VoiceLangCode, fromAuto: boolean) {
+    if (fromAuto && (!mountedRef.current || !activeRef.current)) return;
     clearTtsNotice();
     if (!text.trim()) {
       setNarrating(false);
@@ -1509,17 +1534,20 @@ export function ChatPanel({
       lang,
       () => {
         narratingRef.current = false;
-        setNarrating(false);
+        if (mountedRef.current) setNarrating(false);
         if (fromAuto) maybeLoopVoice();
       },
       undefined,
-      { onUnavailable: () => showTtsNotice(lang) },
+      { onUnavailable: () => {
+        if (mountedRef.current) showTtsNotice(lang);
+      } },
     );
     narratingRef.current = started;
     setNarrating(started);
   }
 
   function stopNarration() {
+    clearVoiceLoopTimers();
     stopSpeaking();
     narratingRef.current = false;
     setNarrating(false);
@@ -1553,6 +1581,8 @@ export function ChatPanel({
     // Option E: speak voice-originated answers aloud in their question language, and optionally
     // continue hands-free listening once speech playback finishes.
     if (
+      mountedRef.current &&
+      activeRef.current &&
       acc &&
       acc.voiceTtsLang &&
       key === currentKey() &&
@@ -1566,7 +1596,7 @@ export function ChatPanel({
       if (ttsEnabledRef.current) {
         startNarration(answerForTts, langForTts, true);
       } else if (handsFreeRef.current) {
-        window.setTimeout(maybeLoopVoice, 500);
+        scheduleVoiceLoop(maybeLoopVoice, 500);
       }
     }
   }
@@ -1840,7 +1870,10 @@ export function ChatPanel({
 
   useEffect(() => {
     startVoiceIdleRef.current = () => {
-      if (!voiceSessionRef.current && !listening && streaming === null) toggleVoiceInput();
+      if (!mountedRef.current || !activeRef.current) return;
+      if (!voiceSessionRef.current && !listening && streaming === null && !liveRef.current.has(currentKey())) {
+        toggleVoiceInput();
+      }
     };
   });
 

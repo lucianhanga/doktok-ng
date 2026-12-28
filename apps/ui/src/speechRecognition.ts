@@ -232,6 +232,7 @@ export interface DictationOptions {
   autoRestart?: boolean;
   restartDelayMs?: number;
   silenceAutoStopMs?: number;
+  stopFallbackMs?: number;
   ctor?: SpeechRecognitionStaticLike | null;
   secureContext?: boolean;
 }
@@ -242,11 +243,13 @@ export class VoiceDictationSession {
   private rec: SpeechRecognitionInstanceLike | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private lastHeardText = "";
   private committedBase = "";
   private instanceFinal = "";
   private currentInterim = "";
   private wantActive = false;
+  private stopping = false;
   private fatalError = false;
   private endEmitted = false;
   private endReason: DictationEndReason = "stop";
@@ -265,7 +268,7 @@ export class VoiceDictationSession {
   }
 
   start(): boolean {
-    if (this.wantActive) return true;
+    if (this.wantActive || this.stopping) return true;
     const Ctor = this.opts.ctor !== undefined ? this.opts.ctor : getSpeechRecognitionConstructor();
     if (!Ctor) {
       this.cb.onError?.(
@@ -274,11 +277,13 @@ export class VoiceDictationSession {
       );
       return false;
     }
+    this.clearStopFallbackTimer();
     this.committedBase = "";
     this.instanceFinal = "";
     this.currentInterim = "";
     this.lastHeardText = "";
     this.wantActive = true;
+    this.stopping = false;
     this.fatalError = false;
     this.endEmitted = false;
     this.endReason = "stop";
@@ -309,14 +314,16 @@ export class VoiceDictationSession {
     };
 
     rec.onresult = (ev: SpeechResultEventLike) => {
-      if (!this.wantActive) return;
+      // While `stopping`, Chrome delivers its trailing final results before `onend`; keep folding
+      // them in. Once aborted or ended (`endEmitted` / neither active nor stopping) ignore all input.
+      if (this.endEmitted || (!this.wantActive && !this.stopping)) return;
       const parsed = readTranscriptResults(ev.results);
       this.instanceFinal = parsed.finalText;
       this.currentInterim = parsed.interimText;
       const full = this.fullText();
       if (full !== this.lastHeardText) {
         this.lastHeardText = full;
-        this.scheduleSilenceTimer();
+        if (this.wantActive && !this.stopping) this.scheduleSilenceTimer();
       }
       this.cb.onUpdate?.(full, this.currentInterim);
     };
@@ -340,12 +347,15 @@ export class VoiceDictationSession {
 
     rec.onend = () => {
       this.clearSilenceTimer();
+      if (this.endEmitted) return;
       if (this.fatalError) {
+        this.stopping = false;
+        this.clearStopFallbackTimer();
         this.emitEndOnce("abort");
         return;
       }
       if (!this.wantActive) {
-        this.emitEndOnce(this.endReason);
+        this.finishStop();
         return;
       }
       // Chrome closed the session on silence while user still wants dictation: fold this
@@ -403,10 +413,17 @@ export class VoiceDictationSession {
     }
   }
 
+  private clearStopFallbackTimer(): void {
+    if (this.stopFallbackTimer !== null) {
+      clearTimeout(this.stopFallbackTimer);
+      this.stopFallbackTimer = null;
+    }
+  }
+
   private scheduleSilenceTimer(): void {
     this.clearSilenceTimer();
     const ms = this.opts.silenceAutoStopMs;
-    if (!ms || ms <= 0 || !this.wantActive || this.fatalError) return;
+    if (!ms || ms <= 0 || !this.wantActive || this.stopping || this.fatalError) return;
     this.silenceTimer = setTimeout(() => {
       this.silenceTimer = null;
       if (!this.wantActive || this.fatalError) return;
@@ -420,35 +437,52 @@ export class VoiceDictationSession {
     this.cb.onEnd?.(this.fullText(), reason);
   }
 
-  /** Stop listening, finalize buffered speech and keep accumulated text. */
+  private finishStop(): void {
+    if (this.endEmitted) return;
+    this.stopping = false;
+    this.clearStopFallbackTimer();
+    this.clearSilenceTimer();
+    this.clearRestartTimer();
+    this.emitEndOnce(this.endReason === "abort" ? "stop" : this.endReason);
+  }
+
+  /** Stop audio capture; onEnd fires on recognition `end` (or a safety fallback timeout) so Chrome's
+   * trailing final results are included. `reason` is preserved for the caller's auto-send policy. */
   stop(reason: "stop" | "natural" = "stop"): void {
     this.clearSilenceTimer();
-    if (!this.wantActive) {
-      this.clearRestartTimer();
-      return;
-    }
-    this.wantActive = false;
-    this.endReason = reason;
     this.clearRestartTimer();
+    if (this.endEmitted || !this.wantActive) return;
+    this.wantActive = false;
+    this.stopping = true;
+    this.endReason = reason;
     try {
       this.rec?.stop();
     } catch {
       /* already stopped */
     }
-    this.emitEndOnce(reason);
+    if (this.stopping && !this.endEmitted) {
+      this.clearStopFallbackTimer();
+      this.stopFallbackTimer = setTimeout(() => {
+        this.stopFallbackTimer = null;
+        this.finishStop();
+      }, this.opts.stopFallbackMs ?? 1200);
+    }
   }
 
-  /** Abort immediately without waiting for final results. Emits onEnd with reason "abort". */
+  /** Abort immediately without waiting for final results. Emits onEnd("abort") once synchronously
+   * and suppresses all later results/end events so callers see instant, side-effect-free cleanup. */
   abort(): void {
     this.clearSilenceTimer();
-    this.wantActive = false;
     this.clearRestartTimer();
+    this.clearStopFallbackTimer();
+    this.wantActive = false;
+    this.stopping = false;
+    this.emitEndOnce("abort");
     try {
       this.rec?.abort();
     } catch {
       /* already aborted */
     }
-    this.emitEndOnce("abort");
   }
 
   dispose(): void {

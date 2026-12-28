@@ -2300,16 +2300,58 @@ export function eventToTraceStep(event: ChatEvent): TraceStep | null {
  * Parse accumulated SSE text into complete `event:`/`data:` frames, returning the events and any
  * trailing partial frame to carry into the next read. Pure (no I/O) so it is unit-testable.
  */
-export function parseSse(buffer: string): { events: ChatEvent[]; rest: string } {
-  const blocks = buffer.split("\n\n");
-  const rest = blocks.pop() ?? "";
-  const events: ChatEvent[] = [];
-  for (const block of blocks) {
-    if (!block.trim()) continue;
-    let data = "";
-    for (const line of block.split("\n")) {
-      if (line.startsWith("data:")) data += line.slice(5).trim();
+/** Extract the `data:` payload of one SSE block: strip ONE optional leading space after `data:`,
+ * skip comments (`:`) and unknown fields, and join multiple `data:` lines with `"\n"`. */
+export function extractSseData(block: string): string | null {
+  const dataLines: string[] = [];
+  for (const line of block.split(/\r\n|\n|\r/)) {
+    if (!line || line.startsWith(":")) continue;
+    if (line.startsWith("data:")) {
+      let value = line.slice(5);
+      if (value.startsWith(" ")) value = value.slice(1);
+      dataLines.push(value);
     }
+  }
+  return dataLines.length > 0 ? dataLines.join("\n") : null;
+}
+
+export function parseSse(buffer: string): { events: ChatEvent[]; rest: string } {
+  // Parse complete lines; hold a trailing lone "\r" in `rest` because the next chunk may start
+  // with "\n" (a split CRLF must be one terminator, never an early blank line).
+  const lines: Array<{ text: string; end: number }> = [];
+  let start = 0;
+  let i = 0;
+  while (i < buffer.length) {
+    const ch = buffer[i];
+    if (ch === "\n") {
+      lines.push({ text: buffer.slice(start, i), end: i + 1 });
+      i += 1;
+      start = i;
+    } else if (ch === "\r") {
+      if (i + 1 >= buffer.length) break;
+      const nextIsLf = buffer[i + 1] === "\n";
+      lines.push({ text: buffer.slice(start, i), end: nextIsLf ? i + 2 : i + 1 });
+      i = nextIsLf ? i + 2 : i + 1;
+      start = i;
+    } else {
+      i += 1;
+    }
+  }
+  // Frames end at a blank line; anything after the last blank line stays in rest verbatim.
+  let lastFrameEnd = 0;
+  let blockStart = 0;
+  const blocks: string[][] = [];
+  for (let li = 0; li < lines.length; li++) {
+    if (lines[li].text === "") {
+      blocks.push(lines.slice(blockStart, li).map((l) => l.text));
+      lastFrameEnd = lines[li].end;
+      blockStart = li + 1;
+    }
+  }
+  const rest = buffer.slice(lastFrameEnd);
+  const events: ChatEvent[] = [];
+  for (const blockLines of blocks) {
+    const data = extractSseData(blockLines.join("\n"));
     if (!data) continue;
     try {
       events.push(JSON.parse(data) as ChatEvent);
@@ -2373,7 +2415,7 @@ export async function chatStream(
     forceAgentic?: boolean;
     targetUserMessageId?: string;
   },
-): Promise<{ grounded: boolean; agentMode: string | null }> {
+): Promise<{ grounded: boolean; agentMode: string | null; completed: boolean; error?: string }> {
   const response = await fetch("/api/v1/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2400,67 +2442,133 @@ export async function chatStream(
     signal,
   });
   if (!response.ok || !response.body) {
-    throw friendlyHttpError(response.status);
+    const err = friendlyHttpError(response.status) as Error & { status: number };
+    err.status = response.status;
+    if (!response.ok) {
+      const detail = await readErrorDetail(response);
+      if (detail) err.message = `${err.message} ${detail}`;
+    }
+    throw err;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let grounded = false;
   let agentMode: string | null = null;
+  let sawDone = false;
+  let sawError = false;
+  let errorMessage: string | undefined;
+
+  const handleEvent = (event: ChatEvent) => {
+    switch (event.type) {
+      case "meta":
+        if (event.agent_mode) agentMode = event.agent_mode;
+        handlers.onMeta?.(event.rewritten_query ?? null, event.filters ?? null);
+        break;
+      case "step_start": {
+        const s = event.trace_step ?? (event.delta ? { kind: "step", label: event.delta } : null);
+        if (s) handlers.onStepStart?.({ status: "running", ...s });
+        break;
+      }
+      case "step": {
+        const traceStep = eventToTraceStep(event);
+        if (traceStep) handlers.onStep?.(traceStep);
+        break;
+      }
+      case "step_progress":
+        if (event.step_id && event.delta) handlers.onStepProgress?.(event.step_id, event.delta);
+        break;
+      case "reasoning":
+        if (event.delta) handlers.onReasoning?.(event.delta);
+        break;
+      case "token":
+        if (event.delta) handlers.onToken?.(event.delta);
+        break;
+      case "sources":
+        handlers.onSources?.(event.citations ?? []);
+        break;
+      case "memory":
+        handlers.onMemory?.(event.memories ?? [], event.saved_memories ?? []);
+        break;
+      case "ranking":
+        handlers.onRanking?.(event.ranking ?? []);
+        break;
+      case "metrics":
+        if (event.metrics) handlers.onMetrics?.(event.metrics);
+        break;
+      case "error": {
+        const msg = event.message ?? "the model failed while answering";
+        sawError = true;
+        errorMessage = errorMessage ?? msg;
+        handlers.onError?.(msg);
+        break;
+      }
+      case "done":
+        sawDone = true;
+        grounded = event.grounded ?? false;
+        if (event.agent_mode) agentMode = event.agent_mode;
+        break;
+    }
+  };
+
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     const parsed = parseSse(buffer);
     buffer = parsed.rest;
-    for (const event of parsed.events) {
-      switch (event.type) {
-        case "meta":
-          if (event.agent_mode) agentMode = event.agent_mode;
-          handlers.onMeta?.(event.rewritten_query ?? null, event.filters ?? null);
-          break;
-        case "step_start": {
-          const s = event.trace_step ?? (event.delta ? { kind: "step", label: event.delta } : null);
-          if (s) handlers.onStepStart?.({ status: "running", ...s });
-          break;
-        }
-        case "step": {
-          const traceStep = eventToTraceStep(event);
-          if (traceStep) handlers.onStep?.(traceStep);
-          break;
-        }
-        case "step_progress":
-          if (event.step_id && event.delta) handlers.onStepProgress?.(event.step_id, event.delta);
-          break;
-        case "reasoning":
-          if (event.delta) handlers.onReasoning?.(event.delta);
-          break;
-        case "token":
-          if (event.delta) handlers.onToken?.(event.delta);
-          break;
-        case "sources":
-          handlers.onSources?.(event.citations ?? []);
-          break;
-        case "memory":
-          handlers.onMemory?.(event.memories ?? [], event.saved_memories ?? []);
-          break;
-        case "ranking":
-          handlers.onRanking?.(event.ranking ?? []);
-          break;
-        case "metrics":
-          if (event.metrics) handlers.onMetrics?.(event.metrics);
-          break;
-        case "error":
-          handlers.onError?.(event.message ?? "the model failed while answering");
-          break;
-        case "done":
-          grounded = event.grounded ?? false;
-          if (event.agent_mode) agentMode = event.agent_mode;
-          break;
-      }
-    }
+    for (const event of parsed.events) handleEvent(event);
+    if (sawDone) break; // `done` terminates the answer; don't wait for proxy EOF
   }
-  return { grounded, agentMode };
+  if (!sawDone) {
+    // Flush any residual complete frame left in the buffer at EOF.
+    buffer += decoder.decode();
+    for (const event of parseSse(buffer + "\n\n").events) handleEvent(event);
+  }
+  try {
+    await reader.cancel();
+  } catch {
+    /* stream already closed or errored */
+  }
+  const completed = sawDone && !sawError;
+  const failureText =
+    errorMessage ?? (completed ? undefined : "Answer stream ended before completion.");
+  return {
+    grounded: completed ? grounded : false,
+    agentMode,
+    completed,
+    ...(failureText ? { error: failureText } : {}),
+  };
+}
+
+/** Read bounded error JSON and format a string or FastAPI validation-list `detail`. */
+async function readErrorDetail(response: Response): Promise<string | null> {
+  try {
+    const text = (await response.text()).slice(0, 32768);
+    const body = JSON.parse(text) as { detail?: unknown } | null;
+    const detail = body && typeof body === "object" ? body.detail : undefined;
+    if (typeof detail === "string") return detail.trim().slice(0, 2000) || null;
+    if (Array.isArray(detail)) {
+      const parts = detail
+        .map((item: unknown) => {
+          if (typeof item === "string") return item;
+          if (item && typeof item === "object") {
+            const rec = item as { msg?: unknown; loc?: unknown };
+            const loc = Array.isArray(rec.loc)
+              ? rec.loc.filter((x) => x !== "body").map(String).join(".")
+              : "";
+            const msg = typeof rec.msg === "string" ? rec.msg : JSON.stringify(item);
+            return loc ? `${loc}: ${msg}` : msg;
+          }
+          return String(item);
+        })
+        .filter(Boolean);
+      return parts.join("; ").slice(0, 2000) || null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 // ---- Chat threads (M6.4 #248): server-side conversation persistence ----

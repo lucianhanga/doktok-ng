@@ -82,7 +82,7 @@ def test_run_ocr_assembles_from_engine() -> None:
 
     class FakeEngine:
         def predict(self, image: object) -> list[dict[str, object]]:
-            return [{"rec_texts": ["hi"], "rec_scores": [0.8], "rec_boxes": [[0, 0, 5, 5]]}]
+            return [{"rec_texts": ["hi"], "rec_scores": [0.8], "rec_boxes": [[0, 0, 5, 3]]}]
 
     buffer = io.BytesIO()
     image_mod.new("RGB", (6, 4), "white").save(buffer, format="PNG")  # width=6, height=4
@@ -91,7 +91,7 @@ def test_run_ocr_assembles_from_engine() -> None:
     # The per-line box + image pixel size are carried through for the positioned/persisted layer.
     assert len(page.lines) == 1
     line = page.lines[0]
-    assert (line.text, line.x0, line.y0, line.x1, line.y1) == ("hi", 0, 0, 5, 5)
+    assert (line.text, line.x0, line.y0, line.x1, line.y1) == ("hi", 0, 0, 5, 3)
     assert (page.width, page.height) == (6, 4)
 
 
@@ -153,25 +153,33 @@ def test_no_engine_dispatches_to_worker_pool(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_reconfigure_resizes_the_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
     import doktok_provider_paddleocr.ocr as ocr_mod
 
-    shutdowns: list[bool] = []
+    shutdowns: list[tuple[bool, bool | None]] = []
+    drained = threading.Event()
 
     class _FakePool:
-        def __init__(self, **kwargs: object) -> None: ...
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+            self.max_workers = kwargs.get("max_workers")
 
-        def shutdown(self, wait: bool) -> None:
-            shutdowns.append(wait)
+        def shutdown(self, wait: bool, cancel_futures: bool | None = None) -> None:
+            shutdowns.append((wait, cancel_futures))
+            drained.set()
 
     monkeypatch.setattr(ocr_mod, "ProcessPoolExecutor", _FakePool)
     ocr = PaddleOcr(pool_size=4)
-    ocr._executor()  # build the pool at size 4
-    ocr.reconfigure(8)  # resize -> the old pool is shut down, next use rebuilds at 8
+    first = ocr._executor()  # build the pool at size 4
+    ocr.reconfigure(8)  # atomic swap -> new pool installed immediately, old pool drained async
 
-    assert shutdowns == [True]
-    assert ocr._pool is None and ocr._pool_size == 8
+    assert drained.wait(2.0)
+    assert ocr._pool is not None and ocr._pool is not first
+    assert ocr._pool_size == 8
+    assert shutdowns == [(True, True)]  # old pool drained with cancel_futures=True
     ocr.reconfigure(8)  # same size -> no-op
-    assert shutdowns == [True]
+    assert shutdowns == [(True, True)]
 
 
 def test_reconfigure_with_injected_engine_is_noop() -> None:

@@ -460,16 +460,20 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                     resp.status_code < 500,
                     "" if resp.status_code < 500 else f"HTTP {resp.status_code}",
                 )
-            except Exception as exc:  # noqa: BLE001 - readiness reports, never raises
-                return (False, str(exc))
+            except httpx.TimeoutException:
+                return (False, "timeout")
+            except Exception:  # noqa: BLE001 - readiness reports, never raises
+                logger.warning("readiness http probe failed", exc_info=True)
+                return (False, "unreachable")
 
         # DB (hard)
         try:
             with _get_database(request).connection() as conn:
                 conn.execute("SELECT 1")
             _record("database", True, True)
-        except Exception as exc:  # noqa: BLE001
-            _record("database", True, False, str(exc))
+        except Exception:  # noqa: BLE001
+            logger.warning("readiness database check failed", exc_info=True)
+            _record("database", True, False, "unavailable")
 
         # Embedding Ollama endpoint (hard - ingest + RAG retrieval need it). Check the *effective*
         # endpoint (per-purpose override or default), so offloaded embeddings stay green and a
@@ -516,8 +520,9 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                     timeout=3.0,
                 )
                 _record("openai", False, ok, detail)
-        except Exception as exc:  # noqa: BLE001
-            _record("worker", False, False, str(exc))
+        except Exception:  # noqa: BLE001
+            logger.warning("readiness worker/openai check failed", exc_info=True)
+            _record("worker", False, False, "unavailable")
 
         ready_ok = all(c["status"] == "ok" for c in checks if c["hard"])
         return JSONResponse(
@@ -534,14 +539,16 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
 
         state = request.app.state
         now = _time.monotonic()
+        if deep:
+            from doktok_api.dependencies import require_tenant
+
+            # #1213: authenticate BEFORE reading the deep cache - a warm cached 200/503 payload
+            # must never be served to an unauthenticated caller.
+            require_tenant(request, request.headers.get("authorization"))
         attr = "_ready_deep_cache" if deep else "_ready_shallow_cache"
         cached: tuple[float, JSONResponse] | None = getattr(state, attr, None)
         if cached is not None and now - cached[0] < _READY_CACHE_SECONDS:
             return cached[1]
-        if deep:
-            from doktok_api.dependencies import require_tenant
-
-            require_tenant(request, request.headers.get("authorization"))
         response = _ready_deep(request) if deep else _ready_shallow(request)
         setattr(state, attr, (now, response))
         return response

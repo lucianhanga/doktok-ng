@@ -44,11 +44,13 @@ from doktok_contracts.ports import (
     UserPreferenceRepository,
 )
 from doktok_contracts.schemas import AiPurposeSettings, TenantContext
+from doktok_core.knowledge_graph.adjudication import EgressGuardedEntityMergeAdjudicator
 from doktok_core.security.auth import resolve_credential
 from doktok_core.security.egress import (
     EgressBlocked,
     openai_egress_allowed,
     purpose_requires_egress,
+    url_requires_egress,
 )
 from doktok_core.security.roles import Role, parse_role, role_at_least
 from doktok_core.settings.effective import (
@@ -942,21 +944,23 @@ def get_aggregate_query_runner(
 
 
 def get_entity_merge_adjudicator(request: Request) -> EntityMergeAdjudicator | None:
-    """Resolve the pipeline-model adjudicator for entity merge suggestions (#510).
+    """Resolve the pipeline-model adjudicator for entity merge suggestions (#510, #1211).
 
-    Returns None (graceful fallback) when:
-    - the adjudicator is already cached as None (egress blocked, test mode without a DB),
-    - app settings are unavailable (test mode, no database configured),
-    - the pipeline destination is off-host while no-egress is on.
+    Tenant-bound adjudicators are built per request (like ``get_chat_model``), NEVER cached in the
+    process-global registry: caching bound one tenant's model URL, API key and egress posture to
+    every later caller. An explicitly registered ``EntityMergeAdjudicator`` (test/DI injection) is
+    still honored.
 
-    The caller (``list_merge_suggestions``) falls back to deterministic suggestions when None.
+    Returns None (graceful fallback) when app settings are unavailable or the pipeline
+    destination is off-host while no-egress is on. The caller falls back to deterministic
+    suggestions when None.
     """
     registry = request.app.state.registry
     if registry.is_registered(EntityMergeAdjudicator):
         return cast(EntityMergeAdjudicator, registry.resolve(EntityMergeAdjudicator))
 
     try:
-        adjudicator = _build_entity_merge_adjudicator(request)
+        return _build_entity_merge_adjudicator(request)
     except Exception:
         logger.warning(
             "could not build entity merge adjudicator; merge-suggestions will be deterministic",
@@ -964,23 +968,20 @@ def get_entity_merge_adjudicator(request: Request) -> EntityMergeAdjudicator | N
         )
         return None
 
-    if adjudicator is not None:
-        registry.register(EntityMergeAdjudicator, adjudicator)
-    return adjudicator
-
 
 def _build_entity_merge_adjudicator(request: Request) -> EntityMergeAdjudicator | None:
-    """Build the adjudicator from the configured pipeline model (no new model required)."""
+    """Build the adjudicator from the caller tenant's pipeline model (no new model required)."""
     from doktok_core.settings.catalog import ollama_think_for, openai_reasoning_effort
 
     settings = request.app.state.settings
     app_settings = get_app_settings_repository(request)
     tenant = require_tenant(request, request.headers.get("authorization"))
-    ai = effective_ai_settings(app_settings, tenant.tenant_id, settings)
+    tenant_id = tenant.tenant_id
+    ai = effective_ai_settings(app_settings, tenant_id, settings)
     pl = ai.pipeline
     pl_url: str = pl.ollama_base_url or settings.ollama_base_url
-    openai_key: str = effective_openai_api_key(app_settings, tenant.tenant_id, settings)
-    no_egress = effective_tenant_no_egress(app_settings, tenant.tenant_id, settings)
+    openai_key: str = effective_openai_api_key(app_settings, tenant_id, settings)
+    no_egress = effective_tenant_no_egress(app_settings, tenant_id, settings)
     pipeline_egress_blocked = no_egress and purpose_requires_egress(
         pl.provider, pl.ollama_base_url, default_url=settings.ollama_base_url
     )
@@ -990,6 +991,10 @@ def _build_entity_merge_adjudicator(request: Request) -> EntityMergeAdjudicator 
             "merge-suggestions will be deterministic"
         )
         return None
+
+    def _current_no_egress() -> bool:
+        current_repo = get_app_settings_repository(request)
+        return effective_tenant_no_egress(current_repo, tenant_id, settings)
 
     use_openai = pl.provider == "openai" and openai_egress_allowed(
         key=openai_key, no_egress=no_egress
@@ -1012,7 +1017,11 @@ def _build_entity_merge_adjudicator(request: Request) -> EntityMergeAdjudicator 
             timeout=timeout,
             reasoning_effort=openai_reasoning_effort("off", pl.model),
         )
-        return openai_adj
+        return EgressGuardedEntityMergeAdjudicator(
+            openai_adj,
+            no_egress=_current_no_egress,
+            destination_requires_egress=True,
+        )
     else:
         from doktok_provider_ollama.adjudicator import OllamaEntityMergeAdjudicator
 
@@ -1030,7 +1039,13 @@ def _build_entity_merge_adjudicator(request: Request) -> EntityMergeAdjudicator 
             think=p_think,
             keep_alive=settings.enrich_keep_alive,
         )
-        return ollama_adj
+        return EgressGuardedEntityMergeAdjudicator(
+            ollama_adj,
+            no_egress=_current_no_egress,
+            destination_requires_egress=url_requires_egress(
+                pl_url, default_url=settings.ollama_base_url
+            ),
+        )
 
 
 Tenant = Annotated[TenantContext, Depends(require_tenant)]

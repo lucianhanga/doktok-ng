@@ -29,4 +29,7 @@ RUN pnpm --filter @doktok/ui build
 FROM caddy:2-alpine AS runtime
 COPY --from=build /app/apps/ui/dist /srv
 COPY apps/ui/Caddyfile /etc/caddy/Caddyfile
+COPY --chmod=0755 apps/ui/docker-entrypoint.sh /usr/local/bin/doktok-caddy-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/doktok-caddy-entrypoint.sh"]
+CMD ["run", "--config", "/tmp/caddy-runtime/Caddyfile", "--adapter", "caddyfile"]
 EXPOSE 80

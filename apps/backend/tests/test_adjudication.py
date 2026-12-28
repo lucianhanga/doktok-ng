@@ -20,6 +20,7 @@ from doktok_contracts.ports import AuditLogRepository, EntityRepository, Knowled
 from doktok_contracts.schemas import (
     EntityProfile,
     EntityType,
+    KgAdjudicationVerdict,
     KgEdge,
     KgEdgeProvenance,
     KgEntity,
@@ -43,6 +44,7 @@ from doktok_core.knowledge_graph.entity_resolution import (
 )
 from doktok_core.knowledge_graph.inmemory import InMemoryKnowledgeGraphRepository
 from doktok_core.registry import build_registry
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 TOKENS = {"tok-a": "tenant-a"}
@@ -661,6 +663,30 @@ def _seeded_kg() -> InMemoryKnowledgeGraphRepository:
     return kg
 
 
+class _VerdictWriteSpyKg(InMemoryKnowledgeGraphRepository):
+    def __init__(self) -> None:
+        super().__init__()
+        self.verdict_writes = 0
+
+    def put_cached_verdict(
+        self,
+        tenant_id: str,
+        *,
+        pair_key: str,
+        method: str,
+        score_bucket: str,
+        verdict: KgAdjudicationVerdict,
+    ) -> None:
+        self.verdict_writes += 1
+        super().put_cached_verdict(
+            tenant_id,
+            pair_key=pair_key,
+            method=method,
+            score_bucket=score_bucket,
+            verdict=verdict,
+        )
+
+
 class TestMergeSuggestionsEndpointWithAdjudicator:
     def test_no_adjudicator_returns_deterministic_suggestions(self) -> None:
         """Without an adjudicator the endpoint returns the plain deterministic list."""
@@ -677,10 +703,23 @@ class TestMergeSuggestionsEndpointWithAdjudicator:
         # No llm_* enrichment
         assert body[0]["llm_same"] is None
 
+    def test_default_get_is_deterministic_and_side_effect_free(self) -> None:
+        """Without explicit adjudicate=true, GET never calls the LLM or writes verdicts (#1211)."""
+        adj = CountingAdjudicator(same=True)
+        kg = _VerdictWriteSpyKg()
+        kg.upsert_entities(_seeded_kg().list_entities(TENANT))
+        client = _adjudication_client(kg, adjudicator=adj)
+        r = client.get("/api/v1/entities/merge-suggestions", headers=_auth())
+        assert r.status_code == 200
+        assert len(r.json()) == 1
+        assert r.json()[0]["llm_same"] is None
+        assert adj.calls == 0
+        assert kg.verdict_writes == 0
+
     def test_same_adjudicator_enriches_response(self) -> None:
         """When adjudicator says same, the response includes llm_* fields."""
         client = _adjudication_client(_seeded_kg(), adjudicator=FakeSameAdjudicator())
-        r = client.get("/api/v1/entities/merge-suggestions", headers=_auth())
+        r = client.get("/api/v1/entities/merge-suggestions?adjudicate=true", headers=_auth())
         assert r.status_code == 200
         body = r.json()
         assert len(body) >= 1
@@ -694,7 +733,7 @@ class TestMergeSuggestionsEndpointWithAdjudicator:
     def test_different_adjudicator_drops_fuzzy_suggestions(self) -> None:
         """When the adjudicator says different, adjudicated fuzzy_trgm suggestions are removed."""
         client = _adjudication_client(_seeded_kg(), adjudicator=FakeDifferentAdjudicator())
-        r = client.get("/api/v1/entities/merge-suggestions", headers=_auth())
+        r = client.get("/api/v1/entities/merge-suggestions?adjudicate=true", headers=_auth())
         assert r.status_code == 200
         body = r.json()
         # The adjudicated fuzzy_trgm suggestion should be gone.
@@ -703,7 +742,7 @@ class TestMergeSuggestionsEndpointWithAdjudicator:
     def test_raising_adjudicator_falls_back_to_deterministic(self) -> None:
         """When the adjudicator errors, the endpoint falls back to the deterministic list."""
         client = _adjudication_client(_seeded_kg(), adjudicator=FakeRaisingAdjudicator())
-        r = client.get("/api/v1/entities/merge-suggestions", headers=_auth())
+        r = client.get("/api/v1/entities/merge-suggestions?adjudicate=true", headers=_auth())
         assert r.status_code == 200
         body = r.json()
         # Suggestions are present (not dropped) and not enriched
@@ -715,11 +754,11 @@ class TestMergeSuggestionsEndpointWithAdjudicator:
         adj = CountingAdjudicator(same=True)
         client = _adjudication_client(_seeded_kg(), adjudicator=adj)
 
-        first = client.get("/api/v1/entities/merge-suggestions", headers=_auth())
+        first = client.get("/api/v1/entities/merge-suggestions?adjudicate=true", headers=_auth())
         assert first.status_code == 200
         assert adj.calls == 1  # one non-token_set pair adjudicated on the first GET
 
-        second = client.get("/api/v1/entities/merge-suggestions", headers=_auth())
+        second = client.get("/api/v1/entities/merge-suggestions?adjudicate=true", headers=_auth())
         assert second.status_code == 200
         assert adj.calls == 1  # ZERO new LLM calls on the second GET (Insights re-open)
         # Response shape is unchanged between the two GETs.
@@ -875,3 +914,229 @@ def test_adjudicator_uses_the_interactive_timeout(monkeypatch: pytest.MonkeyPatc
     adj = dependencies._build_entity_merge_adjudicator(Request(scope))  # noqa: SLF001
     assert adj is not None
     assert captured["timeout"] == 123
+
+
+# ---------------------------------------------------------------------------
+# #1211: cross-tenant cache isolation, runtime no-egress guard, viewer GET safety
+# ---------------------------------------------------------------------------
+
+
+def _http_request(app: FastAPI, token: str) -> Request:
+    scope = {
+        "type": "http",
+        "app": app,
+        "headers": [(b"authorization", f"Bearer {token}".encode())],
+        "method": "GET",
+        "path": "/api/v1/entities/merge-suggestions",
+        "query_string": b"",
+    }
+    return Request(scope)
+
+
+def test_adjudicator_is_per_request_and_tenant_isolated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doktok_api import dependencies
+    from doktok_contracts.ports import (
+        AppSettingsRepository,
+        EntityMergeAdjudicator,
+        TenantRegistry,
+    )
+    from doktok_contracts.schemas import AiPurposeSettings
+    from doktok_core.security.inmemory import InMemoryTenantRegistry
+    from doktok_core.settings.bootstrap import env_default_ai_settings
+    from doktok_core.settings.inmemory import InMemoryAppSettingsRepository
+
+    app_settings = InMemoryAppSettingsRepository()
+    settings = Settings(  # type: ignore[call-arg]
+        env="test",
+        tenant_tokens={"tok-a": "tenant-a", "tok-b": "tenant-b"},
+        no_egress=False,
+        _env_file=None,
+    )
+    base = env_default_ai_settings(settings)
+    ai = base.model_copy(
+        update={
+            "pipeline": AiPurposeSettings(
+                provider="openai", model="gpt-test-adj", num_ctx=4096, reasoning="off"
+            )
+        }
+    )
+    app_settings.set_ai_settings(ai)
+    app_settings.set_tenant_openai_api_key("tenant-a", "key-tenant-a")
+    app_settings.set_tenant_openai_api_key("tenant-b", "key-tenant-b")
+
+    seen_keys: list[str] = []
+
+    def _fake_openai_chat(*, api_key: str, **kwargs: object) -> str:
+        seen_keys.append(api_key)
+        return '{"same": true, "canonical": "a", "confidence": 0.9, "reason": "ok"}'
+
+    monkeypatch.setattr("doktok_provider_openai.adjudicator.openai_chat", _fake_openai_chat)
+
+    registry = build_registry()
+    registry.register(AppSettingsRepository, app_settings)  # type: ignore[type-abstract]
+    registry.register(TenantRegistry, InMemoryTenantRegistry())  # type: ignore[type-abstract]
+    app = create_app(settings=settings, registry=registry)
+
+    adj_a = dependencies.get_entity_merge_adjudicator(_http_request(app, "tok-a"))
+    adj_b = dependencies.get_entity_merge_adjudicator(_http_request(app, "tok-b"))
+    assert adj_a is not None and adj_b is not None
+    assert adj_a is not adj_b
+    assert not registry.is_registered(EntityMergeAdjudicator)
+
+    pa = EntityProfile(entity_id="1", entity_type="PERSON", normalized_value="alice")
+    pb = EntityProfile(entity_id="2", entity_type="PERSON", normalized_value="alicia")
+    adj_a.adjudicate(pa, pb)
+    adj_b.adjudicate(pa, pb)
+    assert seen_keys == ["key-tenant-a", "key-tenant-b"]
+
+
+def test_runtime_no_egress_guard_stops_stale_client_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doktok_api import dependencies
+    from doktok_contracts.ports import AppSettingsRepository, EntityMergeAdjudicator
+    from doktok_contracts.schemas import AiPurposeSettings, TenantAiSettings
+    from doktok_core.security.egress import EgressBlockedError
+    from doktok_core.settings.bootstrap import env_default_ai_settings
+    from doktok_core.settings.inmemory import InMemoryAppSettingsRepository
+
+    app_settings = InMemoryAppSettingsRepository()
+    settings = Settings(  # type: ignore[call-arg]
+        env="test",
+        tenant_tokens={"tok-a": "tenant-a"},
+        no_egress=False,
+        _env_file=None,
+    )
+    base = env_default_ai_settings(settings)
+    app_settings.set_ai_settings(
+        base.model_copy(
+            update={
+                "pipeline": AiPurposeSettings(
+                    provider="openai", model="gpt-test-adj", num_ctx=4096, reasoning="off"
+                )
+            }
+        )
+    )
+    app_settings.set_no_egress(False)
+    app_settings.set_tenant_openai_api_key("tenant-a", "key-tenant-a")
+
+    calls: list[str] = []
+
+    def _fake_openai_chat(*, api_key: str, **kwargs: object) -> str:
+        calls.append(api_key)
+        return '{"same": true, "canonical": "a", "confidence": 0.9, "reason": "ok"}'
+
+    monkeypatch.setattr("doktok_provider_openai.adjudicator.openai_chat", _fake_openai_chat)
+
+    registry = build_registry()
+    registry.register(AppSettingsRepository, app_settings)  # type: ignore[type-abstract]
+    app = create_app(settings=settings, registry=registry)
+    adj = dependencies.get_entity_merge_adjudicator(_http_request(app, "tok-a"))
+    assert adj is not None
+    assert not registry.is_registered(EntityMergeAdjudicator)
+
+    pa = EntityProfile(entity_id="1", entity_type="PERSON", normalized_value="alice")
+    pb = EntityProfile(entity_id="2", entity_type="PERSON", normalized_value="alicia")
+    adj.adjudicate(pa, pb)
+    assert calls == ["key-tenant-a"]
+
+    # Tenant flips no_egress ON after the client was built: the very next call must not egress.
+    app_settings.set_tenant_ai_settings("tenant-a", TenantAiSettings(no_egress=True))
+    with pytest.raises(EgressBlockedError):
+        adj.adjudicate(pa, pb)
+    assert calls == ["key-tenant-a"]
+
+    # Host lock also wins over a stored tenant no_egress=False.
+    app_settings.set_tenant_ai_settings("tenant-a", TenantAiSettings(no_egress=False))
+    settings.no_egress_lock = True
+    with pytest.raises(EgressBlockedError):
+        adj.adjudicate(pa, pb)
+    assert calls == ["key-tenant-a"]
+
+
+def test_egress_guard_allows_loopback_ollama_under_no_egress() -> None:
+    from doktok_core.knowledge_graph.adjudication import EgressGuardedEntityMergeAdjudicator
+
+    inner = FakeSameAdjudicator()
+    guarded = EgressGuardedEntityMergeAdjudicator(
+        inner, no_egress=lambda: True, destination_requires_egress=False
+    )
+    pa = EntityProfile(entity_id="1", entity_type="PERSON", normalized_value="alice")
+    pb = EntityProfile(entity_id="2", entity_type="PERSON", normalized_value="alicia")
+    assert guarded.adjudicate(pa, pb).same is True
+
+
+def test_viewer_and_editor_merge_suggestions_roles(monkeypatch: pytest.MonkeyPatch) -> None:
+    from doktok_contracts.ports import AppSettingsRepository, EntityMergeAdjudicator, TenantRegistry
+    from doktok_contracts.schemas import Tenant, User
+    from doktok_core.security.inmemory import InMemoryTenantRegistry
+    from doktok_core.security.sessions import issue_access_token
+    from doktok_core.settings.inmemory import InMemoryAppSettingsRepository
+
+    jwt_secret = "adj-test-secret-key-32-bytes-long!"  # pragma: allowlist secret
+    tenant_reg = InMemoryTenantRegistry()
+    tenant_reg.create_tenant(Tenant(id=TENANT, name="Tenant A"))
+    tenant_reg.create_user(User(id="u-view", tenant_id=TENANT, email="v@x.com", role="viewer"))
+    tenant_reg.create_user(User(id="u-edit", tenant_id=TENANT, email="e@x.com", role="editor"))
+
+    def _bearer(uid: str) -> dict[str, str]:
+        tok = issue_access_token(tenant_id=TENANT, user_id=uid, secret=jwt_secret, ttl_seconds=3600)
+        return {"Authorization": f"Bearer {tok}"}
+
+    for path_suffix in ("", "?adjudicate=true"):
+        kg = _VerdictWriteSpyKg()
+        kg.upsert_entities(_seeded_kg().list_entities(TENANT))
+        adj = CountingAdjudicator(same=True)
+        registry = build_registry()
+        registry.register(KnowledgeGraphRepository, kg)  # type: ignore[type-abstract]
+        registry.register(EntityRepository, FakeEntityRepository())
+        registry.register(AuditLogRepository, FakeAuditLogRepository())
+        registry.register(EntityMergeAdjudicator, adj)  # type: ignore[type-abstract]
+        registry.register(TenantRegistry, tenant_reg)  # type: ignore[type-abstract]
+        registry.register(AppSettingsRepository, InMemoryAppSettingsRepository())  # type: ignore[type-abstract]
+        settings = Settings(  # type: ignore[call-arg]
+            env="test",
+            auth_jwt_secret=jwt_secret,
+            tenant_tokens={},
+            _env_file=None,
+        )
+        client = TestClient(create_app(settings=settings, registry=registry))
+
+        rv = client.get(
+            f"/api/v1/entities/merge-suggestions{path_suffix}", headers=_bearer("u-view")
+        )
+        assert rv.status_code == 200 and len(rv.json()) == 1
+        assert rv.json()[0]["llm_same"] is None
+        assert adj.calls == 0 and kg.verdict_writes == 0
+
+    # Editor without opt-in stays deterministic; with opt-in adjudicates and caches.
+    kg = _VerdictWriteSpyKg()
+    kg.upsert_entities(_seeded_kg().list_entities(TENANT))
+    adj = CountingAdjudicator(same=True)
+    registry = build_registry()
+    registry.register(KnowledgeGraphRepository, kg)  # type: ignore[type-abstract]
+    registry.register(EntityRepository, FakeEntityRepository())
+    registry.register(AuditLogRepository, FakeAuditLogRepository())
+    registry.register(EntityMergeAdjudicator, adj)  # type: ignore[type-abstract]
+    registry.register(TenantRegistry, tenant_reg)  # type: ignore[type-abstract]
+    registry.register(AppSettingsRepository, InMemoryAppSettingsRepository())  # type: ignore[type-abstract]
+    settings = Settings(  # type: ignore[call-arg]
+        env="test",
+        auth_jwt_secret=jwt_secret,
+        tenant_tokens={},
+        _env_file=None,
+    )
+    client = TestClient(create_app(settings=settings, registry=registry))
+
+    r_default = client.get("/api/v1/entities/merge-suggestions", headers=_bearer("u-edit"))
+    assert r_default.status_code == 200
+    assert adj.calls == 0 and kg.verdict_writes == 0
+
+    r_opt = client.get(
+        "/api/v1/entities/merge-suggestions?adjudicate=true", headers=_bearer("u-edit")
+    )
+    assert r_opt.status_code == 200
+    assert r_opt.json()[0]["llm_same"] is True
+    assert adj.calls == 1 and kg.verdict_writes == 1

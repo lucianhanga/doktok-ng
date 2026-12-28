@@ -11,23 +11,18 @@ import type { UniteCandidate, UniteCompletedInfo } from "./UniteEntitiesModal";
 
 import {
   autoMergeSuggestedDuplicates,
-  entityDisplayName,
   fetchFamilySuggestions,
-  fetchKgNodes,
   bulkMergeDecisions,
   previewKgResolution,
   renameEntity,
   splitEntity,
   uniteKgEntities,
-  type KgEntity,
   type KgMergeSuggestion,
   type KgResolutionCluster,
   type KgResolutionReport,
 } from "./api";
 
 export { manualUniteWarning };
-
-type BasketItem = UniteCandidate;
 
 interface UndoPair {
   canonicalId: string;
@@ -39,8 +34,6 @@ interface UndoRecord {
   pairs: UndoPair[];
   previousDisplayNames: Record<string, string | null>;
 }
-
-const MAX_UNITE = 50;
 
 function methodChipLabel(method: string): string {
   if (method === "token_set") return "Token match";
@@ -61,8 +54,8 @@ function pairKey(s: KgMergeSuggestion): string {
   return `${s.canonical_id}:${s.alias_id}`;
 }
 
-function clusterMembers(cl: KgResolutionCluster): BasketItem[] {
-  const out: BasketItem[] = [
+function clusterMembers(cl: KgResolutionCluster): UniteCandidate[] {
+  const out: UniteCandidate[] = [
     {
       id: cl.canonical_id,
       label: cl.canonical_label || cl.canonical_value,
@@ -151,7 +144,7 @@ export function sortClusters(
   return copy;
 }
 
-function bestSurvivorId(items: BasketItem[]): string {
+function bestSurvivorId(items: UniteCandidate[]): string {
   if (!items.length) return "";
   return items.slice().sort((a, b) => (b.docs ?? 0) - (a.docs ?? 0))[0].id;
 }
@@ -181,20 +174,8 @@ export function KgDuplicatesPanel({
   const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
   const [batchProgress, setBatchProgress] = useState<string | null>(null);
 
-  const [query, setQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [entityType, setEntityType] = useState("");
-  const [browseNodes, setBrowseNodes] = useState<KgEntity[]>([]);
-  const [browseLoading, setBrowseLoading] = useState(false);
-  const [browseNonce, setBrowseNonce] = useState(0);
-
-  const [basket, setBasket] = useState<BasketItem[]>([]);
-  const [basketSurvivorId, setBasketSurvivorId] = useState<string | null>(null);
-  const [basketName, setBasketName] = useState("");
-  const [basketNameEdited, setBasketNameEdited] = useState(false);
-
   const [modalConfig, setModalConfig] = useState<{
-    items: BasketItem[];
+    items: UniteCandidate[];
     survivorId?: string;
     customName?: string;
   } | null>(null);
@@ -207,7 +188,7 @@ export function KgDuplicatesPanel({
   const [autoNote, setAutoNote] = useState<{ groups: number; aliases: number } | null>(null);
   const [familySummary, setFamilySummary] = useState<FamilyHintSummary>({ groups: 0, pairs: 0, people: 0 });
   const isPhone = useMediaQuery("(max-width: 640px)");
-  const [phoneSec, setPhoneSec] = useState<"groups" | "pairs" | "basket">("groups");
+  const [phoneSec, setPhoneSec] = useState<"groups" | "pairs">("groups");
   const [deckIdx, setDeckIdx] = useState(0);
   const [pairIdx, setPairIdx] = useState(0);
   const [pairSurvOverrides, setPairSurvOverrides] = useState<Record<string, string>>({});
@@ -347,80 +328,12 @@ export function KgDuplicatesPanel({
     );
   }, [mode, refreshGroupsFromServer]);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedQuery(query), 250);
-    return () => window.clearTimeout(timer);
-  }, [query]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setBrowseLoading(true);
-    fetchKgNodes(
-      { q: debouncedQuery || undefined, type: entityType || undefined, limit: 40 },
-      controller.signal,
-    )
-      .then((nodes) => {
-        if (!mountedRef.current) return;
-        setBrowseNodes(Array.isArray(nodes) ? nodes : []);
-        setBrowseLoading(false);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted && mountedRef.current) {
-          setBrowseNodes([]);
-          setBrowseLoading(false);
-        }
-      });
-    return () => controller.abort();
-  }, [debouncedQuery, entityType, browseNonce]);
-
-  const effectiveBasketSurvivor =
-    basketSurvivorId && basket.some((b) => b.id === basketSurvivorId)
-      ? basketSurvivorId
-      : bestSurvivorId(basket);
-  const basketSurvivorItem = basket.find((b) => b.id === effectiveBasketSurvivor);
-  const effectiveBasketName = basketNameEdited
-    ? basketName
-    : plainLabel(basketSurvivorItem?.label ?? "");
-  const basketWarning = manualUniteWarning(basket);
-
-
-  function prevDisplayNameFor(survivorId: string, items: BasketItem[]): string | null {
+  function prevDisplayNameFor(survivorId: string, items: UniteCandidate[]): string | null {
     const inItems = items.find((i) => i.id === survivorId);
-    if (inItems && inItems.prevDisplayName !== undefined) return inItems.prevDisplayName;
-    return browseNodes.find((n) => n.id === survivorId)?.display_name ?? null;
+    return inItems && inItems.prevDisplayName !== undefined ? inItems.prevDisplayName : null;
   }
 
-  function addItemsToBasket(items: BasketItem[], preferredSurvivor?: string) {
-    setBasket((prev) => {
-      const seen = new Set(prev.map((p) => p.id));
-      const next = [...prev];
-      for (const item of items) {
-        if (!seen.has(item.id) && next.length < MAX_UNITE) {
-          next.push(item);
-          seen.add(item.id);
-        }
-      }
-      return next;
-    });
-    if (preferredSurvivor) setBasketSurvivorId(preferredSurvivor);
-    setStatusNote(null);
-  }
-
-  function toggleBasketItem(item: BasketItem) {
-    setBasket((prev) => {
-      if (prev.some((p) => p.id === item.id)) {
-        return prev.filter((p) => p.id !== item.id);
-      }
-      if (prev.length >= MAX_UNITE) return prev;
-      return [...prev, item];
-    });
-  }
-
-  function removeFromBasket(id: string) {
-    setBasket((prev) => prev.filter((p) => p.id !== id));
-  }
-
-  function openModal(items: BasketItem[], preferredSurvivor?: string, customName?: string) {
+  function openModal(items: UniteCandidate[], preferredSurvivor?: string, customName?: string) {
     const survivor =
       preferredSurvivor && items.some((i) => i.id === preferredSurvivor)
         ? preferredSurvivor
@@ -434,10 +347,9 @@ export function KgDuplicatesPanel({
 
   async function handleUniteSuccess(
     res: import("./api").KgUniteResult,
-    items: BasketItem[],
+    items: UniteCandidate[],
     survivorId: string,
     finalName: string,
-    clearBasketAfter: boolean,
   ) {
     const others = items.map((i) => i.id).filter((id) => id !== survivorId);
     const pairs: UndoPair[] = others.map((aid) => ({ canonicalId: res.canonical.id, aliasId: aid }));
@@ -445,16 +357,7 @@ export function KgDuplicatesPanel({
       ? { [res.canonical.id]: prevDisplayNameFor(survivorId, items) }
       : {};
     const newName = res.canonical.display_name || finalName || res.canonical.normalized_value;
-    setBasket((prev) =>
-      clearBasketAfter ? [] : prev.filter((b) => !others.includes(b.id)),
-    );
-    if (clearBasketAfter) {
-      setBasketSurvivorId(null);
-      setBasketNameEdited(false);
-      setBasketName("");
-    }
     closeModal();
-    setBrowseNonce((n) => n + 1);
     await loadPreview();
     showUndoToast(
       {
@@ -467,10 +370,9 @@ export function KgDuplicatesPanel({
   }
 
   async function executeUnite(
-    items: BasketItem[],
+    items: UniteCandidate[],
     survivorId: string,
     finalName: string,
-    clearBasketAfter: boolean,
   ) {
     const others = items.map((i) => i.id).filter((id) => id !== survivorId);
     if (!others.length) return;
@@ -482,7 +384,7 @@ export function KgDuplicatesPanel({
         display_name: finalName.trim() ? finalName.trim() : null,
       });
       if (!mountedRef.current) return;
-      await handleUniteSuccess(res, items, survivorId, finalName, clearBasketAfter);
+      await handleUniteSuccess(res, items, survivorId, finalName);
     } catch (err) {
       if (mountedRef.current) setError(errorMessage(err));
     } finally {
@@ -490,7 +392,7 @@ export function KgDuplicatesPanel({
     }
   }
 
-  function pairBasketItems(s: KgMergeSuggestion): BasketItem[] {
+  function pairUniteCandidates(s: KgMergeSuggestion): UniteCandidate[] {
     const cl = clusters.find((c) => c.canonical_id === s.canonical_id);
     const canonLabel = cl?.canonical_label || s.canonical_value;
     return [
@@ -511,7 +413,7 @@ export function KgDuplicatesPanel({
   }
 
   function openModalForSuggestion(s: KgMergeSuggestion) {
-    const items = pairBasketItems(s);
+    const items = pairUniteCandidates(s);
     openModal(items, s.canonical_id);
   }
 
@@ -566,7 +468,6 @@ export function KgDuplicatesPanel({
     if (!mountedRef.current) return;
     setBatchProgress(null);
     setSelectedGroupIds(new Set());
-    setBrowseNonce((n) => n + 1);
     await loadPreview();
 
     if (allUndoPairs.length > 0) {
@@ -605,8 +506,7 @@ export function KgDuplicatesPanel({
       );
       if (!mountedRef.current) return;
       await loadPreview();
-      setBrowseNonce((n) => n + 1);
-      if (action === "approve" && result.approved > 0) {
+        if (action === "approve" && result.approved > 0) {
         showUndoToast({
           message: `Approved ${result.approved} merge(s).${result.skipped ? ` (${result.skipped} skipped)` : ""}`,
           pairs: selected.slice(0, result.approved).map((s) => ({
@@ -679,9 +579,7 @@ export function KgDuplicatesPanel({
       }
       setUndoToastVisible(false);
       setUndoRecord(null);
-      setBasket([]);
-      setBrowseNonce((n) => n + 1);
-      await loadPreview();
+        await loadPreview();
       if (mountedRef.current) setStatusNote("Undo complete — previous entities restored.");
     } finally {
       if (mountedRef.current) setSplittingUndo(false);
@@ -790,7 +688,6 @@ export function KgDuplicatesPanel({
               info.items,
               info.survivorId,
               info.finalName,
-              false,
             );
           }}
         />
@@ -805,7 +702,6 @@ export function KgDuplicatesPanel({
             [
               ["groups", `Groups (${sortedClusters.length})`],
               ["pairs", `Pairs (${review.length})`],
-              ["basket", `Basket (${basket.length})`],
             ] as const
           ).map(([k, label]) => (
             <button
@@ -850,17 +746,6 @@ export function KgDuplicatesPanel({
                         }}
                       >
                         {renameOpen ? "Done" : "Rename"}
-                      </button>
-                      <button
-                        type="button"
-                        className="kgd-p-textbtn kgd-p-acc-text"
-                        aria-label={`Add group ${curCluster.canonical_label} to basket`}
-                        onClick={() => {
-                          addItemsToBasket(curMembers, curSurvId);
-                          setStatusNote(`Added "${curName}" to Merge basket.`);
-                        }}
-                      >
-                        + Basket
                       </button>
                     </span>
                   </div>
@@ -931,7 +816,7 @@ export function KgDuplicatesPanel({
                   if (!curCluster) return;
                   setPhoneNameEdited(false);
                   setRenameOpen(false);
-                  void executeUnite(curMembers, curSurvId, curName, false);
+                  void executeUnite(curMembers, curSurvId, curName);
                 }}
               >
                 {busy === "unite" ? "Uniting…" : `Unite ${curMembers.length} into one`}
@@ -947,7 +832,7 @@ export function KgDuplicatesPanel({
                 <p className="muted" style={{ padding: "14px 4px" }}>No extra candidate pairs in this dry-run.</p>
               ) : (
                 (() => {
-                  const pItems = pairBasketItems(curPair);
+                  const pItems = pairUniteCandidates(curPair);
                   const pk = pairKey(curPair);
                   const chosenSurvId = pairSurvOverrides[pk] ?? curPair.canonical_id;
                   const chosenSurvLabel =
@@ -1015,98 +900,16 @@ export function KgDuplicatesPanel({
                 disabled={!curPair || busy !== null}
                 onClick={() => {
                   if (!curPair) return;
-                  const pItems = pairBasketItems(curPair);
+                  const pItems = pairUniteCandidates(curPair);
                   const chosenSurvId = pairSurvOverrides[pairKey(curPair)] ?? curPair.canonical_id;
                   void executeUnite(
                     pItems,
                     chosenSurvId,
                     bestPlainDisplayLabel(pItems.map((i) => i.label)),
-                    false,
                   );
                 }}
               >
                 Approve
-              </button>
-            </div>
-          </>
-        )}
-
-        {phoneSec === "basket" && (
-          <>
-            <div className="kgd-phone-body">
-              <div className="small muted" style={{ margin: "4px 0 8px" }}>
-                {basket.length > 0 ? `${basket.length} records in basket` : "Basket is empty — add groups via + Basket in Groups."}
-              </div>
-              {basket.length > 0 && (
-                <div className="kgd-b4-rows" role="radiogroup" aria-label="Basket survivor">
-                  {basket.map((item) => {
-                    const on = item.id === effectiveBasketSurvivor;
-                    return (
-                      <div key={item.id} className={`kgd-b4-row kgd-basket-line${on ? " on" : ""}`} style={{ display: "flex", alignItems: "center" }}>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={on}
-                          className="kgd-b4-radio-hit"
-                          onClick={() => setBasketSurvivorId(item.id)}
-                          style={{ display: "flex", flex: 1, minWidth: 0, alignItems: "center", gap: 8, background: "none", border: 0, padding: 0, textAlign: "left", color: on ? "var(--accent)" : "var(--text)", font: "inherit" }}
-                        >
-                          <span style={{ fontWeight: on ? 600 : 400, flex: 1 }}>{item.label}{on ? " · survivor" : ""}</span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${item.label} from basket`}
-                          className="kgd-p-textbtn muted"
-                          onClick={() => removeFromBasket(item.id)}
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              {basket.length >= 2 && (
-                <>
-                  <div className="small muted" style={{ margin: "12px 0 5px" }}>New node name</div>
-                  <input
-                    className="kgd-b4-input"
-                    type="text"
-                    aria-label="New node name"
-                    value={effectiveBasketName}
-                    onChange={(e) => {
-                      setBasketName(e.target.value);
-                      setBasketNameEdited(true);
-                    }}
-                  />
-                  {basketWarning && <div className="kgd-warn-box" style={{ marginTop: 8 }}>{basketWarning}</div>}
-                </>
-              )}
-              <p className="small muted" style={{ lineHeight: 1.45, marginTop: 10 }}>
-                Old names stay searchable as aliases · undo via Unmerge.
-              </p>
-            </div>
-            <div className="kgd-phone-bar">
-              <button
-                type="button"
-                className="kgd-p-btn"
-                disabled={basket.length === 0}
-                onClick={() => {
-                  setBasket([]);
-                  setBasketSurvivorId(null);
-                  setBasketNameEdited(false);
-                }}
-              >
-                Empty
-              </button>
-              <button
-                type="button"
-                className="kgd-p-btn kgd-p-acc"
-                style={{ flex: 2.5 }}
-                disabled={basket.length < 2 || busy !== null}
-                onClick={() => void executeUnite(basket, effectiveBasketSurvivor, effectiveBasketName, true)}
-              >
-                Unite {basket.length} into one
               </button>
             </div>
           </>
@@ -1124,7 +927,7 @@ export function KgDuplicatesPanel({
         <div>
           <h3 className="kgd-title">Duplicates</h3>
           <p className="kgd-subtitle">
-            Guided duplicate groups plus a persistent Merge basket. Every merge keeps old names
+            Guided duplicate groups and candidate pairs. Every merge keeps old names
             searchable as aliases and can be undone.
           </p>
         </div>
@@ -1167,8 +970,7 @@ export function KgDuplicatesPanel({
         </div>
       )}
 
-      <div className="kgd-grid">
-        <div className="kgd-main">
+      <div className="kgd-main">
           <section className="kgd-section" aria-label="Proposed duplicate groups">
             <div className="kgd-section-head">
               <div>
@@ -1197,15 +999,6 @@ export function KgDuplicatesPanel({
                     ))}
                   </select>
                 </label>
-                {basket.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn-secondary kgd-btn-sm"
-                    onClick={() => setBasket([])}
-                  >
-                    Clear basket ({basket.length})
-                  </button>
-                )}
               </div>
             </div>
 
@@ -1265,15 +1058,6 @@ export function KgDuplicatesPanel({
                         </span>
                       </div>
                       <div className="kgd-group-actions">
-                        <button
-                          type="button"
-                          className="btn-secondary kgd-btn-sm"
-                          onClick={() =>
-                            addItemsToBasket(members, chosenSurv)
-                          }
-                        >
-                          Send to basket
-                        </button>
                         <button
                           type="button"
                           className="kgd-primary-btn kgd-btn-sm"
@@ -1407,12 +1191,11 @@ export function KgDuplicatesPanel({
                           className="kgd-approve-btn"
                           disabled={busy !== null}
                           onClick={() => {
-                            const items = pairBasketItems(s);
+                            const items = pairUniteCandidates(s);
                             void executeUnite(
                               items,
                               s.canonical_id,
                               bestPlainDisplayLabel(items.map((i) => i.label)),
-                              false,
                             );
                           }}
                         >
@@ -1435,185 +1218,6 @@ export function KgDuplicatesPanel({
             )}
           </section>
 
-          <section className="kgd-section" aria-label="Browse entities to add">
-            <div className="kgd-section-head">
-              <div>
-                <h4>Add entities to Merge basket</h4>
-                <span className="kgd-muted kgd-small">
-                  Pick any entities manually and click &quot;+ Merge&quot; to put them in the basket.
-                </span>
-              </div>
-            </div>
-            <div className="kgd-browse-controls">
-              <input
-                className="kgd-input"
-                type="search"
-                placeholder="Search name or alias…"
-                aria-label="Search entities for basket"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              <select
-                className="kgd-input kgd-type-select"
-                aria-label="Filter entity type"
-                value={entityType}
-                onChange={(e) => setEntityType(e.target.value)}
-              >
-                <option value="">All types</option>
-                <option value="PERSON">People</option>
-                <option value="ORG">Organisations</option>
-                <option value="GPE">Places</option>
-              </select>
-            </div>
-            {browseLoading && browseNodes.length === 0 ? (
-              <p className="kgd-muted kgd-small">Loading entities…</p>
-            ) : (
-              <div className="kgd-browse-grid">
-                {browseNodes.map((n) => {
-                  const inBasket = basket.some((b) => b.id === n.id);
-                  const label = entityDisplayName(n);
-                  return (
-                    <div className="kgd-browse-item" key={n.id}>
-                      <span className="kgd-member-name" title={n.normalized_value}>
-                        {label}
-                      </span>
-                      <span className="kgd-muted kgd-small">{n.entity_type}</span>
-                      <button
-                        type="button"
-                        className={`kgd-add-btn${inBasket ? " added" : ""}`}
-                        aria-pressed={inBasket}
-                        aria-label={`${inBasket ? "Remove" : "Add"} ${label} ${inBasket ? "from" : "to"} Merge basket`}
-                        onClick={() =>
-                          toggleBasketItem({
-                            id: n.id,
-                            label,
-                            value: n.normalized_value,
-                            type: n.entity_type,
-                            prevDisplayName: n.display_name ?? null,
-                          })
-                        }
-                      >
-                        {inBasket ? "✓ In basket" : "+ Merge"}
-                      </button>
-                    </div>
-                  );
-                })}
-                {browseNodes.length === 0 && !browseLoading && (
-                  <p className="kgd-muted kgd-small">No entities match this search.</p>
-                )}
-              </div>
-            )}
-          </section>
-        </div>
-
-        <aside className="kgd-basket-col" aria-label="Merge basket">
-          <div className="kgd-basket-card">
-            <div className="kgd-basket-head">
-              <strong>Merge basket ({basket.length})</strong>
-              {basket.length > 0 && (
-                <button
-                  type="button"
-                  className="kgd-link-btn"
-                  onClick={() => {
-                    setBasket([]);
-                    setBasketSurvivorId(null);
-                    setBasketNameEdited(false);
-                  }}
-                >
-                  Empty
-                </button>
-              )}
-            </div>
-            <div className="kgd-basket-body">
-              <p className="kgd-muted kgd-small kgd-basket-help">
-                Pick the survivor and type any name you want for the united node. Old names stay
-                searchable as aliases.
-              </p>
-              {basket.map((item) => {
-                const isSurv = item.id === effectiveBasketSurvivor;
-                return (
-                  <div className={`kgd-basket-item${isSurv ? " is-surv" : ""}`} key={item.id}>
-                    <input
-                      type="radio"
-                      name="basket-survivor"
-                      checked={isSurv}
-                      aria-label={`Basket survivor ${item.label}`}
-                      onChange={() => {
-                        setBasketSurvivorId(item.id);
-                      }}
-                    />
-                    <span className="kgd-member-name" title={item.value}>
-                      {item.label}
-                    </span>
-                    {isSurv && (
-                      <span className="kgd-chip tok_set kgd-inline-tag kgd-badge-flex">Survives</span>
-                    )}
-                    <button
-                      type="button"
-                      className="kgd-icon-btn"
-                      aria-label={`Remove ${item.label} from basket`}
-                      onClick={() => removeFromBasket(item.id)}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                );
-              })}
-
-              {basket.length >= 2 && (
-                <>
-                  <div className="kgd-name-field">
-                    <div className="kgd-name-label-row">
-                      <label htmlFor="kgd-basket-name" className="kgd-name-label">
-                        New node name
-                      </label>
-                      {basketNameEdited && (
-                        <button
-                          type="button"
-                          className="kgd-link-btn kgd-small"
-                          onClick={() => setBasketNameEdited(false)}
-                        >
-                          Reset to survivor name
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      id="kgd-basket-name"
-                      className="kgd-input"
-                      type="text"
-                      value={effectiveBasketName}
-                      onChange={(e) => {
-                        setBasketName(e.target.value);
-                        setBasketNameEdited(true);
-                      }}
-                    />
-                    <span className="kgd-muted kgd-small">
-                      Edit this if the suggested name isn&apos;t right.
-                    </span>
-                  </div>
-                  {basketWarning && <div className="kgd-warn-box">{basketWarning}</div>}
-                  <button
-                    type="button"
-                    className="kgd-primary-btn kgd-full-btn"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      openModal(
-                        basket,
-                        effectiveBasketSurvivor,
-                        effectiveBasketName,
-                      )
-                    }
-                  >
-                    Unite {basket.length} into one
-                  </button>
-                </>
-              )}
-              {basket.length === 1 && (
-                <p className="kgd-muted kgd-small">Add at least one more entity to unite.</p>
-              )}
-            </div>
-          </div>
-        </aside>
       </div>
 
       {batchConfirmOpen && (
@@ -1698,7 +1302,6 @@ export function KgDuplicatesPanel({
               info.items,
               info.survivorId,
               info.finalName,
-              false,
             );
           }}
         />

@@ -153,26 +153,22 @@ test("renders Option D group card with survivor radios, doc counts and candidate
   expect(screen.getByText("OCR near")).toBeInTheDocument();
 });
 
-test("basket lets user type a custom new node name and sends it to /unite", async () => {
+test("laptop drops Merge basket entirely while keeping group modal custom-name merge", async () => {
   const user = userEvent.setup();
   const calls = installFetchMock();
   render(<KgDuplicatesPanel />);
 
-  await screen.findAllByText("+ Merge");
-  const addButtons = screen.getAllByRole("button", { name: /Add .* to Merge basket/ });
-  await user.click(addButtons[0]);
-  await user.click(addButtons[1]);
+  await screen.findByRole("button", { name: "Unite this group" });
+  expect(screen.queryByRole("complementary", { name: "Merge basket" })).toBeNull();
+  expect(screen.queryByText("Add entities to Merge basket")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Browse entities to add" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Send to basket/ })).toBeNull();
 
-  const basket = screen.getByRole("complementary", { name: "Merge basket" });
-  const nameInput = within(basket).getByLabelText("New node name") as HTMLInputElement;
-  await user.clear(nameInput);
-  await user.type(nameInput, "My Chosen Name For United Node");
-
-  await user.click(within(basket).getByRole("button", { name: "Unite 2 into one" }));
-
+  await user.click(screen.getByRole("button", { name: "Unite this group" }));
   const dialog = screen.getByRole("dialog", { name: "Unite selected entities" });
   const modalName = within(dialog).getByLabelText("New node name") as HTMLInputElement;
-  expect(modalName.value).toBe("My Chosen Name For United Node");
+  await user.clear(modalName);
+  await user.type(modalName, "My Chosen Name For United Node");
 
   await user.click(
     within(dialog).getByRole("checkbox", {
@@ -186,11 +182,9 @@ test("basket lets user type a custom new node name and sends it to /unite", asyn
     expect(uniteCall).toBeDefined();
     expect(uniteCall!.body).toMatchObject({
       canonical_id: "v-full",
-      alias_ids: ["v-6"],
       display_name: "My Chosen Name For United Node",
     });
   });
-
   const toast = await screen.findByRole("status", { name: "Merge result" });
   expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
 });
@@ -217,19 +211,15 @@ test("modal survivor switch updates suggested name until user edits it manually"
   );
 });
 
-test("conflicting given names show soft warning without blocking manual unite", async () => {
-  const user = userEvent.setup();
-  render(<KgDuplicatesPanel />);
-  await screen.findAllByText("+ Merge");
-  // First node is Viviana (Cornelia) Cotirlea, third in BROWSE_NODES is Magdalena Cotirlea.
-  await user.click(screen.getByRole("button", { name: /Add Viviana \(Cornelia\) Cotirlea to Merge basket/ }));
-  await user.click(screen.getByRole("button", { name: /Add Magdalena Cotirlea to Merge basket/ }));
-
-  const basket = screen.getByRole("complementary", { name: "Merge basket" });
-  expect(within(basket).getByText(/Possible different people/)).toBeInTheDocument();
-  expect(
-    within(basket).getByRole("button", { name: "Unite 2 into one" }),
-  ).toBeEnabled();
+test("conflicting given names show soft warning in Unite modal without blocking unite", () => {
+  const items = [
+    { id: "p-a", label: "Viviana Cotirlea", value: "viviana cotirlea", type: "PERSON" },
+    { id: "p-b", label: "Magdalena Cotirlea", value: "magdalena cotirlea", type: "PERSON" },
+  ];
+  render(<UniteEntitiesModal items={items} onClose={() => {}} onCompleted={() => {}} />);
+  const dialog = screen.getByRole("dialog", { name: "Unite selected entities" });
+  expect(within(dialog).getByText(/Possible different people/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Unite into one" })).toBeInTheDocument();
 });
 
 test("bulk approve and reject call bulk endpoint and Undo triggers splits", async () => {
@@ -607,7 +597,7 @@ describe("Duplicates auto-unite integration & #1057 Simple / phone B4 UX", () =>
     expect(screen.queryByRole("tablist", { name: "Duplicate review sections" })).toBeNull();
   });
 
-  it("phone Advanced renders B4 underline text tabs, survivor share %, rename, skip, unite & basket/pairs", async () => {
+  it("phone Advanced renders B4 underline text tabs, survivor share %, rename, skip, unite & pairs", async () => {
     mockPhoneMatch(true);
     const calls = stubCustomFetch((url, method) => {
       if (url.includes("/resolution/auto-merge") && method === "POST") {
@@ -623,7 +613,7 @@ describe("Duplicates auto-unite integration & #1057 Simple / phone B4 UX", () =>
     });
     render(<KgDuplicatesPanel mode="advanced" onSwitchToAdvanced={() => {}} />);
     const tablist = await screen.findByRole("tablist", { name: "Duplicate review sections" });
-    expect(within(tablist).getAllByRole("tab")).toHaveLength(3);
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
     expect(within(tablist).getByRole("tab", { name: /Groups/ })).toHaveAttribute("aria-selected", "true");
 
     // B4 open layout: share % visible on rows, no boxed .kgd-group cards
@@ -660,10 +650,9 @@ describe("Duplicates auto-unite integration & #1057 Simple / phone B4 UX", () =>
     expect(await screen.findByRole("dialog", { name: "Unite selected entities" })).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/Close unite dialog/));
 
-    // Basket tab shows Empty / Unite controls (basket initially 0 on phone)
-    fireEvent.click(within(tablist).getByRole("tab", { name: /Basket/ }));
-    expect(await screen.findByText(/Basket is empty/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Empty" })).toBeDisabled();
+    // Option A (#1144): Merge basket tab and + Basket button are gone on phone too.
+    expect(within(tablist).queryByRole("tab", { name: /Basket/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /to basket/i })).toBeNull();
   });
 });
 

@@ -51,3 +51,26 @@ def test_tenant_openai_key_round_trip_encrypted_and_deleted(db: Database) -> Non
     assert repo.get_tenant_openai_api_key("test-other") == ""
     repo.delete_tenant_ai_settings("test-tak")
     assert repo.get_tenant_openai_api_key("test-tak") == ""
+
+
+def test_static_token_tenant_without_tenants_row_can_save_ai_override(db: Database) -> None:
+    tenant_id = "test-static-ai-1208"
+    with db.connection() as conn:
+        assert conn.execute("SELECT 1 FROM tenants WHERE id=%s", (tenant_id,)).fetchone() is None
+
+    repo = PostgresAppSettingsRepository(db)
+    override = TenantAiSettings(
+        pipeline=AiPurposeSettings(provider="openai", model="gpt-4o-mini", num_ctx=8192),
+        no_egress=False,
+    )
+    repo.set_tenant_ai_settings(tenant_id, override)
+    loaded = repo.get_tenant_ai_settings(tenant_id)
+    assert loaded is not None and loaded.pipeline is not None
+    assert loaded.pipeline.model == "gpt-4o-mini" and loaded.no_egress is False
+
+    # Second save for an already-provisioned tenant updates the override without touching name.
+    repo.set_tenant_ai_settings(tenant_id, TenantAiSettings(no_egress=True))
+    loaded2 = repo.get_tenant_ai_settings(tenant_id)
+    assert loaded2 is not None and loaded2.no_egress is True and loaded2.pipeline is None
+    tenant_row = PostgresTenantRegistry(db).get_tenant(tenant_id)
+    assert tenant_row is not None and tenant_row.id == tenant_id

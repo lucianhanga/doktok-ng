@@ -1372,25 +1372,40 @@ def delete_document(
 
 
 def _resolve_file(document: Document, variant: str) -> tuple[Path, str]:
-    """Resolve a document's on-disk file + media type for the variant (with a traversal guard)."""
+    """Resolve a document's on-disk file + media type for the variant (with a traversal guard).
+
+    ``variant="normalized"`` serves the canonical searchable PDF and falls back to the original
+    bytes only when that artifact is absent, rather than 404ing (#1160).
+    """
     base = Path(document.storage_path or "")
+    base_resolved = base.resolve()
+
+    def _safe_existing(rel: str) -> Path | None:
+        path = (base / str(rel)).resolve()
+        if path != base_resolved and base_resolved not in path.parents:
+            raise HTTPException(status_code=404, detail="file not found")
+        return path if path.is_file() else None
+
+    orig_rel = str(document.metadata.get("original") or document.original_filename)
     if variant == "normalized":
-        rel = document.metadata.get("system_document")
-        if not rel:
-            raise HTTPException(status_code=404, detail="normalized file not available")
-        path = base / str(rel)
-        media_type = "application/pdf" if path.suffix == ".pdf" else (document.detected_mime or "")
-    else:
-        # active docs store the canonical name in metadata; failed/duplicate keep the original name.
-        rel = document.metadata.get("original") or document.original_filename
-        path = base / str(rel)
-        media_type = document.detected_mime or ""
-    resolved, base_resolved = path.resolve(), base.resolve()
-    if resolved != base_resolved and base_resolved not in resolved.parents:
+        norm_rel = document.metadata.get("system_document")
+        if norm_rel:
+            norm_path = _safe_existing(str(norm_rel))
+            if norm_path is not None:
+                media_type = (
+                    "application/pdf"
+                    if norm_path.suffix.lower() == ".pdf"
+                    else (document.detected_mime or "")
+                )
+                return norm_path, media_type or "application/octet-stream"
+
+    orig_path = _safe_existing(orig_rel)
+    if orig_path is None:
         raise HTTPException(status_code=404, detail="file not found")
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="file not found")
-    return path, media_type or "application/octet-stream"
+    orig_media = (
+        "application/pdf" if orig_path.suffix.lower() == ".pdf" else (document.detected_mime or "")
+    )
+    return orig_path, orig_media or "application/octet-stream"
 
 
 @router.get("/{document_id}/file")
@@ -1406,10 +1421,13 @@ def get_document_file(
     if document is None or not document.storage_path:
         raise HTTPException(status_code=404, detail="document not found")
     path, media_type = _resolve_file(document, variant)
+    download_name = document.original_filename
+    if path.suffix.lower() == ".pdf" and not download_name.lower().endswith(".pdf"):
+        download_name = f"{Path(download_name).stem}.pdf"
     return FileResponse(
         path,
         media_type=media_type,
-        filename=document.original_filename,
+        filename=download_name,
         content_disposition_type=disposition,
         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"},
     )

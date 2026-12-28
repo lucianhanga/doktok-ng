@@ -26,14 +26,16 @@ from typing import Any
 from doktok_modalities_files.searchable_rebuild import DocRebuildResult, rebuild_document
 
 
-def _run_one(task: tuple[str, bool, float, float]) -> DocRebuildResult:
-    doc_path, apply, ratio, skip_recent = task
+def _run_one(task: tuple[str, bool, float, float, bool, bool]) -> DocRebuildResult:
+    doc_path, apply, ratio, skip_recent, repair_text, force = task
     try:
         return rebuild_document(
             Path(doc_path),
             apply=apply,
             min_savings_ratio=ratio,
             skip_recent_seconds=skip_recent,
+            repair_text=repair_text,
+            force=force,
         )
     except Exception as exc:
         return DocRebuildResult(Path(doc_path).name, "error_exception", detail=str(exc))
@@ -65,6 +67,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-recent-seconds", type=float, default=900.0)
     parser.add_argument("--progress-every", type=int, default=25)
     parser.add_argument("--workers", type=int, default=1, help="Parallel worker processes")
+    parser.add_argument(
+        "--repair-text",
+        action="store_true",
+        help="Rebuild overlays whose text mismatches content.json even if size stays same",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Rebuild all candidate PDFs regardless of size savings or recent mtime",
+    )
     args = parser.parse_args(argv)
 
     active_root = Path(args.root) / args.tenant / "docs.active"
@@ -100,7 +112,11 @@ def main(argv: list[str] | None = None) -> int:
     todo: list[Path] = []
     for doc_dir in dirs:
         doc_id = doc_dir.name
-        if args.apply and state.get(doc_id, {}).get("status") == "rebuilt":
+        if (
+            args.apply
+            and not (args.repair_text or args.force)
+            and state.get(doc_id, {}).get("status") == "rebuilt"
+        ):
             target = doc_dir / "normalized" / "searchable.pdf"
             if target.is_file() and target.stat().st_size == state[doc_id].get("new_bytes"):
                 continue
@@ -117,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
                         args.apply,
                         args.min_savings_ratio,
                         args.skip_recent_seconds,
+                        args.repair_text,
+                        args.force,
                     )
                 )
             return
@@ -126,6 +144,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.apply,
                 args.min_savings_ratio,
                 args.skip_recent_seconds,
+                args.repair_text,
+                args.force,
             )
             for doc_dir in todo
         ]

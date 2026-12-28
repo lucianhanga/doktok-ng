@@ -20,7 +20,7 @@ function kindFor(mime: string | null): Kind {
 
 /** Office (and other) documents are converted to a normalized PDF at ingest (#313); that PDF is the
  * canonical viewable form, so it previews inline exactly like a native PDF. */
-function hasNormalizedPdf(doc: DokDocument): boolean {
+export function hasNormalizedPdf(doc: DokDocument): boolean {
   const sd = doc.metadata?.["system_document"];
   return typeof sd === "string" && sd.toLowerCase().endsWith(".pdf");
 }
@@ -60,7 +60,10 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
     variant: hasNormalizedPdf(doc) ? "normalized" : "original",
   });
   const newTabUrl = kind === "pdf" ? pdfPreviewUrl : fileUrl;
-  const downloadUrl = documentFileUrl(doc.id, { disposition: "attachment" });
+  const downloadUrl = documentFileUrl(doc.id, {
+    ...(originalKind === "pdf" && hasNormalizedPdf(doc) ? { variant: "normalized" as const } : {}),
+    disposition: "attachment",
+  });
   // If the normalized PDF is missing/unreadable, retry the original PDF once before falling
   // back to page images. Authenticated fetch -> blob: URL so <iframe> never sends raw JWT-less URLs.
   const [pdfTryOriginal, setPdfTryOriginal] = useState(false);

@@ -260,6 +260,27 @@ test("offers open and download links", async () => {
   expect(open).toHaveAttribute("rel", "noopener noreferrer");
 });
 
+test("scanned PDF Open and Download links request the normalized searchable PDF variant", async () => {
+  mockDetail(
+    [],
+    {
+      original_filename: "0006918.pdf",
+      detected_mime: "application/pdf",
+      metadata: { page_count: 5, system_document: "normalized/searchable.pdf" },
+    },
+  );
+  render(<DocumentDetail id="d1" onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+  expect(screen.getByRole("link", { name: /Open/ })).toHaveAttribute(
+    "href",
+    "/api/v1/documents/d1/file?variant=normalized",
+  );
+  expect(screen.getByRole("link", { name: /Download/ })).toHaveAttribute(
+    "href",
+    "/api/v1/documents/d1/file?variant=normalized&disposition=attachment",
+  );
+});
+
 test("processing telemetry shows the summary strip, OCR outcome and per-step metrics", async () => {
   mockDetail(
     [],

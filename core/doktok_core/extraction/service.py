@@ -295,17 +295,19 @@ def _extract_pdf(
         if callable(build_from_pdf):
             # Sandwich PDF path: reuse original PDF page streams (JPEGs stay compressed) and
             # overlay OCR boxes directly - no second PNG re-render of the document.
-            specs = [
-                SearchablePageSpec(
-                    page_index=i,
-                    text=pages[i],
-                    lines=r.lines if r is not None else [],
-                    rotation=r.rotation if r is not None else 0,
-                    width_px=r.width if r is not None else 0,
-                    height_px=r.height if r is not None else 0,
+            specs: list[SearchablePageSpec] = []
+            for i in range(len(pages)):
+                page_ocr = ocr_results.get(i)
+                specs.append(
+                    SearchablePageSpec(
+                        page_index=i,
+                        text=pages[i],
+                        lines=page_ocr.lines if page_ocr is not None else [],
+                        rotation=page_ocr.rotation if page_ocr is not None else 0,
+                        width_px=page_ocr.width if page_ocr is not None else 0,
+                        height_px=page_ocr.height if page_ocr is not None else 0,
+                    )
                 )
-                for i in range(len(pages))
-            ]
             normalized = build_from_pdf(path, specs)
         else:
             # Stream small render windows into the searchable PDF builder so PNG bytes are not all

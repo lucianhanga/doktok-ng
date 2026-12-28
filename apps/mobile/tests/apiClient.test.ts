@@ -12,6 +12,9 @@ modAny._load = function (this: unknown, request: unknown, ...rest: unknown[]) {
       default: { expoConfig: { extra: {}, hostUri: "192.168.1.20:8081" } },
     };
   }
+  if (request === "react-native") {
+    return { Platform: { OS: "android" } };
+  }
   return origLoad.call(this, request, ...rest);
 };
 

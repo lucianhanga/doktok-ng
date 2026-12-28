@@ -1,7 +1,8 @@
 import * as FileSystem from "expo-file-system/legacy";
+import { File, FileMode } from "expo-file-system";
 
 import { BACKEND_URL } from "../config";
-import { jpegDimensions, jpgToPdf, type PdfPage } from "./pdf";
+import { writeJpegPdfIncremental } from "./pdf";
 import { withStagedUpload, type UploadStagingFs } from "./uploadStaging";
 
 // Scan-set assembly + upload (#774): page JPEGs -> one multi-page PDF -> multipart upload to the
@@ -11,40 +12,35 @@ export interface UploadOutcome {
   rejected: string[];
 }
 
-function base64ToBytes(b64: string): Uint8Array {
-  const bin = globalThis.atob ? globalThis.atob(b64) : "";
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-/** Build the PDF for the scanned pages (file:// paths) and return its cache path. */
+/** Stream scanned JPEG pages into a PDF on disk via FileHandle without whole-PDF/base64 buffers. */
 export async function buildScanPdf(pagePaths: string[]): Promise<string> {
-  const pages: PdfPage[] = [];
-  for (const path of pagePaths) {
-    const b64 = await FileSystem.readAsStringAsync(path, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-    const bytes = base64ToBytes(b64);
-    const { width, height } = jpegDimensions(bytes);
-    pages.push({ bytes, width, height });
+  if (pagePaths.length === 0) throw new Error("no pages");
+  const target = `${FileSystem.cacheDirectory ?? ""}scan-${Date.now()}.pdf`;
+  const outFile = new File(target);
+  outFile.create({ intermediates: true, overwrite: true });
+  const handle = outFile.open(FileMode.Truncate);
+  let completed = false;
+  try {
+    await writeJpegPdfIncremental(
+      {
+        write(bytes) {
+          handle.writeBytes(bytes);
+        },
+      },
+      pagePaths.length,
+      (i) => new File(pagePaths[i]).bytes(),
+    );
+    completed = true;
+    return target;
+  } finally {
+    try {
+      handle.close();
+    } finally {
+      if (!completed) {
+        await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
+      }
+    }
   }
-  const pdf = jpgToPdf(pages);
-  const target = `${FileSystem.cacheDirectory}scan-${Date.now()}.pdf`;
-  const b64Pdf = bytesToBase64(pdf);
-  await FileSystem.writeAsStringAsync(target, b64Pdf, {
-    encoding: FileSystem.EncodingType.Base64,
-  });
-  return target;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  return globalThis.btoa ? globalThis.btoa(bin) : bin;
 }
 
 const stagingFs: UploadStagingFs = {

@@ -13,6 +13,7 @@ import { ChatStack } from "./src/screens/ChatStack";
 import { InsightsScreen } from "./src/screens/InsightsScreen";
 import { ActivityScreen } from "./src/screens/ActivityScreen";
 import { IngestionTrackerProvider } from "./src/scan/tracker";
+import { linking, TAB_BACK_BEHAVIOR } from "./src/navigation/linking";
 import { colors, spacing, typeScale } from "./src/theme";
 
 const Tab = createBottomTabNavigator();
@@ -59,9 +60,10 @@ function Gate() {
           </TouchableOpacity>
         </View>
       )}
-    <NavigationContainer theme={navTheme}>
+    <NavigationContainer theme={navTheme} linking={linking}>
       <StatusBar style="light" />
       <Tab.Navigator
+        backBehavior={TAB_BACK_BEHAVIOR}
         screenOptions={{
           headerStyle: { backgroundColor: colors.surface },
           headerTitleStyle: { color: colors.text },

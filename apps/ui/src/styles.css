@@ -10989,7 +10989,7 @@ tr.row-selected {
   }
 }
 
-/* KG Duplicates workbench (Option D: cluster inbox + Merge basket, #970/#973) */
+/* KG Duplicates workbench (Groups + Pairs tabs/sections, Option A #1144) */
 .kgd-root { display: flex; flex-direction: column; gap: 0.85rem; min-width: 0; }
 .kgd-intro {
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px;

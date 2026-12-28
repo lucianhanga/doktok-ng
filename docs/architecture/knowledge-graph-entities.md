@@ -367,7 +367,7 @@ fills the viewport (min 420px, scrolling vertically on short screens).
 ### Duplicates inbox (`KgDuplicatesPanel.tsx`)
 
 Opened via `Insights → Knowledge Graph → Duplicates inbox`. Uses a dry-run preview on load and on
-`Refresh dry-run` (`POST /resolution/preview`, never writes) plus a persistent **Merge basket**.
+`Refresh dry-run` (`POST /resolution/preview`, never writes) plus a persistent **custom-name Unite**.
 
 - Header chips show person node count and proposed group count; checkbox **`LLM check on uncertain
   pairs`** (`useLlm`, default off) re-runs the dry-run with optional LLM adjudication of Tier-B pairs.
@@ -380,9 +380,9 @@ Opened via `Insights → Knowledge Graph → Duplicates inbox`. Uses a dry-run p
     into its own chosen survivor — groups do NOT merge with each other*. Each group executes its
     own `POST /unite` (using per-group survivor pick `groupPicks` or the cluster's canonical target),
     progress text updates live, and one combined Undo toast covers all folded aliases.
-  - **Per group:** choose a survivor (`groupPicks`), add/remove members in the Merge basket, or Unite
+  - **Per group:** choose a survivor (`groupPicks`), add/remove members in the custom-name Unite, or Unite
     the group immediately via `/unite`.
-- **Merge basket** (right column): manually add any entities (with a search box), see soft mismatch
+- **custom-name Unite** (right column): manually add any entities (with a search box), see soft mismatch
   warnings (`manualUniteWarning` mirrors the backend's differing-person checks), pick survivor and
   custom name in the shared modal, and Unite them.
 - **Uncertain candidate pairs (`review` from dry-run + merge suggestions):** checkboxes per pair and
@@ -390,7 +390,7 @@ Opened via `Insights → Knowledge Graph → Duplicates inbox`. Uses a dry-run p
   re-proposed) via `POST /merge-suggestions/bulk`, and **`Approve & name…`** per pair or bulk for a
   custom display name.
 - **Shared Unite modal (`UniteEntitiesModal.tsx`)** is used by **every** merge path (group Unite,
-  Merge basket, `Approve & name…`, and left-rail Unite in Graph view): radio choice of which record
+  custom-name Unite, `Approve & name…`, and left-rail Unite in Graph view): radio choice of which record
   survives, an editable name field pre-filled with the survivor's clean name (customizable freely),
   and a PERSON mismatch warning banner. Calls `POST /unite` with `display_name`.
 - **Undo toast:** after uniting (single, basket, batch groups) or bulk-approving, a toast (45s

@@ -70,7 +70,8 @@ def format_memory_block(memories: Sequence[str], max_chars: int = 3000) -> str:
     body = "\n".join(f"- {m}" for m in clean)[:max_chars]
     return (
         "User memories from earlier conversations (personal context, NOT document evidence; "
-        "never cite these with [n]):\n" + body
+        "they may describe a related but different document - never use them to substitute a "
+        "different document type for what the user asked, and never cite them with [n]):\n" + body
     )
 
 

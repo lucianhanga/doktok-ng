@@ -917,6 +917,7 @@ class SearchHit(BaseModel):
     chunk_id: str
     original_filename: str | None = None
     title: str | None = None
+    summary: str | None = None
     page_start: int | None = None
     page_end: int | None = None
     snippet: str

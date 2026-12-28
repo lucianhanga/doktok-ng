@@ -176,3 +176,21 @@ def test_relaxed_anchor_fallback_recovers_sparse_strict_results(db: Database) ->
     # still matches 'zumbusch' on the relaxed pass.
     hits = retr.fts_or_search(TENANT, ["Zumbusch Nonexistenttermxyzqw"], limit=5)
     assert any(h.document_id == target for h in hits)
+
+
+def test_search_hits_carry_summary_for_reranking(db: Database) -> None:
+    _add_doc(
+        db,
+        "test-a1a2-sretr",
+        "sretr.pdf",
+        "Führerschein Testtitel",
+        "Sauberer Zusammenfassungstext mit Namen Aurelia Bendele.",
+        ["FUHRERSCHEIN 1.Bendele 2.Aurelia Testtext"],
+    )
+    retr = HybridPostgresRetriever(db, _Emb())
+    hits = retr.fts_or_search(TENANT, ["Aurelia Bendele"], limit=5)
+    target = next(h for h in hits if h.document_id == "test-a1a2-sretr")
+    assert target.summary == "Sauberer Zusammenfassungstext mit Namen Aurelia Bendele."
+    hyb = retr.search(TENANT, "Aurelia Bendele", limit=5)
+    target_h = next(h for h in hyb if h.document_id == "test-a1a2-sretr")
+    assert target_h.summary == "Sauberer Zusammenfassungstext mit Namen Aurelia Bendele."

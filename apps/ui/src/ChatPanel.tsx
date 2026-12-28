@@ -34,6 +34,7 @@ import { InfoHint } from "./InfoHint";
 import { DocumentDetail } from "./DocumentDetail";
 import { aggregateCitations } from "./DocumentsUsedBar";
 import { ChatNarrationStream } from "./ChatNarrationStream";
+import { NarrationToggleButton } from "./NarrationToggleButton";
 import { ChatSpineLadder } from "./ChatSpineLadder";
 import { DocumentBucket } from "./DocumentBucket";
 import { PhoneConversationsFull } from "./PhoneConversationsFull";
@@ -2803,6 +2804,21 @@ export function ChatPanel({
                     Listening ({labelForLangCode(voiceLang)}): {voiceLiveText || voiceInterim || "…"}
                   </div>
                 )}
+                {lastNarratableAnswer && streaming === null ? (
+                  <div className="chat-simple-narr-row">
+                    <NarrationToggleButton
+                      narrating={narrating}
+                      onStop={stopNarration}
+                      onNarrate={() =>
+                        startNarration(
+                          lastNarratableAnswer,
+                          lastVoiceLang ?? voiceLang,
+                          false,
+                        )
+                      }
+                    />
+                  </div>
+                ) : null}
                 <div className="chat-simple-outer">
                   <button
                     type="button"
@@ -3022,36 +3038,17 @@ export function ChatPanel({
                     </div>
                     {lastNarratableAnswer && streaming === null ? (
                       <div>
-                        {narrating ? (
-                          <button
-                            type="button"
-                            className="chat-options-btn"
-                            aria-label="Stop narration"
-                            title="Narration stoppen (Stop)"
-                            onClick={stopNarration}
-                          >
-                            <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-                              <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
-                            </svg>{" "}
-                            Stop
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="chat-options-btn"
-                            aria-label="Narrate again"
-                            title="Antwort (erneut) vorlesen"
-                            onClick={() =>
-                              startNarration(
-                                lastNarratableAnswer,
-                                lastVoiceLang ?? voiceLang,
-                                false,
-                              )
-                            }
-                          >
-                            🔊 Narrate again
-                          </button>
-                        )}
+                        <NarrationToggleButton
+                          narrating={narrating}
+                          onStop={stopNarration}
+                          onNarrate={() =>
+                            startNarration(
+                              lastNarratableAnswer,
+                              lastVoiceLang ?? voiceLang,
+                              false,
+                            )
+                          }
+                        />
                       </div>
                     ) : null}
                     <div className="chat-ask-controls-row chat-speak-controls-row">

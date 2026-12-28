@@ -76,6 +76,7 @@ status_applying_started=0
 final_status_written=0
 failing=0
 LOCK_TIMERS=(doktok-backup-diff.timer doktok-backup-full.timer doktok-pg-wal-freshness.timer)
+LOCK_SERVICES=(doktok-backup-diff.service doktok-backup-full.service doktok-backup-pg-logical.service)
 
 # restore_status <state> <step> [detail] - mirror the backend's restore.json sentinel writer.
 restore_status() {
@@ -316,12 +317,27 @@ if [ ! -f "${STAGING_COPY}/extracted/db.dump" ]; then
 fi
 [ -f "${STAGING_COPY}/.validated" ] || fail_restore ".validated marker missing - run preview first"
 
-# Lock out scheduled backups / WAL stampers during the destructive window (timer stop; fd 9 flock held).
+# Lock out scheduled backups / WAL stampers during the destructive window (#1229): stopping a
+# .timer does NOT stop an already-running .service oneshot, so stop BOTH timers and active backup
+# services, then acquire the SAME shared backup flock (fd 8) backups use. Restore holds it for the
+# rest of the run and exports DOKTOK_BACKUP_LOCK_HELD=1 so the nested safety-snapshot backup.sh
+# inherits our lock instead of skipping or self-conflicting.
 if [ "${DOKTOK_RESTORE_MANAGE_TIMERS:-1}" = "1" ] && command -v systemctl >/dev/null 2>&1 \
     && systemctl list-unit-files doktok-backup-diff.timer >/dev/null 2>&1; then
-    systemctl stop "${LOCK_TIMERS[@]}" >/dev/null 2>&1 || true
+    systemctl stop "${LOCK_TIMERS[@]}" "${LOCK_SERVICES[@]}" >/dev/null 2>&1 || true
     timers_stopped=1
 fi
+BACKUP_LOCK_FILE="${DOKTOK_BACKUP_LOCK_FILE:-/run/doktok-backup.lock}"
+if [ ! -w "$(dirname "$BACKUP_LOCK_FILE")" ] 2>/dev/null; then
+    mkdir -p "$STATUS_DIR"
+    BACKUP_LOCK_FILE="${STATUS_DIR}/.backup.lock"
+fi
+if command -v flock >/dev/null 2>&1; then
+    exec 8>"$BACKUP_LOCK_FILE"
+    flock -w "${DOKTOK_BACKUP_LOCK_WAIT:-120}" 8 \
+        || fail_restore "another backup still holds the shared backup lock - aborting restore before any destruction"
+fi
+export DOKTOK_BACKUP_LOCK_HELD=1
 
 if ! ./deploy/backup.sh full >/dev/null 2>&1; then
     fail_restore "pre-restore safety snapshot failed - aborting before any destruction"

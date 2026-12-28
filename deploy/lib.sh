@@ -236,10 +236,18 @@ offsite_azure_env() {
 }
 
 # offsite_snapshot_count - snapshot count of $RESTIC_REPOSITORY (host-side python3 parse; the
-# backup-runner image has no python). Prints 0 on any failure (audit only, never blocks a sync).
+# backup-runner image has no python). Prints count on success (exit 0, including a real 0) and
+# returns non-zero WITHOUT a fake 0 count when the restic query or JSON parse fails (#1229).
 offsite_snapshot_count() {
-    offsite_restic snapshots --no-lock --json 2>/dev/null \
-        | python3 -c 'import sys, json; print(len(json.load(sys.stdin)))' 2>/dev/null || printf '0'
+    local out
+    out="$(offsite_restic snapshots --no-lock --json 2>/dev/null)" || return 1
+    printf '%s' "$out" | python3 -c '
+import sys, json
+data = json.load(sys.stdin)
+if not isinstance(data, list):
+    sys.exit(1)
+print(len(data))
+' 2>/dev/null || return 1
 }
 
 # --- Password-free process argv for PostgreSQL client tools (#1140 M9) ---------------------
@@ -309,51 +317,42 @@ ensure_status_requests_dir() {
     fi
 }
 
+# acquire_backup_lock - shared backup-wide flock on fd 8 (distinct from restore's restore lock on
+# fd 9, same FILE as restore-import.sh so backups and restores mutually exclude, #1229).
+# Non-blocking skip for timer/scheduled backup entrypoints: caller exits 0 on return 1 so systemd
+# oneshot jobs don't report false failures. Nested backup scripts inherit DOKTOK_BACKUP_LOCK_HELD=1
+# and skip re-locking (a second open()+flock on a new open file description would self-conflict).
+acquire_backup_lock() {
+    if [ "${DOKTOK_BACKUP_LOCK_HELD:-0}" = "1" ]; then
+        return 0
+    fi
+    local lock_file="${DOKTOK_BACKUP_LOCK_FILE:-/run/doktok-backup.lock}"
+    if [ ! -w "$(dirname "$lock_file")" ] 2>/dev/null; then
+        lock_file="${STATUS_DIR}/.backup.lock"
+        mkdir -p "$STATUS_DIR"
+    fi
+    if command -v flock >/dev/null 2>&1; then
+        exec 8>"$lock_file"
+        if ! flock -n 8; then
+            warn "another backup/restore holds lock - skipping this cycle"
+            return 1
+        fi
+    fi
+    export DOKTOK_BACKUP_LOCK_HELD=1
+    return 0
+}
+
 # update_pg_base_status <ok:true|false> <detail> [extra-json] - record a base-backup attempt result
-# in pg.json WITHOUT clobbering the WAL freshness timestamp or base_backup_at (#1140 M3). WAL
-# archiving and base backups are tracked separately so a fresh WAL stamp cannot mask a failed or
-# overdue base backup. Preserves existing size/backup_id/base_backup_at fields.
+# in pg.json WITHOUT clobbering WAL fields or other concurrent writers' updates (#1140 M3, #1229).
+# Read-modify-write + unique-temp os.replace all run under flock on ${STATUS_DIR}/.pg.lock inside
+# deploy/update_pg_status.py (shared with pg-wal-freshness.sh).
 update_pg_base_status() {
-    local base_ok="$1" detail="$2" extra="${3:-}" now
+    local base_ok="$1" detail="$2" extra="${3:-}" now helper
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     mkdir -p "$STATUS_DIR"
     chmod 0755 "$STATUS_DIR" 2>/dev/null || true
-    PG_SENTINEL="${STATUS_DIR}/pg.json" \
+    helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/update_pg_status.py"
+    PG_UPDATE_MODE=base PG_SENTINEL="${STATUS_DIR}/pg.json" \
     BASE_OK="$base_ok" BASE_DETAIL="$detail" BASE_EXTRA="$extra" BASE_NOW="$now" \
-    python3 - <<'EOF'
-import json, os
-path = os.environ["PG_SENTINEL"]
-try:
-    with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        data = {}
-except Exception:
-    data = {}
-now = os.environ["BASE_NOW"]
-base_ok = os.environ["BASE_OK"] == "true"
-extra_raw = os.environ.get("BASE_EXTRA") or ""
-data["leg"] = "pg"
-data.setdefault("last_run_at", now)
-data["detail"] = os.environ["BASE_DETAIL"]
-data["base_backup_ok"] = base_ok
-if base_ok:
-    data["base_backup_at"] = now
-    data["base_backup_error_at"] = ""
-else:
-    data["base_backup_error_at"] = now
-    data["ok"] = False
-if extra_raw:
-    try:
-        frag = json.loads("{" + extra_raw + "}")
-        if isinstance(frag, dict):
-            data.update(frag)
-    except Exception:
-        pass
-tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as fh:
-    fh.write(json.dumps(data) + "\n")
-os.chmod(tmp, 0o644)
-os.replace(tmp, path)
-EOF
+    python3 "$helper" "${STATUS_DIR}/pg.json"
 }

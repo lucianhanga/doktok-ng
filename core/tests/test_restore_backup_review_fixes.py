@@ -648,3 +648,381 @@ def test_real_pg_dump_clean_if_exists_removes_post_dump_objects_on_rollback(tmp_
             capture_output=True,
             check=True,
         )
+
+
+# ==================================================================================================
+# #1229 - backup-wide lock, timer stagger, pg.json atomic serialization, honest offsite status
+# ==================================================================================================
+
+
+def test_backup_diff_timer_staggered_off_exact_hour() -> None:
+    timer = (DEPLOY / "systemd" / "doktok-backup-diff.timer").read_text(encoding="utf-8")
+    assert "OnCalendar=*-*-* *:17:00" in timer
+    assert "OnCalendar=hourly" not in timer
+    assert "Persistent=true" in timer
+
+
+def test_backup_scripts_skip_cleanly_on_shared_lock_busy_and_reentrant_guard(
+    tmp_path: Path,
+) -> None:
+    fake_bin = tmp_path / "bin"
+    _install_flock_shim(fake_bin)
+    restic_log = tmp_path / "restic.log"
+    _write_exe(fake_bin / "restic", f'printf "%s\\n" "$*" >> "{restic_log}"\nexit 0\n')
+    lock_file = tmp_path / "backup.lock"
+    env = _clean_env(tmp_path, fake_bin)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOKTOK_BACKUP_LOCK_FILE"] = str(lock_file)
+    env["DOKTOK_RESTIC_PASSWORD"] = "restic-sandbox-pw"  # pragma: allowlist secret
+
+    fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Timer/manual backup entrypoints skip with exit 0 and never call `restic backup`.
+        for script in ("backup.sh", "backup-files.sh", "backup-pg.sh"):
+            e = dict(
+                env,
+                DOKTOK_PGDATA=str(tmp_path / "pgdata"),
+                DOKTOK_PGBACKREST_CIPHER_PASS="pg-cipher-sandbox-pw",
+            )  # pragma: allowlist secret
+            proc = _run(["bash", str(DEPLOY / script)], e, cwd=REPO_ROOT)
+            assert proc.returncode == 0, f"{script}: {proc.stderr.decode()}"
+            assert "skipping this cycle" in (proc.stdout + proc.stderr).decode()
+        restic_calls = restic_log.read_text() if restic_log.exists() else ""
+        assert "backup" not in restic_calls and "pgbackrest" not in restic_calls
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    # Re-entrant guard: two sequential acquire calls in one process never self-deadlock.
+    nested = _run(
+        [
+            "bash",
+            "-c",
+            "source deploy/lib.sh && acquire_backup_lock && acquire_backup_lock "
+            '&& printf "held=%s" "$DOKTOK_BACKUP_LOCK_HELD"',
+        ],
+        env,
+        cwd=REPO_ROOT,
+    )
+    assert nested.returncode == 0, nested.stderr.decode()
+    assert nested.stdout.decode().endswith("held=1")
+
+    # And acquire_backup_lock genuinely locks the shared file (fd 8) until process exit.
+    holder = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            "source deploy/lib.sh && acquire_backup_lock || exit 1 && echo READY && sleep 1.2",
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "READY"
+        fd2 = os.open(lock_file, os.O_RDWR)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd2)
+    finally:
+        holder.wait(timeout=10)
+
+
+def test_restore_acquires_shared_backup_lock_and_stops_backup_service_units(tmp_path: Path) -> None:
+    repo, fake_bin, env, _, systemctl_log = _make_import_sandbox(tmp_path)
+    # Use real sandbox lib.sh copy so `acquire_backup_lock` comes from updated lib.sh.
+    shutil.copy(DEPLOY / "lib.sh", repo / "deploy" / "lib.sh")
+    backup_lock = tmp_path / "shared-backup.lock"
+    env["DOKTOK_BACKUP_LOCK_FILE"] = str(backup_lock)
+    env["DOKTOK_BACKUP_LOCK_WAIT"] = "1"
+    staged_id = "34" * 16
+    _stage_dummy_archive(env, tmp_path, staged_id)
+
+    # Stub backup.sh verifies it inherits DOKTOK_BACKUP_LOCK_HELD=1 from restore (no self-conflict).
+    backup_sh = repo / "deploy" / "backup.sh"
+    backup_sh.write_text(
+        '#!/usr/bin/env bash\nprintf "%s\\n" "${DOKTOK_BACKUP_LOCK_HELD:-unset}" >> "'
+        + str(tmp_path / "safety_env.log")
+        + '"\nexit 0\n',
+        encoding="utf-8",
+    )
+    backup_sh.chmod(0o755)
+
+    # 1) Another process holds the shared backup lock and survives systemctl stop -> restore must
+    #    abort cleanly via fail_restore before any destructive pg_restore.
+    holder_code = (
+        "import fcntl, os, sys, time\n"
+        "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o666)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "print('LOCKED', flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", holder_code, str(backup_lock)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "LOCKED"
+        systemctl_log.write_text("")
+        proc = _run(["bash", str(repo / "deploy" / "restore-import.sh"), staged_id], env, cwd=repo)
+        assert proc.returncode == 1, proc.stdout.decode() + proc.stderr.decode()
+        sys_log = systemctl_log.read_text(encoding="utf-8")
+        assert (
+            "doktok-backup-diff.service" in sys_log
+        )  # active oneshot services stopped, not just timers
+        assert "doktok-backup-diff.timer" in sys_log
+        assert not (
+            tmp_path / "logs" / "pg_restore_count"
+        ).exists()  # never reached destructive import
+        assert (tmp_path / "live_files" / "keep.txt").read_text(encoding="utf-8") == "prior-live"
+        st = json.loads((Path(env["DOKTOK_BACKUP_DIR"]) / "status" / "restore.json").read_text())
+        assert st["state"] == "failed" and "backup lock" in st["detail"]
+    finally:
+        holder.kill()
+        holder.wait(timeout=5)
+
+    # 2) Lock free now -> restore succeeds and nested safety-snapshot backup inherited lock marker.
+    ok = _run(["bash", str(repo / "deploy" / "restore-import.sh"), staged_id], env, cwd=repo)
+    assert ok.returncode == 0, ok.stdout.decode() + ok.stderr.decode()
+    assert (tmp_path / "safety_env.log").read_text().split()[-1] == "1"
+
+
+def test_pg_json_concurrent_patch_writers_preserve_all_disjoint_keys(tmp_path: Path) -> None:
+    status_dir = tmp_path / "status"
+    status_dir.mkdir()
+    pg_json = status_dir / "pg.json"
+    helper = DEPLOY / "update_pg_status.py"
+
+    def worker(idx: int) -> subprocess.CompletedProcess[bytes]:
+        code = (
+            "import json, os, subprocess, sys\n"
+            "helper, path, wid = sys.argv[1], sys.argv[2], int(sys.argv[3])\n"
+            "for k in range(30):\n"
+            "    patch = {f'w{wid}_k{k}': wid, f'w{wid}_last': k}\n"
+            "    env = dict(os.environ, PG_UPDATE_MODE='patch', "
+            "PG_STATUS_PATCH=json.dumps(patch))\n"
+            "    subprocess.run([sys.executable, helper, path], env=env, check=True,\n"
+            "                   stdin=subprocess.DEVNULL, capture_output=True)\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", code, str(helper), str(pg_json), str(idx)],
+            capture_output=True,
+            check=False,
+        )
+
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(worker, range(4)))
+    for r in results:
+        assert r.returncode == 0, r.stderr.decode()
+
+    data = json.loads(pg_json.read_text(encoding="utf-8"))
+    for wid in range(4):
+        assert data[f"w{wid}_last"] == 29
+        for k in range(30):
+            assert data[f"w{wid}_k{k}"] == wid
+    # Only `.pg.lock` (and pg.json) may remain: no fixed or mkstemp `.tmp` leftovers.
+    leftovers = [p.name for p in status_dir.iterdir() if p.name.endswith(".tmp")]
+    assert leftovers == []
+
+
+def test_pg_base_status_and_wal_writers_merge_under_lock_without_lost_fields(
+    tmp_path: Path,
+) -> None:
+    fake_bin = tmp_path / "bin"
+    status_dir = tmp_path / "status"
+    status_dir.mkdir()
+    env = _clean_env(tmp_path, fake_bin)
+    env["DOKTOK_BACKUP_DIR"] = str(tmp_path)
+    env["DOKTOK_FILES_ROOT"] = str(tmp_path / "files")
+
+    import concurrent.futures
+
+    def run_base(i: int) -> subprocess.CompletedProcess[bytes]:
+        extra = f'"base_tag_{i}":"t{i}"'
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                'source deploy/lib.sh && update_pg_base_status true "pgbackrest diff" "$1"',
+                "_",
+                extra,
+            ],
+            env=env,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            check=False,
+        )
+
+    def run_wal(_: int) -> subprocess.CompletedProcess[bytes]:
+        helper = DEPLOY / "update_pg_status.py"
+        e = dict(
+            env,
+            PG_UPDATE_MODE="wal",
+            PG_TS="2026-12-28T12:00:00Z",
+            PG_LAG="5",
+            PG_FAILED_COUNT="0",
+            PG_FAILED_AGE="999999",
+            PG_BASE_MAX_AGE="10800",
+            PG_INFO_JSON="[]",
+        )
+        return subprocess.run(
+            [sys.executable, str(helper), str(status_dir / "pg.json")],
+            env=e,
+            capture_output=True,
+            check=False,
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        futs = [
+            pool.submit(run_base, i) if i % 2 == 0 else pool.submit(run_wal, i) for i in range(20)
+        ]
+        for f in futs:
+            p = f.result()
+            assert p.returncode == 0, p.stderr.decode()
+
+    pg = json.loads((status_dir / "pg.json").read_text())
+    for i in range(0, 20, 2):
+        assert pg[f"base_tag_{i}"] == f"t{i}"
+    assert "wal_ok" in pg and "base_backup_ok" in pg
+    assert not list(status_dir.glob("*.tmp")) and not list(status_dir.glob(".pg.*.tmp"))
+
+
+def _make_azure_env(tmp_path: Path, snap_mode: str) -> tuple[dict[str, str], Path]:
+    fake_bin = tmp_path / "bin"
+    _install_flock_shim(fake_bin)
+    calls_log = tmp_path / "restic_calls.log"
+    # Fake restic simulates backup/unlock/forget/snapshots; behavior driven by env switches.
+    _write_exe(
+        fake_bin / "restic",
+        f"""
+printf '%s\\n' "$*" >> "{calls_log}"
+case "$1" in
+    backup) exit 0 ;;
+    unlock) exit 0 ;;
+    forget)
+        [ "${{FAIL_PRUNE:-0}}" = "1" ] && exit 1
+        exit 0 ;;
+    snapshots)
+        case "${{SNAP_MODE:-ok}}" in
+            fail) echo "network timeout" >&2; exit 1 ;;
+            empty) printf '[]\\n'; exit 0 ;;
+            few) printf '[{{"id":"1"}}]\\n'; exit 0 ;;
+            ok) printf '[{{"id":"1"}},{{"id":"2"}},{{"id":"3"}},{{"id":"4"}}]\\n'; exit 0 ;;
+        esac ;;
+esac
+exit 0
+""",
+    )
+    backups = tmp_path / "backups"
+    (backups / "files").mkdir(parents=True)
+    (backups / "pg").mkdir(parents=True)
+    env = _clean_env(tmp_path, fake_bin)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env.update(
+        DOKTOK_AZURE_CONTAINER="testcont",
+        DOKTOK_AZURE_ACCOUNT="testacct",
+        DOKTOK_AZURE_SAS="sync-sas-token-placeholder",  # pragma: allowlist secret
+        DOKTOK_AZURE_SAS_PRUNE="prune-sas-token-placeholder",  # pragma: allowlist secret
+        DOKTOK_RESTIC_PASSWORD="restic-offsite-pw",  # pragma: allowlist secret
+        DOKTOK_DEPLOY_MODE="host",
+        DOKTOK_OFFSITE_LOCK_FILE=str(tmp_path / "offsite.lock"),
+        SNAP_MODE=snap_mode,
+    )
+    return env, calls_log
+
+
+@pytest.mark.parametrize(
+    "snap_mode,fail_prune,expect_rc,expect_ok,expect_fragment",
+    [
+        ("fail", False, 1, False, "audit failed"),
+        ("empty", False, 1, False, "fewer than"),
+        ("few", False, 1, False, "fewer than"),
+        ("ok", True, 1, False, "prune failed"),
+        ("ok", False, 0, True, "offsite snapshots"),
+    ],
+)
+def test_azure_sync_offsite_status_is_honest(
+    tmp_path: Path,
+    snap_mode: str,
+    fail_prune: bool,
+    expect_rc: int,
+    expect_ok: bool,
+    expect_fragment: str,
+) -> None:
+    env, calls_log = _make_azure_env(tmp_path, snap_mode)
+    env["FAIL_PRUNE"] = "1" if fail_prune else "0"
+    proc = _run(["bash", str(DEPLOY / "azure-sync.sh")], env, cwd=REPO_ROOT)
+    out = (proc.stdout + proc.stderr).decode()
+    assert proc.returncode == expect_rc, out
+    status_dir = Path(env["DOKTOK_BACKUP_DIR"]) / "status"
+    offsite = json.loads((status_dir / "offsite.json").read_text(encoding="utf-8"))
+    assert offsite["ok"] is expect_ok, offsite
+    assert expect_fragment in offsite["detail"]
+
+    calls = calls_log.read_text(encoding="utf-8")
+    assert "--remove-all" not in calls
+    script_text = (DEPLOY / "azure-sync.sh").read_text(encoding="utf-8")
+    assert "--remove-all" not in script_text
+
+    history_lines = [
+        json.loads(line)
+        for line in (status_dir / "history.jsonl").read_text().splitlines()
+        if '"leg":"offsite"' in line
+    ]
+    if expect_ok:
+        assert "unlock" in calls  # plain stale-lock unlock ran
+        assert any(row.get("ok") is True and row.get("event") == "success" for row in history_lines)
+    else:
+        assert all(row.get("ok") is not True for row in history_lines)
+        assert any(row.get("ok") is False for row in history_lines)
+
+
+def test_azure_sync_offsite_flock_skips_overlapping_run(tmp_path: Path) -> None:
+    env, calls_log = _make_azure_env(tmp_path, "ok")
+    status_dir = Path(env["DOKTOK_BACKUP_DIR"]) / "status"
+    status_dir.mkdir(parents=True)
+    (status_dir / "offsite.json").write_text(
+        '{"leg":"offsite","ok":true,"detail":"prior ok"}', encoding="utf-8"
+    )
+
+    fd = os.open(env["DOKTOK_OFFSITE_LOCK_FILE"], os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        proc = _run(["bash", str(DEPLOY / "azure-sync.sh")], env, cwd=REPO_ROOT)
+        assert proc.returncode == 0
+        assert "skipping this cycle" in (proc.stdout + proc.stderr).decode()
+        calls_text = calls_log.read_text(encoding="utf-8") if calls_log.exists() else ""
+        assert calls_text == ""
+        assert json.loads((status_dir / "offsite.json").read_text())["detail"] == "prior ok"
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def test_offsite_snapshot_count_returns_nonzero_on_query_failure(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    _write_exe(fake_bin / "restic", 'echo "SAS auth failed" >&2\nexit 7\n')
+    env = _clean_env(tmp_path, fake_bin)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["DOKTOK_RESTIC_PASSWORD"] = "restic-pw"  # pragma: allowlist secret
+    proc = _run(
+        [
+            "bash",
+            "-c",
+            "source deploy/lib.sh && out=$(offsite_snapshot_count) && printf 'count=%s' \"$out\"",
+        ],
+        env,
+        cwd=REPO_ROOT,
+    )
+    assert proc.returncode != 0
+    assert "count=" not in proc.stdout.decode()  # never prints a fake 0 on error

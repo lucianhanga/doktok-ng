@@ -10,6 +10,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source deploy/lib.sh
 
+# Shared backup lock (#1229): skip cleanly (exit 0) on overlap; nested scripts inherit marker.
+if ! acquire_backup_lock; then
+    exit 0
+fi
+
 warn "backups are secret-bearing (encrypted) - store the repo + keys off the box"
 
 type="${1:-incr}"

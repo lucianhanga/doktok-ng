@@ -118,8 +118,22 @@ services:
     restart: unless-stopped
 
   gotenberg:
-    image: gotenberg/gotenberg:8
+    # Pinned patched release + digest (#1134; CVE-2026-42591/55229 fixed in 8.32/8.34, plus 8.38.1's
+    # ExifTool RCE fixed in 8.39 and 8.39 issues fixed in final 8.x 8.40.0). General digest policy #840.
+    image: gotenberg/gotenberg:8.40.0@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996
     container_name: doktok-prod-gotenberg
+    command:
+      - gotenberg
+      - "--libreoffice-deny-private-ips=true"
+      - "--libreoffice-deny-public-ips=true"
+      - "--libreoffice-deny-list=.*"
+      - "--chromium-deny-private-ips=true"
+      - "--chromium-deny-list=.*"
+      - "--chromium-disable-routes=true"
+    # Only on the dedicated worker-only `gotenberg` network (no published ports, no access to
+    # db/ollama/backend networks). LibreOffice linked-content egress blocked by flags above.
+    networks:
+      - gotenberg
     logging: *logging
     deploy:
       resources:
@@ -161,8 +175,6 @@ services:
         condition: service_healthy
       ollama:
         condition: service_healthy
-      gotenberg:
-        condition: service_started
     environment:
       <<: *app-env
       DOKTOK_BIND_HOST: 0.0.0.0
@@ -256,6 +268,9 @@ services:
       DOKTOK_OPENAI_MAX_CONCURRENCY: ${DOKTOK_OPENAI_MAX_CONCURRENCY:-10}
     volumes:
       - doktok-files:/data/files
+    networks:
+      - default
+      - gotenberg
     logging: *logging
     deploy:
       resources:
@@ -330,3 +345,10 @@ volumes:
   doktok-files:
   doktok-caddy:
   doktok-exports:  # writable staging for portable backup exports (M12 Phase 1)
+
+# Dedicated converter network shared ONLY with worker. internal: true = no NAT egress to internet/LAN
+# from Gotenberg at all; network segmentation also blocks lateral access to db / ollama / backend.
+networks:
+  gotenberg:
+    internal: true
+    driver: bridge

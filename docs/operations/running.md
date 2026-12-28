@@ -234,7 +234,10 @@ pinning the answer to German, English or Romanian (including localized refusal w
      `deploy/generate-selfsigned-certs.sh` and rebuild `caddy` in `docker-compose.prod.yml`, then open
      `https://<lan-ip>` and download `http://<lan-ip>/doktok-root-ca.crt` to install/trust `DokTok NG
      Local Root CA` on client devices (on iPhone also toggle full trust under Settings → General →
-     About → Certificate Trust Settings).
+     About → Certificate Trust Settings). Because `:80` is plain HTTP and a LAN MITM can swap the
+     download, compare the root CA SHA-256 fingerprint on the phone BEFORE trusting against the
+     out-of-band fingerprint printed by `deploy/generate-selfsigned-certs.sh` (or via
+     `ssh <host> openssl x509 -in <CERT_DIR>/rootCA.crt -noout -fingerprint -sha256`).
   3. For testing in Chrome: `chrome://flags/#unsafely-treat-insecure-origin-as-secure` → add the exact
      origin (e.g. `http://192.168.1.90`) → Relaunch Chrome, then allow microphone permission.
 - **Permissions-Policy:** `apps/ui/Caddyfile` explicitly sends `Permissions-Policy: microphone=(self)`.

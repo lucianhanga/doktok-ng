@@ -7,12 +7,11 @@ idempotently, so BOTH the admin API and ``make create-tenant`` provision the sam
 
 The tenant id is a server-generated opaque UUID by default. A caller-supplied id is validated
 against a strict allowlist before it is ever used as a filesystem path segment (``FilesystemLayout``
-does no validation of its own), closing a path-traversal hole.
+also enforces validation + root containment defensively).
 """
 
 from __future__ import annotations
 
-import re
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -22,26 +21,13 @@ from doktok_contracts.schemas import ApiToken, Tenant
 
 from doktok_core.ingestion.layout import FilesystemLayout
 from doktok_core.security.auth import hash_token
+from doktok_core.tenants.ids import InvalidTenantId as InvalidTenantId
+from doktok_core.tenants.ids import validate_tenant_id as validate_tenant_id
 
-# A tenant id becomes a filesystem path segment, so it must be path-safe: no separators, no ``..``.
-_TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BOOTSTRAP_TOKEN_BYTES = 32  # 256 bits, mirrors the admin token issuer
 _PREFIX_LEN = 8
 # Both intake folders the worker watches per tenant (standard + enhanced re-OCR).
 _INGEST_DIRS = ("ingest", "ingest.enhanced")
-
-
-class InvalidTenantId(ValueError):
-    """Raised when a caller-supplied tenant id is not path-safe."""
-
-
-def validate_tenant_id(tenant_id: str) -> str:
-    if not _TENANT_ID_RE.match(tenant_id):
-        raise InvalidTenantId(
-            f"invalid tenant id {tenant_id!r}: must match {_TENANT_ID_RE.pattern} "
-            "(letters, digits, '-', '_'; no path separators)"
-        )
-    return tenant_id
 
 
 @dataclass

@@ -9,14 +9,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from doktok_core.tenants.ids import validate_tenant_id
+
 
 class FilesystemLayout:
     """Resolves a tenant's lifecycle folders (ingest, in.process, docs.active/failed, etc.)."""
 
     def __init__(self, root: str | Path, tenant_id: str, ingest_dir: str = "ingest") -> None:
+        validate_tenant_id(tenant_id)
         self.root = Path(root)
         self.tenant_id = tenant_id
         self.base = self.root / tenant_id
+        root_resolved = self.root.resolve()
+        base_resolved = self.base.resolve()
+        if base_resolved.parent != root_resolved or base_resolved == root_resolved:
+            raise ValueError(
+                f"tenant layout base {base_resolved} escapes storage root {root_resolved}"
+            )
         # The intake folder this layout watches. A second layout with ingest_dir="ingest.enhanced"
         # routes a document to the Enhanced re-OCR services, sharing every other lifecycle path.
         self._ingest_dir = ingest_dir

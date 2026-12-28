@@ -43,6 +43,7 @@ from doktok_contracts.schemas import BackupExportInfo as BackupExportInfo
 from doktok_contracts.schemas import BackupManifest, BackupManifestMember
 
 from doktok_core.backup.fingerprint import secrets_key_fingerprint
+from doktok_core.backup.pg_client import pg_client_connection
 from doktok_core.security.keys import derive_key
 
 logger = logging.getLogger("doktok.backup.export")
@@ -176,9 +177,11 @@ def staged_archive_path(export_dir: Path, export_id: str) -> Path:
 def _pg_version(database_url: str) -> str:
     """Best-effort server version string (e.g. '17.2') for the manifest; never raises."""
     try:
+        dsn, env = pg_client_connection(database_url)
         out = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            ["psql", database_url, "-tAc", "SHOW server_version"],  # noqa: S607
+            ["psql", "-w", dsn, "-tAc", "SHOW server_version"],  # noqa: S607
             capture_output=True,
+            env=env,
             text=True,
             timeout=15,
             check=False,
@@ -202,16 +205,15 @@ def _sha256_file(path: Path) -> tuple[str, int]:
 
 
 def _manifest_hmac(secrets_key: str, members: list[BackupManifestMember]) -> str:
-    """HMAC-SHA256 (hex) over the sorted ``name:sha256`` member lines. Keyed by the secrets key when
-    present (tamper-evident + bound to the deployment); falls back to a plain digest when no key is
-    configured so the field is still a stable integrity check in dev."""
+    """HMAC-SHA256 (hex) over sorted ``name:sha256`` lines, keyed by the manifest subkey derived
+    from ``secrets_key`` (#631, F-16). Fails closed when ``secrets_key`` is empty (#1140 M8): an
+    unkeyed SHA-256 digest is forgeable and gave false integrity, so a secrets key is required."""
     import hmac
 
+    if not secrets_key:
+        raise ValueError("DOKTOK_SECRETS_KEY is required to sign the backup manifest HMAC")
     lines = "\n".join(sorted(f"{m.name}:{m.sha256}" for m in members)).encode("utf-8")
-    if secrets_key:
-        # Keyed by the purpose-separated manifest subkey (#631, F-16), not the raw secrets key.
-        return hmac.new(derive_key(secrets_key, "manifest"), lines, hashlib.sha256).hexdigest()
-    return hashlib.sha256(lines).hexdigest()
+    return hmac.new(derive_key(secrets_key, "manifest"), lines, hashlib.sha256).hexdigest()
 
 
 def build_export(paths: ExportPaths, export_id: str) -> BackupExportInfo:
@@ -279,18 +281,23 @@ def build_export(paths: ExportPaths, export_id: str) -> BackupExportInfo:
 def _run_pg_dump(database_url: str, out: Path) -> None:
     """Stream a custom-format pg_dump to ``out`` (0600). Matches deploy/backup-pg-logical.sh:
     ``--format=custom --clean --if-exists``. Raises on a non-zero exit (caught by build_export)."""
-    proc = subprocess.run(  # noqa: S603 - fixed argv (no shell); database_url is config, not input
+    dsn, env = pg_client_connection(database_url)
+    # Pre-create the dump 0600 so its bytes are never world-readable under a default umask (M2).
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.close(fd)
+    proc = subprocess.run(  # noqa: S603 - fixed argv; password travels via PGPASSWORD env (M9)
         [  # noqa: S607
             "pg_dump",
             "--format=custom",
             "--clean",
             "--if-exists",
             "-d",
-            database_url,
+            dsn,
             "-f",
             str(out),
         ],
         capture_output=True,
+        env=env,
         text=True,
         timeout=3600,
         check=False,

@@ -1,43 +1,75 @@
 #!/usr/sbin/nft -f
 #
-# Example host outbound firewall for the hybrid DokTok NG deployment (M11 #322 / DEVOPS-5).
+# Example host + Docker FORWARD firewall for the hybrid DokTok NG deployment (M11 #322 / DEVOPS-5,
+# hardened for #1140 M5).
 #
-# DOKTOK_NO_EGRESS only gates the app's model calls; it does not constrain the host. With the hybrid
-# split the box must reach OpenAI but nothing else - enforce that here with a default-deny outbound
-# policy that allows only DNS and HTTPS to api.openai.com. Review and adapt before applying; an
-# overly strict ruleset can lock you out (keep an SSH/console path open).
+# With the hybrid split the box needs OpenAI HTTPS for chat/enrichment, Azure Blob HTTPS for offsite
+# backup sync (deploy/azure-sync.sh), ACME for Let's Encrypt when a public domain is used, and DNS.
+# A pure "OpenAI only" output policy breaks offsite Azure backups and ACME renewal — the explicit
+# allow sets below show where to permit them, and the forward chain covers CONTAINER egress which
+# never traverses the host `output` hook (Docker bridges route via FORWARD / DOCKER-USER).
 #
-# Apply:   sudo nft -f deploy/firewall-openai-only.example.nft
-# Inspect: sudo nft list ruleset
+# Review and adapt before applying (keep an SSH/console path open!). Check syntax with:
+#   sudo nft -c -f deploy/firewall-openai-only.example.nft
 #
-# Notes:
-# - nftables cannot match on DNS names directly; resolve the OpenAI endpoint to its current IP set
-#   and pin them, or front the egress with a filtering proxy. The `define` below is a starting point;
-#   refresh it from `dig api.openai.com` (the addresses change) or use a proxy/allowlist resolver.
-# - This filters OUTPUT only. Inbound is handled separately (only Caddy's 80/443 should be exposed).
+# Equivalent DOCKER-USER notes (Docker also honors its native `DOCKER-USER` chain if you prefer
+# iptables-nft rules there; both work alongside this table — DOCKER-USER runs in forward too):
+#   iptables -I DOCKER-USER -i br-+ -d 10.0.0.0/8,192.168.0.0/16,169.254.0.0/16 -j DROP
+#   (run one `-d` per destination subnet; `-i br-+` matches Docker bridge interfaces)
 
-define OPENAI_IPS = { 0.0.0.0/32 }   # REPLACE with the resolved api.openai.com addresses
+# REPLACE with the resolved `dig +short api.openai.com A` addresses (they change; refresh or proxy).
+define OPENAI_IPS = { 0.0.0.0/32 }
+# REPLACE with Azure Blob Storage service tags / resolved storage FQDN IPs for your region (or run
+# a DNS-aware egress proxy). Needed by azure-sync.sh (`*.blob.core.windows.net` over tcp/443).
+define AZURE_BLOB_IPS = { 0.0.0.0/32 }
+# LAN DNS resolver(s) allowed for host name lookup (never open 53/tcp+udp to the whole internet).
+define DNS_SERVERS = { 192.168.1.1 }
+# Docker bridge IPv4 subnets used by compose (used to scope cross-bridge rules without touching LAN).
+define DOCKER_NETS = { 172.17.0.0/16, 172.18.0.0/16, 172.19.0.0/16, 172.20.0.0/16 }
+# Non-Docker private / link-local / metadata ranges containers must NEVER reach (cloud metadata,
+# LAN gateways/services, loopback). 172.16/12 is intentionally NOT here because Docker bridges use
+# it; instead cross-bridge isolation + DokTok's gotenberg-only network handle container segmentation.
+define PRIVATE_BLOCKED_FOR_CONTAINERS = { 10.0.0.0/8, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8, 100.64.0.0/10 }
 
 table inet doktok_egress {
 	chain output {
 		type filter hook output priority 0; policy drop;
 
-		# Loopback + established/related return traffic.
-		oif "lo" accept
+		# Loopback + established/related return traffic (keeps existing SSH sessions alive).
+		oifname "lo" accept
 		ct state established,related accept
 
-		# DNS (so name resolution still works).
-		udp dport 53 accept
-		tcp dport 53 accept
+		# DNS ONLY to the configured LAN resolver(s).
+		ip daddr $DNS_SERVERS udp dport 53 accept
+		ip daddr $DNS_SERVERS tcp dport 53 accept
 
-		# Local container/LAN traffic (adjust to your Docker/LAN subnets).
-		ip daddr 172.16.0.0/12 accept
-		ip daddr 192.168.0.0/16 accept
-
-		# The only allowed internet egress: HTTPS to OpenAI.
+		# HTTPS to OpenAI (chat / enrichment), Azure Blob (offsite backups) and ACME CA (cert issuance
+		# over HTTPS when using a public domain). Narrow these IPs to your actual endpoints.
 		ip daddr $OPENAI_IPS tcp dport 443 accept
+		ip daddr $AZURE_BLOB_IPS tcp dport 443 accept
 
-		# Everything else outbound is dropped by the policy above.
-		log prefix "doktok-egress-drop " counter
+		# Everything else outbound from the host is dropped.
+		log prefix "doktok-egress-drop " counter drop
+	}
+
+	# Docker containers' outbound packets are routed, NOT locally generated: they enter FORWARD.
+	# Runs at `filter - 10` (before iptables filter/DOCKER-USER at priority 0) with policy accept so
+	# Docker's own established/forward rules still apply to traffic this chain does not drop.
+	chain forward {
+		type filter hook forward priority filter - 10; policy accept;
+
+		ct state established,related accept
+
+		# Drop container-originated traffic (sourced from a Docker bridge subnet) to non-Docker
+		# private ranges, cloud metadata and loopback.
+		ip saddr $DOCKER_NETS ip daddr $PRIVATE_BLOCKED_FOR_CONTAINERS counter drop
+		iifname "br-*" ip daddr $PRIVATE_BLOCKED_FOR_CONTAINERS counter drop
+
+		# Cross-bridge container-to-container forwarding (e.g. between Gotenberg's dedicated
+		# network and the main app bridge): uncomment to drop routed cross-bridge traffic.
+		# DokTok also gives Gotenberg its own worker-only compose network + deny flags (#1134).
+		# iifname "br-*" oifname "br-*" counter drop
+
+		# Everything else forward falls through to Docker's FORWARD / DOCKER-USER rules.
 	}
 }

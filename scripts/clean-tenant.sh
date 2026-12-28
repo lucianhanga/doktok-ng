@@ -45,12 +45,11 @@ if [[ -z "$TENANT" ]]; then
   exit 1
 fi
 
-# Refuse obviously dangerous / wildcard values.
-case "$TENANT" in
-  *"*"*|*"%"*|*" "*|*";"*|*"'"*)
-    err "Refusing to clean tenant id containing wildcard/whitespace/quote: '$TENANT'"
-    exit 1 ;;
-esac
+# Strict allowlist (matches validate_tenant_id): no '/', '..', '.', whitespace, wildcards or quotes.
+if [[ ! "$TENANT" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+  err "Refusing invalid tenant id '$TENANT' (must match ^[A-Za-z0-9_-]{1,64}$)."
+  exit 2
+fi
 
 cd "$ROOT"
 

@@ -1970,6 +1970,10 @@ class DrpStatus(BaseModel):
     offsite: BackupLegStatus = Field(default_factory=BackupLegStatus)
     drill: BackupLegStatus = Field(default_factory=BackupLegStatus)
     wal_lag_seconds: int | None = None
+    # Last successful pg base backup tracked separately from WAL archiving (#1140 M3).
+    pg_base_backup_at: datetime | None = None
+    pg_base_backup_age_seconds: int | None = None
+    pg_base_backup_ok: bool | None = None
     status_source_available: bool = False
 
 
@@ -2071,10 +2075,10 @@ class BackupManifest(BaseModel):
     # 0 means "unknown" (a Phase-1 archive predating this field) -> treated as compatible.
     app_schema_version: int = 0
     members: list[BackupManifestMember] = Field(default_factory=list)
-    # HMAC-SHA256 (hex) over the sorted "name:sha256" member lines; integrity check on restore.
+    # HMAC-SHA256 (hex, derived from DOKTOK_SECRETS_KEY) over sorted "name:sha256" lines; required.
     manifest_hmac: str = ""
-    # Non-reversible fingerprint of DOKTOK_SECRETS_KEY (HMAC of a fixed label). Empty when no key is
-    # configured (plaintext-secrets dev mode). A restore compares this to warn on a key mismatch.
+    # Non-reversible fingerprint of DOKTOK_SECRETS_KEY (HMAC of a fixed label). A restore compares
+    # this for diagnostics; a key mismatch also fails the keyed manifest HMAC (refused by default).
     secrets_key_fingerprint: str = ""
 
 

@@ -175,6 +175,9 @@ class Settings(BaseSettings):
     # limit and is instead capped here (reject larger uploads with 413). Generous by default; the
     # archive is the size of db.dump + the whole files_root.
     max_restore_gb: int = 50
+    # Explicit break-glass override: restore a staged archive whose manifest HMAC cannot be verified
+    # with this box's DOKTOK_SECRETS_KEY (member SHA-256 hashes are STILL verified). Default off.
+    backup_restore_break_glass: bool = False
     # Deployment topology for backups/DRP (M12 #377): "host" (dev/test run directly on the host) or
     # "compose" (staging/prod containerized). The orchestrator runs backups accordingly; the DRP
     # panel surfaces this so it is honest about what's wired per environment.

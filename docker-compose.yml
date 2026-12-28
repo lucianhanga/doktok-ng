@@ -21,11 +21,29 @@ services:
   # Office-document -> PDF conversion (M8.x #313). Gotenberg (MIT, Docker-published) wraps headless
   # LibreOffice and runs entirely locally - document content never leaves the host.
   gotenberg:
-    image: gotenberg/gotenberg:8
+    # Pinned patched release + digest (#1134; same pin as prod; general digest policy #840).
+    image: gotenberg/gotenberg:8.40.0@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996
     container_name: doktok-gotenberg
+    command:
+      - gotenberg
+      - "--libreoffice-deny-private-ips=true"
+      - "--libreoffice-deny-public-ips=true"
+      - "--libreoffice-deny-list=.*"
+      - "--chromium-deny-private-ips=true"
+      - "--chromium-deny-list=.*"
+      - "--chromium-disable-routes=true"
     ports:
-      - "${DOKTOK_GOTENBERG_PORT:-3000}:3000"
+      # Loopback ONLY (#1134): Gotenberg has no auth, so binding 0.0.0.0 exposed SSRF/conversion
+      # endpoints to the whole LAN. Host worker reaches it at http://localhost:3000 (or DOKTOK_GOTENBERG_PORT).
+      - "127.0.0.1:${DOKTOK_GOTENBERG_PORT:-3000}:3000"
+    # Keep off the default bridge shared with `db` - host processes use the loopback port above.
+    networks:
+      - gotenberg
     restart: unless-stopped
 
 volumes:
   doktok-pgdata:
+
+networks:
+  gotenberg:
+    driver: bridge

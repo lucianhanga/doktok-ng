@@ -62,17 +62,19 @@ else
     DOKTOK_BACKUP_DIR="$BACKUP_DIR" ./deploy/restore-files.sh "$tmp/files" >/dev/null
 fi
 restored_count="$(find "$tmp/files" -type f ! -name '.DS_Store' | wc -l | tr -d ' ')"
-live_count="$(find "$FILES_ROOT" -type f ! -name '.DS_Store' 2>/dev/null | wc -l | tr -d ' ')"
+if [ "$mode" = "compose" ]; then
+    # Live files_root is the doktok-files named volume at /data/files (NOT host ./storage/files, M4).
+    live_count="$("${compose[@]}" --profile tools run --rm --no-deps -T backup-runner \
+        sh -c 'find /data/files -type f ! -name ".DS_Store" | wc -l' 2>/dev/null | tr -d ' ')"
+else
+    live_count="$(find "$FILES_ROOT" -type f ! -name '.DS_Store' 2>/dev/null | wc -l | tr -d ' ')"
+fi
 [ "$restored_count" -gt 0 ] || fail_drill "files restore produced no files"
 [ "$restored_count" = "$live_count" ] || \
     fail_drill "restored files ($restored_count) != live files_root ($live_count)"
 
 # sha256 spot-check: restored original bytes vs the DB's documents.sha256 (the manifest).
-if [ "$mode" = "compose" ]; then
-    sha_provider="${compose[*]} exec -T db psql -U doktok -d doktok -tAc \"SELECT id || '|' || sha256 FROM documents\""
-else
-    sha_provider="psql '${DATABASE_URL}' -tAc \"SELECT id || '|' || sha256 FROM documents\""
-fi
+sha_provider="drill_sha_rows $mode"
 drill_verify_hashes "$tmp/files" "$sha_provider" 25 || fail_drill "original-byte hash check failed"
 ok "files restore OK (${restored_count}/${live_count} files, hash sample ok)"
 
@@ -86,8 +88,13 @@ if [ "$mode" != "compose" ]; then
 else
     cipher="$(grep '^DOKTOK_PGBACKREST_CIPHER_PASS=' "$COMPOSE_ENV_FILE" | cut -d= -f2- || true)"
     [ -n "$cipher" ] || fail_drill "DOKTOK_PGBACKREST_CIPHER_PASS not in $COMPOSE_ENV_FILE"
-    db_image="$(docker inspect doktok-db --format '{{.Config.Image}}' 2>/dev/null || true)"
-    [ -n "$db_image" ] || fail_drill "cannot find the running doktok-db container (image source)"
+    # Resolve the compose db service container (prod is doktok-prod-db, NOT doktok-db, M4).
+    db_cid="$("${compose[@]}" ps -q db 2>/dev/null || true)"
+    db_image=""
+    if [ -n "$db_cid" ]; then
+        db_image="$(docker inspect "$db_cid" --format '{{.Config.Image}}' 2>/dev/null || true)"
+    fi
+    [ -n "$db_image" ] || fail_drill "cannot find the running compose db container (image source)"
     repo_abs="$(cd "${BACKUP_DIR}/pg" && pwd)"
     conf_abs="$(cd deploy/pgbackrest && pwd)/pgbackrest.conf"
 

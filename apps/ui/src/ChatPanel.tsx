@@ -159,6 +159,8 @@ interface Exchange {
   ranking?: RankedChunk[];
   metrics?: TurnMetrics | null;
   stopped?: boolean; // the user pressed Stop (or Esc) mid-stream
+  failed?: boolean; // stream errored or ended prematurely (local-only; backend did not persist)
+  errorMessage?: string;
   startedAt?: number; // epoch-ms when the question was submitted (for relative timestamps)
   agentMode?: string | null;
   superseded?: boolean; // historical previous_answers snapshot; edit/delete disabled
@@ -186,6 +188,7 @@ interface Streaming {
   voiceTtsLang?: VoiceLangCode;
   agentMode?: string | null;
   failed?: boolean;
+  errorMessage?: string;
 }
 
 /** A unified view of either a completed exchange or the streaming turn, for rendering. */
@@ -207,6 +210,8 @@ interface TurnView {
   metrics: TurnMetrics | null;
   stopped: boolean;
   startedAt?: number; // epoch-ms when the question was submitted
+  failed?: boolean;
+  errorMessage?: string;
 }
 
 function exchangeHasAgentic(ex: Exchange): boolean {
@@ -640,6 +645,7 @@ export function AnswerBlock({
   const isLongQuestion = turn.question.length > 200;
   const citeMap = new Map(turn.citations.map((c) => [c.index, c.document_id]));
   const citationIndices = new Set(turn.citations.map((c) => c.index));
+  const isFailed = Boolean(turn.failed) && !turn.streaming;
   const ungrounded = !turn.grounded && turn.citations.length === 0;
   const onCitationClick =
     onOpenDocument && citeMap.size > 0
@@ -650,7 +656,7 @@ export function AnswerBlock({
       : undefined;
 
   return (
-    <div className={mode === "simple" ? "chat-answer-block chat-b-turn cs-simple-turn" : "chat-answer-block chat-b-turn"}>
+    <div className={`${mode === "simple" ? "chat-answer-block chat-b-turn cs-simple-turn" : "chat-answer-block chat-b-turn"}${isFailed ? " chat-b-turn--failed" : ""}`}>
       <div className="chat-user-bubble">
         <p
           className={`chat-question${isLongQuestion && !questionExpanded ? " is-clamped" : ""}`}
@@ -812,7 +818,12 @@ export function AnswerBlock({
               <span className="chat-caret" aria-hidden="true" />
             )}
           </div>
-          {!turn.streaming && ungrounded && !turn.stopped && (
+          {isFailed && (
+            <p role="alert" className="chat-turn-error status-error">
+              {turn.errorMessage || "Answer failed or was interrupted"}
+            </p>
+          )}
+          {!turn.streaming && ungrounded && !turn.stopped && !isFailed && (
             <p role="status" className="banner-warning">
               This answer isn&apos;t grounded in your documents - no supporting sources were found, so
               treat it with caution.
@@ -953,6 +964,7 @@ function ThreadRow({
   active,
   streaming,
   unread,
+  failed = false,
   onResume,
   onDelete,
   onRename,
@@ -961,6 +973,7 @@ function ThreadRow({
   active: boolean;
   streaming: boolean;
   unread: boolean;
+  failed?: boolean;
   onResume: (id: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, title: string) => void;
@@ -1025,6 +1038,11 @@ function ThreadRow({
           />
         )}
         {!streaming && unread && <span className="chat-thread-unread" aria-label="Unread reply" />}
+        {!streaming && failed && (
+          <span className="chat-thread-failed" role="status" aria-label="Answer failed" title="Answer failed">
+            !
+          </span>
+        )}
         <span className="chat-thread-title">{label}</span>
         <span className="muted chat-thread-meta">{thread.message_count}</span>
       </button>
@@ -1057,6 +1075,7 @@ function ThreadList({
   activeId,
   streamingIds,
   unreadIds,
+  failedIds,
   collapsed,
   onToggleCollapse,
   onResume,
@@ -1068,6 +1087,7 @@ function ThreadList({
   activeId: string | null;
   streamingIds: Set<string>;
   unreadIds: Set<string>;
+  failedIds?: Set<string>;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onResume: (id: string) => void;
@@ -1129,6 +1149,7 @@ function ThreadList({
             active={t.id === activeId}
             streaming={streamingIds.has(t.id)}
             unread={unreadIds.has(t.id) && t.id !== activeId}
+            failed={failedIds?.has(t.id)}
             onResume={onResume}
             onDelete={onDelete}
             onRename={onRename}
@@ -1322,6 +1343,7 @@ export function ChatPanel({
   // while you were away (sidebar unread dot, cleared when you open them).
   const [streamingThreads, setStreamingThreads] = useState<Set<string>>(new Set());
   const [unreadThreads, setUnreadThreads] = useState<Set<string>>(new Set());
+  const [failedThreads, setFailedThreads] = useState<Set<string>>(new Set());
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadJSON(SIDEBAR_KEY, false),
   );
@@ -1451,9 +1473,10 @@ export function ChatPanel({
   }
 
   function appendExchange(s: Streaming, grounded: boolean, agentMode: string | null = null) {
+    const isFailed = Boolean(s.failed);
     const draftText = Object.values(s.stepLiveText ?? {}).join("\n\n").trim();
     const answerText = s.answer.trim() ? s.answer : s.stopped ? draftText : s.answer;
-    if (!answerText.trim() && (!s.stopped || (s.steps.length === 0 && !s.reasoning.trim()))) {
+    if (!isFailed && !answerText.trim() && (!s.stopped || (s.steps.length === 0 && !s.reasoning.trim()))) {
       return;
     }
     setExchanges((prev) => {
@@ -1465,13 +1488,15 @@ export function ChatPanel({
           question: s.question,
           reasoning: s.reasoning || undefined,
           steps: s.steps.map((st) =>
-            st.status === "running" ? { ...st, status: s.stopped ? "failed" : "done" } : st,
+            st.status === "running" ? { ...st, status: s.stopped || isFailed ? "failed" : "done" } : st,
           ),
           segments: s.segments,
           stepLiveText: s.stepLiveText,
           ranking: s.ranking,
           metrics: s.metrics,
           stopped: s.stopped,
+          failed: isFailed,
+          errorMessage: isFailed ? s.errorMessage || "Answer failed or was interrupted" : undefined,
           startedAt: s.startedAt,
           agentMode,
           userTurnIndex: nextUserTurnIndex,
@@ -1594,19 +1619,25 @@ export function ChatPanel({
     if (mountedRef.current) setFlag(setStreamingThreads, key, false);
     refreshThreads(); // title seeded from the first message; updated_at bumped
     if (!mountedRef.current) return;
+    const isFailed = Boolean(acc?.failed);
     if (key === currentKey()) {
-      if (acc) appendExchange(acc, grounded, agentMode);
+      if (acc) appendExchange(acc, isFailed ? false : grounded, agentMode);
       setStreaming(null);
-    } else if (acc?.answer.trim() && !key.startsWith("__local__:")) {
+    } else if (!isFailed && acc?.answer.trim() && !key.startsWith("__local__:")) {
       setFlag(setUnreadThreads, key, true); // finished in the background -> unread badge
     }
-    if (!activeRef.current) onBackgroundDone?.(); // also flag the Chat tab unread when off-tab
+    if (isFailed && key !== currentKey() && !key.startsWith("__local__:")) {
+      // Background failures never set the unread badge, but get a visible failure indicator.
+      setFlag(setFailedThreads, key, true);
+    }
+    if (!activeRef.current && !isFailed) onBackgroundDone?.(); // Chat tab unread only on success
 
     // Option E: speak voice-originated answers aloud in their question language, and optionally
-    // continue hands-free listening once speech playback finishes.
+    // continue hands-free listening once speech playback finishes. Never narrate failed turns.
     if (
       mountedRef.current &&
       activeRef.current &&
+      !isFailed &&
       acc &&
       acc.voiceTtsLang &&
       key === currentKey() &&
@@ -1679,6 +1710,7 @@ export function ChatPanel({
     liveRef.current.set(originKey, init);
     controllersRef.current.set(originKey, controller);
     setFlag(setStreamingThreads, originKey, true);
+    if (originThreadId) setFlag(setFailedThreads, originThreadId, false);
     setStreaming(init); // instant feedback in the current view
 
     const cleanupOrigin = () => {
@@ -1745,7 +1777,12 @@ export function ChatPanel({
             { role: "assistant" as const, content: ex.answer.answer },
           ]);
       try {
-        const { grounded, agentMode: doneAgentMode } = await chatStream(
+        const {
+          grounded,
+          agentMode: doneAgentMode,
+          completed,
+          error: streamError,
+        } = await chatStream(
           q,
           history,
           // Advanced can force reasoning on; Simple follows the configured setting and hides it.
@@ -1780,8 +1817,7 @@ export function ChatPanel({
             onRanking: (r) => patchThread(key, (s) => ({ ...s, ranking: r })),
             onMetrics: (m) => patchThread(key, (s) => ({ ...s, metrics: m })),
             onError: (m) => {
-              patchThread(key, (s) => ({ ...s, failed: true }));
-              if (key === currentKey()) setErrorMsg(m);
+              patchThread(key, (s) => ({ ...s, failed: true, errorMessage: m }));
             },
           },
           controller.signal,
@@ -1796,7 +1832,14 @@ export function ChatPanel({
           },
           forceA ? { forceAgentic: true } : undefined,
         );
-        completeStream(key, grounded, doneAgentMode, controller);
+        if (!completed) {
+          patchThread(key, (s) => ({
+            ...s,
+            failed: true,
+            errorMessage: s.errorMessage || streamError || "Answer stream ended before completion.",
+          }));
+        }
+        completeStream(key, completed && grounded, doneAgentMode, controller);
       } catch (err) {
         if (controllersRef.current.get(key) !== controller) return;
         if (controller.signal.aborted) {
@@ -1804,13 +1847,11 @@ export function ChatPanel({
           completeStream(key, false, null, controller); // keep whatever streamed before Stop
           return;
         }
-        controllersRef.current.delete(key);
-        liveRef.current.delete(key);
-        if (mountedRef.current) setFlag(setStreamingThreads, key, false);
-        if (mountedRef.current && key === currentKey()) {
-          setStreaming(null);
-          setErrorMsg(err instanceof Error ? err.message : "unknown error");
-        }
+        // Non-abort failure (HTTP status, network drop): surface persistently on the failed turn
+        // (with partial tokens if any) instead of discarding tokens or failing silently off-thread.
+        const msg = err instanceof Error ? err.message : "unknown error";
+        patchThread(key, (s) => ({ ...s, failed: true, errorMessage: s.errorMessage || msg }));
+        completeStream(key, false, null, controller);
       }
     })();
   }
@@ -2048,7 +2089,7 @@ export function ChatPanel({
     const key = tid ?? localKeyRef.current;
     if (streamingRef.current !== null || controllersRef.current.has(key)) return;
     const ex = exchanges[turnIndex];
-    if (!ex || exchangeHasAgentic(ex)) return;
+    if (!ex || (exchangeHasAgentic(ex) && !ex.failed)) return;
     setErrorMsg(null);
     const q = ex.question;
     const priorHistory: ChatTurn[] = tid
@@ -2089,8 +2130,14 @@ export function ChatPanel({
     setFlag(setStreamingThreads, key, true);
     const controller = new AbortController();
     controllersRef.current.set(key, controller);
+    setFlag(setFailedThreads, key, false);
     try {
-      const { grounded, agentMode: doneAgentMode } = await chatStream(
+      const {
+        grounded,
+        agentMode: doneAgentMode,
+        completed,
+        error: streamError,
+      } = await chatStream(
         q,
         priorHistory,
         mode === "advanced" ? showReasoning : undefined,
@@ -2123,8 +2170,7 @@ export function ChatPanel({
           onRanking: (r) => patchThread(key, (s) => ({ ...s, ranking: r })),
           onMetrics: (m) => patchThread(key, (s) => ({ ...s, metrics: m })),
           onError: (m) => {
-            patchThread(key, (s) => ({ ...s, failed: true }));
-            if (key === currentKey()) setErrorMsg(m);
+            patchThread(key, (s) => ({ ...s, failed: true, errorMessage: m }));
           },
         },
         controller.signal,
@@ -2138,6 +2184,20 @@ export function ChatPanel({
         },
         { forceAgentic: true },
       );
+      const accError = liveRef.current.get(key)?.errorMessage;
+      if (!completed || accError || liveRef.current.get(key)?.failed) {
+        // A failed Deep dive never appends a turn over prior answers; keep the original turns and
+        // surface the failure banner while the original turn's Deep dive stays available to retry.
+        if (controllersRef.current.get(key) !== controller) return;
+        controllersRef.current.delete(key);
+        liveRef.current.delete(key);
+        if (mountedRef.current) setFlag(setStreamingThreads, key, false);
+        if (mountedRef.current && key === currentKey()) {
+          setStreaming(null);
+          setErrorMsg(accError || streamError || "Deep dive failed");
+        }
+        return;
+      }
       completeStream(key, grounded, doneAgentMode ?? "agentic", controller);
     } catch (err) {
       if (controllersRef.current.get(key) !== controller) return;
@@ -2224,6 +2284,7 @@ export function ChatPanel({
     setStreaming(liveNow && ctrlNow && !ctrlNow.signal.aborted ? liveNow : null);
     setExchanges([]); // never display the previous thread's exchanges while loading
     setFlag(setUnreadThreads, id, false); // opening it clears the unread badge
+    setFlag(setFailedThreads, id, false);
     getThreadMessages(id, fetchCtrl.signal)
       .then((messages) => {
         if (!mountedRef.current || navSeqRef.current !== seq || threadRef.current !== id) return;
@@ -2251,6 +2312,7 @@ export function ChatPanel({
     liveRef.current.delete(id);
     setFlag(setStreamingThreads, id, false);
     setFlag(setUnreadThreads, id, false);
+    setFlag(setFailedThreads, id, false);
     void deleteChatThread(id).then(refreshThreads);
     if (id === threadRef.current) reset();
   }
@@ -2299,6 +2361,8 @@ export function ChatPanel({
     metrics: ex.metrics ?? null,
     stopped: ex.stopped ?? false,
     startedAt: ex.startedAt,
+    failed: ex.failed,
+    errorMessage: ex.errorMessage,
   }));
   let turns: TurnView[] = completedTurns;
   if (streaming) {
@@ -2409,6 +2473,7 @@ export function ChatPanel({
           activeId={threadId}
           streamingIds={streamingThreads}
           unreadIds={unreadThreads}
+          failedIds={failedThreads}
           collapsed={sidebarCollapsed}
           onToggleCollapse={toggleSidebar}
           onResume={resume}
@@ -2529,7 +2594,7 @@ export function ChatPanel({
                   showReasoning={showReasoning}
                   turnsToRemove={remainingUserTurns(i)}
                   mode={mode}
-                  showDeepDive={!turn.streaming && exchanges[i] ? !exchangeHasAgentic(exchanges[i]) : false}
+                  showDeepDive={!turn.streaming && exchanges[i] ? !exchangeHasAgentic(exchanges[i]) || Boolean(exchanges[i].failed) : false}
                   deepDiveDisabled={streaming !== null}
                   onDeepDive={() => void runDeepDive(i)}
                 />

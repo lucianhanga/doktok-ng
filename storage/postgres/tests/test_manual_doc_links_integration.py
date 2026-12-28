@@ -28,7 +28,7 @@ from doktok_storage_postgres import (
 
 TENANT = "test-manual-kg1156"
 OTHER = "test-manual-kg1156-other"
-DSN = "postgresql://doktok:doktok@127.0.0.1:5464/doktok"
+DSN = "postgresql://doktok:doktok@127.0.0.1:5464/doktok"  # pragma: allowlist secret
 
 
 def db_dsn(db: Database) -> str:

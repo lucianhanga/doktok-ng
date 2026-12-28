@@ -145,6 +145,9 @@ class AuditEventType(StrEnum):
     CHAT_THREAD_DELETED = "chat.thread_deleted"
     CHAT_THREAD_TRUNCATED = "chat.thread_truncated"
     CHAT_MEMORY_DELETED = "chat.memory_deleted"
+    # Read-only MCP tool invocations (#1141): records the tool name, caller scope and outcome,
+    # never returned document content.
+    MCP_TOOL_CALLED = "mcp.tool_called"
 
 
 class EntityType(StrEnum):
@@ -261,6 +264,9 @@ class TokenResolution(BaseModel):
     # The api_token row's role (#645, F-33) - set for DB-resolved user-less machine tokens; None
     # for static tokens (platform tier) and JWTs (the user's registry role governs).
     role: str | None = None
+    # Session token version carried by a login JWT (None for opaque DB/static tokens). Compared
+    # against the user's current token version on every request so password resets revoke JWTs.
+    token_version: int | None = None
 
 
 class Invitation(BaseModel):

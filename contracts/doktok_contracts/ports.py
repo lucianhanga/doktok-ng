@@ -969,7 +969,8 @@ class TenantRegistry(Protocol):
         """Set a user's lifecycle status - ``active`` | ``deactivated`` | ``invited`` (#557).
 
         A non-active user is refused at authentication (``require_tenant``) and at login, so
-        deactivation is an immediate, authoritative revocation of all their credentials."""
+        deactivation is an immediate, authoritative revocation of all their credentials; setting
+        a non-active status also revokes the user's unaccepted invitations (#1137)."""
         ...
 
     def create_invitation(self, invitation: Invitation) -> None:
@@ -988,9 +989,9 @@ class TenantRegistry(Protocol):
         self, tenant_id: str, user_id: str, invitation_id: str, password_hash: str
     ) -> bool:
         """Claim an invitation AND set the user's password + activate them as ONE unit (#648,
-        F-36). Returns True iff this call claimed the invitation - exactly one concurrent accept
-        wins (the Postgres implementation gates on a conditional ``UPDATE ... accepted_at IS
-        NULL``); a losing call changes nothing and returns False."""
+        F-36, #1137). Returns True iff this call claimed a live, unexpired invitation for a user
+        still in ``status='invited'`` - exactly one concurrent accept wins and a deactivated user
+        can never be reactivated by an invite; a losing call changes nothing and returns False."""
         ...
 
     def create_api_token(self, token: ApiToken) -> None: ...

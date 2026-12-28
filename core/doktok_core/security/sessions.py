@@ -13,9 +13,13 @@ revoke-all lever.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import jwt
 from doktok_contracts.schemas import TokenResolution
+
+if TYPE_CHECKING:
+    from doktok_contracts.ports import TenantRegistry
 
 _ALG = "HS256"
 _TYP = "access"
@@ -27,9 +31,16 @@ def issue_access_token(
     user_id: str,
     secret: str,
     ttl_seconds: int,
+    token_version: int | None = None,
     now: datetime | None = None,
 ) -> str:
-    """Mint a signed access token for ``user_id`` in ``tenant_id``, expiring in ``ttl_seconds``."""
+    """Mint a signed access token for ``user_id`` in ``tenant_id``, expiring in ``ttl_seconds``.
+
+    When given, ``token_version`` binds the token to the user's current password/session
+    generation (#1137); rotating the password bumps the stored version so previously minted
+    tokens stop resolving. Omitted by default so non-login callers mint legacy-shaped tokens
+    (treated as version 0 at verification).
+    """
     if not secret:
         raise ValueError("a signing secret is required to issue access tokens")
     issued = now or datetime.now(UTC)
@@ -40,6 +51,8 @@ def issue_access_token(
         "iat": int(issued.timestamp()),
         "exp": int((issued + timedelta(seconds=ttl_seconds)).timestamp()),
     }
+    if token_version is not None:
+        payload["tv"] = token_version
     return jwt.encode(payload, secret, algorithm=_ALG)
 
 
@@ -69,6 +82,27 @@ def decode_access_token(
     try:
         if int(payload["exp"]) <= int(current.timestamp()):
             return None
+        token_version: int | None = int(payload["tv"]) if "tv" in payload else None
+        if token_version is not None and token_version < 0:
+            return None
     except (TypeError, ValueError, KeyError):
         return None
-    return TokenResolution(tenant_id=str(payload["tenant"]), user_id=str(payload["sub"]), via="jwt")
+    return TokenResolution(
+        tenant_id=str(payload["tenant"]),
+        user_id=str(payload["sub"]),
+        via="jwt",
+        token_version=token_version,
+    )
+
+
+def session_token_version(registry: TenantRegistry, tenant_id: str, user_id: str) -> int:
+    """Look up a user's current session token version (#1137).
+
+    Concrete registries (Postgres, in-memory) expose ``get_token_version``; minimal test doubles
+    that predate session versioning fall back to version 0 (no password-change revocation).
+    """
+    getter = getattr(registry, "get_token_version", None)
+    if not callable(getter):
+        return 0
+    value = getter(tenant_id, user_id)
+    return int(value) if isinstance(value, (int, str)) else 0

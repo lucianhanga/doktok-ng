@@ -6,6 +6,9 @@ Mirrors :class:`PostgresTenantRegistry` semantics: hashed-token lookup filtered 
 
 from __future__ import annotations
 
+import threading
+from datetime import UTC, datetime
+
 from doktok_contracts.schemas import ApiToken, Invitation, Tenant, TokenResolution, User
 
 
@@ -15,6 +18,8 @@ class InMemoryTenantRegistry:
         self.users: dict[str, User] = {}
         self.tokens: dict[str, ApiToken] = {}
         self.invitations: dict[str, Invitation] = {}
+        self._token_versions: dict[tuple[str, str], int] = {}
+        self._lock = threading.RLock()
 
     def resolve_token(self, token_sha256: str) -> TokenResolution | None:
         for token in self.tokens.values():
@@ -59,9 +64,17 @@ class InMemoryTenantRegistry:
         )
 
     def set_user_password(self, tenant_id: str, user_id: str, password_hash: str) -> None:
-        user = self.users.get(user_id)
-        if user and user.tenant_id == tenant_id:
-            self.users[user_id] = user.model_copy(update={"password_hash": password_hash})
+        with self._lock:
+            user = self.users.get(user_id)
+            if user and user.tenant_id == tenant_id:
+                self.users[user_id] = user.model_copy(update={"password_hash": password_hash})
+                self._token_versions[(tenant_id, user_id)] = (
+                    self.get_token_version(tenant_id, user_id) + 1
+                )
+
+    def get_token_version(self, tenant_id: str, user_id: str) -> int:
+        """Session token version for JWT invalidation on password change (#1137)."""
+        return self._token_versions.get((tenant_id, user_id), 0)
 
     def set_user_role(self, tenant_id: str, user_id: str, role: str) -> None:
         user = self.users.get(user_id)
@@ -69,9 +82,22 @@ class InMemoryTenantRegistry:
             self.users[user_id] = user.model_copy(update={"role": role})
 
     def set_user_status(self, tenant_id: str, user_id: str, status: str) -> None:
-        user = self.users.get(user_id)
-        if user and user.tenant_id == tenant_id:
-            self.users[user_id] = user.model_copy(update={"status": status})
+        with self._lock:
+            user = self.users.get(user_id)
+            if user and user.tenant_id == tenant_id:
+                self.users[user_id] = user.model_copy(update={"status": status})
+                if status != "active":
+                    # Revoke unaccepted invitations so deactivation cannot be undone via an
+                    # outstanding invite link (#1137).
+                    stale_ids = [
+                        inv.id
+                        for inv in self.invitations.values()
+                        if inv.tenant_id == tenant_id
+                        and inv.user_id == user_id
+                        and inv.accepted_at is None
+                    ]
+                    for inv_id in stale_ids:
+                        self.invitations.pop(inv_id, None)
 
     def create_invitation(self, invitation: Invitation) -> None:
         self.invitations.setdefault(invitation.id, invitation)
@@ -83,26 +109,38 @@ class InMemoryTenantRegistry:
         return None
 
     def mark_invitation_accepted(self, invitation_id: str) -> None:
-        from datetime import UTC, datetime
-
-        inv = self.invitations.get(invitation_id)
-        if inv and inv.accepted_at is None:
-            self.invitations[invitation_id] = inv.model_copy(
-                update={"accepted_at": datetime.now(UTC)}
-            )
+        with self._lock:
+            inv = self.invitations.get(invitation_id)
+            if inv and inv.accepted_at is None:
+                self.invitations[invitation_id] = inv.model_copy(
+                    update={"accepted_at": datetime.now(UTC)}
+                )
 
     def accept_invitation(
         self, tenant_id: str, user_id: str, invitation_id: str, password_hash: str
     ) -> bool:
-        # F-36 (#648): claim + password-set + activation as one unit; an already-claimed
-        # invitation loses.
-        inv = self.invitations.get(invitation_id)
-        if inv is None or inv.accepted_at is not None:
-            return False
-        self.mark_invitation_accepted(invitation_id)
-        self.set_user_password(tenant_id, user_id, password_hash)
-        self.set_user_status(tenant_id, user_id, "active")
-        return True
+        # F-36 (#648) + #1137: claim + password-set + activation as one unit; only a live,
+        # unexpired invitation for a still-'invited' user can claim, so a deactivated user or an
+        # expired invite never reactivates.
+        with self._lock:
+            inv = self.invitations.get(invitation_id)
+            if (
+                inv is None
+                or inv.tenant_id != tenant_id
+                or inv.user_id != user_id
+                or inv.accepted_at is not None
+                or inv.expires_at <= datetime.now(UTC)
+            ):
+                return False
+            user = self.users.get(user_id)
+            if user is None or user.tenant_id != tenant_id or user.status != "invited":
+                return False
+            self.mark_invitation_accepted(invitation_id)
+            self.set_user_password(tenant_id, user_id, password_hash)
+            user_now = self.users.get(user_id)
+            if user_now is not None and user_now.tenant_id == tenant_id:
+                self.users[user_id] = user_now.model_copy(update={"status": "active"})
+            return True
 
     def create_api_token(self, token: ApiToken) -> None:
         self.tokens.setdefault(token.id, token)
@@ -112,8 +150,6 @@ class InMemoryTenantRegistry:
         return sorted(toks, key=lambda t: (t.created_at is None, t.created_at), reverse=True)
 
     def revoke_api_token(self, tenant_id: str, token_id: str) -> None:
-        from datetime import UTC, datetime
-
         token = self.tokens.get(token_id)
         if token and token.tenant_id == tenant_id and token.revoked_at is None:
             self.tokens[token_id] = token.model_copy(update={"revoked_at": datetime.now(UTC)})

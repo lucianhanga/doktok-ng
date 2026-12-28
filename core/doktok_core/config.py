@@ -220,9 +220,10 @@ class Settings(BaseSettings):
     ner_model: str = ""
 
     # Read-only MCP server (ADR-0008). The tenant it serves (must be one of DOKTOK_TENANT_TOKENS'
-    # tenants; if empty and exactly one tenant is configured, that one is used). For real read-only
-    # enforcement, point mcp_database_url at a Postgres role with only SELECT (defaults to the main
-    # DSN); the tool surface is read-only by construction regardless.
+    # tenants; if empty and exactly one tenant is configured, that one is used). Point
+    # mcp_database_url at a Postgres role with only SELECT; the MCP server also forces
+    # default_transaction_read_only=on on every SQL session, even if mcp_database_url is empty and
+    # it falls back to the main DSN.
     mcp_tenant: str = ""
     mcp_database_url: str = ""
 
@@ -278,9 +279,11 @@ class Settings(BaseSettings):
     # account (a hard lock is an account-DoS primitive). 0 disables that bucket.
     login_rate_per_minute: int = 5  # per (tenant, email)
     login_ip_rate_per_minute: int = 20  # per source IP
-    # Cap on concurrent password verifications (scrypt is memory-hard, ~tens of ms each) so login
-    # cannot be used to exhaust the sync worker pool / memory regardless of the rate limits.
-    login_max_concurrent_verifies: int = 4
+    # Cap on concurrent password verifications so login cannot exhaust memory regardless of the
+    # rate limits (#1137). Each N=2^17, r=8 scrypt verify allocates ~128 MiB: k=2 peaks at ~256 MiB
+    # on top of the ~334 MiB app baseline (~590 MiB total), well under the 768 MiB prod container
+    # memory limit; k=4 (~846 MiB peak) risked OOM. Excess requests get non-blocking 429s.
+    login_max_concurrent_verifies: int = 2
     # Honor X-Forwarded-For for the login IP key ONLY when the app sits behind a trusted proxy that
     # sets it. Off by default: otherwise a client spoofs the header to dodge the per-IP limit.
     trusted_proxy: bool = False

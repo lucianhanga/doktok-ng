@@ -20,8 +20,13 @@ from doktok_contracts.ports import AuditLogRepository, TenantRegistry
 from doktok_contracts.schemas import AuditEventType, User
 from doktok_core.audit.logger import record_activity
 from doktok_core.security.auth import hash_token
-from doktok_core.security.passwords import hash_password, validate_password, verify_password
-from doktok_core.security.sessions import issue_access_token
+from doktok_core.security.passwords import (
+    MAX_PASSWORD_LENGTH,
+    hash_password,
+    validate_password,
+    verify_password,
+)
+from doktok_core.security.sessions import issue_access_token, session_token_version
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
@@ -51,7 +56,9 @@ class LoginRequest(BaseModel):
     # email is only a lookup key here, verified against the stored password. Bounded (F-06): the
     # value feeds a rate-limiter bucket key, so it must not be arbitrarily large.
     email: str = Field(min_length=3, max_length=320)
-    password: str = Field(min_length=1)
+    # Bounded BEFORE hashing (#1137): an oversized password is rejected with 422 at schema
+    # validation, never reaching scrypt or the verification semaphore.
+    password: str = Field(min_length=1, max_length=256)
 
 
 class PublicUser(BaseModel):
@@ -173,8 +180,20 @@ def login(request: Request, body: LoginRequest, registry: Registry, audit: Audit
     # time does not reveal whether the account exists. Cap concurrent memory-hard verifications so
     # login cannot exhaust the sync worker pool.
     stored = user.password_hash if user else None
-    with request.app.state.login_verify_semaphore:
+    # Non-blocking bounded acquire (#1137): waiting on a blocking semaphore in Starlette's sync
+    # threadpool lets a cross-IP login flood pin all 40 sync worker threads. Overflow gets an
+    # immediate 429 + Retry-After before any memory-hard scrypt work runs.
+    semaphore = request.app.state.login_verify_semaphore
+    if not semaphore.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="login is busy; please retry shortly",
+            headers={"Retry-After": "1"},
+        )
+    try:
         password_ok = verify_password(body.password, stored or _DECOY_HASH)
+    finally:
+        semaphore.release()
     if user is None or not password_ok or user.status != "active":
         _audit_login(audit, request, body.tenant_id, body.email, ok=False)
         raise HTTPException(
@@ -185,15 +204,19 @@ def login(request: Request, body: LoginRequest, registry: Registry, audit: Audit
     settings = request.app.state.settings
     ttl = settings.auth_access_ttl_seconds
     token = issue_access_token(
-        tenant_id=user.tenant_id, user_id=user.id, secret=secret, ttl_seconds=ttl
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        secret=secret,
+        ttl_seconds=ttl,
+        token_version=session_token_version(registry, user.tenant_id, user.id),
     )
     _audit_login(audit, request, body.tenant_id, body.email, ok=True, user_id=user.id)
     return LoginResponse(access_token=token, expires_in=ttl, user=_public_user(user))
 
 
 class AcceptInviteRequest(BaseModel):
-    token: str = Field(min_length=1)
-    password: str = Field(min_length=1)
+    token: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
     display_name: str | None = None
 
 
@@ -215,7 +238,9 @@ def accept_invite(body: AcceptInviteRequest, registry: Registry, audit: Audit) -
     if inv is None or inv.accepted_at is not None or inv.expires_at <= datetime.now(UTC):
         raise invalid
     user = registry.get_user(inv.tenant_id, inv.user_id)
-    if user is None:
+    if user is None or user.status != "invited":
+        # Only a user still in the invited lifecycle state may activate via invite (#1137); a
+        # deactivated user whose invitation is still outstanding must never be re-activated.
         raise invalid
     # F-36 (#648): claim + password-set + activation as ONE unit - a concurrent accept that also
     # passed the pre-check loses the conditional claim and gets the same generic error.

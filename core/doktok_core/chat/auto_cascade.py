@@ -212,8 +212,7 @@ def _target_person_tokens(plan: SearchPlan) -> list[str]:
 
 
 def _gate_person_terms(plan: SearchPlan) -> tuple[list[str], list[str]]:
-    all_target = _target_person_tokens(plan)
-    target = [all_target[0]] if all_target else []
+    target = _target_person_tokens(plan)
     exclude_terms = [
         tok
         for e in plan.exclude_entities
@@ -303,7 +302,9 @@ def _stream_agentic_stage(
     inner_cits: list[Citation] = []
     inner_ranking: list[RankedChunk] = []
     inner_metrics = None
-    inner_grounded = True
+    inner_grounded = False
+    saw_error = False
+    saw_done = False
     for ev in agent_runner():
         if ev.type == "step" and ev.trace_step is not None:
             st = ev.trace_step
@@ -326,15 +327,21 @@ def _stream_agentic_stage(
             inner_ranking = ev.ranking
         elif ev.type == "metrics":
             inner_metrics = ev.metrics
+        elif ev.type == "error":
+            saw_error = True
+            inner_notes.append(f"Agentic error: {(ev.message or 'error')[:120]}")
         elif ev.type == "done":
-            inner_grounded = ev.grounded
+            saw_done = True
+            inner_grounded = bool(ev.grounded)
 
     final_inner_text = "".join(inner_parts).strip()
+    inner_grounded = inner_grounded and saw_done and not saw_error and bool(final_inner_text)
     if not final_inner_text and fallback_text:
         final_inner_text = fallback_text
         yield from _yield_text_tokens(final_inner_text)
-        if not inner_grounded:
-            inner_grounded = _looks_sufficient(final_inner_text, answer_language)
+        inner_grounded = False
+    if not inner_grounded:
+        inner_cits = []
     s7_detail = (
         "\n".join(f"Tool/judge: {n[:140]}" for n in inner_notes[-5:])
         if inner_notes
@@ -345,7 +352,7 @@ def _stream_agentic_stage(
             a7,
             detail=s7_detail[:1100],
             hit_count=len(inner_cits),
-            verdict="pass" if (inner_grounded and final_inner_text) else "fail",
+            verdict="pass" if inner_grounded else "fail",
             output_summary=f"{len(inner_cits)} sources · agentic",
         )
     )
@@ -781,9 +788,11 @@ def run_auto_cascade_stream(
             ranked6 = rag_pool_raw[: max(limit, 10)]
     else:
         ranked6 = rag_pool_raw[: max(limit, 10)]
-    deep_hits = merge_candidate_hits([ranked6, fast_hits], weights=[1.0, 0.7], cap=max(limit, 12))[
-        : max(limit, 12)
-    ]
+    cap6 = max(limit, 12)
+    seen6 = {h.chunk_id for h in ranked6}
+    extras6 = [h for h in fast_hits if h.chunk_id not in seen6]
+    deep_hits = (list(ranked6) + extras6)[:cap6]
+    rel6 = relevance_map(ranked6)
     deep_triples = _merge_triples(fast_triples, g6.triples)
 
     s6_lines = [
@@ -854,7 +863,6 @@ def run_auto_cascade_stream(
         )
     )
     if deep_sufficient:
-        rel6 = relevance_map(deep_hits)
         ranking6 = build_ranking(deep_hits, rag_pool_raw, rel6)
         cits6 = citations_for_answer(
             clean6, deep_hits, rel6, fallback_to_hits=True, include_consulted=True
@@ -899,7 +907,7 @@ def run_auto_cascade_stream(
         yield from _yield_text_tokens(fallback_ans)
     else:
         yield ChatEvent(type="token", delta=fallback_ans)
-    rel_fb = relevance_map(deep_hits)
+    rel_fb = rel6
     yield ChatEvent(type="ranking", ranking=build_ranking(deep_hits, rag_pool_raw, rel_fb))
     yield ChatEvent(
         type="sources",

@@ -9,14 +9,16 @@
 # through untouched, but anonymous callers still receive the platform credential. To turn the
 # injection off (recommended when login is enabled), leave DOKTOK_API_TOKEN empty.
 #
-# TLS (#321, #1111):
-#   - HTTP: {$DOKTOK_SITE_ADDRESS::80} -> plain HTTP on :80 (default; keeps old links working).
-#   - HTTPS: https://:443 below uses explicit LAN certificates mounted read-only at
-#     /etc/caddy/certs from deploy/generate-selfsigned-certs.sh (host DOKTOK_TLS_CERT_DIR).
-#     Devices that install and fully trust rootCA.crt get clean HTTPS and window.isSecureContext.
-#     (`tls internal` Caddy-managed local CA remains an alternative for non-iOS lab setups, or
-#     setting DOKTOK_SITE_ADDRESS to a public domain enables Let's Encrypt auto-HTTPS — note a
-#     public domain auto-HTTPS setup should not also bind this static https://:443 block.)
+# TLS (#321, #1111, #1230):
+#   - HTTP: {$DOKTOK_SITE_ADDRESS::80} below -> plain HTTP on :80 (default; keeps old links working).
+#   - This file is the shared base config. At container start docker-entrypoint.sh copies it to
+#     /tmp/caddy-runtime/Caddyfile and appends `https://:443 { tls ...; import doktok_edge }` ONLY when
+#     DOKTOK_SITE_ADDRESS is not a public domain AND both cert and key exist non-empty under
+#     /etc/caddy/certs (defaults from deploy/generate-selfsigned-certs.sh, host DOKTOK_TLS_CERT_DIR).
+#     Missing certs never block HTTP :80 — Caddy starts HTTP-only and logs a warning to run
+#     deploy/generate-selfsigned-certs.sh. A public-domain DOKTOK_SITE_ADDRESS skips the static
+#     https://:443 block so Caddy manages the domain certificate via Let's Encrypt auto-HTTPS
+#     (auto_https disable_redirects keeps HTTP reachable without redirecting).
 {
 	admin off
 	# Serve plain HTTP (:80) and LAN self-signed HTTPS (:443) side by side — never auto-redirect
@@ -103,10 +105,5 @@
 }
 
 {$DOKTOK_SITE_ADDRESS::80} {
-	import doktok_edge
-}
-
-https://:443 {
-	tls {$DOKTOK_TLS_CERT_FILE:/etc/caddy/certs/server.crt} {$DOKTOK_TLS_KEY_FILE:/etc/caddy/certs/server.key}
 	import doktok_edge
 }

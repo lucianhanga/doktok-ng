@@ -360,11 +360,15 @@ host** alternative in ADR-0020 instead of OpenAI.
     on the box (it prints `Root CA SHA-256 fingerprint` and writes `rootCA.fingerprint.txt`) and
     confirm every byte of the phone's certificate SHA-256 fingerprint matches that out-of-band
     value (delivered via SSH/console, not HTTP). Then open `https://<lan-ip>` (`window.isSecureContext === true`).
+  - If `server.crt` / `server.key` are missing (e.g. a fresh host before running the generator), the
+    Caddy entrypoint skips the `https://:443` block, logs a warning, and serves plain HTTP `:80` — it
+    does not crash-loop (#1230). Restart `caddy` after generating certs to enable `:443`.
   - `http://` is intentionally not auto-redirected (`auto_https disable_redirects`) so devices can
     bootstrap trust over HTTP and existing HTTP links keep working. Once devices trust the CA, move
     clients to `https://` and restrict plain `:80` if desired. For a public domain with Let's Encrypt,
-    set `DOKTOK_SITE_ADDRESS=<domain>` and remove/comment the static `https://:443` block so they don't
-    both bind 443. Caddy injects the bearer token at the edge, so the token-free SPA never holds it.
+    set `DOKTOK_SITE_ADDRESS=<domain>`: the entrypoint then omits the static `https://:443` block
+    automatically so Caddy manages the domain cert cleanly. Caddy injects the bearer token at the
+    edge, so the token-free SPA never holds it.
     Only Caddy's 80/443 are published; all other services are internal-only.
 - **Outbound firewall.** `DOKTOK_NO_EGRESS` gates the *app*, not the *host*. Restrict the box's
   outbound traffic to OpenAI (and DNS) with a default-deny policy — see the example at

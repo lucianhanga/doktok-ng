@@ -8,6 +8,7 @@ import {
   formatDuration,
   formatTokens,
   parseSse,
+  extractSseData,
   processingRollup,
   type ProcessingSummary,
 } from "./api";
@@ -245,7 +246,7 @@ test("chatStream sends heavy options and returns agent_mode from done event", as
     undefined,
     { forceAgentic: true, targetUserMessageId: "u-123" },
   );
-  expect(res).toEqual({ grounded: true, agentMode: "agentic" });
+  expect(res).toEqual({ grounded: true, agentMode: "agentic", completed: true });
   const init = (mockFetch.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit]>)[0][1];
   const body = JSON.parse(String(init.body)) as Record<string, unknown>;
   expect(body.force_agentic).toBe(true);
@@ -267,4 +268,123 @@ test("chatStream without heavy options omits force_agentic and target_user_messa
   const body = JSON.parse(String((mockFetch.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit]>)[0][1].body)) as Record<string, unknown>;
   expect("force_agentic" in body).toBe(false);
   expect("target_user_message_id" in body).toBe(false);
+});
+
+test("parseSse handles CRLF-only frames, lone CR and keeps trailing partial", () => {
+  const f1 = `data: ${JSON.stringify({ type: "token", delta: "a" })}\r\n\r\n`;
+  const f2 = `data: ${JSON.stringify({ type: "token", delta: "b" })}\r\r`;
+  const partial = `data: {"type":"tok`;
+  const { events, rest } = parseSse(f1 + f2 + partial);
+  expect(events.map((e) => e.delta)).toEqual(["a", "b"]);
+  expect(rest).toBe(partial);
+});
+
+test("parseSse holds a trailing CR so split CRLF across chunks never breaks or drops a frame", () => {
+  const l1 = `data: ${JSON.stringify({ type: "token", delta: "first" })}`;
+  const l2 = `data: ${JSON.stringify({ type: "token", delta: "second" })}`;
+  // Split right inside the CR of a CRLF line terminator.
+  const part1 = parseSse(l1 + "\r");
+  expect(part1.events).toEqual([]);
+  expect(part1.rest).toBe(l1 + "\r");
+
+  const part2 = parseSse(part1.rest + "\n\r\n" + l2 + "\r");
+  expect(part2.events.map((e) => e.delta)).toEqual(["first"]);
+  expect(part2.rest).toBe(l2 + "\r");
+
+  const part3 = parseSse(part2.rest + "\n\r\n");
+  expect(part3.events.map((e) => e.delta)).toEqual(["second"]);
+  expect(part3.rest).toBe("");
+});
+
+test("extractSseData joins multi-line data with newline, strips one space and skips comments/fields", () => {
+  expect(extractSseData("event: token\r\ndata: 1\ndata: 2")).toBe("1\n2");
+  expect(extractSseData(": heartbeat\ndata:  leading\ndata: second\nid: 5")).toBe(" leading\nsecond");
+  expect(extractSseData(": only-comment\nevent: token")).toBeNull();
+});
+
+test("chatStream with CRLF stream parses every event and flushes unterminated trailing done at EOF", async () => {
+  const enc = new TextEncoder();
+  const raw =
+    `data: ${JSON.stringify({ type: "token", delta: "Hello" })}\r\n\r\n` +
+    `data: ${JSON.stringify({ type: "token", delta: " world" })}\r\n\r\n` +
+    `data: ${JSON.stringify({ type: "done", grounded: true })}`; // no trailing newline at all
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      // Split inside CRLF pair of second frame boundary.
+      const cut = raw.indexOf("\r\n\r\n", 10) + 3;
+      c.enqueue(enc.encode(raw.slice(0, cut)));
+      c.enqueue(enc.encode(raw.slice(cut)));
+      c.close();
+    },
+  });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(stream, { status: 200 })));
+  const tokens: string[] = [];
+  const res = await chatStream("q", [], undefined, { onToken: (d) => tokens.push(d) });
+  expect(tokens).toEqual(["Hello", " world"]);
+  expect(res).toEqual({ grounded: true, agentMode: null, completed: true });
+});
+
+test("chatStream joins multi-line data fields with newline", async () => {
+  const enc = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(enc.encode('data: {"type":"token",\r\ndata: "delta":"multi"}\r\n\r\n'));
+      c.enqueue(enc.encode('data: {"type":"done","grounded":true}\n\n'));
+      c.close();
+    },
+  });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(stream, { status: 200 })));
+  const tokens: string[] = [];
+  const res = await chatStream("q", [], undefined, { onToken: (d) => tokens.push(d) });
+  expect(tokens).toEqual(["multi"]);
+  expect(res.completed).toBe(true);
+});
+
+test("chatStream error event followed by done(grounded=false) is completed=false with error info", async () => {
+  const enc = new TextEncoder();
+  const frames = [
+    `data: ${JSON.stringify({ type: "token", delta: "partial" })}\n\n`,
+    `data: ${JSON.stringify({ type: "error", message: "Model exploded" })}\n\n`,
+    `data: ${JSON.stringify({ type: "done", grounded: false })}\n\n`,
+  ].join("");
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+    start(c) { c.enqueue(enc.encode(frames)); c.close(); },
+  }), { status: 200 })));
+  const errs: string[] = [];
+  const res = await chatStream("q", [], undefined, { onError: (m) => errs.push(m) });
+  expect(errs).toEqual(["Model exploded"]);
+  expect(res.completed).toBe(false);
+  expect(res.grounded).toBe(false);
+  expect(res.error).toBe("Model exploded");
+});
+
+test("chatStream premature clean EOF without done is completed=false", async () => {
+  const enc = new TextEncoder();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "token", delta: "cut off" })}\n\n`));
+      c.close(); // clean close without done (e.g. proxy timeout)
+    },
+  }), { status: 200 })));
+  const res = await chatStream("q", [], undefined, {});
+  expect(res.completed).toBe(false);
+  expect(res.error).toBeTruthy();
+});
+
+test("chatStream non-OK HTTP parses JSON string detail and validation list with status preserved", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () =>
+    new Response(JSON.stringify({ detail: "Rate limit: max 5 questions per minute" }), { status: 429 }),
+  ));
+  const err1 = (await chatStream("q", [], undefined, {}).catch((e: unknown) => e)) as Error & { status?: number };
+  expect(err1).toBeInstanceOf(Error);
+  expect(err1.message).toContain("429");
+  expect(err1.message).toContain("Rate limit: max 5 questions per minute");
+  expect(err1.status).toBe(429);
+
+  vi.stubGlobal("fetch", vi.fn(async () =>
+    new Response(JSON.stringify({ detail: [{ loc: ["body", "question"], msg: "String should have at least 1 character" }] }), { status: 422 }),
+  ));
+  const err2 = (await chatStream("q", [], undefined, {}).catch((e: unknown) => e)) as Error & { status?: number };
+  expect(err2.message).toContain("question: String should have at least 1 character");
+  expect(err2.status).toBe(422);
 });

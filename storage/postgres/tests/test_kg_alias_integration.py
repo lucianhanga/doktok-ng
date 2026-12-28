@@ -79,7 +79,9 @@ def test_alias_pass_merges_and_is_stable_across_reprocess(db: Database) -> None:
     assert kg.entity_count(TENANT) == 1
     canonical = canonical_entity_id(TENANT, "ORG", MNET_FULL)
     assert kg.get_entity(TENANT, canonical) is not None
-    assert kg.get_entity(TENANT, canonical_entity_id(TENANT, "ORG", MNET)) is None
+    # Reversible fold keeps the alias node row pointing at canonical instead of deleting it (#1206).
+    folded = kg.get_entity(TENANT, canonical_entity_id(TENANT, "ORG", MNET))
+    assert folded is not None and folded.id == canonical
     assert {m.document_id for m in kg.mentions_for_entity(TENANT, canonical)} == {"d1", "d2"}
 
     # Stability: reprocessing the alias document keeps it pointed at the canonical node.

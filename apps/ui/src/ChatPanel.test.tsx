@@ -444,9 +444,11 @@ test("lists saved conversations and resumes one into the transcript", async () =
 
   render(<ChatPanel />);
   // The saved thread shows in the sidebar; clicking it restores the conversation.
-  await waitFor(() => expect(screen.getByText("prior question")).toBeInTheDocument());
-  await userEvent.click(screen.getByText("prior question"));
+  // The auto-restored transcript may already render the same text as a user bubble.
+  const threadBtn = await screen.findByTitle("prior question");
+  await userEvent.click(threadBtn);
   await waitFor(() => expect(screen.getByText(/prior answer/)).toBeInTheDocument());
+  await waitFor(() => expect(screen.getAllByText("prior question").length).toBeGreaterThanOrEqual(2));
   // Persisted reasoning is restored inside L2, collapsed to its summary bar for completed turns.
   expect(screen.getByTestId("l2-summary")).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByText(/I weighed the invoice rows\./)).not.toBeInTheDocument();

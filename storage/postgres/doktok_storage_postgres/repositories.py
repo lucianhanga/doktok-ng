@@ -23,6 +23,7 @@ from doktok_contracts.schemas import (
     Category,
     CategoryCoOccurrence,
     CategorySummary,
+    ChatAnswerVersion,
     ChatMessage,
     ChatThread,
     Citation,
@@ -4499,6 +4500,11 @@ class PostgresChatThreadRepository:
             for r in rows
         ]
 
+    _MESSAGE_COLS = (
+        "id, role, content, created_at, reasoning, citations, ranking, metrics, "
+        "steps, memories, agent_mode, previous_answers"
+    )
+
     @staticmethod
     def _to_message(r: dict[str, Any]) -> ChatMessage:
         metrics = r.get("metrics") or None
@@ -4513,15 +4519,20 @@ class PostgresChatThreadRepository:
             metrics=TurnMetrics(**metrics) if metrics else None,
             steps=list(r.get("steps") or []),
             memories=[MemorySource(**m) for m in (r.get("memories") or []) if isinstance(m, dict)],
+            agent_mode=r.get("agent_mode"),
+            previous_answers=[
+                ChatAnswerVersion(**v)
+                for v in (r.get("previous_answers") or [])
+                if isinstance(v, dict)
+            ],
         )
 
     def get_messages(self, tenant_id: str, thread_id: str) -> list[ChatMessage]:
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             rows = cur.execute(
-                "SELECT id, role, content, created_at, reasoning, citations, ranking, metrics, "
-                "steps, memories FROM chat_messages WHERE tenant_id=%s AND thread_id=%s "
-                "ORDER BY created_at, id",
+                f"SELECT {self._MESSAGE_COLS} FROM chat_messages "
+                "WHERE tenant_id=%s AND thread_id=%s ORDER BY created_at, id",
                 (tenant_id, thread_id),
             ).fetchall()
         return [self._to_message(r) for r in rows]
@@ -4539,6 +4550,7 @@ class PostgresChatThreadRepository:
         metrics: TurnMetrics | None = None,
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
+        agent_mode: str | None = None,
     ) -> ChatMessage:
         message_id = uuid.uuid4().hex
         citation_json = Json([c.model_dump() for c in (citations or [])])
@@ -4551,9 +4563,9 @@ class PostgresChatThreadRepository:
             row = cur.execute(
                 "INSERT INTO chat_messages "
                 "(id, thread_id, tenant_id, role, content, reasoning, citations, ranking, metrics, "
-                "steps, memories) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                "RETURNING id, role, content, created_at, reasoning, citations, ranking, metrics, "
-                "steps, memories",
+                "steps, memories, agent_mode) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                f"RETURNING {self._MESSAGE_COLS}",
                 (
                     message_id,
                     thread_id,
@@ -4566,6 +4578,7 @@ class PostgresChatThreadRepository:
                     metrics_json,
                     steps_json,
                     memories_json,
+                    agent_mode,
                 ),
             ).fetchone()
             # Bump the thread's activity time; seed the title from this message only while it is
@@ -4579,6 +4592,70 @@ class PostgresChatThreadRepository:
             )
         assert row is not None
         return self._to_message(row)
+
+    def replace_message_with_version(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        message_id: str,
+        *,
+        content: str,
+        reasoning: str = "",
+        citations: list[Citation] | None = None,
+        ranking: list[RankedChunk] | None = None,
+        metrics: TurnMetrics | None = None,
+        steps: list[TraceStep] | None = None,
+        memories: list[MemorySource] | None = None,
+        agent_mode: str | None = None,
+    ) -> ChatMessage | None:
+        with self._db.connection() as conn, conn.transaction():
+            cur = conn.cursor(row_factory=dict_row)
+            row = cur.execute(
+                f"SELECT {self._MESSAGE_COLS} FROM chat_messages "
+                "WHERE id=%s AND thread_id=%s AND tenant_id=%s FOR UPDATE",
+                (message_id, thread_id, tenant_id),
+            ).fetchone()
+            if row is None or row["role"] != "assistant":
+                return None
+            current = self._to_message(row)
+            snapshot = ChatAnswerVersion(
+                content=current.content,
+                reasoning=current.reasoning,
+                citations=current.citations,
+                ranking=current.ranking,
+                metrics=current.metrics,
+                steps=current.steps,
+                memories=current.memories,
+                agent_mode=current.agent_mode,
+                created_at=current.created_at,
+            )
+            previous = [*current.previous_answers, snapshot][-9:]
+            previous_json = Json([v.model_dump(mode="json") for v in previous])
+            updated_row = cur.execute(
+                "UPDATE chat_messages SET content=%s, reasoning=%s, citations=%s, ranking=%s, "
+                "metrics=%s, steps=%s, memories=%s, agent_mode=%s, previous_answers=%s "
+                f"WHERE id=%s AND thread_id=%s AND tenant_id=%s RETURNING {self._MESSAGE_COLS}",
+                (
+                    content,
+                    reasoning,
+                    Json([c.model_dump() for c in (citations or [])]),
+                    Json([rc.model_dump() for rc in (ranking or [])]),
+                    Json(metrics.model_dump() if metrics is not None else {}),
+                    Json([s.model_dump() for s in (steps or [])]),
+                    Json([m.model_dump() for m in (memories or [])]),
+                    agent_mode,
+                    previous_json,
+                    message_id,
+                    thread_id,
+                    tenant_id,
+                ),
+            ).fetchone()
+            conn.execute(
+                "UPDATE chat_threads SET updated_at = now() WHERE id=%s AND tenant_id=%s",
+                (thread_id, tenant_id),
+            )
+        assert updated_row is not None
+        return self._to_message(updated_row)
 
     def thread_exists(self, tenant_id: str, thread_id: str) -> bool:
         with self._db.connection() as conn:

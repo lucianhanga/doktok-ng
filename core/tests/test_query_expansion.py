@@ -102,3 +102,40 @@ def test_multi_query_search_surfaces_language_specific_hits() -> None:
     )
     assert any(h.chunk_id == "target" for h in out)
     assert len(r.seen) == 2
+
+
+def test_parse_search_plan_enrichment_fields_and_exclude_entities() -> None:
+    import json
+
+    raw = json.dumps(
+        {
+            "query": "Find the last Romanian passport of Viviana Cotirlea, not Magdalena",
+            "entities": ["Viviana Cotirlea", "Magdalena Cotirlea"],
+            "exclude_entities": ["Magdalena Cotirlea"],
+            "intent_kind": "document_lookup",
+            "doc_type": "passport",
+            "country_or_issuer": "Romanian",
+            "recency": "last",
+        }
+    )
+    p = parse_search_plan(raw, "fallback")
+    assert p.intent_kind == "document_lookup"
+    assert p.exclude_entities == ["Magdalena Cotirlea"]
+    assert "Magdalena Cotirlea" not in p.entities
+    assert p.entities == ["Viviana Cotirlea"]
+    assert p.doc_type == "passport" and p.country_or_issuer == "Romanian" and p.recency == "last"
+
+    legacy = parse_search_plan("{}", "fallback")
+    assert legacy.intent_kind == "fact_qa" and legacy.exclude_entities == []
+    assert legacy.doc_type is None and legacy.country_or_issuer is None and legacy.recency is None
+
+    bad_intent = parse_search_plan('{"intent_kind": "nonsense"}', "fallback")
+    assert bad_intent.intent_kind == "fact_qa"
+
+
+def test_search_plan_prompt_forbids_negated_entities_in_positive_terms() -> None:
+    from doktok_core.chat.query_expansion import SEARCH_PLAN_PROMPT
+
+    rendered = SEARCH_PLAN_PROMPT.format(question="passport Viviana not Magdalena", history="")
+    assert "exclude_entities" in rendered and "intent_kind" in rendered
+    assert "multi_hop" in rendered and "NEVER" in rendered

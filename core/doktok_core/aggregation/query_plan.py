@@ -287,7 +287,10 @@ Critical rules:
 - group_by is required for group_count ("person", "month", "year" or "category").
 - semantic_criteria: non-empty string ONLY when matching requires understanding document content
   meaning beyond structured fields and keywords (e.g. "already paid by bank transfer", "contains a
-  handwritten cancellation clause"). Otherwise null.
+  handwritten cancellation clause"). For passport/ID extremum with a nationality qualifier (e.g.
+  "Romanian passport"), set it to that country + kind (e.g. "Romanian passport", distinguishing
+  the passport document itself from arrival cards, consents or other docs mentioning passports).
+  Otherwise null.
 - Record any non-blocking assumption in assumptions (never ask a clarifying question).
 
 Answer language for recorded assumptions: {lang_name} ({lang_code}).
@@ -316,6 +319,72 @@ def build_aggregate_prompt(
     )
 
 
+_GENERIC_DOC_TYPES = frozenset(
+    {
+        "document",
+        "documents",
+        "file",
+        "files",
+        "pdf",
+        "pdfs",
+        "dokument",
+        "dokumente",
+        "datei",
+        "dateien",
+        "documente",
+        "act",
+        "acte",
+        "doc",
+        "docs",
+    }
+)
+
+_COUNTRY_CONTEXT: list[tuple[re.Pattern[str], str, list[str]]] = [
+    (
+        re.compile(r"\b(romanian|rum[aä]nisch\w*|rom[âa]n\w*)\b", re.IGNORECASE),
+        "Romanian",
+        ["deutscher reisepass", "german passport"],
+    ),
+    (
+        re.compile(r"\b(german|deutsch(?:er|e|es)?)\b", re.IGNORECASE),
+        "German",
+        ["romanian passport"],
+    ),
+    (
+        re.compile(r"\b(french|franz[öo]s\w*)\b", re.IGNORECASE),
+        "French",
+        ["german passport", "deutscher reisepass"],
+    ),
+]
+
+
+def _enrich_extremum_plan(plan: AggregatePlan, question: str) -> AggregatePlan:
+    """Extremum over a specific kind (e.g. passport) always gets a Tier B criterion.
+
+    Keyword/title SQL alone cannot distinguish the actual document from arrival cards or travel
+    documents mentioning a passport, nor reliably separate two nationalities with similar titles.
+    """
+    dt = (plan.doc_type or "").strip()
+    if plan.operation != "extremum" or not dt or dt.lower() in _GENERIC_DOC_TYPES:
+        return plan
+    country: str | None = None
+    extra_excludes: list[str] = []
+    for rx, canonical, excludes in _COUNTRY_CONTEXT:
+        if rx.search(question):
+            country = canonical
+            extra_excludes = excludes
+            break
+    label = f"{country} {dt}" if country else dt
+    criteria = (
+        f"{label} (document itself, not travel consent/arrival card/other doc mentioning {dt})"
+    )
+    if plan.semantic_criteria and plan.semantic_criteria.lower() not in criteria.lower():
+        criteria = f"{criteria}; {plan.semantic_criteria}"
+    extra_excludes.extend(["arrival card"])
+    excludes = list(dict.fromkeys([*plan.exclude_terms, *extra_excludes]))[:12]
+    return plan.model_copy(update={"semantic_criteria": criteria, "exclude_terms": excludes})
+
+
 def plan_document_aggregate(
     question: str,
     model: ChatModelProvider,
@@ -333,4 +402,5 @@ def plan_document_aggregate(
         return None
     if not isinstance(raw, str):
         return None
-    return parse_aggregate_plan(raw, question=question)
+    plan = parse_aggregate_plan(raw, question=question)
+    return _enrich_extremum_plan(plan, question) if plan is not None else None

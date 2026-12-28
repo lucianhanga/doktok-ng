@@ -122,3 +122,34 @@ def test_cursor_continuation_used_in_list_sql() -> None:
     assert "NULLS LAST" in row_sql and "d.id ASC" in row_sql
     assert "2025-01-02" in row_params and "d1" in row_params
     assert row_params[-1] == 11  # fetch limit + 1 to compute has_more
+
+
+def test_extremum_specific_kind_restricts_sql_kind_to_title_and_runs_tier_b_judge() -> None:
+    runner = _ScriptedRunner()
+    judge_prompts: list[str] = []
+
+    def judge(p: str) -> str:
+        judge_prompts.append(p)
+        return '{"keep_ids": ["d1"]}'
+
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="extremum",
+        doc_type="passport",
+        type_terms=["passport"],
+        limit=1,
+        semantic_criteria="Romanian passport (document itself)",
+    )
+    res = execute_aggregate(plan, runner, judge=judge, tenant_id="t")
+    assert res.is_tier_b is True and judge_prompts
+    sql_texts = "\n".join(sql for sql, _ in runner.calls if "documents d" in sql)
+    assert "tsv @@ to_tsquery" not in sql_texts
+    assert "doktok_fold(COALESCE(d.title, '')) LIKE" in sql_texts
+
+
+def test_count_specific_kind_still_allows_fulltext_kind_match() -> None:
+    runner = _ScriptedRunner()
+    plan = AggregatePlan(is_aggregate=True, operation="count", doc_type="passport")
+    execute_aggregate(plan, runner, tenant_id="t")
+    count_sql = next(sql for sql, _ in runner.calls if "COUNT(DISTINCT d.id)" in sql)
+    assert "tsv @@ to_tsquery" in count_sql

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from doktok_contracts.schemas import (
+    ChatAnswerVersion,
     ChatMessage,
     ChatThread,
     Citation,
@@ -134,6 +135,7 @@ class InMemoryChatThreadRepository:
         metrics: TurnMetrics | None = None,
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
+        agent_mode: str | None = None,
     ) -> ChatMessage:
         message = ChatMessage(
             id=uuid.uuid4().hex,
@@ -146,6 +148,7 @@ class InMemoryChatThreadRepository:
             metrics=metrics,
             steps=list(steps or []),
             memories=list(memories or []),
+            agent_mode=agent_mode,
         )
         self._messages.setdefault((tenant_id, thread_id), []).append(message)
         thread = self._threads.get((tenant_id, thread_id))
@@ -159,6 +162,64 @@ class InMemoryChatThreadRepository:
                 update={"updated_at": message.created_at, "title": title}
             )
         return message
+
+    def replace_message_with_version(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        message_id: str,
+        *,
+        content: str,
+        reasoning: str = "",
+        citations: list[Citation] | None = None,
+        ranking: list[RankedChunk] | None = None,
+        metrics: TurnMetrics | None = None,
+        steps: list[TraceStep] | None = None,
+        memories: list[MemorySource] | None = None,
+        agent_mode: str | None = None,
+    ) -> ChatMessage | None:
+        msgs = self._messages.get((tenant_id, thread_id))
+        if msgs is None:
+            return None
+        idx = next(
+            (i for i, m in enumerate(msgs) if m.id == message_id and m.role == "assistant"),
+            None,
+        )
+        if idx is None:
+            return None
+        current = msgs[idx]
+        snapshot = ChatAnswerVersion(
+            content=current.content,
+            reasoning=current.reasoning,
+            citations=current.citations,
+            ranking=current.ranking,
+            metrics=current.metrics,
+            steps=current.steps,
+            memories=current.memories,
+            agent_mode=current.agent_mode,
+            created_at=current.created_at,
+        )
+        previous = [*current.previous_answers, snapshot][-9:]
+        updated = current.model_copy(
+            update={
+                "content": content,
+                "reasoning": reasoning,
+                "citations": list(citations or []),
+                "ranking": list(ranking or []),
+                "metrics": metrics,
+                "steps": list(steps or []),
+                "memories": list(memories or []),
+                "agent_mode": agent_mode,
+                "previous_answers": previous,
+            }
+        )
+        msgs[idx] = updated
+        thread = self._threads.get((tenant_id, thread_id))
+        if thread is not None:
+            self._threads[(tenant_id, thread_id)] = thread.model_copy(
+                update={"updated_at": datetime.now(UTC)}
+            )
+        return updated
 
     def thread_exists(self, tenant_id: str, thread_id: str) -> bool:
         return (tenant_id, thread_id) in self._threads

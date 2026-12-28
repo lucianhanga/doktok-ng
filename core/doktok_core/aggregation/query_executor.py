@@ -300,17 +300,23 @@ def _build_where(
         tsq = build_fts_tsquery(fts_terms, max_groups=12)
         parts: list[str] = []
         p_list: list[Any] = []
-        if title_clause:
-            parts.append(title_clause)
-            p_list.extend(t_params)
-        if tsq:
-            parts.append(
-                "EXISTS (SELECT 1 FROM document_chunks c WHERE c.tenant_id = d.tenant_id "
-                "AND c.document_id = d.id AND c.tsv @@ to_tsquery('simple', %s))"
-            )
-            p_list.append(tsq)
-        clauses.append("(" + " OR ".join(parts) + ")")
-        params.extend(p_list)
+        if plan.operation == "extremum":
+            if title_clause:
+                clauses.append(title_clause)
+                params.extend(t_params)
+        else:
+            if title_clause:
+                parts.append(title_clause)
+                p_list.extend(t_params)
+            if tsq:
+                parts.append(
+                    "EXISTS (SELECT 1 FROM document_chunks c WHERE c.tenant_id = d.tenant_id "
+                    "AND c.document_id = d.id AND c.tsv @@ to_tsquery('simple', %s))"
+                )
+                p_list.append(tsq)
+            if parts:
+                clauses.append("(" + " OR ".join(parts) + ")")
+                params.extend(p_list)
 
     if excludes:
         title_excl_ors: list[str] = []
@@ -366,7 +372,11 @@ def _build_where(
 def _scope_label(w: _Where, plan: AggregatePlan) -> str:
     bits: list[str] = []
     if w.type_terms:
-        bits.append("title/filename or full-text kind match")
+        bits.append(
+            "title/filename kind match"
+            if plan.operation == "extremum"
+            else "title/filename or full-text kind match"
+        )
     else:
         bits.append("all active documents")
     if w.person_doc_ids is not None:

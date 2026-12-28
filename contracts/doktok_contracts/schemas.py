@@ -1215,9 +1215,37 @@ class ChatRequest(BaseModel):
     memory_write: bool | None = None
     # Explicit incognito (#997): no memory recall/write regardless of other flags.
     incognito: bool = False
+    force_agentic: bool = False
+    # Re-run the answer to an existing user message in place as a new answer version (#1151).
+    target_user_message_id: str | None = None
     # Optional explicit language hint for the answer ("de"/"en"/"ro" or BCP-47 tag like "de-DE"),
     # used by voice input so the answer matches the language spoken (#1003).
     query_language: str | None = None
+
+
+def _coerce_legacy_steps(value: object) -> object:
+    if isinstance(value, list):
+        return [{"kind": "step", "label": v} if isinstance(v, str) else v for v in value]
+    return value
+
+
+class ChatAnswerVersion(BaseModel):
+    """Snapshot of a prior assistant answer superseded by an in-place retry (#1151)."""
+
+    content: str
+    reasoning: str = ""
+    citations: list[Citation] = Field(default_factory=list)
+    ranking: list[RankedChunk] = Field(default_factory=list)
+    metrics: TurnMetrics | None = None
+    steps: list[TraceStep] = Field(default_factory=list)
+    memories: list[MemorySource] = Field(default_factory=list)
+    agent_mode: str | None = None
+    created_at: datetime | None = None
+
+    @field_validator("steps", mode="before")
+    @classmethod
+    def _coerce_steps(cls, value: object) -> object:
+        return _coerce_legacy_steps(value)
 
 
 class ChatMessage(BaseModel):
@@ -1240,14 +1268,18 @@ class ChatMessage(BaseModel):
     steps: list[TraceStep] = Field(default_factory=list)
     # Saved memories recalled into this answer (personal context, not document citations; ADR-0027).
     memories: list[MemorySource] = Field(default_factory=list)
+    agent_mode: str | None = None
+    previous_answers: list[ChatAnswerVersion] = Field(default_factory=list)
 
     @field_validator("steps", mode="before")
     @classmethod
     def _coerce_steps(cls, value: object) -> object:
-        # Old rows persisted plain step-label strings; coerce them to TraceStep so history loads.
-        if isinstance(value, list):
-            return [{"kind": "step", "label": v} if isinstance(v, str) else v for v in value]
-        return value
+        return _coerce_legacy_steps(value)
+
+    @field_validator("previous_answers", mode="before")
+    @classmethod
+    def _default_previous_answers(cls, value: object) -> object:
+        return [] if value is None else value
 
 
 class ChatThread(BaseModel):
@@ -1378,6 +1410,7 @@ class ChatEvent(BaseModel):
     # memory events: recalled saved memories and/or newly saved this turn (ADR-0027).
     memories: list[MemorySource] = Field(default_factory=list)
     saved_memories: list[MemorySource] = Field(default_factory=list)
+    agent_mode: str | None = None  # done/meta: effective pipeline mode (#1151)
 
 
 class DocumentContent(BaseModel):

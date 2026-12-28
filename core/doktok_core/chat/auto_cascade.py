@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 
 from doktok_contracts.ports import ChatModelProvider, GraphRetriever, Reranker, Retriever
@@ -29,10 +29,16 @@ from doktok_contracts.schemas import (
     QueryFilters,
     RankedChunk,
     SearchHit,
+    TraceStep,
 )
 
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.aggregation.query_plan import passes_aggregate_gate
+from doktok_core.chat.escalation import (
+    cited_hits_for_answer,
+    draft_gate_failure,
+    rejection_streak,
+)
 from doktok_core.chat.language import is_refusal_text, refusal_for_language
 from doktok_core.chat.pipeline_common import (
     build_answer_prompt,
@@ -47,10 +53,12 @@ from doktok_core.chat.pipeline_common import (
 )
 from doktok_core.chat.query_expansion import (
     SEARCH_PLAN_PROMPT,
+    SearchPlan,
     multi_query_search,
     parse_search_plan,
 )
 from doktok_core.rag.capabilities import match_capability, now_local
+from doktok_core.search_fold import fold_search_text
 
 _MEM_PROMPT = (
     "You check whether SAVED MEMORY ALONE can answer the user's question directly and completely.\n"
@@ -157,6 +165,209 @@ def _yield_text_tokens(text: str) -> Iterator[ChatEvent]:
         yield ChatEvent(type="token", delta=text[i : i + step])
 
 
+_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_PERSON_GENERIC = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "not",
+        "nicht",
+        "pasaport",
+        "passport",
+        "reisepass",
+        "document",
+        "last",
+        "latest",
+        "first",
+        "find",
+        "romanian",
+        "german",
+    }
+)
+_PASSPORT_GATE_TERMS = ("passport", "reisepass", "pasaport", "passeport")
+_GATE_FAILED_DETAIL = "Verification gate failed (identifier/owner/kind check) → auto-escalating."
+
+
+def _target_person_tokens(plan: SearchPlan) -> list[str]:
+    exclude_folds = [fold_search_text(e) for e in plan.exclude_entities]
+    exclude_toks = {
+        tok
+        for e in plan.exclude_entities
+        for tok in _TOKEN_RE.findall(fold_search_text(e))
+        if len(tok) >= 3
+    }
+    for entity in plan.entities:
+        ef = fold_search_text(entity)
+        if exclude_folds and any(ef in x or x in ef for x in exclude_folds):
+            continue
+        toks = [
+            t
+            for t in _TOKEN_RE.findall(fold_search_text(entity))
+            if len(t) >= 3 and t not in _PERSON_GENERIC and t not in exclude_toks
+        ]
+        if toks:
+            return toks
+    return []
+
+
+def _gate_person_terms(plan: SearchPlan) -> tuple[list[str], list[str]]:
+    all_target = _target_person_tokens(plan)
+    target = [all_target[0]] if all_target else []
+    exclude_terms = [
+        tok
+        for e in plan.exclude_entities
+        for tok in _TOKEN_RE.findall(fold_search_text(e))
+        if len(tok) >= 3 and tok not in _PERSON_GENERIC
+    ]
+    return target, list(dict.fromkeys(exclude_terms))
+
+
+def _require_doc_kind_terms(plan: SearchPlan, question: str) -> tuple[str, ...]:
+    dt = fold_search_text(plan.doc_type or "")
+    q = fold_search_text(question)
+    if dt in ("passport", "reisepass", "pasaport") or re.search(
+        r"\b(passport|reisepass|pasaport)\b", q
+    ):
+        return _PASSPORT_GATE_TERMS
+    return ()
+
+
+def _filter_candidate_hits(
+    hits: Sequence[SearchHit],
+    excluded_doc_ids: set[str],
+    exclude_entities: Sequence[str],
+    target_tokens: Sequence[str],
+) -> list[SearchHit]:
+    exclude_names = [fold_search_text(e) for e in exclude_entities if fold_search_text(e)]
+    if not excluded_doc_ids and not exclude_names:
+        return list(hits)
+    out: list[SearchHit] = []
+    for h in hits:
+        if h.document_id in excluded_doc_ids:
+            continue
+        if exclude_names:
+            blob = fold_search_text(f"{h.title or ''} {h.snippet or ''} {h.text or ''}")
+            if any(name in blob for name in exclude_names) and not any(
+                tok in blob for tok in target_tokens
+            ):
+                continue
+        out.append(h)
+    return out
+
+
+def _draft_extra_context(
+    standalone: str,
+    question: str,
+    *,
+    feedback_notes: Sequence[str],
+    history: Sequence[ChatTurn],
+    excluded_doc_ids: Collection[str],
+    corrective: bool,
+) -> str:
+    lines: list[str] = []
+    if standalone != question:
+        lines.append(f"Standalone search query: {standalone}")
+    notes = [" ".join(n.split())[:300] for n in feedback_notes if str(n).strip()][:6]
+    if notes:
+        lines.append("User corrections / feedback on previous answers (data, address these):")
+        lines.extend(f"- {n}" for n in notes)
+    if corrective or notes or excluded_doc_ids:
+        prior = [t.content for t in history if t.role == "assistant"][-2:]
+        for p in prior:
+            lines.append(
+                "Previously rejected answer (do not repeat this result): "
+                f"„{' '.join(p.split())[:300]}“"
+            )
+        if corrective or excluded_doc_ids:
+            lines.append("Do NOT cite or reuse excluded documents.")
+    return "\n".join(lines)
+
+
+def _stream_agentic_stage(
+    a7: TraceStep,
+    tr: TraceTimer,
+    t0: float,
+    agent_runner: Callable[[], Iterator[ChatEvent]],
+    *,
+    overhead_tokens: int,
+    rewritten: str | None,
+    answer_language: str | None,
+    fallback_hits: Sequence[SearchHit] = (),
+    fallback_pool: Sequence[SearchHit] = (),
+    fallback_text: str = "",
+) -> Iterator[ChatEvent]:
+    yield step_start_event(a7)
+    inner_parts: list[str] = []
+    inner_notes: list[str] = []
+    inner_cits: list[Citation] = []
+    inner_ranking: list[RankedChunk] = []
+    inner_metrics = None
+    inner_grounded = True
+    for ev in agent_runner():
+        if ev.type == "step" and ev.trace_step is not None:
+            st = ev.trace_step
+            line = st.label + (f": {st.detail}" if st.detail else "")
+            line = " ".join(line.split())
+            if line and (not inner_notes or inner_notes[-1] != line):
+                inner_notes.append(line)
+                if len(inner_notes) > 10:
+                    inner_notes.pop(0)
+            yield ChatEvent(type="step", trace_step=st, delta=st.label)
+            yield ChatEvent(type="step_progress", step_id=a7.id, delta=f"• {line}\n")
+        elif ev.type == "step_start" and ev.trace_step is not None:
+            yield ChatEvent(type="step_start", trace_step=ev.trace_step)
+        elif ev.type == "token":
+            inner_parts.append(ev.delta)
+            yield ChatEvent(type="token", delta=ev.delta)
+        elif ev.type == "sources":
+            inner_cits = ev.citations
+        elif ev.type == "ranking":
+            inner_ranking = ev.ranking
+        elif ev.type == "metrics":
+            inner_metrics = ev.metrics
+        elif ev.type == "done":
+            inner_grounded = ev.grounded
+
+    final_inner_text = "".join(inner_parts).strip()
+    if not final_inner_text and fallback_text:
+        final_inner_text = fallback_text
+        yield from _yield_text_tokens(final_inner_text)
+        if not inner_grounded:
+            inner_grounded = _looks_sufficient(final_inner_text, answer_language)
+    s7_detail = (
+        "\n".join(f"Tool/judge: {n[:140]}" for n in inner_notes[-5:])
+        if inner_notes
+        else "Agentic answer produced."
+    )
+    yield step_event(
+        tr.end(
+            a7,
+            detail=s7_detail[:1100],
+            hit_count=len(inner_cits),
+            verdict="pass" if (inner_grounded and final_inner_text) else "fail",
+            output_summary=f"{len(inner_cits)} sources · agentic",
+        )
+    )
+    if not inner_cits and fallback_hits and inner_grounded:
+        inner_cits = citations_for_answer(
+            final_inner_text,
+            fallback_hits,
+            relevance_map(fallback_hits),
+            fallback_to_hits=True,
+            include_consulted=True,
+        )
+        inner_ranking = build_ranking(fallback_hits, fallback_pool, relevance_map(fallback_hits))
+    yield ChatEvent(type="ranking", ranking=inner_ranking)
+    yield ChatEvent(type="sources", citations=inner_cits)
+    yield ChatEvent(
+        type="metrics",
+        metrics=inner_metrics
+        or turn_metrics(t0, overhead_tokens=overhead_tokens, rewritten_query=rewritten),
+    )
+    yield ChatEvent(type="done", grounded=inner_grounded)
+
+
 def run_auto_cascade_stream(
     tenant_id: str,
     question: str,
@@ -174,6 +385,9 @@ def run_auto_cascade_stream(
     cr_min_score: float = 0.25,
     answer_language: str | None = None,
     agent_runner: Callable[[], Iterator[ChatEvent]] | None = None,
+    exclude_document_ids: Collection[str] = (),
+    feedback_notes: Sequence[str] = (),
+    enable_agentic: bool = True,
 ) -> Iterator[ChatEvent]:
     question = question.strip()
     t0 = time.monotonic()
@@ -218,6 +432,62 @@ def run_auto_cascade_stream(
     rewritten = standalone if standalone != question else None
     yield ChatEvent(type="meta", rewritten_query=rewritten, filters=plan.filters)
     overhead_tokens = u1_usage.total_tokens if u1_usage else 0
+
+    streak = rejection_streak(question, history)
+    target_person_terms, exclude_person_terms = _gate_person_terms(plan)
+    target_tokens = _target_person_tokens(plan)
+    require_doc_kind = _require_doc_kind_terms(plan, question)
+    excluded_doc_set = set(exclude_document_ids)
+    can_agentic = enable_agentic and agent_runner is not None
+
+    if streak >= 2:
+        route = tr.begin(
+            "route",
+            "Escalated to Agentic (repeated correction)",
+            detail="Repeated user rejection — skipping draft ladder.",
+        )
+        yield step_start_event(route)
+        yield step_event(tr.end(route, detail="Escalated after repeated correction."))
+        if can_agentic and agent_runner is not None:
+            a7_early = tr.begin(
+                "tool",
+                "Agentic investigation (tools · web · judge)",
+                detail="Calling tools, internet/document cross-checks and judge…",
+            )
+            yield from _stream_agentic_stage(
+                a7_early,
+                tr,
+                t0,
+                agent_runner,
+                overhead_tokens=overhead_tokens,
+                rewritten=rewritten,
+                answer_language=answer_language,
+            )
+            return
+
+    if plan.intent_kind == "multi_hop" and can_agentic and agent_runner is not None:
+        route = tr.begin(
+            "route",
+            "Complex multi-part question → Agentic",
+            detail="Plan classified as multi_hop — routing directly to tool agent.",
+        )
+        yield step_start_event(route)
+        yield step_event(tr.end(route, detail="Complex multi-part question routed to Agentic."))
+        a7_multi = tr.begin(
+            "tool",
+            "Agentic investigation (tools · web · judge)",
+            detail="Calling tools, internet/document cross-checks and judge…",
+        )
+        yield from _stream_agentic_stage(
+            a7_multi,
+            tr,
+            t0,
+            agent_runner,
+            overhead_tokens=overhead_tokens,
+            rewritten=rewritten,
+            answer_language=answer_language,
+        )
+        return
 
     # ---- Stage 2: check memory for a direct answer (LLM) ----
     mem_texts = _safe_memories(recall_memories, standalone or question)
@@ -270,7 +540,7 @@ def run_auto_cascade_stream(
     yield step_event(
         tr.end(m2, detail="\n".join(s2_lines), usage=mem_usage, hit_count=len(mem_texts))
     )
-    if mem_sufficient:
+    if mem_sufficient and streak == 0:
         overhead_tokens += mem_usage.total_tokens if mem_usage else 0
         yield from _yield_text_tokens(mem_answer)
         m_mem = turn_metrics(
@@ -327,7 +597,16 @@ def run_auto_cascade_stream(
         fts_hits = f_fts.result()
         g_res = f_graph.result()
 
-    fast_groups: list[Sequence[SearchHit]] = [primary_hits, g_res.hits]
+    primary_hits = _filter_candidate_hits(
+        primary_hits, excluded_doc_set, plan.exclude_entities, target_tokens
+    )
+    fts_hits = _filter_candidate_hits(
+        fts_hits, excluded_doc_set, plan.exclude_entities, target_tokens
+    )
+    g_hits = _filter_candidate_hits(
+        g_res.hits, excluded_doc_set, plan.exclude_entities, target_tokens
+    )
+    fast_groups: list[Sequence[SearchHit]] = [primary_hits, g_hits]
     fast_weights = [1.0, 0.85]
     if fts_hits:
         fast_groups.append(fts_hits)
@@ -365,7 +644,12 @@ def run_auto_cascade_stream(
     fast_answer = ""
     fast_sufficient = False
     fast_usage = None
-    if fast_hits or fast_triples:
+    fast_gate_reason: str | None = None
+    if streak == 1:
+        s5_lines = [
+            "Fast draft skipped after first user correction — going to Deep with exclusions.",
+        ]
+    else:
         prompt5 = (
             build_answer_prompt(
                 question,
@@ -374,36 +658,53 @@ def run_auto_cascade_stream(
                 memories=mem_texts,
                 history=history,
                 concise=True,
-                extra_context=f"Standalone search query: {standalone}"
-                if standalone != question
-                else "",
+                extra_context=_draft_extra_context(
+                    standalone,
+                    question,
+                    feedback_notes=feedback_notes,
+                    history=history,
+                    excluded_doc_ids=excluded_doc_set,
+                    corrective=streak >= 1,
+                ),
                 answer_language=answer_language,
             )
             + _SUFFIX_RULE
         )
         parts5: list[str] = []
-        for chunk in stream_model(answer_model, prompt5, think=False):
-            if chunk.kind == "answer" and chunk.text:
-                parts5.append(chunk.text)
-                yield ChatEvent(type="step_progress", step_id=c5.id, delta=chunk.text)
-        raw5 = "".join(parts5).strip()
-        clean5, mark5 = _strip_marker(raw5)
-        fast_usage = get_usage(answer_model)
-        fast_answer = clean5
-        fast_sufficient = (
-            mark5 == "yes" if mark5 is not None else _looks_sufficient(clean5, answer_language)
-        ) and not is_refusal_text(clean5, answer_language)
+        if fast_hits or fast_triples:
+            for chunk in stream_model(answer_model, prompt5, think=False):
+                if chunk.kind == "answer" and chunk.text:
+                    parts5.append(chunk.text)
+                    yield ChatEvent(type="step_progress", step_id=c5.id, delta=chunk.text)
+            raw5 = "".join(parts5).strip()
+            clean5, mark5 = _strip_marker(raw5)
+            fast_usage = get_usage(answer_model)
+            fast_answer = clean5
+            fast_sufficient = (
+                mark5 == "yes" if mark5 is not None else _looks_sufficient(clean5, answer_language)
+            ) and not is_refusal_text(clean5, answer_language)
+            if fast_sufficient:
+                fast_gate_reason = draft_gate_failure(
+                    fast_answer,
+                    cited_hits_for_answer(fast_answer, fast_hits),
+                    target_person_terms=target_person_terms,
+                    exclude_person_terms=exclude_person_terms,
+                    require_doc_kind=require_doc_kind,
+                )
+                fast_sufficient = fast_gate_reason is None
 
-    s5_lines = [
-        f"Draft: „{' '.join(fast_answer.split())[:200]}“"
-        if fast_answer
-        else "No draft (empty Fast evidence).",
-        (
-            "Self-check: grounded and complete → answering now."
-            if fast_sufficient
-            else "Self-check: incomplete / missing facts → auto-continuing to Deep RAG."
-        ),
-    ]
+        s5_lines = [
+            f"Draft: „{' '.join(fast_answer.split())[:200]}“"
+            if fast_answer
+            else "No draft (empty Fast evidence).",
+            (
+                "Self-check: grounded and complete → answering now."
+                if fast_sufficient
+                else "Self-check: incomplete / missing facts → auto-continuing to Deep RAG."
+            ),
+        ]
+        if fast_gate_reason is not None:
+            s5_lines.append(_GATE_FAILED_DETAIL)
     yield step_event(
         tr.end(
             c5,
@@ -459,8 +760,17 @@ def run_auto_cascade_stream(
         rag_wide = f_wide.result()
         g6 = f_g6.result()
 
+    rag_primary = _filter_candidate_hits(
+        rag_primary, excluded_doc_set, plan.exclude_entities, target_tokens
+    )
+    rag_wide = _filter_candidate_hits(
+        rag_wide, excluded_doc_set, plan.exclude_entities, target_tokens
+    )
+    g6_hits = _filter_candidate_hits(
+        g6.hits, excluded_doc_set, plan.exclude_entities, target_tokens
+    )
     rag_pool_raw = merge_candidate_hits(
-        [rag_primary, fast_pool, rag_wide, g6.hits],
+        [rag_primary, fast_pool, rag_wide, g6_hits],
         weights=[1.0, 0.8, 0.8, 0.9],
         cap=max(retrieve_k * 2, 60),
     )
@@ -488,9 +798,14 @@ def run_auto_cascade_stream(
             memories=mem_texts,
             history=history,
             concise=False,
-            extra_context=f"Standalone search query: {standalone}"
-            if standalone != question
-            else "",
+            extra_context=_draft_extra_context(
+                standalone,
+                question,
+                feedback_notes=feedback_notes,
+                history=history,
+                excluded_doc_ids=excluded_doc_set,
+                corrective=streak >= 1,
+            ),
             answer_language=answer_language,
         )
         + _SUFFIX_RULE
@@ -509,6 +824,16 @@ def run_auto_cascade_stream(
         and (mark6 == "yes" if mark6 is not None else _looks_sufficient(clean6, answer_language))
         and not is_refusal_text(clean6, answer_language)
     )
+    deep_gate_reason: str | None = None
+    if deep_sufficient:
+        deep_gate_reason = draft_gate_failure(
+            clean6,
+            cited_hits_for_answer(clean6, deep_hits),
+            target_person_terms=target_person_terms,
+            exclude_person_terms=exclude_person_terms,
+            require_doc_kind=require_doc_kind,
+        )
+        deep_sufficient = deep_gate_reason is None
 
     s6_lines.append(f"Draft: „{' '.join(clean6.split())[:180]}“" if clean6 else "Draft empty.")
     s6_lines.append(
@@ -516,6 +841,8 @@ def run_auto_cascade_stream(
         if deep_sufficient
         else "Self-check: still incomplete → auto-escalating to Agentic."
     )
+    if deep_gate_reason is not None:
+        s6_lines.append(_GATE_FAILED_DETAIL)
     yield step_event(
         tr.end(
             r6,
@@ -550,75 +877,21 @@ def run_auto_cascade_stream(
         "Agentic investigation (tools · web · judge)",
         detail="Calling tools, internet/document cross-checks and judge…",
     )
-    yield step_start_event(a7)
-
-    if agent_runner is not None:
-        inner_parts: list[str] = []
-        inner_notes: list[str] = []
-        inner_cits: list[Citation] = []
-        inner_ranking: list[RankedChunk] = []
-        inner_metrics = None
-        inner_grounded = True
-        for ev in agent_runner():
-            if ev.type in ("step", "step_start") and ev.trace_step is not None:
-                st = ev.trace_step
-                line = st.label + (f": {st.detail}" if st.detail else "")
-                line = " ".join(line.split())
-                if line and (not inner_notes or inner_notes[-1] != line):
-                    inner_notes.append(line)
-                    if len(inner_notes) > 10:
-                        inner_notes.pop(0)
-                    yield ChatEvent(type="step_progress", step_id=a7.id, delta=f"• {line}\n")
-            elif ev.type == "token":
-                inner_parts.append(ev.delta)
-                yield ChatEvent(type="token", delta=ev.delta)
-            elif ev.type == "sources":
-                inner_cits = ev.citations
-            elif ev.type == "ranking":
-                inner_ranking = ev.ranking
-            elif ev.type == "metrics":
-                inner_metrics = ev.metrics
-            elif ev.type == "done":
-                inner_grounded = ev.grounded
-            # Suppress inner meta/done/sources to keep one coherent outer lifecycle.
-
-        final_inner_text = "".join(inner_parts).strip()
-        if not final_inner_text and clean6:
-            final_inner_text = clean6
-            yield from _yield_text_tokens(final_inner_text)
-            if not inner_grounded:
-                inner_grounded = _looks_sufficient(final_inner_text, answer_language)
-        s7_detail = (
-            "\n".join(f"Tool/judge: {n[:140]}" for n in inner_notes[-5:])
-            if inner_notes
-            else "Agentic answer produced."
+    if can_agentic and agent_runner is not None:
+        yield from _stream_agentic_stage(
+            a7,
+            tr,
+            t0,
+            agent_runner,
+            overhead_tokens=overhead_tokens,
+            rewritten=rewritten,
+            answer_language=answer_language,
+            fallback_hits=deep_hits,
+            fallback_pool=rag_pool_raw,
+            fallback_text=clean6,
         )
-        yield step_event(
-            tr.end(
-                a7,
-                detail=s7_detail[:1100],
-                hit_count=len(inner_cits),
-                output_summary=f"{len(inner_cits)} sources",
-            )
-        )
-        if not inner_cits and deep_hits:
-            inner_cits = citations_for_answer(
-                final_inner_text,
-                deep_hits,
-                relevance_map(deep_hits),
-                fallback_to_hits=True,
-                include_consulted=True,
-            )
-            inner_ranking = build_ranking(deep_hits, rag_pool_raw, relevance_map(deep_hits))
-        yield ChatEvent(type="ranking", ranking=inner_ranking)
-        yield ChatEvent(type="sources", citations=inner_cits)
-        yield ChatEvent(
-            type="metrics",
-            metrics=inner_metrics
-            or turn_metrics(t0, overhead_tokens=overhead_tokens, rewritten_query=rewritten),
-        )
-        yield ChatEvent(type="done", grounded=inner_grounded)
         return
+    yield step_start_event(a7)
 
     # Fallback when no agent runner is wired: emit best deep answer or graceful refusal.
     fallback_ans = clean6 if clean6 else refusal_for_language(answer_language)

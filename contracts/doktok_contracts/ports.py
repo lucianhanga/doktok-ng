@@ -1499,7 +1499,28 @@ class ChatThreadRepository(Protocol):
         metrics: TurnMetrics | None = None,
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
+        agent_mode: str | None = None,
     ) -> ChatMessage: ...
+    def replace_message_with_version(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        message_id: str,
+        *,
+        content: str,
+        reasoning: str = "",
+        citations: list[Citation] | None = None,
+        ranking: list[RankedChunk] | None = None,
+        metrics: TurnMetrics | None = None,
+        steps: list[TraceStep] | None = None,
+        memories: list[MemorySource] | None = None,
+        agent_mode: str | None = None,
+    ) -> ChatMessage | None:
+        """Replace an assistant message with a new version, archiving its current answer in
+        ``previous_answers`` (oldest to newest, at most the latest 9 kept). Returns None if the
+        message is missing or not an assistant message in this thread."""
+        ...
+
     def thread_exists(self, tenant_id: str, thread_id: str) -> bool: ...
     def delete_thread(self, tenant_id: str, thread_id: str) -> None: ...
     def delete_messages_from(self, tenant_id: str, thread_id: str, message_id: str) -> int:

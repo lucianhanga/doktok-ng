@@ -146,3 +146,48 @@ def test_threads_are_tenant_scoped_and_deletable(db: Database) -> None:
     repo.delete_thread(TENANT, mine.id)
     assert repo.thread_exists(TENANT, mine.id) is False
     assert repo.get_messages(TENANT, mine.id) == []  # messages cascade-deleted
+
+
+def test_replace_message_with_version_atomic_order_and_cap(db: Database) -> None:
+    from psycopg.rows import dict_row
+
+    repo = PostgresChatThreadRepository(db)
+    thread = repo.create_thread(TENANT)
+    with db.connection() as conn:
+        cur = conn.cursor(row_factory=dict_row)
+        cols = {
+            r["column_name"]: r
+            for r in cur.execute(
+                "SELECT column_name, is_nullable, column_default FROM information_schema.columns "
+                "WHERE table_name = 'chat_messages' "
+                "AND column_name IN ('agent_mode', 'previous_answers')"
+            ).fetchall()
+        }
+        assert set(cols) == {"agent_mode", "previous_answers"}
+        assert cols["agent_mode"]["is_nullable"] == "YES"
+        assert cols["previous_answers"]["is_nullable"] == "NO"
+        assert "[]" in str(cols["previous_answers"]["column_default"])
+
+    repo.append_message(TENANT, thread.id, "user", "Find Viviana passport")
+    first = repo.append_message(TENANT, thread.id, "assistant", "ans 0", agent_mode="auto")
+    tail = repo.append_message(TENANT, thread.id, "user", "this is the german one")
+
+    upd = repo.replace_message_with_version(
+        TENANT, thread.id, first.id, content="ans 1", agent_mode="agentic"
+    )
+    assert upd is not None and upd.previous_answers[0].content == "ans 0"
+    assert upd.previous_answers[0].agent_mode == "auto"
+    assert upd.previous_answers[0].created_at == first.created_at
+    for i in range(2, 13):
+        upd = repo.replace_message_with_version(
+            TENANT, thread.id, first.id, content=f"ans {i}", agent_mode="agentic"
+        )
+        assert upd is not None
+
+    assert len(upd.previous_answers) == 9
+    assert [v.content for v in upd.previous_answers] == [f"ans {i}" for i in range(3, 12)]
+    msgs = repo.get_messages(TENANT, thread.id)
+    assert [m.id for m in msgs] == [msgs[0].id, first.id, tail.id]
+    assert msgs[1].content == "ans 12" and msgs[1].created_at == first.created_at
+    assert repo.replace_message_with_version(TENANT, thread.id, msgs[0].id, content="x") is None
+    assert repo.replace_message_with_version("test-other", thread.id, first.id, content="x") is None

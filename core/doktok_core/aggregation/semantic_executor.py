@@ -222,7 +222,9 @@ def execute_semantic_aggregate(
         )
 
     # Deterministic title-kind narrowing step (DFA narrowing) with rollback on zero-collapse.
-    if w.type_terms and candidates:
+    # Skipped for extremum: SQL prefilter is broadened to chunk FTS for Tier B extremum so the
+    # semantic judge can compare topical letters whose titles omit the kind word.
+    if plan.operation != "extremum" and w.type_terms and candidates:
         before_ids = [it.document_id for it in candidates]
         narrowed_items = [it for it in candidates if _matches_kind_title(it, w.type_terms)]
         narrowed_ids = [it.document_id for it in narrowed_items]

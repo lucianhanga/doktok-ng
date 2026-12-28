@@ -168,6 +168,18 @@ _TIER_B_PARTIAL: dict[str, str] = {
     ),
 }
 
+_TIER_B_EXTREMUM_HEADER: dict[str, str] = {
+    "en": "{order_word} matching document ({kind}{entity}); verified matches: {total}.",
+    "de": "{order_word} passendes Dokument ({kind}{entity}); bestätigte Treffer: {total}.",
+    "ro": "{order_word} document potrivit ({kind}{entity}); potriviri verificate: {total}.",
+}
+
+_TIER_B_CANDIDATES_FULL: dict[str, str] = {
+    "en": "Candidates checked: {m} of {t} (all verified).",
+    "de": "Kandidatenprüfung: {m} von {t} vollständig geprüft.",
+    "ro": "Candidați verificați: {m} din {t} (toți verificați).",
+}
+
 _EXT_TITLE = {
     "en": {"desc": "Latest", "asc": "First"},
     "de": {"desc": "Letztes", "asc": "Erstes"},
@@ -248,6 +260,22 @@ def format_aggregate_text(
         m = result.candidates_checked
         t = result.candidates_total
         u = max(0, t - m)
+        if plan.operation == "extremum" and result.items:
+            order_word = _EXT_TITLE[lang]["asc" if plan.order == "asc" else "desc"]
+            body = _TIER_B_EXTREMUM_HEADER[lang].format(
+                order_word=order_word, kind=kind, entity=ent, total=k
+            )
+            lines = [_item_line(i, it) for i, it in enumerate(result.items, start=1)]
+            body += "\n\n" + "\n".join(lines)
+            if result.has_more:
+                body += "\n\n" + L["more_pages"].format(returned=result.returned_count, total=k)
+            if result.all_candidates_checked and m >= t and u == 0:
+                body += "\n\n" + _TIER_B_CANDIDATES_FULL[lang].format(m=m, t=t)
+            else:
+                body += "\n\n" + _TIER_B_PARTIAL[lang].format(k=k, m=m, u=u, t=t)
+            if plan.time_field == "document_date" and result.null_date_count:
+                body += "\n\n" + L["null_date"].format(n=result.null_date_count)
+            return body + _notes_block(plan, result, lang)
         if result.all_candidates_checked and m >= t and u == 0:
             body = _TIER_B_FULL[lang].format(k=k, t=t)
         else:

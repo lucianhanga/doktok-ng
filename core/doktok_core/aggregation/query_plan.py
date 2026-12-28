@@ -280,9 +280,12 @@ Critical rules:
   (e.g. for passports ["Abholschein", "Quittung", "Antrag"]). Never put the kind term itself here.
 - entity: person or organization name to filter by, WITHOUT honorifics/titles — omit "Herr",
   "Herrn",
-  "Frau", "Dr.", "Prof.", "Mr", "Mrs", "Ms" ("Herr Keilmann" -> "Keilmann", "Dr. med. Keilmann" ->
-  "Keilmann"); entity_role "person"/"owner"/"holder" restricts to that person's documents,
-  "mention"/"org" matches mention semantics.
+  "Frau", "Dr.", "Prof.", "Mr", "Mrs", "Ms" and combined honorific prefixes ("Herr Dr", "Frau Prof.
+  Dr.", "Herrn Dr.") so only the bare name remains ("Herr Keilmann" -> "Keilmann", "Dr. med.
+  Keilmann" -> "Keilmann", "Herr Dr Keilmann" -> "Keilmann", "Frau Prof. Dr. Müller" -> "Müller");
+  entity_role "person"/"owner"/"holder" restricts to that person's documents, "mention"/"org"
+  matches mention semantics. Recorded assumptions must also refer to that clean bare entity name
+  ("Keilmann"), never repeat raw honorific strings such as "Herr Dr Keilmann".
 - Noisy German voice/STT word order or grammar ("suche mich für die letzte Brief für Herr Keilmann
   dieser Monat"): normalize to the intended kind ("Brief"), entity and time range without inventing
   extra tags, categories or filters that were not clearly requested.
@@ -296,8 +299,13 @@ Critical rules:
   handwritten cancellation clause"). For passport/ID extremum with a nationality qualifier (e.g.
   "Romanian passport"), set it to that country + kind (e.g. "Romanian passport", distinguishing
   the passport document itself from arrival cards, consents or other docs mentioning passports).
+  For find/latest-by-topic requests ("suche mich letzte Brief über Daniel für Herr Dr Keilmann",
+  "last letter regarding Daniel for Keilmann"), set operation="extremum", limit=1, order="desc"
+  for last/latest ("asc" for first/oldest), and set semantic_criteria to the topic relationship
+  (e.g. "letter about Daniel" or "Brief über Daniel"), NOT merely the generic kind word "Brief".
   Otherwise null.
-- Record any non-blocking assumption in assumptions (never ask a clarifying question).
+- Record any non-blocking assumption in assumptions (never ask a clarifying question), phrased
+  with the cleaned bare entity name without honorifics.
 
 Answer language for recorded assumptions: {lang_name} ({lang_code}).
 

@@ -4,8 +4,9 @@ from pathlib import Path
 
 import pytest
 from doktok_api.main import create_app
-from doktok_contracts.ports import DocumentRepository
+from doktok_contracts.ports import AuditLogRepository, DocumentRepository
 from doktok_contracts.schemas import Document, DocumentStatus
+from doktok_core.audit.inmemory import InMemoryAuditLogRepository
 from doktok_core.config import Settings
 from doktok_core.documents.inmemory import InMemoryDocumentRepository
 from doktok_core.registry import build_registry
@@ -40,6 +41,7 @@ def _client(storage_path: str, *, metadata: dict[str, object] | None = None) -> 
     repo.add(doc)
     registry = build_registry()
     registry.register(DocumentRepository, repo)  # type: ignore[type-abstract]
+    registry.register(AuditLogRepository, InMemoryAuditLogRepository())  # type: ignore[type-abstract]
     settings = Settings(env="test", tenant_tokens=TOKENS, _env_file=None)  # type: ignore[call-arg]
     return TestClient(create_app(settings=settings, registry=registry))
 

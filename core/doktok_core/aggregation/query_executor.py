@@ -391,7 +391,7 @@ def _build_where(
         tsq = build_fts_tsquery(fts_terms, max_groups=12)
         parts: list[str] = []
         p_list: list[Any] = []
-        if plan.operation == "extremum":
+        if plan.operation == "extremum" and not plan.semantic_criteria:
             if title_clause:
                 clauses.append(title_clause)
                 params.extend(t_params)

@@ -229,6 +229,7 @@ export interface DictationOptions {
   continuous?: boolean;
   autoRestart?: boolean;
   restartDelayMs?: number;
+  silenceAutoStopMs?: number;
   ctor?: SpeechRecognitionStaticLike | null;
   secureContext?: boolean;
 }
@@ -238,6 +239,8 @@ export class VoiceDictationSession {
   private readonly cb: DictationCallbacks;
   private rec: SpeechRecognitionInstanceLike | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private silenceTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastHeardText = "";
   private committedBase = "";
   private instanceFinal = "";
   private currentInterim = "";
@@ -271,6 +274,7 @@ export class VoiceDictationSession {
     this.committedBase = "";
     this.instanceFinal = "";
     this.currentInterim = "";
+    this.lastHeardText = "";
     this.wantActive = true;
     this.fatalError = false;
     this.endEmitted = false;
@@ -294,7 +298,10 @@ export class VoiceDictationSession {
     }
 
     rec.onstart = () => {
-      if (this.wantActive) this.cb.onStart?.();
+      if (this.wantActive) {
+        this.scheduleSilenceTimer();
+        this.cb.onStart?.();
+      }
     };
 
     rec.onresult = (ev: SpeechResultEventLike) => {
@@ -302,7 +309,12 @@ export class VoiceDictationSession {
       const parsed = readTranscriptResults(ev.results);
       this.instanceFinal = parsed.finalText;
       this.currentInterim = parsed.interimText;
-      this.cb.onUpdate?.(this.fullText(), this.currentInterim);
+      const full = this.fullText();
+      if (full !== this.lastHeardText) {
+        this.lastHeardText = full;
+        this.scheduleSilenceTimer();
+      }
+      this.cb.onUpdate?.(full, this.currentInterim);
     };
 
     rec.onerror = (ev: SpeechErrorEventLike) => {
@@ -313,6 +325,7 @@ export class VoiceDictationSession {
         this.fatalError = true;
         this.wantActive = false;
         this.clearRestartTimer();
+        this.clearSilenceTimer();
         const msg = friendlySpeechError(
           code,
           this.opts.secureContext ?? (typeof window !== "undefined" ? window.isSecureContext : true),
@@ -322,6 +335,7 @@ export class VoiceDictationSession {
     };
 
     rec.onend = () => {
+      this.clearSilenceTimer();
       if (this.fatalError) {
         this.emitEndOnce();
         return;
@@ -353,6 +367,7 @@ export class VoiceDictationSession {
     this.rec = rec;
     try {
       rec.start();
+      this.scheduleSilenceTimer();
       return true;
     } catch {
       // InvalidStateError can happen if start() races an internal browser transition; retry once on tick.
@@ -377,6 +392,24 @@ export class VoiceDictationSession {
     }
   }
 
+  private clearSilenceTimer(): void {
+    if (this.silenceTimer !== null) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+  }
+
+  private scheduleSilenceTimer(): void {
+    this.clearSilenceTimer();
+    const ms = this.opts.silenceAutoStopMs;
+    if (!ms || ms <= 0 || !this.wantActive || this.fatalError) return;
+    this.silenceTimer = setTimeout(() => {
+      this.silenceTimer = null;
+      if (!this.wantActive || this.fatalError) return;
+      if (this.fullText().trim()) this.stop();
+    }, ms);
+  }
+
   private emitEndOnce(): void {
     if (this.endEmitted) return;
     this.endEmitted = true;
@@ -385,6 +418,7 @@ export class VoiceDictationSession {
 
   /** Stop listening, finalize buffered speech and keep accumulated text. */
   stop(): void {
+    this.clearSilenceTimer();
     if (!this.wantActive) {
       this.clearRestartTimer();
       return;
@@ -401,6 +435,7 @@ export class VoiceDictationSession {
 
   /** Abort immediately without waiting for final results. */
   abort(): void {
+    this.clearSilenceTimer();
     this.wantActive = false;
     this.clearRestartTimer();
     try {

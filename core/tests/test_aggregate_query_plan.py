@@ -226,3 +226,13 @@ def test_aggregate_prompt_guides_honorific_omission_and_stt_normalization() -> N
     assert "honorific" in prompt.lower() or "Herr Keilmann" in prompt
     assert "Herr" in prompt and "Dr." in prompt
     assert "STT" in prompt or "voice" in prompt.lower()
+
+
+def test_aggregate_prompt_guides_topic_criteria_and_combined_honorifics() -> None:
+    prompt = build_aggregate_prompt("suche mich letzte Brief über Daniel für Herr Dr Keilmann")
+    assert "Herr Dr" in prompt
+    assert "Prof. Dr." in prompt
+    assert "letter about Daniel" in prompt
+    assert 'operation="extremum"' in prompt or 'operation="extremum"' in prompt
+    assert "assumptions" in prompt
+    assert "Herr Dr Keilmann" in prompt

@@ -4,10 +4,12 @@ import {
   acquireThumbnail,
   clearThumbnailBlobCache,
   getCachedThumbnail,
+  invalidateThumbnailCacheForDocument,
   MAX_THUMBNAIL_CONCURRENCY,
   releaseThumbnail,
   THUMBNAIL_CACHE_LIMIT,
   THUMBNAIL_PERSISTENT_CACHE_NAME,
+  THUMBNAIL_PERSISTENT_TTL_MS,
 } from "./authMedia";
 
 const WEBP = new Blob([new Uint8Array([82, 73, 70, 70])], { type: "image/webp" });
@@ -248,4 +250,78 @@ test("persistent Cache Storage serves thumbnails after memory eviction and keys 
   // Full clear purges Cache Storage best-effort as well.
   clearThumbnailBlobCache();
   expect(fakeCaches.delete).toHaveBeenCalledWith(THUMBNAIL_PERSISTENT_CACHE_NAME);
+});
+
+function makeFakeCacheStorage() {
+  const store = new Map<string, { body: Blob; headers: Record<string, string> }>();
+  const urlOf = (req: unknown) => (typeof req === "string" ? req : (req as Request).url);
+  const cache = {
+    match: vi.fn(async (req: unknown) => {
+      const entry = store.get(urlOf(req));
+      return entry
+        ? new Response(entry.body, { status: 200, headers: entry.headers })
+        : undefined;
+    }),
+    put: vi.fn(async (req: unknown, res: Response) => {
+      store.set(urlOf(req), {
+        body: await res.blob(),
+        headers: Object.fromEntries(res.headers.entries()),
+      });
+    }),
+    delete: vi.fn(async (req: unknown) => store.delete(urlOf(req))),
+    keys: vi.fn(async () => Array.from(store.keys()).map((url) => ({ url }) as Request)),
+  };
+  const storage = {
+    open: vi.fn(async () => cache),
+    delete: vi.fn(async () => true),
+  };
+  return { store, cache, storage };
+}
+
+test("invalidateThumbnailCacheForDocument removes only matching doc cache and memory entries", async () => {
+  const { store, storage } = makeFakeCacheStorage();
+  vi.stubGlobal("caches", storage);
+
+  const srcA = "/api/v1/documents/doc-target/thumbnail";
+  const srcB = "/api/v1/documents/doc-target2/thumbnail";
+  const keyA = `${srcA}|v1`;
+  const keyB = `${srcB}|v1`;
+  await acquireThumbnail(keyA, srcA);
+  await acquireThumbnail(keyB, srcB);
+  await vi.waitFor(() => expect(store.size).toBe(2));
+  releaseThumbnail(keyA);
+  releaseThumbnail(keyB);
+  expect(getCachedThumbnail(keyA)).not.toBeNull();
+
+  await invalidateThumbnailCacheForDocument("doc-target");
+
+  expect(getCachedThumbnail(keyA)).toBeNull();
+  expect(getCachedThumbnail(keyB)).not.toBeNull();
+  const remaining = Array.from(store.keys()).join(" ");
+  expect(remaining).not.toContain("/documents/doc-target/");
+  expect(remaining).toContain("/documents/doc-target2/");
+});
+
+test("persistent thumbnail TTL expires entries older than 24h and stamps fresh stores", async () => {
+  const { store, cache, storage } = makeFakeCacheStorage();
+  vi.stubGlobal("caches", storage);
+
+  const src = "/api/v1/documents/doc-ttl/thumbnail";
+  const key = `${src}|v1`;
+  const persistentKey = `${src}?_thumb_v=v1`;
+  store.set(persistentKey, {
+    body: WEBP,
+    headers: { "Content-Type": "image/webp", "x-stored-at": String(Date.now() - THUMBNAIL_PERSISTENT_TTL_MS - 5_000) },
+  });
+
+  const url = await acquireThumbnail(key, src);
+  expect(url).toMatch(/^blob:thumb-/);
+  expect(fetchMock).toHaveBeenCalledWith(src, expect.anything());
+  expect(cache.delete).toHaveBeenCalledWith(persistentKey);
+  releaseThumbnail(key);
+
+  await vi.waitFor(() => {
+    const stored = store.get(persistentKey);
+    expect(Number(stored?.headers["x-stored-at"])).toBeGreaterThan(Date.now() - 60_000);
+  });
 });

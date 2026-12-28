@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { FavoritesPanel } from "./FavoritesPanel";
-import type { FavoriteBucket } from "./chatBucketPrefs";
+import { updateFavoriteBucketDocs, type FavoriteBucket } from "./chatBucketPrefs";
 
 const SEED_FAVS: FavoriteBucket[] = [
   { key: "f1", title: "Driver licences", docIds: ["d1", "d2"], good: true, createdAt: Date.now() - 3600e3 },
@@ -184,4 +184,75 @@ test("Favorites view shows clamped description, Show full answer toggle and Edit
   expect(desktop.getByText("Shortened description")).toBeInTheDocument();
   const raw = JSON.parse(localStorage.getItem("doktok.favorites.v2.default.anon") || "{}") as { favorites: FavoriteBucket[] };
   expect(raw.favorites[0].description).toBe("Shortened description");
+});
+
+test("summary promises shared across ids changes so titles resolve without duplicate fetches (#1227)", async () => {
+  seedStore([
+    { key: "f-race", title: "Race docs", docIds: ["ra1", "rb1"], good: true, createdAt: Date.now() },
+  ]);
+  const resolvers = new Map<string, (r: Response) => void>();
+  const fetchCounts = new Map<string, number>();
+  const meta: Record<string, [string, string]> = {
+    ra1: ["Alpha title", "alpha.pdf"],
+    rb1: ["Beta title", "beta.pdf"],
+    rc1: ["Gamma title", "gamma.pdf"],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/preferences")) {
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      if (url.includes("/thumbnail")) {
+        return Promise.resolve(new Response("none", { status: 404 }));
+      }
+      const m = url.match(/\/api\/v1\/documents\/([^/?]+)$/);
+      if (m) {
+        const id = decodeURIComponent(m[1]);
+        if (id in meta) {
+          fetchCounts.set(id, (fetchCounts.get(id) ?? 0) + 1);
+          return new Promise<Response>((resolve) => {
+            resolvers.set(id, resolve);
+          });
+        }
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    }),
+  );
+
+  render(<FavoritesPanel mode="advanced" />);
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 5));
+  });
+  expect(resolvers.has("ra1")).toBe(true);
+  expect(resolvers.has("rb1")).toBe(true);
+
+  // ids change from [ra1, rb1] to [rb1, rc1] before the first fetches resolve.
+  act(() => {
+    updateFavoriteBucketDocs("f-race", ["rb1", "rc1"]);
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 5));
+  });
+  expect(resolvers.has("rc1")).toBe(true);
+
+  await act(async () => {
+    for (const id of ["ra1", "rb1", "rc1"]) {
+      const [title, fn] = meta[id];
+      resolvers.get(id)!(new Response(
+        JSON.stringify({ id, title, original_filename: fn, ingested_at: "2026-12-01T00:00:00Z", status: "active" }),
+        { status: 200 },
+      ));
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  });
+
+  await screen.findByText("beta.pdf");
+  expect(screen.getByText("gamma.pdf")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Open Beta title" })).toBeInTheDocument();
+  expect(screen.queryByText(/^rb1$/)).toBeNull();
+  expect(fetchCounts.get("rb1")).toBe(1);
+  expect(fetchCounts.get("ra1")).toBe(1);
+  expect(fetchCounts.get("rc1")).toBe(1);
 });

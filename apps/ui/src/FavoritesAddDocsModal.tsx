@@ -142,6 +142,7 @@ export function FavoritesAddDocsModal({
                 >
                   <AuthImg
                     cached
+                    cacheKey={`${d.ingested_at ?? ""}:${d.status}`}
                     src={documentThumbnailUrl(d.id)}
                     className="fav-pick-img"
                     alt={d.title || d.original_filename}

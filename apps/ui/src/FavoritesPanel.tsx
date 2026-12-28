@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ActionToast } from "./ActionToast";
 import { documentThumbnailUrl, fetchDocument, type DokDocument } from "./api";
@@ -24,45 +24,56 @@ type FavSort = "newest" | "name" | "count";
 interface DocSummary {
   title: string;
   filename: string;
+  ingestedAt: string | null;
+  activatedAt: string | null;
+  status: string | null;
 }
 
 const docSummaryCache = new Map<string, DocSummary>();
-const inFlightIds = new Set<string>();
+const inFlightPromises = new Map<string, Promise<DocSummary>>();
+
+function ensureDocSummary(id: string): Promise<DocSummary> {
+  const inFlight = inFlightPromises.get(id);
+  if (inFlight) return inFlight;
+  const p = fetchDocument(id)
+    .then((d: DokDocument) => {
+      const s: DocSummary = {
+        title: d.title || d.original_filename || id,
+        filename: d.original_filename || id,
+        ingestedAt: d.ingested_at ?? null,
+        activatedAt: (d as { activated_at?: string | null }).activated_at ?? null,
+        status: d.status ?? null,
+      };
+      docSummaryCache.set(id, s);
+      return s;
+    })
+    .finally(() => {
+      inFlightPromises.delete(id);
+    });
+  inFlightPromises.set(id, p);
+  return p;
+}
 
 function useDocSummaries(ids: string[]): Record<string, DocSummary> {
   const [rev, setRev] = useState(0);
   const key = ids.join("|");
+  const mountedRef = useRef(true);
   useEffect(() => {
-    let cancelled = false;
-    const missing = Array.from(new Set(ids)).filter(
-      (id) => !docSummaryCache.has(id) && !inFlightIds.has(id),
-    );
-    if (missing.length === 0) return;
-    missing.forEach((id) => inFlightIds.add(id));
-    let idx = 0;
-    const worker = async () => {
-      while (idx < missing.length) {
-        const id = missing[idx++];
-        try {
-          const d: DokDocument = await fetchDocument(id);
-          docSummaryCache.set(id, {
-            title: d.title || d.original_filename || id,
-            filename: d.original_filename || id,
-          });
-        } catch {
-          // Leave uncached so a later mount can retry; render falls back to short id.
-        } finally {
-          inFlightIds.delete(id);
-        }
-      }
-    };
-    const workers = Array.from({ length: Math.min(4, missing.length) }, () => worker());
-    void Promise.all(workers).then(() => {
-      if (!cancelled) setRev((r) => r + 1);
-    });
+    mountedRef.current = true;
     return () => {
-      cancelled = true;
+      mountedRef.current = false;
     };
+  }, []);
+  useEffect(() => {
+    for (const id of new Set(ids)) {
+      if (docSummaryCache.has(id)) continue;
+      void ensureDocSummary(id).then(
+        () => {
+          if (mountedRef.current) setRev((r) => r + 1);
+        },
+        () => undefined,
+      );
+    }
   }, [key]);
   void rev;
   const out: Record<string, DocSummary> = {};
@@ -191,6 +202,7 @@ function ThumbItem({
   docId,
   label,
   filename,
+  cacheKey,
   showRemove,
   onOpen,
   onRemove,
@@ -198,6 +210,7 @@ function ThumbItem({
   docId: string;
   label: string;
   filename: string;
+  cacheKey?: string;
   showRemove: boolean;
   onOpen: (id: string) => void;
   onRemove?: () => void;
@@ -215,9 +228,12 @@ function ThumbItem({
         >
           {failed ? (
             <span className="fav-thumb-missing muted">{filename}</span>
+          ) : cacheKey === undefined ? (
+            <span className="auth-img-placeholder" aria-hidden="true" />
           ) : (
             <AuthImg
               cached
+              cacheKey={cacheKey}
               src={documentThumbnailUrl(docId)}
               className="fav-thumb-img"
               alt={label}
@@ -280,6 +296,14 @@ export function FavoritesPanel({
   );
   const filenameOf = useCallback(
     (id: string) => summaries[id]?.filename || id,
+    [summaries],
+  );
+  const thumbCacheKeyOf = useCallback(
+    (id: string): string | undefined => {
+      const s = summaries[id];
+      if (!s) return undefined;
+      return `${s.ingestedAt ?? ""}:${s.activatedAt ?? ""}:${s.status ?? ""}`;
+    },
     [summaries],
   );
 
@@ -385,6 +409,7 @@ export function FavoritesPanel({
               docId={id}
               label={titleOf(id)}
               filename={filenameOf(id)}
+              cacheKey={thumbCacheKeyOf(id)}
               showRemove={showRemove}
               onOpen={(docId) => onOpenDocument?.(docId)}
               onRemove={() => handleRemoveDoc(f.key, id)}
@@ -712,6 +737,7 @@ export function FavoritesPanel({
                                   docId={id}
                                   label={titleOf(id)}
                                   filename={filenameOf(id)}
+                                  cacheKey={thumbCacheKeyOf(id)}
                                   showRemove={false}
                                   onOpen={(docId) => onOpenDocument?.(docId)}
                                 />

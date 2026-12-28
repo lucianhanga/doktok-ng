@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
@@ -65,10 +66,11 @@ def pg_client(tmp_path: Path) -> Iterator[TestClient]:
         db.close()
 
 
-def _create(client: TestClient, name: str) -> dict:
+def _create(client: TestClient, name: str) -> dict[str, Any]:
     resp = client.post("/api/v1/tags", json={"name": name}, headers=AUTH)
     assert resp.status_code == 201, resp.text
-    return resp.json()
+    body: dict[str, Any] = resp.json()
+    return body
 
 
 def test_create_after_merge_and_rename_to_merged_name_on_pg(pg_client: TestClient) -> None:

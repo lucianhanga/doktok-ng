@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -63,9 +65,19 @@ def _maybe_reap_upload_parts(ingest_dir: Path, request: Request) -> None:
 
 
 def _safe_filename(name: str | None) -> str | None:
-    """Reduce an uploaded name to a safe basename, or None if it is unusable / path-traversal."""
-    base = Path(name or "").name.strip()
-    if not base or base in (".", "..") or "/" in base or "\\" in base:
+    """Reduce an uploaded name to a safe basename, or None if it is unusable / path-traversal.
+
+    Leading-dot names (hidden files and reserved ``.upload-*.part`` temps the worker skips or the
+    reaper deletes), ``.part`` suffixes and Office ``~$`` lockfiles are rejected (#1222)."""
+    base = unicodedata.normalize("NFC", Path(name or "").name).strip()
+    if (
+        not base
+        or base in (".", "..")
+        or "/" in base
+        or "\\" in base
+        or base.startswith((".", "~$"))
+        or base.lower().endswith(".part")
+    ):
         return None
     return base
 
@@ -79,6 +91,25 @@ def _unique_target(ingest: Path, name: str) -> Path:
     return ingest / f"{p.stem}-{uuid.uuid4().hex[:8]}{p.suffix}"
 
 
+def _publish_unique(ingest: Path, name: str, tmp: Path) -> Path:
+    """Publish ``tmp`` under a collision-free name via atomic hard link without overwriting (#1222).
+
+    ``os.link`` fails with FileExistsError when a concurrent uploader already published ``target``,
+    so the link never clobbers an existing file; on collision retry a fresh ``stem-<uuid8>`` suffix.
+    """
+    p = Path(name)
+    for attempt in range(10):
+        target = (
+            ingest / name if attempt == 0 else ingest / f"{p.stem}-{uuid.uuid4().hex[:8]}{p.suffix}"
+        )
+        try:
+            os.link(tmp, target)
+        except FileExistsError:
+            continue
+        return target
+    raise HTTPException(status_code=500, detail="could not allocate a unique filename for upload")
+
+
 @router.post("/upload", response_model=IngestUploadResult)
 async def upload_documents(
     tenant: Tenant,
@@ -86,8 +117,9 @@ async def upload_documents(
     files: Annotated[list[UploadFile], File()],
 ) -> IngestUploadResult:
     """Accept dropped documents and write them into the tenant's ingest folder for the worker (M14
-    #370). Each file is written to a hidden temp name then renamed - the worker ignores dotfiles, so
-    it never claims a partial upload. Accepts any type; the pipeline sorts out the rest.
+    #370). Each file is written to a hidden temp name then published with a non-clobbering hard link
+    (#1222) - the worker ignores dotfiles, so it never claims a partial upload. Accepts any type
+    except dotfiles, ``.part`` suffixes and ``~$`` lockfiles; the pipeline sorts out the rest.
 
     The copy is STREAMED in bounded chunks (F-12, mirroring the restore preview): a read-then-check
     approach made the whole file RAM-resident before the size cap fired, so the cap is now enforced
@@ -118,7 +150,6 @@ async def upload_documents(
                 if safe is None:
                     rejected.append(f"{upload.filename!r}: invalid filename")
                     continue
-                target = _unique_target(layout.ingest, safe)
                 tmp = layout.ingest / f".upload-{uuid.uuid4().hex}.part"
                 written = 0
                 oversized = False
@@ -129,14 +160,18 @@ async def upload_documents(
                             oversized = True
                             break
                         out.write(chunk)
+                    if not oversized and written > 0:
+                        out.flush()
+                        os.fsync(out.fileno())
                 if oversized:
                     rejected.append(f"{safe}: exceeds {settings.max_request_mb} MB")
                     continue
                 if written == 0:
                     rejected.append(f"{safe}: empty file")
                     continue
-                tmp.rename(target)  # atomic publish; the worker only claims non-dotfiles
+                target = _publish_unique(layout.ingest, safe, tmp)
                 published = True
+                tmp.unlink(missing_ok=True)
                 accepted.append(target.name)
                 # F-21 (#635): record the HUMAN uploader - the worker's pipeline events carry
                 # actor="worker", so without this row "who uploaded this file?" is unanswerable.

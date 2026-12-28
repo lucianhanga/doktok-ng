@@ -98,7 +98,9 @@ describe("ChatPanel TTS voice language and fallback notice (#1179)", () => {
     expect(firstArgs[0]).toContain("Ihre Antwort auf Deutsch.");
     expect(firstArgs[1]).toBe("de");
 
-    const replayBtn = await screen.findByRole("button", { name: "Listen again" });
+    expect(await screen.findByRole("button", { name: "Stop narration" })).toBeInTheDocument();
+    act(() => firstArgs[2]?.());
+    const replayBtn = await screen.findByRole("button", { name: "Narrate again" });
     expect(replayBtn).toBeInTheDocument();
 
     act(() => firstArgs[4]?.onUnavailable?.("Ihre Antwort auf Deutsch."));

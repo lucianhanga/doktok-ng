@@ -12,6 +12,7 @@ from doktok_contracts.schemas import (
     DocumentStatus,
     EntitySummary,
     EntityType,
+    FamilyFocusPerson,
     EntityTypeCount,
     KgEdge,
     KgEdgeProvenance,
@@ -203,7 +204,7 @@ class FakeKnowledgeGraphRepository:
     def dismissed_family_pairs(self, tenant_id: str) -> set[str]:
         return set()
 
-    def list_family_focus(self, tenant_id: str) -> list:
+    def list_family_focus(self, tenant_id: str) -> list[FamilyFocusPerson]:
         return []
 
     def add_family_focus(

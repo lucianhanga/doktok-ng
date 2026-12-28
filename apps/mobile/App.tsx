@@ -13,6 +13,7 @@ import { ChatStack } from "./src/screens/ChatStack";
 import { InsightsScreen } from "./src/screens/InsightsScreen";
 import { ActivityScreen } from "./src/screens/ActivityScreen";
 import { IngestionTrackerProvider } from "./src/scan/tracker";
+import { linking, TAB_BACK_BEHAVIOR } from "./src/navigation/linking";
 import { colors, spacing, typeScale } from "./src/theme";
 
 const Tab = createBottomTabNavigator();
@@ -33,7 +34,7 @@ const navTheme: Theme = {
 };
 
 function Gate() {
-  const { status, signOut } = useAuth();
+  const { status, signOut, offlineWarning, retryConnection } = useAuth();
 
   if (status === "loading") {
     return (
@@ -46,9 +47,23 @@ function Gate() {
     return <LoginScreen />;
   }
   return (
-    <NavigationContainer theme={navTheme}>
+    <View style={styles.signedInRoot}>
+      {offlineWarning && (
+        <View style={styles.offlineBanner} accessibilityRole="alert">
+          <Text style={styles.offlineText}>backend unreachable — kept cached session</Text>
+          <TouchableOpacity
+            onPress={() => void retryConnection()}
+            accessibilityRole="button"
+            accessibilityLabel="retry connection"
+          >
+            <Text style={styles.offlineRetry}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    <NavigationContainer theme={navTheme} linking={linking}>
       <StatusBar style="light" />
       <Tab.Navigator
+        backBehavior={TAB_BACK_BEHAVIOR}
         screenOptions={{
           headerStyle: { backgroundColor: colors.surface },
           headerTitleStyle: { color: colors.text },
@@ -78,6 +93,7 @@ function Gate() {
         ))}
       </Tab.Navigator>
     </NavigationContainer>
+    </View>
   );
 }
 
@@ -100,6 +116,19 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  signedInRoot: { flex: 1, backgroundColor: colors.bg },
+  offlineBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: colors.surfaceAlt,
+    borderBottomColor: colors.warning,
+    borderBottomWidth: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  offlineText: { ...typeScale.small, color: colors.warning },
+  offlineRetry: { ...typeScale.small, color: colors.accent, fontWeight: "700" },
   signOut: { marginRight: spacing.md },
   signOutText: { ...typeScale.muted, color: colors.accent },
 });

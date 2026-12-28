@@ -25,6 +25,89 @@ export function jpegDimensions(bytes: Uint8Array): { width: number; height: numb
   throw new Error("not a JPEG (no SOF marker)");
 }
 
+export interface PdfByteSink {
+  write(bytes: Uint8Array): void | Promise<void>;
+}
+
+function asciiBytes(s: string): Uint8Array {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+  return out;
+}
+
+/**
+ * Stream a JPEG->PDF document to `sink` one page at a time without materializing the whole PDF
+ * (or a base64 copy of it) in JS heap (#1233). `loadJpeg` is awaited one index at a time; byte offsets
+ * are accumulated from exact ASCII/byte lengths of what has been written so far.
+ */
+export async function writeJpegPdfIncremental(
+  sink: PdfByteSink,
+  pageCount: number,
+  loadJpeg: (index: number) => Promise<Uint8Array>,
+): Promise<void> {
+  if (pageCount <= 0) throw new Error("no pages");
+
+  let offset = 0;
+  const write = async (data: Uint8Array | string) => {
+    const bytes = typeof data === "string" ? asciiBytes(data) : data;
+    await sink.write(bytes);
+    offset += bytes.byteLength;
+  };
+
+  const offsets: number[] = [];
+  const obj = async (n: number, body: () => Promise<void>) => {
+    offsets[n] = offset;
+    await write(`${n} 0 obj\n`);
+    await body();
+    await write("\nendobj\n");
+  };
+
+  await write("%PDF-1.4\n");
+  const pageObj = (i: number) => 3 + i * 3;
+  const kids = Array.from({ length: pageCount }, (_, i) => `${pageObj(i)} 0 R`).join(" ");
+
+  await obj(1, async () => {
+    await write(`<< /Type /Catalog /Pages 2 0 R >>`);
+  });
+  await obj(2, async () => {
+    await write(`<< /Type /Pages /Kids [${kids}] /Count ${pageCount} >>`);
+  });
+
+  for (let i = 0; i < pageCount; i++) {
+    const jpeg = await loadJpeg(i);
+    const { width, height } = jpegDimensions(jpeg);
+    const n = pageObj(i);
+    await obj(n, async () => {
+      await write(
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] ` +
+          `/Resources << /XObject << /Im0 ${n + 1} 0 R >> /ProcSet [/PDF /ImageC] >> ` +
+          `/Contents ${n + 2} 0 R >>`,
+      );
+    });
+    await obj(n + 1, async () => {
+      await write(
+        `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} ` +
+          `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.byteLength} >>\nstream\n`,
+      );
+      await write(jpeg);
+      await write("\nendstream");
+    });
+    const content = `q\n${width} 0 0 ${height} 0 0 cm\n/Im0 Do\nQ\n`;
+    await obj(n + 2, async () => {
+      await write(`<< /Length ${content.length} >>\nstream\n${content}endstream`);
+    });
+  }
+
+  const xrefAt = offset;
+  const total = pageObj(pageCount - 1) + 2;
+  let xref = `xref\n0 ${total + 1}\n0000000000 65535 f \n`;
+  for (let n = 1; n <= total; n++) {
+    xref += `${String(offsets[n] ?? 0).padStart(10, "0")} 00000 n \n`;
+  }
+  await write(xref);
+  await write(`trailer\n<< /Size ${total + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`);
+}
+
 class PdfWriter {
   private parts: Uint8Array[] = [];
   private len = 0;

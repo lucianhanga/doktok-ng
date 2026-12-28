@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -12,12 +12,25 @@ import * as DocumentPicker from "expo-document-picker";
 import DocumentScanner, { ResponseType, ScanDocumentResponseStatus } from "react-native-document-scanner-plugin";
 
 import { useAuth } from "../auth/AuthContext";
-import { basename, buildScanPdf, uploadFile, uploadScanPdf } from "../scan/upload";
-import { useIngestionTracker, type TrackedUpload } from "../scan/tracker";
+import { buildScanPdf, uploadFile, uploadScanPdf } from "../scan/upload";
+import {
+  buildManifest,
+  clearScanManifest,
+  deletePageFiles,
+  filterExistingManifestPages,
+  loadScanManifest,
+  planRemovePage,
+  saveScanManifest,
+  shouldClearSessionAfterUpload,
+  type ScanManifest,
+} from "../scan/manifest";
+import { manifestIo, scanManifestUri } from "../scan/manifestIo";
+import {
+  useIngestionTracker,
+  type TrackedState,
+} from "../scan/tracker";
 import { colors, spacing, typeScale } from "../theme";
 
-// Camera scanning (#774) + library/files upload (#775): ML Kit scanner or picked PDFs/images ->
-// upload with progress -> the tracker polls each file to ready/failed (list at the bottom).
 interface Page {
   uri: string;
 }
@@ -31,20 +44,64 @@ function guessMime(name: string, mime?: string): string {
   return "application/octet-stream";
 }
 
-const STATE_STYLE: Record<TrackedUpload["state"], { color: string; label: string }> = {
+const STATE_STYLE: Record<TrackedState, { color: string; label: string }> = {
   queued: { color: colors.warning, label: "queued …" },
   processing: { color: colors.warning, label: "processing …" },
   ready: { color: colors.success, label: "ready ✓" },
   failed: { color: colors.danger, label: "failed ✗" },
+  timeout: { color: colors.danger, label: "timed out ✗" },
 };
 
 export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
   const { token } = useAuth();
-  const { uploads, track, clearFinished } = useIngestionTracker();
+  const { uploads, track, dismiss, clearFinished } = useIngestionTracker();
   const [pages, setPages] = useState<Page[]>([]);
+  const pagesRef = useRef<Page[]>([]);
+  const createdAtRef = useRef<number | null>(null);
+  const [resumeCandidate, setResumeCandidate] = useState<string[] | null>(null);
   const [busy, setBusy] = useState<"scan" | "upload" | "files" | null>(null);
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    if (!scanManifestUri) return;
+    const uri = scanManifestUri;
+    void (async () => {
+      const saved = await loadScanManifest(manifestIo, uri);
+      if (!saved || saved.pages.length === 0) return;
+      const existing = await filterExistingManifestPages(manifestIo, saved);
+      if (!alive) return;
+      if (existing.length > 0) {
+        createdAtRef.current = saved.createdAt || Date.now();
+        setResumeCandidate(existing);
+      } else {
+        await clearScanManifest(manifestIo, uri);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function persistPages(next: Page[]): Promise<void> {
+    if (!scanManifestUri) return;
+    if (next.length === 0) {
+      await clearScanManifest(manifestIo, scanManifestUri).catch(() => {});
+      return;
+    }
+    if (createdAtRef.current === null) createdAtRef.current = Date.now();
+    const manifest: ScanManifest = buildManifest(
+      next.map((p) => p.uri),
+      createdAtRef.current,
+    );
+    await saveScanManifest(manifestIo, scanManifestUri, manifest).catch(() => {});
+  }
+
+  function commitPages(next: Page[]): void {
+    pagesRef.current = next;
+    setPages(next);
+  }
 
   async function scanMore() {
     setMessage(null);
@@ -55,7 +112,9 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
         croppedImageQuality: 90,
       });
       if (res.status === ScanDocumentResponseStatus.Success && res.scannedImages?.length) {
-        setPages((p) => [...p, ...res.scannedImages!.map((uri) => ({ uri }))]);
+        const next = [...pagesRef.current, ...res.scannedImages.map((uri) => ({ uri }))];
+        commitPages(next);
+        void persistPages(next);
       }
     } catch (e) {
       setMessage({ ok: false, text: e instanceof Error ? e.message : "scan failed" });
@@ -65,16 +124,50 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
   }
 
   function removeAt(i: number) {
-    setPages((p) => p.filter((_, j) => j !== i));
+    const current = pagesRef.current;
+    const { nextUris, removedUri } = planRemovePage(
+      current.map((p) => p.uri),
+      i,
+    );
+    const next = nextUris.map((uri) => ({ uri }));
+    commitPages(next);
+    void (async () => {
+      await persistPages(next);
+      if (removedUri) await deletePageFiles(manifestIo, [removedUri]);
+    })();
   }
+
   function move(i: number, dir: -1 | 1) {
-    setPages((p) => {
-      const next = [...p];
-      const j = i + dir;
-      if (j < 0 || j >= next.length) return p;
-      [next[i], next[j]] = [next[j], next[i]];
-      return next;
-    });
+    const current = pagesRef.current;
+    const next = [...current];
+    const j = i + dir;
+    if (j < 0 || j >= next.length) return;
+    [next[i], next[j]] = [next[j], next[i]];
+    commitPages(next);
+    void persistPages(next);
+  }
+
+  async function resumeScan() {
+    const candidates = resumeCandidate ?? [];
+    setResumeCandidate(null);
+    const savedLike: ScanManifest = buildManifest(candidates);
+    const stillThere = await filterExistingManifestPages(manifestIo, savedLike);
+    const restored = stillThere
+      .filter((uri) => !pagesRef.current.some((p) => p.uri === uri))
+      .map((uri) => ({ uri }));
+    const next = [...restored, ...pagesRef.current];
+    commitPages(next);
+    await persistPages(next);
+  }
+
+  async function discardResume() {
+    const uris = resumeCandidate ?? [];
+    setResumeCandidate(null);
+    await deletePageFiles(manifestIo, uris);
+    if (scanManifestUri) {
+      await clearScanManifest(manifestIo, scanManifestUri);
+      if (pagesRef.current.length > 0) await persistPages(pagesRef.current);
+    }
   }
 
   async function upload() {
@@ -82,26 +175,37 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
     setBusy("upload");
     setProgress(0);
     setMessage(null);
+    const sessionPages = pagesRef.current;
+    let pdf: string | null = null;
     try {
-      const pdf = await buildScanPdf(pages.map((p) => p.uri));
+      const startedAt = Date.now();
+      pdf = await buildScanPdf(sessionPages.map((p) => p.uri));
       const res = await uploadScanPdf(pdf, token, setProgress);
-      track(basename(pdf)); // server stores the file under its basename
+      for (const name of res.accepted) track(name, startedAt);
       setMessage({
         ok: res.rejected.length === 0,
         text: `${res.accepted.length} document(s) queued for ingestion${
           res.rejected.length ? ` · ${res.rejected.length} rejected` : ""
         }`,
       });
-      setPages([]);
-      onUploaded?.();
+      if (shouldClearSessionAfterUpload(res)) {
+        // Only drop the local session once the server confirmed the upload.
+        await deletePageFiles(manifestIo, sessionPages.map((p) => p.uri));
+        if (scanManifestUri) await clearScanManifest(manifestIo, scanManifestUri);
+        createdAtRef.current = null;
+        commitPages([]);
+        setResumeCandidate(null);
+        onUploaded?.();
+      }
     } catch (e) {
       setMessage({ ok: false, text: e instanceof Error ? e.message : "upload failed" });
     } finally {
+      if (pdf) await manifestIo.delete(pdf).catch(() => {});
       setBusy(null);
+      setProgress(0);
     }
   }
 
-  // Pick existing PDFs/images from the device and upload them one by one (#775).
   async function pickFiles() {
     if (!token) return;
     setMessage(null);
@@ -119,11 +223,17 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
         const asset = res.assets[i];
         setMessage({ ok: true, text: `uploading ${i + 1}/${res.assets.length}: ${asset.name}` });
         try {
-          const out = await uploadFile(asset.uri, guessMime(asset.name, asset.mimeType), token, setProgress);
+          const startedAt = Date.now();
+          const out = await uploadFile(
+            asset.uri,
+            guessMime(asset.name, asset.mimeType),
+            token,
+            setProgress,
+            asset.name,
+          );
           accepted += out.accepted.length;
           rejected += out.rejected.length;
-          // The server stores the file under the multipart filename = cache-copy basename.
-          track(basename(asset.uri));
+          for (const name of out.accepted) track(name, startedAt);
         } catch {
           rejected += 1;
         }
@@ -141,7 +251,9 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
     }
   }
 
-  const anyFinished = uploads.some((u) => u.state === "ready" || u.state === "failed");
+  const anyFinished = uploads.some(
+    (u) => u.state === "ready" || u.state === "failed" || u.state === "timeout",
+  );
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={{ padding: spacing.md }}>
@@ -149,6 +261,28 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
         scan a paper document page by page, review the order, then upload it as one document — or
         pick existing PDFs/images from the device
       </Text>
+
+      {resumeCandidate && resumeCandidate.length > 0 && (
+        <View style={styles.resumeCard} accessibilityRole="alert">
+          <Text style={typeScale.body}>Resume {resumeCandidate.length}-page scan?</Text>
+          <View style={styles.resumeActions}>
+            <TouchableOpacity
+              onPress={() => void resumeScan()}
+              accessibilityRole="button"
+              accessibilityLabel="resume scan"
+            >
+              <Text style={styles.action}>Resume</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => void discardResume()}
+              accessibilityRole="button"
+              accessibilityLabel="discard saved scan"
+            >
+              <Text style={[styles.action, { color: colors.danger }]}>Discard</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
 
       {pages.map((p, i) => (
         <View key={`${p.uri}-${i}`} style={styles.pageRow}>
@@ -226,11 +360,14 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
               <Text style={[styles.trackerState, { color: STATE_STYLE[u.state].color }]}>
                 {STATE_STYLE[u.state].label}
               </Text>
-              {u.state === "failed" && u.detail && (
+              {(u.state === "failed" || u.state === "timeout") && u.detail && (
                 <Text style={styles.trackerDetail} numberOfLines={2}>
                   {u.detail}
                 </Text>
               )}
+              <TouchableOpacity onPress={() => dismiss(u.id)} accessibilityLabel={`dismiss ${u.filename}`}>
+                <Text style={[styles.action, { color: colors.muted }]}>dismiss</Text>
+              </TouchableOpacity>
             </View>
           ))}
         </View>
@@ -241,6 +378,18 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
+  resumeCard: {
+    backgroundColor: colors.surface,
+    borderColor: colors.accent,
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: spacing.md,
+    marginTop: spacing.md,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  resumeActions: { flexDirection: "row", gap: spacing.lg },
   pageRow: {
     flexDirection: "row",
     alignItems: "center",

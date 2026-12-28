@@ -1,7 +1,7 @@
 """Run PostgreSQL client tools without exposing the DB password on process argv (#1140 M9).
 
 ``ps`` and ``/proc/<pid>/cmdline`` expose argv to other users on the box (or host root/users),
-so a ``postgresql://user:secret@host/db`` DSN passed to ``psql``/``pg_dump``/``pg_restore``
+so a password-bearing DB URL DSN passed to ``psql``/``pg_dump``/``pg_restore``
 leaks the DB password on every invocation. Instead pass a passwordless DSN on argv and carry
 the password in ``PGPASSWORD`` in the child environment (never logged).
 """

@@ -37,6 +37,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CORE_PY = sys.executable
 DSN_PW = "postgresql://doktok:pw-not-real@localhost:5432/doktok"  # pragma: allowlist secret
 DSN_PW_LOCAL = "postgresql://doktok:pw-not-real@127.0.0.1:5432/doktok"  # pragma: allowlist secret
+_TEST_KEY_ONE = "key-one"  # pragma: allowlist secret
+_TEST_KEY_TWO = "key-two"  # pragma: allowlist secret
 _REAL_SUBPROCESS_RUN = subprocess.run
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -617,17 +619,21 @@ def test_restore_import_toctou_manifest_swap_refused() -> None:
         m.manifest_hmac = export_mod._manifest_hmac("key-one", [member])
         (ext / "manifest.json").write_text(m.model_dump_json(), encoding="utf-8")
         # Missing .validated marker refused even with intact hashes.
-        assert restore_mod.verify_staged_for_apply(root, secrets_key="key-one") != []
+        assert restore_mod.verify_staged_for_apply(root, secrets_key=_TEST_KEY_ONE) != []
         (root / ".validated").write_text(json.dumps({"actor": "a"}), encoding="utf-8")
-        assert restore_mod.verify_staged_for_apply(root, secrets_key="key-one") == []
-        assert restore_mod.verify_staged_for_apply(root, secrets_key="key-two") != []
+        assert restore_mod.verify_staged_for_apply(root, secrets_key=_TEST_KEY_ONE) == []
+        assert restore_mod.verify_staged_for_apply(root, secrets_key=_TEST_KEY_TWO) != []
         assert (
-            restore_mod.verify_staged_for_apply(root, secrets_key="key-two", allow_break_glass=True)
+            restore_mod.verify_staged_for_apply(
+                root, secrets_key=_TEST_KEY_TWO, allow_break_glass=True
+            )
             == []
         )
         (ext / "db.dump").write_bytes(b"changed")
         assert (
-            restore_mod.verify_staged_for_apply(root, secrets_key="key-two", allow_break_glass=True)
+            restore_mod.verify_staged_for_apply(
+                root, secrets_key=_TEST_KEY_TWO, allow_break_glass=True
+            )
             != []
         )
 
@@ -957,7 +963,7 @@ def test_hmc_failure_happens_before_tree_extraction_and_no_getmembers(
     monkeypatch.setattr(tarfile.TarFile, "extract", _track_extract)
     dest = tmp_path / "out"
     with pytest.raises(restore_mod.UnsafeArchiveError):
-        restore_mod.safe_extract(tgz, dest, secrets_key="real-secret")
+        restore_mod.safe_extract(tgz, dest, secrets_key=_TEST_KEY_ONE)
     assert extracted_calls == []  # zero payload files extracted on bad HMAC
     assert list(dest.iterdir()) == []
 

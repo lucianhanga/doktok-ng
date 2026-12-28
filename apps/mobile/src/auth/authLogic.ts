@@ -37,8 +37,8 @@ export function parseSavedCredentials(raw: string | null): SavedCredentials | nu
     if (!parsed || typeof parsed !== "object") return null;
     if (typeof parsed.tenantId !== "string" || !parsed.tenantId.trim()) return null;
     if (typeof parsed.email !== "string" || !parsed.email.trim()) return null;
-    if (typeof parsed.password !== "string" || !parsed.password) return null;
-    return { tenantId: parsed.tenantId, email: parsed.email, password: parsed.password };
+    if (typeof parsed.password !== "string" || !parsed.password) return null; // pragma: allowlist secret
+    return { tenantId: parsed.tenantId, email: parsed.email, password: parsed.password }; // pragma: allowlist secret
   } catch {
     return null;
   }

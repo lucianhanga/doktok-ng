@@ -11,7 +11,7 @@ import {
   type ColdStartDeps,
 } from "../src/auth/authLogic";
 
-const CREDS = { tenantId: "dev", email: "a@b.c", password: "pw" };
+const CREDS = { tenantId: "dev", email: "a@b.c", password: "pw" }; // pragma: allowlist secret
 const USER = { id: "u1", tenant_id: "dev", email: "a@b.c", display_name: "A", role: "admin" };
 
 function makeDeps(overrides: Partial<ColdStartDeps> = {}) {

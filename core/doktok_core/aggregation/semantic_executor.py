@@ -16,6 +16,7 @@ from typing import Any
 from doktok_core.aggregation.query_executor import (
     AggregateDocItem,
     AggregateResult,
+    JudgeCallBudget,
     JudgeFn,
     QueryRunner,
     _build_where,
@@ -24,6 +25,7 @@ from doktok_core.aggregation.query_executor import (
     _sort_iso,
     decode_cursor,
     encode_cursor,
+    get_active_judge_budget,
 )
 from doktok_core.aggregation.query_plan import AggregatePlan
 from doktok_core.chat.pipeline_common import parse_first_json
@@ -157,7 +159,7 @@ def build_judge_prompt(plan: AggregatePlan, batch: Sequence[AggregateDocItem]) -
     ]
     return JUDGE_PROMPT_TEMPLATE.format(
         context="; ".join(ctx_bits) or "corpus-wide query",
-        criteria=plan.semantic_criteria or "",
+        criteria=(plan.semantic_criteria or "")[:300],
         candidates=json.dumps(payload, ensure_ascii=False),
     )
 
@@ -183,8 +185,9 @@ def execute_semantic_aggregate(
     judge_batch_size: int = 20,
     judge_max_calls: int = 12,
     tenant_id: str = "",
+    judge_budget: JudgeCallBudget | None = None,
 ) -> AggregateResult:
-    cap = max(1, int(candidate_cap))
+    cap = max(1, min(5000, int(candidate_cap)))
     extra_assumptions: list[str] = []
     w = _build_where(tenant_id, plan, query_runner, extra_assumptions)
 
@@ -257,7 +260,12 @@ def execute_semantic_aggregate(
     kept_ids: set[str] = set()
     failed_batches = 0
     calls_made = 0
-    for batch in batches[:max_calls]:
+    budget = judge_budget if judge_budget is not None else get_active_judge_budget()
+    for batch in batches:
+        if calls_made >= max_calls:
+            break
+        if budget is not None and not budget.consume(1):
+            break
         batch_ids = {it.document_id for it in batch}
         calls_made += 1
         try:

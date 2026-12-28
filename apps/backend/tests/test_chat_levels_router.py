@@ -357,7 +357,12 @@ def test_agentic_enables_web_tool_and_remember_memory_flag(
 
     r = client.post(
         "/api/v1/chat",
-        json={"question": "agentic with web search?", "agent_mode": "agentic"},
+        # Explicit web_search opt-in (#1136): default is now off.
+        json={
+            "question": "agentic with web search?",
+            "agent_mode": "agentic",
+            "web_search": True,
+        },
         headers=AUTH,
     )
     assert r.status_code == 200 and r.json()["answer"] == "ok"

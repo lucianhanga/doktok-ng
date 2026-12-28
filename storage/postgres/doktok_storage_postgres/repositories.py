@@ -4859,19 +4859,33 @@ class PostgresProjectionRequestRepository:
 
 
 class PostgresChatThreadRepository:
-    """``ChatThreadRepository`` over PostgreSQL. Tenant-scoped; messages cascade with the thread."""
+    """``ChatThreadRepository`` over PostgreSQL. Tenant- and user-scoped (#1139)."""
 
     def __init__(self, db: Database) -> None:
         self._db = db
 
-    def create_thread(self, tenant_id: str, title: str = "") -> ChatThread:
+    @staticmethod
+    def _access_sql(
+        user_id: str | None, is_admin: bool, col: str = "user_id"
+    ) -> tuple[str, list[Any]]:
+        if user_id is None:
+            return "", []
+        if is_admin:
+            return f" AND ({col} = %s OR {col} IS NULL)", [user_id]
+        return f" AND {col} = %s", [user_id]
+
+    def create_thread(
+        self, tenant_id: str, title: str = "", *, user_id: str | None = None
+    ) -> ChatThread:
         thread_id = uuid.uuid4().hex
+        owner = user_id or None
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             row = cur.execute(
-                "INSERT INTO chat_threads (id, tenant_id, title) VALUES (%s, %s, %s) "
-                "RETURNING id, title, title_source, created_at, updated_at",
-                (thread_id, tenant_id, title),
+                "INSERT INTO chat_threads (id, tenant_id, title, user_id) "
+                "VALUES (%s, %s, %s, %s) "
+                "RETURNING id, title, title_source, created_at, updated_at, user_id",
+                (thread_id, tenant_id, title, owner),
             ).fetchone()
         assert row is not None
         return ChatThread(
@@ -4880,6 +4894,7 @@ class PostgresChatThreadRepository:
             title_source=row["title_source"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            user_id=row["user_id"],
             message_count=0,
         )
 
@@ -4893,11 +4908,19 @@ class PostgresChatThreadRepository:
     )
     _MS_SUM = "COALESCE(SUM(COALESCE((m.metrics->>'total_ms')::int,0)),0)"
 
-    def list_threads(self, tenant_id: str, *, limit: int = 50) -> list[ChatThread]:
+    def list_threads(
+        self,
+        tenant_id: str,
+        *,
+        limit: int = 50,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> list[ChatThread]:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin, "t.user_id")
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             rows = cur.execute(
-                "SELECT t.id, t.title, t.title_source, t.created_at, t.updated_at, "
+                "SELECT t.id, t.title, t.title_source, t.created_at, t.updated_at, t.user_id, "
                 "(SELECT count(*) FROM chat_messages m WHERE m.thread_id = t.id) AS message_count, "
                 f"(SELECT {self._TOKENS_SUM} FROM chat_messages m WHERE m.thread_id = t.id) "
                 "AS total_tokens, "
@@ -4905,8 +4928,9 @@ class PostgresChatThreadRepository:
                 "AS total_inference_ms, "
                 "(SELECT m.content FROM chat_messages m WHERE m.thread_id = t.id "
                 "AND m.role = 'user' ORDER BY m.created_at ASC, m.id ASC LIMIT 1) AS preview "
-                "FROM chat_threads t WHERE t.tenant_id=%s ORDER BY t.updated_at DESC LIMIT %s",
-                (tenant_id, limit),
+                f"FROM chat_threads t WHERE t.tenant_id=%s{scope_sql} "
+                "ORDER BY t.updated_at DESC LIMIT %s",
+                (tenant_id, *scope_params, limit),
             ).fetchall()
         return [
             ChatThread(
@@ -4915,6 +4939,7 @@ class PostgresChatThreadRepository:
                 title_source=r["title_source"],
                 created_at=r["created_at"],
                 updated_at=r["updated_at"],
+                user_id=r["user_id"],
                 message_count=r["message_count"],
                 total_tokens=r["total_tokens"],
                 total_inference_ms=r["total_inference_ms"],
@@ -4950,13 +4975,24 @@ class PostgresChatThreadRepository:
             ],
         )
 
-    def get_messages(self, tenant_id: str, thread_id: str) -> list[ChatMessage]:
+    def get_messages(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> list[ChatMessage]:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin, "t.user_id")
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             rows = cur.execute(
                 f"SELECT {self._MESSAGE_COLS} FROM chat_messages "
-                "WHERE tenant_id=%s AND thread_id=%s ORDER BY created_at, id",
-                (tenant_id, thread_id),
+                "WHERE tenant_id=%s AND thread_id=%s AND EXISTS ("
+                "SELECT 1 FROM chat_threads t WHERE t.id = chat_messages.thread_id "
+                f"AND t.tenant_id = chat_messages.tenant_id{scope_sql}) "
+                "ORDER BY created_at, id",
+                (tenant_id, thread_id, *scope_params),
             ).fetchall()
         return [self._to_message(r) for r in rows]
 
@@ -4974,6 +5010,8 @@ class PostgresChatThreadRepository:
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> ChatMessage:
         message_id = uuid.uuid4().hex
         citation_json = Json([c.model_dump() for c in (citations or [])])
@@ -4981,8 +5019,15 @@ class PostgresChatThreadRepository:
         metrics_json = Json(metrics.model_dump() if metrics is not None else {})
         steps_json = Json([s.model_dump() for s in (steps or [])])
         memories_json = Json([m.model_dump() for m in (memories or [])])
+        scope_sql, scope_params = self._access_sql(user_id, is_admin)
         with self._db.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=dict_row)
+            thread_row = cur.execute(
+                f"SELECT 1 FROM chat_threads WHERE id=%s AND tenant_id=%s{scope_sql} FOR UPDATE",
+                (thread_id, tenant_id, *scope_params),
+            ).fetchone()
+            if thread_row is None:
+                raise KeyError("thread not found")
             row = cur.execute(
                 "INSERT INTO chat_messages "
                 "(id, thread_id, tenant_id, role, content, reasoning, citations, ranking, metrics, "
@@ -5030,9 +5075,18 @@ class PostgresChatThreadRepository:
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> ChatMessage | None:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin)
         with self._db.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=dict_row)
+            thread_row = cur.execute(
+                f"SELECT 1 FROM chat_threads WHERE id=%s AND tenant_id=%s{scope_sql} FOR UPDATE",
+                (thread_id, tenant_id, *scope_params),
+            ).fetchone()
+            if thread_row is None:
+                return None
             row = cur.execute(
                 f"SELECT {self._MESSAGE_COLS} FROM chat_messages "
                 "WHERE id=%s AND thread_id=%s AND tenant_id=%s FOR UPDATE",
@@ -5080,29 +5134,56 @@ class PostgresChatThreadRepository:
         assert updated_row is not None
         return self._to_message(updated_row)
 
-    def thread_exists(self, tenant_id: str, thread_id: str) -> bool:
+    def thread_exists(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> bool:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin)
         with self._db.connection() as conn:
             row = conn.execute(
-                "SELECT 1 FROM chat_threads WHERE id=%s AND tenant_id=%s", (thread_id, tenant_id)
+                f"SELECT 1 FROM chat_threads WHERE id=%s AND tenant_id=%s{scope_sql}",
+                (thread_id, tenant_id, *scope_params),
             ).fetchone()
         return row is not None
 
-    def delete_thread(self, tenant_id: str, thread_id: str) -> None:
+    def delete_thread(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> None:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin)
         with self._db.connection() as conn:
             conn.execute(
-                "DELETE FROM chat_threads WHERE id=%s AND tenant_id=%s", (thread_id, tenant_id)
+                f"DELETE FROM chat_threads WHERE id=%s AND tenant_id=%s{scope_sql}",
+                (thread_id, tenant_id, *scope_params),
             )
 
-    def update_title(self, tenant_id: str, thread_id: str, title: str) -> ChatThread | None:
+    def update_title(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        title: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> ChatThread | None:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin)
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             row = cur.execute(
                 "UPDATE chat_threads SET title=%s, title_source='manual' "
-                "WHERE id=%s AND tenant_id=%s "
-                "RETURNING id, title, title_source, created_at, updated_at, "
+                f"WHERE id=%s AND tenant_id=%s{scope_sql} "
+                "RETURNING id, title, title_source, created_at, updated_at, user_id, "
                 "(SELECT count(*) FROM chat_messages m WHERE m.thread_id = chat_threads.id) "
                 "AS message_count",
-                (title, thread_id, tenant_id),
+                (title, thread_id, tenant_id, *scope_params),
             ).fetchone()
         if row is None:
             return None
@@ -5112,45 +5193,87 @@ class PostgresChatThreadRepository:
             title_source=row["title_source"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            user_id=row["user_id"],
             message_count=row["message_count"],
         )
 
-    def set_auto_title(self, tenant_id: str, thread_id: str, title: str) -> None:
+    def set_auto_title(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        title: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> None:
         clean = title.strip()
         if not clean:
             return
+        scope_sql, scope_params = self._access_sql(user_id, is_admin)
         with self._db.connection() as conn:
             # Only while still auto: a manual rename (title_source='manual') is never overwritten.
             conn.execute(
                 "UPDATE chat_threads SET title=%s "
-                "WHERE id=%s AND tenant_id=%s AND title_source='auto'",
-                (clean, thread_id, tenant_id),
+                f"WHERE id=%s AND tenant_id=%s AND title_source='auto'{scope_sql}",
+                (clean, thread_id, tenant_id, *scope_params),
             )
 
-    def get_summary(self, tenant_id: str, thread_id: str) -> tuple[str, int]:
+    def get_summary(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> tuple[str, int]:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin)
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             row = cur.execute(
-                "SELECT summary, summary_through FROM chat_threads WHERE id=%s AND tenant_id=%s",
-                (thread_id, tenant_id),
+                "SELECT summary, summary_through FROM chat_threads "
+                f"WHERE id=%s AND tenant_id=%s{scope_sql}",
+                (thread_id, tenant_id, *scope_params),
             ).fetchone()
         if row is None:
             return "", 0
         return row["summary"] or "", int(row["summary_through"] or 0)
 
     def update_summary(
-        self, tenant_id: str, thread_id: str, summary: str, summary_through: int
+        self,
+        tenant_id: str,
+        thread_id: str,
+        summary: str,
+        summary_through: int,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> None:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin)
         with self._db.connection() as conn:
             conn.execute(
                 "UPDATE chat_threads SET summary=%s, summary_through=%s "
-                "WHERE id=%s AND tenant_id=%s",
-                (summary, summary_through, thread_id, tenant_id),
+                f"WHERE id=%s AND tenant_id=%s{scope_sql}",
+                (summary, summary_through, thread_id, tenant_id, *scope_params),
             )
 
-    def delete_messages_from(self, tenant_id: str, thread_id: str, message_id: str) -> int:
+    def delete_messages_from(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        message_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> int:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin)
         with self._db.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=dict_row)
+            thread_row = cur.execute(
+                f"SELECT 1 FROM chat_threads WHERE id=%s AND tenant_id=%s{scope_sql}",
+                (thread_id, tenant_id, *scope_params),
+            ).fetchone()
+            if thread_row is None:
+                return 0
             target = cur.execute(
                 "SELECT created_at FROM chat_messages "
                 "WHERE id=%s AND thread_id=%s AND tenant_id=%s",

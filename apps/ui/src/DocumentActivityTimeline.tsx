@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   fetchDocumentActivity,
@@ -204,10 +204,14 @@ export function DocumentActivityTimeline({
   documentId,
   mode,
   variant,
+  active = true,
+  refreshNonce = 0,
 }: {
   documentId: string;
   mode: "simple" | "advanced";
   variant: "spine" | "dayGroups";
+  active?: boolean;
+  refreshNonce?: number;
 }) {
   const pageSize = mode === "simple" ? 20 : 50;
   const [category, setCategory] = useState<CategoryKey>("all");
@@ -227,8 +231,37 @@ export function DocumentActivityTimeline({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [dayOpen, setDayOpen] = useState<Record<string, boolean>>({});
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const loadMoreCtrlRef = useRef<AbortController | null>(null);
+  const loadMoreInFlightRef = useRef(false);
+  const prevActiveRef = useRef(active);
+  const lastLoadKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadMoreCtrlRef.current?.abort();
+      loadMoreCtrlRef.current = null;
+      loadMoreInFlightRef.current = false;
+    };
+  }, []);
+
+  const loadKey = `${documentId}|${category}|${pageSize}|${reloadNonce}|${refreshNonce}`;
+
+  useEffect(() => {
+    const becameActive = active && !prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (!becameActive && lastLoadKeyRef.current === loadKey) return;
+    lastLoadKeyRef.current = loadKey;
+
+    const gen = ++genRef.current;
+    loadMoreCtrlRef.current?.abort();
+    loadMoreCtrlRef.current = null;
+    loadMoreInFlightRef.current = false;
+    setLoadingMore(false);
+
     const c = new AbortController();
     setState("loading");
     setError(null);
@@ -239,19 +272,24 @@ export function DocumentActivityTimeline({
       c.signal,
     )
       .then((page) => {
-        if (c.signal.aborted) return;
+        if (c.signal.aborted || genRef.current !== gen || !mountedRef.current) return;
         setItems(Array.isArray(page.items) ? page.items : []);
         setTotal(page.total ?? 0);
         if (page.counts) setCounts(page.counts);
         setState("ok");
       })
       .catch((err: unknown) => {
-        if (c.signal.aborted) return;
+        if (c.signal.aborted || genRef.current !== gen || !mountedRef.current) return;
         setError(err instanceof Error ? err.message : "unknown error");
         setState("error");
       });
-    return () => c.abort();
-  }, [documentId, category, pageSize, reloadNonce]);
+    return () => {
+      c.abort();
+      loadMoreCtrlRef.current?.abort();
+      loadMoreCtrlRef.current = null;
+      loadMoreInFlightRef.current = false;
+    };
+  }, [loadKey, active]);
 
   const selectCategory = useCallback((next: CategoryKey) => {
     setCategory(next);
@@ -259,19 +297,40 @@ export function DocumentActivityTimeline({
   }, []);
 
   function loadMore() {
-    if (loadingMore) return;
+    if (loadMoreInFlightRef.current) return;
+    const gen = ++genRef.current;
+    const ctrl = new AbortController();
+    loadMoreCtrlRef.current = ctrl;
+    loadMoreInFlightRef.current = true;
     setLoadingMore(true);
-    fetchDocumentActivity(documentId, { category, limit: pageSize, offset: items.length })
+    fetchDocumentActivity(
+      documentId,
+      { category, limit: pageSize, offset: items.length },
+      ctrl.signal,
+    )
       .then((page) => {
+        if (ctrl.signal.aborted || genRef.current !== gen || !mountedRef.current) return;
+        const incoming = (page.items ?? []).filter(
+          (i) => category === "all" || i.category === category,
+        );
         setItems((prev) => {
           const seen = new Set(prev.map((i) => i.id));
-          return [...prev, ...(page.items ?? []).filter((i) => !seen.has(i.id))];
+          return [...prev, ...incoming.filter((i) => !seen.has(i.id))];
         });
         setTotal(page.total ?? 0);
         if (page.counts) setCounts(page.counts);
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "unknown error"))
-      .finally(() => setLoadingMore(false));
+      .catch((err: unknown) => {
+        if (ctrl.signal.aborted || genRef.current !== gen || !mountedRef.current) return;
+        setError(err instanceof Error ? err.message : "unknown error");
+      })
+      .finally(() => {
+        if (loadMoreCtrlRef.current === ctrl) {
+          loadMoreCtrlRef.current = null;
+          loadMoreInFlightRef.current = false;
+          if (mountedRef.current) setLoadingMore(false);
+        }
+      });
   }
 
   const filtered = useMemo(() => {

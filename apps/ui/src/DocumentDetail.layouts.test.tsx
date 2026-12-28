@@ -500,7 +500,7 @@ describe("Location & Document Date editing (#1095)", () => {
     fireEvent.click(within(rowOf("location")).getByRole("button", { name: "Save" }));
 
     const alert = await within(rowOf("location")).findByRole("alert");
-    expect(alert.textContent).toContain("422");
+    expect(alert.textContent).toContain("Invalid date");
     expect((within(rowOf("location")).getByLabelText("Location") as HTMLInputElement).value).toBe("Keep me");
   });
 

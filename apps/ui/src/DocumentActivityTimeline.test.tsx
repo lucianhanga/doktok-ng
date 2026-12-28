@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { DocumentActivityItem, DocumentActivityPage } from "./api";
@@ -239,5 +239,126 @@ describe("DocumentActivityTimeline (#1096)", () => {
     fireEvent.change(screen.getByLabelText("Filter activity text"), { target: { value: "downloaded" } });
     expect(screen.queryByText(/Rotated 90 degrees/)).not.toBeInTheDocument();
     expect(screen.getByText(/Downloaded PDF/)).toBeInTheDocument();
+  });
+});
+
+describe("DocumentActivityTimeline refetch & race guards (#1224)", () => {
+  test("active false→true transition refetches first page once without refetching on deactivation", async () => {
+    let version = 1;
+    const urls = mockActivity(() => pageFor([item({ id: `v${version}`, summary: `Version ${version}` })], 1));
+
+    const { rerender } = render(
+      <DocumentActivityTimeline documentId="d1" mode="advanced" variant="spine" active={false} />,
+    );
+    expect(await screen.findByText(/Version 1/)).toBeInTheDocument();
+    expect(urls.length).toBe(1);
+
+    version = 2;
+    rerender(<DocumentActivityTimeline documentId="d1" mode="advanced" variant="spine" active={false} />);
+    expect(urls.length).toBe(1);
+
+    rerender(<DocumentActivityTimeline documentId="d1" mode="advanced" variant="spine" active={true} />);
+    expect(await screen.findByText(/Version 2/)).toBeInTheDocument();
+    expect(urls.length).toBe(2);
+
+    rerender(<DocumentActivityTimeline documentId="d1" mode="advanced" variant="spine" active={false} />);
+    expect(urls.length).toBe(2);
+  });
+
+  test("refreshNonce change reloads current filter with offset 0", async () => {
+    let extra = false;
+    const urls = mockActivity((url) => {
+      const cat = url.searchParams.get("category");
+      const rows = [
+        item({
+          id: extra ? `e-${cat}-new` : `e-${cat}-old`,
+          category: cat === "edits" ? "edits" : "access",
+          summary: extra ? `Fresh ${cat}` : `Stale ${cat}`,
+        }),
+      ];
+      return pageFor(rows, 1);
+    });
+
+    const { rerender } = render(
+      <DocumentActivityTimeline documentId="d1" mode="advanced" variant="spine" refreshNonce={0} />,
+    );
+    expect(await screen.findByText(/Stale all/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Edits/ }));
+    expect(await screen.findByText(/Stale edits/)).toBeInTheDocument();
+    const countBefore = urls.length;
+
+    extra = true;
+    rerender(
+      <DocumentActivityTimeline documentId="d1" mode="advanced" variant="spine" refreshNonce={1} />,
+    );
+    expect(await screen.findByText(/Fresh edits/)).toBeInTheDocument();
+    expect(urls.length).toBe(countBefore + 1);
+    const last = new URL(urls[urls.length - 1], "http://localhost");
+    expect(last.searchParams.get("category")).toBe("edits");
+    expect(last.searchParams.get("offset")).toBe("0");
+  });
+
+  test("late loadMore resolving after category switch is ignored (items, total, counts, no error)", async () => {
+    const allFirst = Array.from({ length: 50 }, (_, i) =>
+      item({ id: `all-${i}`, summary: `All summary ${i}`, category: "access" }),
+    );
+    let resolveLate: ((value: DocumentActivityPage) => void) | undefined;
+    const latePage = pageFor(
+      [item({ id: "stale-more", summary: "Stale loadMore row", category: "access" })],
+      500,
+      { all: 500, edits: 99 },
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        const cat = url.searchParams.get("category");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (cat === "all" && offset > 0) {
+          return new Promise<Response>((resolve) => {
+            resolveLate = (value) => resolve(new Response(JSON.stringify(value), { status: 200 }));
+          });
+        }
+        if (cat === "edits") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                pageFor(
+                  [item({ id: "edit-1", summary: "Edits only row", category: "edits" })],
+                  1,
+                  { all: 500, edits: 1 },
+                ),
+              ),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(pageFor(allFirst, 500, { all: 500 })), { status: 200 }),
+        );
+      }),
+    );
+
+    render(<DocumentActivityTimeline documentId="d1" mode="advanced" variant="spine" />);
+    expect(await screen.findByText(/All summary 0\b/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    fireEvent.click(screen.getByRole("button", { name: /Edits \(1\)/ }));
+    expect(await screen.findByText(/Edits only row/)).toBeInTheDocument();
+
+    // Late All loadMore page resolves after Edits is already displayed (possibly rejecting on abort).
+    await act(async () => {
+      resolveLate?.(latePage);
+    });
+
+    expect(screen.getByText(/Edits only row/)).toBeInTheDocument();
+    expect(screen.queryByText(/Stale loadMore row/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/All summary/)).not.toBeInTheDocument();
+    // total stayed 1 (items.length 1 >= total 1 -> Load more hidden); stale total 500 would show it.
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Edits \(1\)/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

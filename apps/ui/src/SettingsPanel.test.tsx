@@ -762,3 +762,53 @@ test("an OpenAI purpose has a Test button probing the saved key chain (#721)", a
     ).toBeInTheDocument(),
   );
 });
+
+test("save override 422 with structured violations shows inline purpose errors and message (#1223)", async () => {
+  mockApi();
+  overrideResponder = () =>
+    new Response(
+      JSON.stringify({
+        detail: {
+          code: "egress_not_permitted",
+          message: "No-egress is on for your tenant; these selections would send content off-host.",
+          violations: [
+            { purpose: "pipeline", reason: "openai_selected", value: "openai" },
+            { purpose: "rag", reason: "remote_ollama_url", value: "http://remote-ollama:11434" },
+          ],
+        },
+      }),
+      { status: 422 },
+    );
+  render(<SettingsPanel />);
+  await gotoModelStack();
+  await screen.findByLabelText("Data pipeline model");
+
+  fireEvent.click(screen.getByRole("button", { name: /Save for this tenant/i }));
+
+  expect(await screen.findByText(/OpenAI is not permitted while no-egress is on\./)).toBeInTheDocument();
+  expect(
+    screen.getByText(/That Ollama server is off this host and not permitted while no-egress is on\./),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/No-egress is on for your tenant; these selections would send content off-host\./),
+  ).toBeInTheDocument();
+});
+
+test("save override plain string 422 and 403 show backend message without session-expired text (#1223)", async () => {
+  mockApi();
+  overrideResponder = () =>
+    new Response(JSON.stringify({ detail: "Posture change rejected by policy" }), { status: 422 });
+  render(<SettingsPanel />);
+  await gotoModelStack();
+  await screen.findByLabelText("Data pipeline model");
+
+  fireEvent.click(screen.getByRole("button", { name: /Save for this tenant/i }));
+  expect(await screen.findByText("Posture change rejected by policy")).toBeInTheDocument();
+  expect(screen.queryByText(/OpenAI is not permitted/)).not.toBeInTheDocument();
+
+  overrideResponder = () =>
+    new Response(JSON.stringify({ detail: "administrator role required" }), { status: 403 });
+  fireEvent.click(screen.getByRole("button", { name: /Save for this tenant/i }));
+  expect(await screen.findByText("administrator role required")).toBeInTheDocument();
+  expect(screen.queryByText(/session expired/i)).not.toBeInTheDocument();
+});

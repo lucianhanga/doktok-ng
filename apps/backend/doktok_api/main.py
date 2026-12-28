@@ -29,6 +29,7 @@ from doktok_api.routers import (
     aggregate,
     audit,
     auth,
+    caller_info,
     categories,
     chat,
     documents,
@@ -617,6 +618,8 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     # Per-user preferences (#558): self-scoped read/write for ANY authenticated caller (a viewer
     # sets their own UI prefs), so no role write-guard.
     app.include_router(preferences.router)
+    # Caller posture/identity (#1223): non-sensitive, readable by any authenticated caller.
+    app.include_router(caller_info.router)
     # Self-scoped personal chat memory (#997): any authenticated user manages ONLY their own
     # memories, so no editor write-guard (same trust model as user preferences).
     app.include_router(memory_router.router)

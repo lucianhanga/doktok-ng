@@ -291,3 +291,35 @@ describe("DocumentKgLinksPanel", () => {
     expect(alert).toHaveClass("status-error");
   });
 });
+
+it("plate input caps at 20 chars with 2–20 hint and surfaces backend 400 detail (#1223)", async () => {
+  stubKgApi([]);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/documents/d1/kg-links" && method === "GET") {
+        return new Response("[]", { status: 200 });
+      }
+      if (url === "/api/v1/documents/d1/kg-links" && method === "POST") {
+        return new Response(JSON.stringify({ detail: "plate must be 2-20 characters" }), {
+          status: 400,
+        });
+      }
+      return new Response("[]", { status: 200 });
+    }),
+  );
+  render(<DocumentKgLinksPanel documentId="d1" canWrite={true} />);
+
+  const plate = (await screen.findByLabelText("Vehicle plate")) as HTMLInputElement;
+  expect(plate.maxLength).toBe(20);
+  expect(screen.getByText("2–20 characters")).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText("Link person"), { target: { value: "Erika Mustermann" } });
+  fireEvent.change(plate, { target: { value: "A" } });
+  fireEvent.click(screen.getByRole("button", { name: "Link to graph" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("plate must be 2-20 characters");
+});

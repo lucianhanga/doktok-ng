@@ -55,6 +55,7 @@ import type { UiMode } from "./mode";
 import { entityTypeMeta } from "./entityTypes";
 import { currentUser } from "./session";
 import { tagChipStyle, tagColor } from "./tagPalette";
+import { useCallerInfo } from "./useCallerInfo";
 
 type Tab = "content" | "text" | "info" | "entities" | "records" | "activity" | "notes" | "more";
 
@@ -735,12 +736,14 @@ function EntitiesSplit({
 function DocumentTagsRow({
   docId,
   initialTags,
+  canEdit,
+  onMutated,
 }: {
   docId: string;
   initialTags: { id: string; name: string; color: string }[];
+  canEdit: boolean;
+  onMutated?: () => void;
 }) {
-  const user = currentUser();
-  const canEdit = user?.role === "editor" || user?.role === "admin";
   const [tags, setTags] = useState(initialTags);
   const [allTags, setAllTags] = useState<TagOut[] | null>(null);
   const [adding, setAdding] = useState(false);
@@ -770,10 +773,12 @@ function DocumentTagsRow({
     const prev = tags;
     setTags((cur) => cur.filter((t) => t.id !== tag.id));
     setError(null);
-    unassignDocumentTag(docId, tag.id).catch((e: unknown) => {
-      setTags(prev);
-      setError(e instanceof Error ? e.message : "could not remove the tag");
-    });
+    unassignDocumentTag(docId, tag.id)
+      .then(() => onMutated?.())
+      .catch((e: unknown) => {
+        setTags(prev);
+        setError(e instanceof Error ? e.message : "could not remove the tag");
+      });
   }
 
   async function addTag(tag: { id: string; name: string; color: string }) {
@@ -784,6 +789,7 @@ function DocumentTagsRow({
     setError(null);
     try {
       await assignDocumentTag(docId, tag.id);
+      onMutated?.();
     } catch (e) {
       setTags(prev);
       setError(e instanceof Error ? e.message : "could not add the tag");
@@ -967,6 +973,7 @@ export function DocumentDetail({
   const [metaSaving, setMetaSaving] = useState(false);
   const [metaError, setMetaError] = useState<string | null>(null);
   const [metaErrorField, setMetaErrorField] = useState<"location" | "document_date" | null>(null);
+  const [activityRefreshNonce, setActivityRefreshNonce] = useState(0);
 
   const load = useCallback(
     (signal?: AbortSignal) => {
@@ -1089,6 +1096,7 @@ export function DocumentDetail({
       .then((n) => {
         setNotes((cur) => [n, ...(cur ?? [])]);
         setNoteDraft("");
+        setActivityRefreshNonce((n) => n + 1);
       })
       .catch((e: unknown) =>
         setNoteError(e instanceof Error ? e.message : "could not add the note"),
@@ -1098,7 +1106,10 @@ export function DocumentDetail({
 
   function removeNote(noteId: string) {
     deleteDocumentNote(id, noteId)
-      .then(() => setNotes((cur) => (cur ?? []).filter((n) => n.id !== noteId)))
+      .then(() => {
+        setNotes((cur) => (cur ?? []).filter((n) => n.id !== noteId));
+        setActivityRefreshNonce((n) => n + 1);
+      })
       .catch((e: unknown) =>
         setNoteError(e instanceof Error ? e.message : "could not delete the note"),
       );
@@ -1190,6 +1201,7 @@ export function DocumentDetail({
       .then((updated) => {
         setData((d) => (d ? { ...d, document: { ...d.document, ...updated } } : d));
         setRenaming(false);
+        setActivityRefreshNonce((n) => n + 1);
       })
       .catch((err: unknown) =>
         setRenameError(err instanceof Error ? err.message : "could not rename"),
@@ -1238,6 +1250,7 @@ export function DocumentDetail({
         setMetaEditing(null);
         setMetaError(null);
         setMetaErrorField(null);
+        setActivityRefreshNonce((n) => n + 1);
       })
       .catch((err: unknown) => {
         setMetaErrorField(field);
@@ -1249,7 +1262,10 @@ export function DocumentDetail({
   const doc = data?.document ?? null;
   const title = doc?.title ?? doc?.original_filename ?? id.slice(0, 8);
   const user = currentUser();
-  const canWrite = user?.role !== "viewer";
+  const callerInfo = useCallerInfo(user === null);
+  const effectiveRole = user?.role ?? callerInfo?.role;
+  const effectiveActorId = user?.id ?? callerInfo?.actor_id;
+  const canWrite = effectiveRole ? effectiveRole !== "viewer" : user?.role !== "viewer";
 
   const featureRows = Array.isArray(data?.features) ? data.features : [];
   const categoryRows = Array.isArray(data?.categories) ? data.categories : [];
@@ -1830,6 +1846,8 @@ export function DocumentDetail({
           key={doc.id}
           docId={doc.id}
           initialTags={data.tags ?? []}
+          canEdit={canWrite}
+          onMutated={() => setActivityRefreshNonce((n) => n + 1)}
         />
         {lowTrustMessages.length > 0 && (
           <p role="status" aria-live="polite" className="trust-strip dv-trust-strip">
@@ -2064,7 +2082,7 @@ export function DocumentDetail({
   function renderNotesPanel() {
     return (
       <div className="doc-section doc-notes dv-section">
-        {(user?.role === "editor" || user?.role === "admin") && (
+        {canWrite && (
           <div className="doc-note-composer">
             <textarea
               aria-label="New note"
@@ -2104,7 +2122,7 @@ export function DocumentDetail({
                   <time dateTime={n.created_at} title={n.created_at}>
                     {new Date(n.created_at).toLocaleString()}
                   </time>
-                  {(user?.id === n.author_id || user?.role === "admin") && (
+                  {canWrite && (n.author_id === effectiveActorId || effectiveRole === "admin") && (
                     <button
                       type="button"
                       className="link-button doc-note-delete"
@@ -2392,6 +2410,8 @@ export function DocumentDetail({
               documentId={id}
               mode={mode}
               variant={isPhone ? "spine" : "dayGroups"}
+              active={tab === "activity"}
+              refreshNonce={activityRefreshNonce}
             />
           </div>
         );

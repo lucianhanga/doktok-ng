@@ -341,15 +341,41 @@ export async function fetchKgEntityDocuments(
   return (await response.json()) as { items: DokDocument[]; total: number };
 }
 
-/** Map an HTTP status to a user-facing message (auth expiry / server / generic). */
-export function friendlyHttpError(status: number): Error {
-  if (status === 401 || status === 403) {
-    return new Error("Your session expired or is invalid - reload the page to sign in again.");
+/** Typed HTTP error carrying status and parsed backend `detail` (and egress violations on 422). */
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public detail?: unknown,
+    public code?: string,
+    public violations?: unknown[],
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/** Map an HTTP status (plus optional backend message) to a user-facing error. Only 401 is session expiry. */
+export function friendlyHttpError(status: number, detailMessage?: string): ApiError {
+  if (status === 401) {
+    return new ApiError(
+      status,
+      "Your session expired or is invalid - reload the page to sign in again.",
+    );
+  }
+  if (status === 403) {
+    return new ApiError(
+      status,
+      detailMessage || "You don't have permission for this action (requires higher role).",
+    );
+  }
+  if (detailMessage) {
+    return new ApiError(status, detailMessage);
   }
   if (status >= 500) {
-    return new Error("The server had a problem - please try again in a moment.");
+    return new ApiError(status, "The server had a problem - please try again in a moment.");
   }
-  return new Error(`Request failed (${status}).`);
+  return new ApiError(status, `Request failed (${status}).`);
 }
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -3228,6 +3254,18 @@ export function fetchAdminContext(signal?: AbortSignal): Promise<AdminContext> {
   return getJson<AdminContext>("/api/v1/admin/context", signal);
 }
 
+export interface CallerInfo {
+  user_id: string | null;
+  actor_id: string;
+  role: string;
+  no_egress: boolean;
+}
+
+/** Non-sensitive caller identity/posture readable by any authenticated caller (#1223). */
+export function fetchCallerInfo(signal?: AbortSignal): Promise<CallerInfo> {
+  return getJson<CallerInfo>("/api/v1/caller/info", signal);
+}
+
 /** POST/PUT/DELETE JSON with a shared error path; returns the parsed body (or undefined for 204). */
 async function sendJson<T>(
   url: string,
@@ -3240,7 +3278,59 @@ async function sendJson<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
-    throw friendlyHttpError(response.status);
+    const status = response.status;
+    let text = "";
+    try {
+      text = await response.text();
+    } catch {
+      text = "";
+    }
+    let detail: unknown;
+    let parsed = false;
+    if (text) {
+      try {
+        const body = JSON.parse(text) as { detail?: unknown } | null;
+        detail = body?.detail;
+        parsed = true;
+      } catch {
+        detail = undefined;
+      }
+    }
+    let detailMessage: string | undefined;
+    let code: string | undefined;
+    let violations: unknown[] | undefined;
+    if (typeof detail === "string" && detail.trim()) {
+      detailMessage = detail;
+    } else if (Array.isArray(detail)) {
+      const parts = detail
+        .slice(0, 3)
+        .map((item) => {
+          if (item && typeof item === "object" && "msg" in item) {
+            const msg = String((item as { msg: unknown }).msg);
+            const loc = (item as { loc?: unknown }).loc;
+            const last = Array.isArray(loc) && loc.length > 0 ? loc[loc.length - 1] : undefined;
+            return last !== undefined && typeof last !== "number" ? `${String(last)}: ${msg}` : msg;
+          }
+          return item == null ? "" : String(item);
+        })
+        .filter(Boolean);
+      if (parts.length > 0) detailMessage = parts.join("; ");
+    } else if (detail && typeof detail === "object") {
+      const d = detail as { code?: unknown; message?: unknown; violations?: unknown };
+      if (typeof d.code === "string") code = d.code;
+      if (typeof d.message === "string" && d.message.trim()) detailMessage = d.message;
+      if (Array.isArray(d.violations)) violations = d.violations;
+    }
+    if (!detailMessage && text.trim()) {
+      detailMessage = parsed ? undefined : text.trim().slice(0, 200);
+    }
+    throw new ApiError(
+      status,
+      friendlyHttpError(status, detailMessage).message,
+      detail,
+      code,
+      violations,
+    );
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;

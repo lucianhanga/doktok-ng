@@ -70,6 +70,8 @@ class AuditEventType(StrEnum):
     DOCUMENT_REINGESTED = "document.reingested"
     # A user renamed the document title (#537); details carry the old/new title, never a secret.
     DOCUMENT_RENAMED = "document.renamed"
+    # A user edited or reset Location / Document Date (#1095); details carry field changes only.
+    DOCUMENT_METADATA_UPDATED = "document.metadata_updated"
     # User-authored notes (#736): addition + deletion (with a body snapshot) are both in the trail.
     DOCUMENT_NOTE_ADDED = "document.note_added"
     DOCUMENT_NOTE_DELETED = "document.note_deleted"
@@ -305,6 +307,12 @@ class Document(BaseModel):
     # Enrichment (M6.2): document_date/location are None when undeterminable (UI shows "n/a").
     document_date: date | None = None
     location: str | None = None
+    # Who owns date/location (#1095): 'auto' = doc_metadata re-derives them; 'manual' = user edit
+    # that survives reprocessing. auto_* hold the latest extracted values for reset-to-auto.
+    document_date_source: str = "auto"
+    location_source: str = "auto"
+    auto_document_date: date | None = None
+    auto_location: str | None = None
     summary: str | None = None
     # Enrichment abstain marker (M7.3, ADR-0017): True = the document is unidentifiable (extraction
     # succeeded but the content is not meaningful), False = identifiable, None = not yet assessed.

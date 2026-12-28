@@ -113,12 +113,34 @@ class InMemoryDocumentRepository:
         doc = self._docs.get(document_id)
         if doc is None or doc.tenant_id != tenant_id:
             return
-        # A 'manual' (user-renamed, #537) title is never overwritten by the auto path.
+        # Manual fields (#537 title, #1095 date/location) are never overwritten by the auto path;
+        # the auto_* shadows always track the latest extraction.
         if title is not None and doc.title_source != "manual":
             doc.title = title
-        doc.document_date = document_date
-        doc.location = location
+        if doc.document_date_source != "manual":
+            doc.document_date = document_date
+        if doc.location_source != "manual":
+            doc.location = location
+        doc.auto_document_date = document_date
+        doc.auto_location = location
         doc.summary = summary
+
+    def set_metadata_overrides(
+        self,
+        tenant_id: str,
+        document_id: str,
+        *,
+        document_date: date | None,
+        location: str | None,
+        document_date_source: str,
+        location_source: str,
+    ) -> None:
+        doc = self._docs.get(document_id)
+        if doc is not None and doc.tenant_id == tenant_id:
+            doc.document_date = document_date
+            doc.location = location
+            doc.document_date_source = document_date_source
+            doc.location_source = location_source
 
     def set_title(self, tenant_id: str, document_id: str, title: str) -> None:
         doc = self._docs.get(document_id)

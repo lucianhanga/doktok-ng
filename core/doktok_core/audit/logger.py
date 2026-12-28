@@ -26,6 +26,12 @@ def actor_identity(tenant: TenantContext) -> str:
     return tenant.user_id or tenant.tenant_id
 
 
+def sanitize_audit_text(value: str, max_len: int) -> str:
+    """Strip ASCII control characters (CR/LF, tabs, NUL, DEL) and bound length for audit fields."""
+    cleaned = "".join(ch for ch in value if ord(ch) >= 32 and ord(ch) != 127)
+    return cleaned[:max_len]
+
+
 # Lifecycle phase + default severity + human description for the legacy six event types, so the
 # enhanced activity table (document_activity) is populated meaningfully even before the full
 # lifecycle capture lands. New event types pass phase/severity/description explicitly.

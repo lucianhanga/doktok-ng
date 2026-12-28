@@ -97,3 +97,119 @@ def test_local_first_tenant_token_has_its_own_bucket() -> None:
 def test_requires_auth() -> None:
     client = _client()
     assert client.get("/api/v1/preferences").status_code == 401
+
+
+def _client_with_prefs() -> tuple[TestClient, InMemoryUserPreferenceRepository]:
+    reg = InMemoryTenantRegistry()
+    reg.create_tenant(Tenant(id="tenant-a", name="Tenant A"))
+    reg.create_user(User(id="u1", tenant_id="tenant-a", email="a@x.com", role="viewer"))
+    prefs = InMemoryUserPreferenceRepository()
+    registry = build_registry()
+    registry.register(TenantRegistry, reg)  # type: ignore[type-abstract]
+    registry.register(UserPreferenceRepository, prefs)  # type: ignore[type-abstract]
+    settings = Settings(
+        env="test",
+        auth_jwt_secret=JWT_SECRET,
+        tenant_tokens=STATIC_TOKENS,
+        _env_file=None,  # type: ignore[call-arg]
+    )
+    return TestClient(create_app(settings=settings, registry=registry)), prefs
+
+
+def test_reserved_double_underscore_keys_rejected_and_token_version_untouched() -> None:
+    client, prefs = _client_with_prefs()
+    # Internal session token_version rows live under reserved subject "__auth_session__:<uid>".
+    prefs.set_many("tenant-a", "__auth_session__:u1", {"token_version": {"version": 3}})
+    for key in ("__auth_session__foo", "__auth_session__", "__anything"):
+        resp = client.put("/api/v1/preferences", json={key: 1}, headers=_bearer("u1"))
+        assert resp.status_code == 400
+    assert client.get("/api/v1/preferences", headers=_bearer("u1")).json() == {}
+    assert prefs.get_all("tenant-a", "__auth_session__:u1") == {"token_version": {"version": 3}}
+
+
+def test_oversized_value_rejected_and_realistic_favorites_fit() -> None:
+    client = _client()
+    u1 = _bearer("u1")
+    assert (
+        client.put(
+            "/api/v1/preferences", json={"big": "x" * (64 * 1024 + 1)}, headers=u1
+        ).status_code
+        == 400
+    )
+
+    # 100 favorites with 200-char descriptions + titles + docIds (~25 KB) round-trips cleanly.
+    favorites = {
+        "favorites": [
+            {
+                "key": f"fav-{i}",
+                "title": f"Favorite bucket {i} " + "t" * 40,
+                "description": "d" * 200,
+                "docIds": [f"doc-{i}-{j}" for j in range(5)],
+                "good": True,
+                "createdAt": 1700000000000 + i,
+            }
+            for i in range(100)
+        ]
+    }
+    import json
+
+    assert len(json.dumps(favorites["favorites"], separators=(",", ":"))) < 64 * 1024
+    r = client.put("/api/v1/preferences", json=favorites, headers=u1)
+    assert r.status_code == 200 and r.json()["favorites"] == favorites["favorites"]
+
+
+def test_51_keys_rejected_but_50_accepted_and_key_length_bounded() -> None:
+    client = _client()
+    u1 = _bearer("u1")
+    assert (
+        client.put(
+            "/api/v1/preferences", json={f"k{i}": i for i in range(51)}, headers=u1
+        ).status_code
+        == 400
+    )
+    assert (
+        client.put(
+            "/api/v1/preferences", json={f"k{i}": i for i in range(50)}, headers=u1
+        ).status_code
+        == 200
+    )
+    assert client.put("/api/v1/preferences", json={"k" * 121: 1}, headers=u1).status_code == 400
+    assert client.put("/api/v1/preferences", json={"k" * 120: 1}, headers=u1).status_code == 200
+
+
+def test_total_stored_keys_cap_allows_updates_to_existing() -> None:
+    client = _client()
+    u1 = _bearer("u1")
+    for batch in range(6):
+        r = client.put(
+            "/api/v1/preferences",
+            json={f"key-{batch * 50 + i}": i for i in range(50)},
+            headers=u1,
+        )
+        assert r.status_code == 200
+    assert len(client.get("/api/v1/preferences", headers=u1).json()) == 300
+
+    # Updates to existing keys at the 300-key ceiling still succeed and are returned bounded.
+    upd = client.put(
+        "/api/v1/preferences", json={"key-0": "updated", "key-299": "also"}, headers=u1
+    )
+    assert upd.status_code == 200 and upd.json()["key-0"] == "updated"
+    assert client.put("/api/v1/preferences", json={"new-key-301": 1}, headers=u1).status_code == 400
+
+
+def test_batch_size_and_nesting_depth_bounded() -> None:
+    client = _client()
+    u1 = _bearer("u1")
+    # 5 values of ~60 KB each are individually under 64 KB but together exceed 256 KB batch cap.
+    batch = {f"b{i}": "x" * 60_000 for i in range(5)}
+    assert client.put("/api/v1/preferences", json=batch, headers=u1).status_code == 400
+
+    deep9: object = 1
+    for _ in range(9):
+        deep9 = {"a": deep9}
+    assert client.put("/api/v1/preferences", json={"d": deep9}, headers=u1).status_code == 400
+
+    deep8: object = 1
+    for _ in range(8):
+        deep8 = {"a": deep8}
+    assert client.put("/api/v1/preferences", json={"d": deep8}, headers=u1).status_code == 200

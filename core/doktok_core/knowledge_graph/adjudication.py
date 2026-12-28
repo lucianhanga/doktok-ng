@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 
 from doktok_contracts.ports import EntityMergeAdjudicator, KnowledgeGraphRepository
 from doktok_contracts.schemas import (
@@ -40,6 +41,7 @@ from doktok_core.knowledge_graph.entity_resolution import (
     merge_adjudication_pair_key,
     merge_adjudication_score_bucket,
 )
+from doktok_core.security.egress import EgressBlockedError
 
 logger = logging.getLogger("doktok.kg.adjudication")
 
@@ -88,6 +90,34 @@ def _record_error(key: tuple[str, str, str]) -> None:
 def _clear_error(key: tuple[str, str, str]) -> None:
     with _errors_lock:
         _recent_errors.pop(key, None)
+
+
+class EgressGuardedEntityMergeAdjudicator:
+    """Runtime no-egress guard around a concrete merge adjudicator (#1211).
+
+    Re-checks the caller tenant's CURRENT effective no-egress posture on every call so a stale
+    or reused client can never send entity names/neighbors off-host once egress is disabled
+    (including under the operator host lock). Off-host destinations raise ``EgressBlockedError``
+    without calling the wrapped model; loopback destinations pass through unchanged.
+    """
+
+    def __init__(
+        self,
+        inner: EntityMergeAdjudicator,
+        *,
+        no_egress: Callable[[], bool],
+        destination_requires_egress: bool,
+    ) -> None:
+        self._inner = inner
+        self._no_egress = no_egress
+        self._destination_requires_egress = destination_requires_egress
+
+    def adjudicate(self, a: EntityProfile, b: EntityProfile) -> MergeVerdict:
+        if self._destination_requires_egress and self._no_egress():
+            raise EgressBlockedError(
+                "entity merge adjudication destination is off-host while no-egress is on"
+            )
+        return self._inner.adjudicate(a, b)
 
 
 def build_entity_profile(
@@ -272,6 +302,11 @@ def adjudicate_suggestions(
                 s.tenant_id, s.alias_id, s.alias_value, s.entity_type, kg
             )
             verdict: MergeVerdict = adjudicator.adjudicate(profile_a, profile_b)
+        except EgressBlockedError:
+            # Policy refusal, not a model outage: keep deterministic fallback without recording
+            # an error cooldown (which would suppress unrelated tenants/pairs) or DB writes.
+            result.append(s)
+            continue
         except Exception:
             # A single pair's adjudicator error must not abort the batch: keep it unchanged and do
             # NOT cache the verdict in the DB (a transient model error is retried) - but record

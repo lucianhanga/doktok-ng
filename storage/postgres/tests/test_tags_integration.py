@@ -139,3 +139,38 @@ def test_merge_into_repoints_and_dedupes(db: Database) -> None:
     assert loser is not None and loser.status == "merged" and loser.merged_into == "t2"
     assert repo.document_count(TENANT, "t2") == 2
     assert repo.document_count(TENANT, "t1") == 0
+
+
+def test_merged_tag_name_reuse_keeps_loser_history_and_links_clean(db: Database) -> None:
+    from psycopg.errors import UniqueViolation
+
+    PostgresDocumentRepository(db).add(_doc("d-reuse-1"))
+    PostgresDocumentRepository(db).add(_doc("d-reuse-2"))
+    repo = PostgresTagRepository(db)
+    repo.create_tag(_tag("t-loser", "Budget", normalized="budget"))
+    repo.create_tag(_tag("t-surv", "Finance", normalized="finance"))
+    repo.link(TENANT, "d-reuse-1", "t-loser")
+    repo.merge_into(TENANT, "t-loser", "t-surv")
+
+    # Merged name is free again: a brand-new active row is created with its own id.
+    repo.create_tag(_tag("t-new", "Budget", normalized="budget"))
+    active = repo.find_by_normalized(TENANT, "budget")
+    assert active is not None and active.id == "t-new" and active.status == "active"
+    loser = repo.get_tag(TENANT, "t-loser")
+    assert loser is not None and loser.status == "merged" and loser.merged_into == "t-surv"
+
+    # Listing/filtering by the new active id works independently of the merged loser row.
+    repo.link(TENANT, "d-reuse-2", "t-new")
+    assert [t.id for t in repo.list_for_document(TENANT, "d-reuse-2")] == ["t-new"]
+    assert repo.document_count(TENANT, "t-new") == 1
+    assert {t.id for t in repo.list_tags(TENANT)} == {"t-new", "t-surv"}
+
+    # Renaming an active tag to a merged tag's normalized key also works.
+    repo.create_tag(_tag("t-rename", "Travel", normalized="travel"))
+    repo.merge_into(TENANT, "t-rename", "t-surv")
+    renamed = repo.update_tag(TENANT, "t-surv", name="Travel", normalized="travel")
+    assert renamed is not None and renamed.normalized == "travel"
+
+    # Renaming to another ACTIVE tag's name is rejected by the partial unique index.
+    with pytest.raises(UniqueViolation):
+        repo.update_tag(TENANT, "t-new", name="Travel", normalized="travel")

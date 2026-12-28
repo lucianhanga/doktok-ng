@@ -21,7 +21,7 @@ import io
 import logging
 import multiprocessing as mp
 import threading
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import CancelledError, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from typing import Any
 
@@ -32,6 +32,13 @@ logger = logging.getLogger("doktok.ocr.paddle")
 # A wedged pool child (deadlock, stuck engine) must fail the page - not block the caller forever
 # (2026-10-26 scanned-PDF incident: a forked pool child deadlocked and hung the whole worker).
 _PAGE_TIMEOUT_S = 600
+# Hard input pixel cap before numpy decode and detection (mirrors RapidOCR #951): 50 MP pages
+# otherwise go straight into Paddle detection and balloon child RSS (#1221).
+_MAX_INPUT_PIXELS = 12_000_000
+# Bounded drain of a swapped-out pool: running pages finish, queued futures cancel, and wedged
+# children are SIGKILLed after this grace period so two pools never linger indefinitely.
+_RECONFIGURE_DRAIN_TIMEOUT_S = 20.0
+_MAX_CLEANED_POOLS = 64
 
 # Per-worker-process predictor, built once by the pool initializer (spawn -> fresh interpreter).
 _WORKER_ENGINE: Any = None
@@ -158,17 +165,85 @@ def _run_ocr_vote(engine: Any, image_png: bytes) -> OcrPageResult:
     return best
 
 
+def _process_alive(proc: Any) -> bool:
+    poll = getattr(proc, "poll", None)
+    if callable(poll):
+        return bool(poll() is None)
+    is_alive = getattr(proc, "is_alive", None)
+    if callable(is_alive):
+        return bool(is_alive())
+    return True
+
+
+def _kill_pool_processes(procs: list[Any]) -> None:
+    """SIGKILL lingering worker processes captured from ONE specific pool (never re-resolved)."""
+    for proc in procs:
+        with contextlib.suppress(Exception):
+            if _process_alive(proc):
+                kill = getattr(proc, "kill", None) or getattr(proc, "terminate", None)
+                if callable(kill):
+                    kill()
+
+
+def _cleanup_broken_pool(broken: Any) -> None:
+    """Non-blocking teardown of a failed/wedged pool plus reaping of its leftover children."""
+    procs = list((getattr(broken, "_processes", None) or {}).values())
+    with contextlib.suppress(Exception):
+        try:
+            broken.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            broken.shutdown(wait=False)
+    _kill_pool_processes(procs)
+
+
+def _drain_replaced_pool(pool: Any, procs: list[Any]) -> None:
+    """Background drain of an atomically swapped-out pool (daemon thread only).
+
+    ``cancel_futures=True`` drops queued backlog immediately; in-flight pages finish in the old
+    processes and then workers exit cleanly. A wedged child cannot block the drain forever: the
+    timer SIGKILLs the captured leftover processes after ``_RECONFIGURE_DRAIN_TIMEOUT_S``.
+    """
+    timer = threading.Timer(_RECONFIGURE_DRAIN_TIMEOUT_S, _kill_pool_processes, args=(procs,))
+    timer.daemon = True
+    timer.start()
+    try:
+        with contextlib.suppress(Exception):
+            try:
+                pool.shutdown(wait=True, cancel_futures=True)
+            except TypeError:
+                pool.shutdown(wait=True)
+    finally:
+        timer.cancel()
+
+
+def _clamp(value: float, upper: int) -> float:
+    return min(max(0.0, value), float(upper)) if upper > 0 else 0.0
+
+
 def _run_ocr(engine: Any, image_png: bytes) -> OcrPageResult:
     """Decode the PNG, run the predictor, and assemble the page text + mean confidence + per-line
-    boxes (in image pixels, for the positioned searchable-PDF text layer) + the image pixel size.
+    boxes (in original input-image pixels, for the positioned searchable-PDF text layer and
+    overlay) + the original image pixel size. Oversized inputs are downscaled to
+    ``_MAX_INPUT_PIXELS`` for inference and boxes scaled back by the exact frame ratio (#1221).
 
     Pure given an ``engine`` (so it runs identically in-process for tests and in a worker process).
     """
     import numpy as np
     from PIL import Image
 
-    rgb = np.array(Image.open(io.BytesIO(image_png)).convert("RGB"))
+    with Image.open(io.BytesIO(image_png)) as im:
+        rgb_img = im.convert("RGB")
+    orig_w, orig_h = rgb_img.size
+    if orig_w > 0 and orig_h > 0 and orig_w * orig_h > _MAX_INPUT_PIXELS:
+        scale = (_MAX_INPUT_PIXELS / (orig_w * orig_h)) ** 0.5
+        rgb_img = rgb_img.resize(
+            (max(1, int(orig_w * scale)), max(1, int(orig_h * scale))),
+            Image.Resampling.BILINEAR,
+        )
+    rgb = np.array(rgb_img)
     height, width = rgb.shape[:2]
+    sx = orig_w / width
+    sy = orig_h / height
     bgr = rgb[:, :, ::-1]  # PaddleOCR expects OpenCV (BGR) order
     results = engine.predict(bgr)
 
@@ -181,14 +256,22 @@ def _run_ocr(engine: Any, image_png: bytes) -> OcrPageResult:
             texts.append(page_text)
         scores.extend(page_scores)
         for text, (x0, y0, x1, y1) in assemble_lines(item):
-            lines.append(OcrTextLine(text=text, x0=x0, y0=y0, x1=x1, y1=y1))
+            lines.append(
+                OcrTextLine(
+                    text=text,
+                    x0=_clamp(x0 * sx, orig_w),
+                    y0=_clamp(y0 * sy, orig_h),
+                    x1=_clamp(x1 * sx, orig_w),
+                    y1=_clamp(y1 * sy, orig_h),
+                )
+            )
     confidence = sum(scores) / len(scores) if scores else None
     return OcrPageResult(
         text="\n".join(texts),
         confidence=confidence,
         lines=lines,
-        width=int(width),
-        height=int(height),
+        width=int(orig_w),
+        height=int(orig_h),
     )
 
 
@@ -224,30 +307,67 @@ class PaddleOcr:
         self._enable_mkldnn = enable_mkldnn
         self._closed = False  # set by shutdown(); blocks pool rebuild after a graceful stop
         self._pool: ProcessPoolExecutor | None = None
-        self._lock = threading.Lock()  # guards lazy pool creation
+        self._lock = threading.Lock()  # guards lazy pool creation and atomic swaps
+        self._reconfigure_lock = threading.Lock()  # serializes live reconfigures (never with _lock)
+        # Insertion-ordered id(pool) map of already-cleaned broken pools (bounded to last 64), so a
+        # pool's children are killed at most once and never confused with a replacement pool.
+        self._cleaned_pools: dict[int, None] = {}
+
+    def _make_pool(self, pool_size: int) -> ProcessPoolExecutor:
+        # spawn, not fork: the pool is created lazily inside a multi-threaded worker, and
+        # forking inherits locked mutexes which can deadlock the children.
+        return ProcessPoolExecutor(
+            max_workers=pool_size,
+            mp_context=mp.get_context("spawn"),
+            initializer=_worker_init,
+            initargs=(
+                self._lang,
+                self._det_model,
+                self._rec_model,
+                self._cpu_threads,
+                self._preprocess,
+                self._enable_mkldnn,
+            ),
+        )
 
     def reconfigure(self, pool_size: int) -> None:
-        """Resize the worker pool live (M7.6 settings). Shuts the current pool down so the next
-        ``ocr_image`` rebuilds it at the new size. Call only when no OCR is in flight (the worker
-        does this between ingest scans). No-op if the size is unchanged or an engine is injected."""
+        """Resize the worker pool live (M7.6 settings) while OCR may be in flight.
+
+        Atomically swaps ``self._pool`` under lock so submitters never observe ``None`` and all new
+        page submits go to the new pool. The previous pool is drained in a background daemon thread
+        (running pages finish, queued futures cancel, wedged children killed after a grace period),
+        so the calling ingest thread never blocks on ``shutdown`` or overlaps two full model pools
+        serving new work. No-op if the size is unchanged or an engine is injected.
+        """
         target = max(1, pool_size)
-        with self._lock:
-            if self._engine is not None or target == self._pool_size:
+        if self._engine is not None:
+            self._pool_size = target
+            return
+        with self._reconfigure_lock, self._lock:
+            if self._closed or target == self._pool_size:
                 self._pool_size = target
                 return
+            logger.info("starting replacement PaddleOCR process pool (workers=%d)", target)
+            new_pool = self._make_pool(target)
             old = self._pool
-            self._pool = None
+            self._pool = new_pool
             self._pool_size = target
         if old is not None:
-            old.shutdown(wait=True)  # safe between scans: no page is being OCR'd
-            logger.info("PaddleOCR pool resized to %d workers", target)
+            procs = list((getattr(old, "_processes", None) or {}).values())
+            threading.Thread(
+                target=_drain_replaced_pool,
+                args=(old, procs),
+                name="paddleocr-pool-drain",
+                daemon=True,
+            ).start()
+        logger.info("PaddleOCR pool resized to %d workers", target)
 
     def shutdown(self) -> None:
         """Tear down the worker pool so its model-laden spawn processes do not leak (become
         launchd-owned orphans, ~1 GB each) when the worker stops. Once closed, the pool is NOT
         rebuilt (so a page still in flight at Ctrl-C can't resurrect it). Safe to call repeatedly
         and when no pool was ever started or an in-process engine is used."""
-        with self._lock:
+        with self._reconfigure_lock, self._lock:
             self._closed = True
             pool = self._pool
             self._pool = None
@@ -261,22 +381,7 @@ class PaddleOcr:
                 raise RuntimeError("PaddleOCR pool is shut down")
             if self._pool is None:
                 logger.info("starting PaddleOCR process pool (workers=%d)", self._pool_size)
-                # spawn, not fork: the pool is created lazily inside a multi-threaded worker, and
-                # forking inherits locked mutexes which can deadlock the children (the comment
-                # above _WORKER_ENGINE already assumed spawn; make it true).
-                self._pool = ProcessPoolExecutor(
-                    max_workers=self._pool_size,
-                    mp_context=mp.get_context("spawn"),
-                    initializer=_worker_init,
-                    initargs=(
-                        self._lang,
-                        self._det_model,
-                        self._rec_model,
-                        self._cpu_threads,
-                        self._preprocess,
-                        self._enable_mkldnn,
-                    ),
-                )
+                self._pool = self._make_pool(self._pool_size)
             return self._pool
 
     def ocr_image(self, image_png: bytes) -> OcrPageResult:
@@ -290,33 +395,56 @@ class PaddleOcr:
         # cross-page parallelism across ``pool_size`` cores. The 4-way vote (Enhanced) OCRs each
         # page at all four orientations, so it is ~4x slower - opt-in only.
         worker = _worker_ocr_vote if self._orient_vote else _worker_ocr
+        pool = self._executor()
         try:
-            return self._executor().submit(worker, image_png).result(timeout=_PAGE_TIMEOUT_S)
+            return pool.submit(worker, image_png).result(timeout=_PAGE_TIMEOUT_S)
         except BrokenProcessPool:
-            # A pool child died (e.g. OOM-killed): the executor is permanently broken, and without
-            # a rebuild EVERY later document fails until the worker restarts. Drop it and retry the
-            # page once on a fresh pool. A repeat BrokenProcessPool (persistent memory pressure)
-            # propagates - the next call rebuilds again, so the pool self-heals per document.
-            self._discard_pool()
+            # A pool child died (e.g. OOM-killed): discard ONLY the pool this future ran on (a
+            # concurrent failure may already have replaced it with a healthy pool) and retry once.
+            self._discard_pool(expected=pool)
             return self._executor().submit(worker, image_png).result(timeout=_PAGE_TIMEOUT_S)
         except TimeoutError:
-            # A wedged child never returns; drop the pool and let the page failure propagate -
-            # the document retries on a fresh pool instead of hanging the worker forever.
-            self._discard_pool()
+            # A wedged child never returns; drop the failed pool and kill its leftover workers so
+            # they do not linger holding RAM - the page failure propagates for retry on a new pool.
+            self._discard_pool(expected=pool)
             raise
-
-    def _discard_pool(self) -> None:
-        """Drop the current executor so the next ``_executor()`` builds a fresh pool. No-op when
-        shut down (a page in flight at Ctrl-C must not resurrect the pool) or when a concurrent
-        caller already replaced it."""
-        with self._lock:
+        except CancelledError:
+            # Queued page cancelled by a concurrent reconfigure drain: rerun on the current pool.
+            return self._executor().submit(worker, image_png).result(timeout=_PAGE_TIMEOUT_S)
+        except RuntimeError:
+            # Pool shut down between _executor() and submit() (reconfigure/shutdown race).
             if self._closed:
+                raise
+            current = self._executor()
+            if current is pool:
+                raise
+            return current.submit(worker, image_png).result(timeout=_PAGE_TIMEOUT_S)
+
+    def _mark_cleaned_locked(self, pool: Any) -> bool:
+        key = id(pool)
+        if key in self._cleaned_pools:
+            return False
+        self._cleaned_pools[key] = None
+        while len(self._cleaned_pools) > _MAX_CLEANED_POOLS:
+            self._cleaned_pools.pop(next(iter(self._cleaned_pools)))
+        return True
+
+    def _discard_pool(self, expected: Any | None = None) -> None:
+        """Discard the failed executor ``expected`` only if it is still the current pool (or clean
+        just ``expected`` once if a concurrent caller already swapped in a replacement). Never
+        holds the lock while shutting down, and never cleans the same executor twice."""
+        with self._lock:
+            if expected is not None and self._pool is not expected:
+                target: Any = expected
+            else:
+                if self._closed:
+                    return
+                target = expected if expected is not None else self._pool
+                if target is not None:
+                    self._pool = None
+            if target is None or not self._mark_cleaned_locked(target):
                 return
-            broken, self._pool = self._pool, None
-        if broken is not None:
-            # A broken pool may raise on teardown; there is nothing to join, so don't block.
-            with contextlib.suppress(Exception):
-                broken.shutdown(wait=False)
+        _cleanup_broken_pool(target)
 
 
 def _as_list(value: Any) -> list[Any]:

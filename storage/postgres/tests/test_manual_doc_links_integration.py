@@ -198,6 +198,70 @@ def test_manual_link_survives_reprocess_and_kag_retrieves_plate_variants(db: Dat
     assert kg.edges_for_entity(TENANT, link.vehicle_id) == []
 
 
+def test_entity_graph_reprocess_with_manual_links_never_conflicts_or_clobbers(
+    db: Database,
+) -> None:
+    from doktok_core.features.processors import EntityGraphFeature
+
+    docs = PostgresDocumentRepository(db)
+    entities = PostgresEntityRepository(db)
+    kg = PostgresKnowledgeGraphRepository(db)
+    doc_id = "d-manual-kg1207"
+    docs.add(_doc(doc_id))
+
+    link = kg.create_manual_doc_link(
+        TENANT,
+        doc_id,
+        person_label="Lucian Hanga",
+        plate="M DH 2008 E",
+        predicate="OWNS",
+    )
+    before = {m.mention_id: m for m in kg.mentions_for_document(TENANT, doc_id)}
+    assert len(before) == 2
+
+    entities.add_entities(
+        [
+            DocumentEntity(
+                id="auto-kg1207-1",
+                tenant_id=TENANT,
+                document_id=doc_id,
+                version_id="v1",
+                entity_text="Lucian Hanga",
+                entity_type=EntityType.PERSON,
+                normalized_value="hanga lucian",
+            )
+        ]
+    )
+    feature = EntityGraphFeature(entities, kg)
+    feature.process(TENANT, doc_id)
+    feature.process(TENANT, doc_id)
+
+    after = kg.mentions_for_document(TENANT, doc_id)
+    after_by_id = {m.mention_id: m for m in after}
+    assert len(after) == len(after_by_id)
+    for mid, manual_m in before.items():
+        assert after_by_id[mid] == manual_m
+
+    # Direct replace passing manual mentions back in (even with altered fields) must not
+    # insert duplicates or overwrite the preserved manual rows.
+    tampered_manual = [
+        m.model_copy(update={"normalized_value": "clobbered"}) for m in before.values()
+    ]
+    auto_mention = KgEntityMention(
+        mention_id="auto-kg1207-1",
+        tenant_id=TENANT,
+        canonical_entity_id=link.person_id,
+        document_id=doc_id,
+        entity_type=EntityType.PERSON,
+        normalized_value="lucian hanga",
+    )
+    kg.replace_mentions_for_document(TENANT, doc_id, [*tampered_manual, auto_mention])
+    final = {m.mention_id: m for m in kg.mentions_for_document(TENANT, doc_id)}
+    assert set(final) == {*before.keys(), "auto-kg1207-1"}
+    for mid, manual_m in before.items():
+        assert final[mid] == manual_m
+
+
 def test_manual_link_by_existing_person_alias_resolves_to_root(db: Database) -> None:
     docs = PostgresDocumentRepository(db)
     kg = PostgresKnowledgeGraphRepository(db)

@@ -279,3 +279,52 @@ def test_select_only_role_rejects_writes_by_privilege_even_if_session_ro_disable
 def _role_exists(conn: psycopg.Connection, name: str) -> bool:
     row = conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (name,)).fetchone()
     return row is not None
+
+
+@pytest.mark.skipif(not _pg_available(), reason="scratch Postgres not reachable")
+def test_read_only_database_stays_read_only_inside_statement_timeout_scope() -> None:
+    from doktok_core.db_statement_timeout import statement_timeout_scope
+
+    admin = Database(PG_DSN)
+    migrate(admin)
+    ro = server.ReadOnlyDatabase(PG_DSN, min_size=1, max_size=1)
+    try:
+        with statement_timeout_scope(15000), ro.connection() as conn:
+            assert _scalar(conn, "SELECT current_setting('transaction_read_only')") == "on"
+            assert _scalar(conn, "SELECT current_setting('default_transaction_read_only')") == "on"
+            assert _scalar(conn, "SELECT current_setting('statement_timeout')") == "15s"
+            # Failed INSERT rolls back to a savepoint so the outer transaction stays usable.
+            with (
+                pytest.raises(psycopg.errors.ReadOnlySqlTransaction),
+                conn.transaction(),
+            ):
+                conn.execute(
+                    "INSERT INTO tenants (id, name) VALUES ('mcp-ro-timeout-fail', 'nope')"
+                )
+            assert _scalar(conn, "SELECT 1") == 1
+
+        with ro.connection() as conn:
+            assert _scalar(conn, "SELECT current_setting('transaction_read_only')") == "on"
+
+        # Pool connections are reset on return: raw checkout from the same underlying pool
+        # sees default_transaction_read_only=off and can write/delete again.
+        with ro._pool.connection() as raw_conn:  # noqa: SLF001
+            assert (
+                _scalar(raw_conn, "SELECT current_setting('default_transaction_read_only')")
+                == "off"
+            )
+            raw_conn.execute("INSERT INTO tenants (id, name) VALUES ('mcp-plain-pool-rw', 'ok')")
+            raw_conn.execute("DELETE FROM tenants WHERE id='mcp-plain-pool-rw'")
+
+        with admin.connection() as conn:
+            assert (
+                _scalar(
+                    conn,
+                    "SELECT count(*) FROM tenants WHERE id IN "
+                    "('mcp-ro-timeout-fail', 'mcp-plain-pool-rw')",
+                )
+                == 0
+            )
+    finally:
+        ro.close()
+        admin.close()

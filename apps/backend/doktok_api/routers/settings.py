@@ -7,7 +7,10 @@ write-only: it is never returned, only set/cleared, and GET reports only whether
 
 from __future__ import annotations
 
+import ipaddress
+import logging
 import os
+import socket
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -94,6 +97,8 @@ from doktok_api.dependencies import (
     get_app_settings_repository,
     get_audit_repository,
 )
+
+logger = logging.getLogger("doktok.settings")
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
 
@@ -243,15 +248,50 @@ def _response(
     )
 
 
+def _ollama_url_has_forbidden_host(value: str) -> bool:
+    """True when the host is (or resolves to) a link-local/metadata or unspecified IP (#1213).
+
+    Unresolvable hostnames are left to the HTTP client to report (so docker compose service names
+    not resolvable from this process are still valid settings values)."""
+    host = urlparse(value).hostname
+    if not host:
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, ValueError):
+        try:
+            ips = [ipaddress.ip_address(host)]
+        except ValueError:
+            return False
+    else:
+        ips = []
+        for info in infos:
+            try:
+                ips.append(ipaddress.ip_address(info[4][0]))
+            except ValueError:
+                continue
+    for ip in ips:
+        candidate = getattr(ip, "ipv4_mapped", None) or ip
+        if candidate.is_link_local or candidate.is_unspecified:
+            return True
+    return False
+
+
 def _validate_ollama_url(value: str | None, field: str) -> None:
-    """Per-purpose Ollama URL overrides must be a well-formed http(s) URL (M13 #369). Empty/None is
-    fine (it means "inherit the default")."""
+    """Per-purpose Ollama URL overrides must be a well-formed http(s) URL (M13 #369) and must not
+    target link-local/cloud-metadata or unspecified addresses (#1213). Empty/None is fine (it
+    means "inherit the default")."""
     if not value:
         return
     parsed = urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(
             status_code=422, detail=f"{field} must be an http(s) URL, got {value!r}"
+        )
+    if _ollama_url_has_forbidden_host(value):
+        raise HTTPException(
+            status_code=422,
+            detail=f"{field} host must not be link-local/metadata or unspecified",
         )
 
 
@@ -532,10 +572,17 @@ def _probe_ollama(url: str) -> tuple[bool, str, list[str]]:
     except httpx.TimeoutException:
         return (False, "timed out - the server did not respond within 5s", [])
     except Exception as exc:  # noqa: BLE001 - a probe reports failure, never raises
-        return (False, str(exc).splitlines()[0][:200] or "connection failed", [])
+        logger.warning("ollama probe failed: %s", type(exc).__name__, exc_info=True)
+        return (False, f"connection failed ({type(exc).__name__})", [])
     if resp.status_code >= 400:
+        logger.warning("ollama probe upstream status=%s", resp.status_code)
         return (False, f"HTTP {resp.status_code}", [])
-    names = [str(m.get("name", "")) for m in resp.json().get("models", []) if m.get("name")]
+    try:
+        payload = resp.json()
+        models = payload.get("models", []) if isinstance(payload, dict) else []
+        names = [str(m.get("name", "")) for m in models if isinstance(m, dict) and m.get("name")]
+    except Exception:  # noqa: BLE001
+        return (False, "invalid response from server", [])
     return (True, f"reachable - {len(names)} model(s) installed", names)
 
 
@@ -559,32 +606,37 @@ def _warmup_ollama(url: str, model: str) -> tuple[bool, str]:
 
     base = url.rstrip("/")
     try:
-        resp = httpx.post(f"{base}/api/generate", json={"model": model}, timeout=180.0)
+        resp = httpx.post(
+            f"{base}/api/generate",
+            json={"model": model},
+            timeout=httpx.Timeout(20.0, connect=5.0),
+        )
     except httpx.ConnectError:
         return (False, "could not connect - is Ollama running and reachable here?")
     except httpx.TimeoutException:
-        return (False, "timed out loading the model (>180s)")
+        return (False, "timed out loading the model (>20s)")
     except Exception as exc:  # noqa: BLE001 - report failure, never raise
-        return (False, str(exc).splitlines()[0][:200] or "warm-up failed")
+        logger.warning("ollama warm-up failed: %s", type(exc).__name__, exc_info=True)
+        return (False, f"warm-up failed ({type(exc).__name__})")
     if resp.status_code >= 400:
-        try:
-            msg = str(resp.json().get("error", ""))  # Ollama 404s with a clear "model not found"
-        except Exception:  # noqa: BLE001
-            msg = ""
-        return (False, msg[:200] or f"HTTP {resp.status_code}")
+        # Log upstream body server-side ONLY (#1213): never reflect internal error bodies to caller.
+        logger.warning(
+            "ollama warm-up upstream status=%s body=%s", resp.status_code, resp.text[:500]
+        )
+        return (False, f"HTTP {resp.status_code} (warm-up rejected by server)")
     return (True, f"model '{model}' loaded")
 
 
 @router.post("/ai/test-ollama", response_model=OllamaTestResult)
 def test_ollama_url(
-    req: OllamaTestRequest, request: Request, tenant: Tenant, repo: Repo
+    req: OllamaTestRequest, request: Request, tenant: PlatformAdmin, repo: Repo
 ) -> OllamaTestResult:
     """Probe an Ollama server (the override, or the configured default if blank) before saving. When
     a model is supplied, also report whether it is installed (a fast check; no model is loaded).
-    Remote targets are refused under the tenant's no-egress posture (#622, F-07, epic #708)."""
-    _validate_ollama_url(req.url, "url")
+    Platform-admin only (#1213, SSRF guard); remote targets refused under no-egress (#622)."""
     settings = request.app.state.settings
     url = (req.url or "").strip() or settings.ollama_base_url
+    _validate_ollama_url(url, "url")
     _refuse_egress_probe(repo, settings, tenant.tenant_id, remote=not is_loopback_url(url))
     ok, detail, names = _probe_ollama(url)
     model = req.model.strip()
@@ -600,14 +652,13 @@ def test_ollama_url(
 
 @router.post("/ai/warmup-ollama", response_model=OllamaWarmupResult)
 def warmup_ollama(
-    req: OllamaWarmupRequest, request: Request, tenant: Tenant, repo: Repo
+    req: OllamaWarmupRequest, request: Request, tenant: PlatformAdmin, repo: Repo
 ) -> OllamaWarmupResult:
     """Preload a model into an Ollama server so the first real request is not cold (M13 follow-up).
-    Distinct from Test: this deliberately loads the model and can take a while on a large model.
-    Remote targets are refused under the tenant's no-egress posture (#622, F-07, epic #708)."""
-    _validate_ollama_url(req.url, "url")
+    Platform-admin only (#1213, SSRF guard); remote targets refused under no-egress (#622)."""
     settings = request.app.state.settings
     url = (req.url or "").strip() or settings.ollama_base_url
+    _validate_ollama_url(url, "url")
     _refuse_egress_probe(repo, settings, tenant.tenant_id, remote=not is_loopback_url(url))
     model = req.model.strip()
     ok, detail = _warmup_ollama(url, model)

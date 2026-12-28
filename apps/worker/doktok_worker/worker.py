@@ -72,7 +72,7 @@ class IngestionWorker:
         self._recover_interval = recover_interval
         self._projection_runner = projection_runner
         self._projection_interval = projection_interval
-        # Live OCR-pool resize from Settings (M7.6): invoked between ingest scans.
+        # Live OCR-pool resize from Settings (M7.6): invoked between ingest scans; non-blocking.
         self._ocr_reload = ocr_reload
         self._ocr_reload_interval = ocr_reload_interval
         # Live AI-settings reload (M13 #371): invoked between reconcile passes, rebuilds the
@@ -287,8 +287,9 @@ class IngestionWorker:
             if self._clock() - last_recover >= self._recover_interval:
                 self._safe_recover()
                 last_recover = self._clock()
-            # Apply a Settings change to OCR parallelism here: run_once has returned, so no page is
-            # being OCR'd and the pool can be safely resized. Throttled to keep the DB read cheap.
+            # Apply a Settings change to OCR parallelism here, throttled to keep the DB read cheap.
+            # With staged ingestion OCR runs in reconciler extract lanes, so resize is safe via
+            # atomic pool swap + non-blocking background drain in reconfigure().
             if self._clock() - last_ocr_reload >= self._ocr_reload_interval:
                 self._safe_ocr_reload()
                 last_ocr_reload = self._clock()

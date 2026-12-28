@@ -23,7 +23,7 @@ class FakeChromeSpeech {
     FakeChromeSpeech.instances.push(this);
   }
   start() { this.started++; this.onstart?.(); }
-  stop() { this.stopped++; }
+  stop() { this.stopped++; this.onend?.(); }
   abort() { this.stopped++; }
 
   emit(items: Array<{ t: string; final: boolean }>) {
@@ -290,6 +290,27 @@ describe("ChatPanel Write/Speak composer (Epic #848 Variant 1)", () => {
 
     expect(streamBodies).toHaveLength(0);
     expect((screen.getByLabelText("Question") as HTMLTextAreaElement).value).toBe("Wo ist mein Pass?");
+  });
+
+  it("manual Stop includes Chrome's trailing final result delivered before onend and sends once", async () => {
+    render(<ChatPanel />);
+    enterSpeak();
+    fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
+    const rec = FakeChromeSpeech.instances[0];
+    act(() => rec.emit([{ t: "Wann ist der", final: true }]));
+    // Hold `end` like Chrome does while finalizing trailing results after stop().
+    rec.stop = () => { rec.stopped++; };
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop voice dictation" }));
+    expect(streamBodies).toHaveLength(0);
+    act(() => {
+      rec.emit([{ t: "Wann ist der nächste Termin?", final: true }]);
+      rec.onend?.();
+    });
+    await waitFor(() => expect(streamBodies).toHaveLength(1));
+    expect(JSON.parse(streamBodies[0]).question).toBe("Wann ist der nächste Termin?");
+    act(() => rec.onend?.());
+    expect(streamBodies).toHaveLength(1);
   });
 
   it("shows error banner on microphone permission denial", async () => {

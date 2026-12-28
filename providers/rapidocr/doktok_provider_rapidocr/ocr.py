@@ -19,7 +19,7 @@ import logging
 import multiprocessing as mp
 import os
 import threading
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import CancelledError, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from typing import Any
 
@@ -37,6 +37,10 @@ _MAX_INPUT_PIXELS = 12_000_000
 # Recycle pool children periodically to bound native OpenVINO heap fragmentation over long runs.
 _MAX_TASKS_PER_CHILD = 40
 _DET_MAX_SIDE = 2000
+# Bounded drain of a swapped-out pool: running pages finish, queued futures cancel, and wedged
+# children are SIGKILLed after this grace period (#1221).
+_RECONFIGURE_DRAIN_TIMEOUT_S = 20.0
+_MAX_CLEANED_POOLS = 64
 
 _WORKER_ENGINE: Any = None
 
@@ -149,6 +153,52 @@ def _run_ocr(engine: Any, image_png: bytes) -> OcrPageResult:
     )
 
 
+def _process_alive(proc: Any) -> bool:
+    poll = getattr(proc, "poll", None)
+    if callable(poll):
+        return bool(poll() is None)
+    is_alive = getattr(proc, "is_alive", None)
+    if callable(is_alive):
+        return bool(is_alive())
+    return True
+
+
+def _kill_pool_processes(procs: list[Any]) -> None:
+    """SIGKILL lingering worker processes captured from ONE specific pool (never re-resolved)."""
+    for proc in procs:
+        with contextlib.suppress(Exception):
+            if _process_alive(proc):
+                kill = getattr(proc, "kill", None) or getattr(proc, "terminate", None)
+                if callable(kill):
+                    kill()
+
+
+def _cleanup_broken_pool(broken: Any) -> None:
+    """Non-blocking teardown of a failed/wedged pool plus reaping of its leftover children."""
+    procs = list((getattr(broken, "_processes", None) or {}).values())
+    with contextlib.suppress(Exception):
+        try:
+            broken.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            broken.shutdown(wait=False)
+    _kill_pool_processes(procs)
+
+
+def _drain_replaced_pool(pool: Any, procs: list[Any]) -> None:
+    """Background drain of an atomically swapped-out pool (daemon thread only)."""
+    timer = threading.Timer(_RECONFIGURE_DRAIN_TIMEOUT_S, _kill_pool_processes, args=(procs,))
+    timer.daemon = True
+    timer.start()
+    try:
+        with contextlib.suppress(Exception):
+            try:
+                pool.shutdown(wait=True, cancel_futures=True)
+            except TypeError:
+                pool.shutdown(wait=True)
+    finally:
+        timer.cancel()
+
+
 class RapidOcr:
     """``OcrExtractor`` backed by RapidOCR (ONNX/OpenVINO), parallelised across worker processes."""
 
@@ -169,24 +219,55 @@ class RapidOcr:
         self._closed = False
         self._pool: ProcessPoolExecutor | None = None
         self._lock = threading.Lock()
+        self._reconfigure_lock = threading.Lock()  # serializes live reconfigures (never with _lock)
+        self._cleaned_pools: dict[int, None] = {}  # id(pool) already cleaned, FIFO-bounded to 64
+
+    def _make_pool(self, pool_size: int) -> ProcessPoolExecutor:
+        # spawn, not fork: the pool is created lazily inside a multi-threaded worker, and
+        # forking inherits locked mutexes (numpy/OpenVINO/logging), which wedged pool children.
+        return ProcessPoolExecutor(
+            max_workers=pool_size,
+            max_tasks_per_child=_MAX_TASKS_PER_CHILD,
+            mp_context=mp.get_context("spawn"),
+            initializer=_worker_init,
+            initargs=(self._lang, self._cpu_threads, self._backend),
+        )
 
     def reconfigure(self, pool_size: int) -> None:
-        """Resize the worker pool live (between ingest scans). No-op if unchanged or injected."""
+        """Resize the worker pool live with an atomic swap and background drain.
+
+        Installs the replacement pool under lock (submitters never see ``None`` and new submits go
+        only to the new pool), then drains the old pool in a background daemon thread with
+        ``cancel_futures=True`` and a bounded timer that kills wedged leftover children. Never
+        blocks the caller on ``shutdown`` or runs two pools serving new work. No-op if unchanged
+        or when an engine is injected.
+        """
         target = max(1, pool_size)
-        with self._lock:
-            if self._engine is not None or target == self._pool_size:
+        if self._engine is not None:
+            self._pool_size = target
+            return
+        with self._reconfigure_lock, self._lock:
+            if self._closed or target == self._pool_size:
                 self._pool_size = target
                 return
+            logger.info("starting replacement RapidOCR process pool (workers=%d)", target)
+            new_pool = self._make_pool(target)
             old = self._pool
-            self._pool = None
+            self._pool = new_pool
             self._pool_size = target
         if old is not None:
-            old.shutdown(wait=True)
-            logger.info("RapidOCR pool resized to %d workers", target)
+            procs = list((getattr(old, "_processes", None) or {}).values())
+            threading.Thread(
+                target=_drain_replaced_pool,
+                args=(old, procs),
+                name="rapidocr-pool-drain",
+                daemon=True,
+            ).start()
+        logger.info("RapidOCR pool resized to %d workers", target)
 
     def shutdown(self) -> None:
         """Tear down the worker pool so its model-laden processes do not leak on worker stop."""
-        with self._lock:
+        with self._reconfigure_lock, self._lock:
             self._closed = True
             pool = self._pool
             self._pool = None
@@ -200,52 +281,59 @@ class RapidOcr:
                 raise RuntimeError("RapidOCR pool is shut down")
             if self._pool is None:
                 logger.info("starting RapidOCR process pool (workers=%d)", self._pool_size)
-                # spawn, not fork: the pool is created lazily inside a multi-threaded worker, and
-                # forking inherits locked mutexes (numpy/OpenVINO/logging), which wedged the pool
-                # children deterministically (2026-10-26). Spawn pays a few seconds of interpreter
-                # startup per child, once per pool.
-                self._pool = ProcessPoolExecutor(
-                    max_workers=self._pool_size,
-                    max_tasks_per_child=_MAX_TASKS_PER_CHILD,
-                    mp_context=mp.get_context("spawn"),
-                    initializer=_worker_init,
-                    initargs=(self._lang, self._cpu_threads, self._backend),
-                )
+                self._pool = self._make_pool(self._pool_size)
             return self._pool
 
     def ocr_image(self, image_png: bytes) -> OcrPageResult:
         if self._engine is not None:  # in-process (tests)
             return _run_ocr(self._engine, image_png)
+        pool = self._executor()
         try:
-            return self._executor().submit(_worker_ocr, image_png).result(timeout=_PAGE_TIMEOUT_S)
+            return pool.submit(_worker_ocr, image_png).result(timeout=_PAGE_TIMEOUT_S)
         except BrokenProcessPool:
-            # A pool child died (e.g. OOM-killed): the executor is permanently broken, and without
-            # a rebuild EVERY later document fails until the worker restarts. Drop it and retry the
-            # page once on a fresh pool; a repeat failure propagates (the next call rebuilds again).
-            self._discard_pool()
+            # A pool child died (e.g. OOM-killed): discard ONLY the pool this future ran on (never
+            # a healthy replacement installed by another thread) and retry once on current pool.
+            self._discard_pool(expected=pool)
             return self._executor().submit(_worker_ocr, image_png).result(timeout=_PAGE_TIMEOUT_S)
         except TimeoutError:
-            # A wedged child never returns; the future stays queued/running, so drop the pool and
-            # let the page failure propagate - the document retries on a fresh pool.
-            self._discard_pool()
+            # A wedged child never returns; drop the failed pool and kill its leftover workers.
+            self._discard_pool(expected=pool)
             raise
-
-    def _discard_pool(self) -> None:
-        """Drop the current executor so the next ``_executor()`` builds a fresh pool. No-op when
-        shut down or when a concurrent caller already replaced it."""
-        with self._lock:
+        except CancelledError:
+            # Queued page cancelled by a concurrent reconfigure drain: rerun on the current pool.
+            return self._executor().submit(_worker_ocr, image_png).result(timeout=_PAGE_TIMEOUT_S)
+        except RuntimeError:
+            # Pool shut down between _executor() and submit() (reconfigure/shutdown race).
             if self._closed:
+                raise
+            current = self._executor()
+            if current is pool:
+                raise
+            return current.submit(_worker_ocr, image_png).result(timeout=_PAGE_TIMEOUT_S)
+
+    def _mark_cleaned_locked(self, pool: Any) -> bool:
+        key = id(pool)
+        if key in self._cleaned_pools:
+            return False
+        self._cleaned_pools[key] = None
+        while len(self._cleaned_pools) > _MAX_CLEANED_POOLS:
+            self._cleaned_pools.pop(next(iter(self._cleaned_pools)))
+        return True
+
+    def _discard_pool(self, expected: Any | None = None) -> None:
+        """Drop only the failed executor ``expected`` (never a healthy replacement pool). If
+        ``self._pool`` is ``expected``, detach it under lock; otherwise leave ``self._pool``
+        untouched and only clean ``expected`` itself. Each pool is cleaned at most once and all
+        shutdown/kill work runs outside the lock."""
+        with self._lock:
+            if expected is not None and self._pool is not expected:
+                target: Any = expected
+            else:
+                if self._closed:
+                    return
+                target = expected if expected is not None else self._pool
+                if target is not None:
+                    self._pool = None
+            if target is None or not self._mark_cleaned_locked(target):
                 return
-            broken, self._pool = self._pool, None
-        if broken is not None:
-            # A broken pool may raise on teardown; there is nothing to join, so don't block.
-            with contextlib.suppress(Exception):
-                try:
-                    broken.shutdown(wait=False, cancel_futures=True)
-                except TypeError:
-                    broken.shutdown(wait=False)
-            # Kill lingering pool children stuck in native inference (holding multi-GB RAM).
-            for proc in list((getattr(broken, "_processes", None) or {}).values()):
-                with contextlib.suppress(Exception):
-                    if proc.is_alive():
-                        proc.kill()
+        _cleanup_broken_pool(target)

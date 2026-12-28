@@ -1,13 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { ActionToast } from "./ActionToast";
 import { summarizeFamilyHints } from "./duplicatesStats";
 import type { UiMode } from "./mode";
+import { UniteEntitiesModal } from "./UniteEntitiesModal";
+import type { UniteCandidate, UniteCompletedInfo } from "./UniteEntitiesModal";
 
 import {
   confirmFamilyRelation,
   dismissFamilyPair,
   entityDisplayName,
   fetchFamilySuggestions,
+  renameEntity,
+  splitEntity,
   type KgEntity,
   type KgSurnameGroup,
 } from "./api";
@@ -34,6 +39,25 @@ function familyPairs(members: KgEntity[]): [KgEntity, KgEntity][] {
   return pairs;
 }
 
+function countUndecidedPairs(groups: KgSurnameGroup[]): number {
+  let count = 0;
+  for (const g of groups) {
+    const hidden = new Set(
+      (g.hidden_pairs ?? []).filter(p => p.length === 2).map(p => familyPairKey(p[0], p[1])),
+    );
+    for (const [a, b] of familyPairs(g.members)) {
+      if (!hidden.has(familyPairKey(a.id, b.id))) count += 1;
+    }
+  }
+  return count;
+}
+
+interface UniteUndoState {
+  message: string;
+  aliasIds: string[];
+  survivorId: string;
+  prevName: string | null;
+}
 
 export function KgFamilyHintsPanel({
   onViewInGraph,
@@ -52,7 +76,21 @@ export function KgFamilyHintsPanel({
   const [dismissedPairKeys, setDismissedPairKeys] = useState<Set<string>>(new Set());
   const [familyErrorKey, setFamilyErrorKey] = useState<{ key: string; text: string } | null>(null);
   const [expandedFamilies, setExpandedFamilies] = useState<Set<string>>(new Set());
+  const [rescanning, setRescanning] = useState(false);
+  const [rescanNote, setRescanNote] = useState<string | null>(null);
+  const [unitePair, setUnitePair] = useState<[KgEntity, KgEntity] | null>(null);
+  const [undoState, setUndoState] = useState<UniteUndoState | null>(null);
+  const [undoVisible, setUndoVisible] = useState(false);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [undoSeq, setUndoSeq] = useState(0);
   const justConfirmedKeyRef = useRef<string | null>(null);
+
+  const applyFreshGroups = useCallback((data: KgSurnameGroup[]) => {
+    setFamilyGroups(data);
+    setDismissedPairKeys(new Set());
+    setConfirmedPairKeys(new Set());
+    setFamilyErrorKey(null);
+  }, []);
 
   useEffect(() => {
     const c = new AbortController();
@@ -70,6 +108,24 @@ export function KgFamilyHintsPanel({
       });
     return () => c.abort();
   }, []);
+
+  async function handleRescan(): Promise<void> {
+    if (rescanning) return;
+    setRescanning(true);
+    setFamilyError(null);
+    try {
+      const data = await fetchFamilySuggestions(100);
+      applyFreshGroups(data);
+      const remaining = countUndecidedPairs(data);
+      setRescanNote(
+        `Rescanned from current graph — ${remaining} pair${remaining === 1 ? "" : "s"} to review.`,
+      );
+    } catch (err) {
+      setRescanNote(err instanceof Error ? err.message : "Could not rescan family hints.");
+    } finally {
+      setRescanning(false);
+    }
+  }
 
   const familyView = useMemo(() => {
     const serverHidden = new Set<string>();
@@ -122,6 +178,91 @@ export function KgFamilyHintsPanel({
     });
   }
 
+  async function handleUniteCompleted(info: UniteCompletedInfo): Promise<void> {
+    const mergedAway = new Set(
+      info.items.filter(i => i.id !== info.survivorId).map(i => i.id),
+    );
+    setFamilyGroups(prev =>
+      prev
+        .map(g => ({ ...g, members: g.members.filter(m => !mergedAway.has(m.id)) }))
+        .filter(g => g.members.length >= 2),
+    );
+    setUnitePair(null);
+    const survItem = info.items.find(i => i.id === info.survivorId);
+    setUndoState({
+      message: `United into "${info.finalName.trim() || survItem?.label || "one"}" (${info.result.merged_count} merged).`,
+      aliasIds: [...mergedAway],
+      survivorId: info.survivorId,
+      prevName: survItem?.prevDisplayName ?? null,
+    });
+    setUndoSeq(n => n + 1);
+    setUndoVisible(true);
+    try {
+      const data = await fetchFamilySuggestions(100);
+      applyFreshGroups(data);
+    } catch {
+      // Optimistic removal already hid merged pairs; manual Rescan retries the refresh.
+    }
+  }
+
+  async function handleUndoUnite(): Promise<void> {
+    if (!undoState || undoBusy) return;
+    setUndoBusy(true);
+    try {
+      for (const aid of undoState.aliasIds) {
+        try {
+          await splitEntity(aid);
+        } catch {
+          // Already split or no longer an alias — continue restoring the rest.
+        }
+      }
+      if (undoState.prevName !== null) {
+        try {
+          await renameEntity(undoState.survivorId, undoState.prevName);
+        } catch {
+          // Name restore best-effort; split already restored structure.
+        }
+      }
+      setUndoVisible(false);
+      setUndoState(null);
+      try {
+        const data = await fetchFamilySuggestions(100);
+        applyFreshGroups(data);
+      } catch {
+        // Keep current view if refresh fails; Rescan button retries.
+      }
+    } finally {
+      setUndoBusy(false);
+    }
+  }
+
+  const uniteCandidates: UniteCandidate[] = useMemo(() => {
+    if (!unitePair) return [];
+    return unitePair.map(ent => ({
+      id: ent.id,
+      label: entityDisplayName(ent),
+      value: ent.normalized_value,
+      type: ent.entity_type,
+      prevDisplayName: ent.display_name ?? null,
+    }));
+  }, [unitePair]);
+
+  const preferredSurvivorId = useMemo(() => {
+    const sorted = [...uniteCandidates].sort((a, b) => b.label.length - a.label.length);
+    return sorted[0]?.id;
+  }, [uniteCandidates]);
+
+  const rescanButton = (
+    <button
+      type="button"
+      className="kg-merge-btn kg-fam-rescan-btn"
+      disabled={rescanning || familyLoading}
+      onClick={() => void handleRescan()}
+    >
+      {rescanning ? "Rescanning…" : "Rescan family hints"}
+    </button>
+  );
+
   if (mode === "simple") {
     const summary = summarizeFamilyHints(familyGroups);
     return (
@@ -161,136 +302,177 @@ export function KgFamilyHintsPanel({
 
   return (
     <div className="kg-fam-standalone">
-  <section className="kg-fam-section" aria-label="Possible family, shared surname">
+      <section className="kg-fam-section" aria-label="Possible family, shared surname">
+        <div className="kg-fam-head-row">
           <h4 className="kg-detail-section-label kg-fam-heading">
             Possible family
             <span className="kg-fam-hint-pill" aria-hidden="true">
               ? Hint
             </span>
           </h4>
-          <p className="kg-fam-caveat muted">
-            People who share a surname. A weak hint, not a fact — a shared surname is not a family.
-            Confirm only pairs you know are related; each confirm asserts a link in the graph.
+          {rescanButton}
+        </div>
+        <p className="kg-fam-caveat muted">
+          People who share a surname. A weak hint, not a fact — a shared surname is not a family.
+          Not family hides the hint; Family links them; Same person merges them into one node.
+        </p>
+        {rescanNote && (
+          <p role="status" className="kg-fam-rescan-note muted">
+            {rescanNote}
           </p>
-          {familyLoading ? (
-            <p role="status" className="kg-status muted">
-              Loading family hints...
-            </p>
-          ) : familyError ? (
-            <p role="alert" className="kg-status status-error">
-              {familyError}
-            </p>
-          ) : familyView.length === 0 ? (
-            <p className="kg-status muted">No shared surnames — no family hints to review.</p>
-          ) : (
-            <ul className="kg-fam-list">
-              {familyView.map(({ group, pairs }) => {
-                const groupKey = group.family_name.toLowerCase();
-                const expanded = expandedFamilies.has(groupKey);
-                const shown =
-                  expanded || pairs.length <= FAMILY_PAIRS_COLLAPSED
-                    ? pairs
-                    : pairs.slice(0, FAMILY_PAIRS_COLLAPSED);
-                return (
-                  <li key={groupKey} className="kg-fam-card">
-                    <div className="kg-fam-card-head">
-                      <span className="kg-fam-surname" title={group.family_name}>
-                        {group.family_name}
-                      </span>
-                      <span className="kg-fam-count muted">
-                        {group.members.length} people
-                      </span>
-                    </div>
-                    <ul className="kg-fam-pairs">
-                      {shown.map(([a, b]) => {
-                        const key = familyPairKey(a.id, b.id);
-                        const nameA = entityDisplayName(a);
-                        const nameB = entityDisplayName(b);
-                        const confirmed = confirmedPairKeys.has(key);
-                        const confirming = confirmingPairKey === key;
-                        const err = familyErrorKey?.key === key ? familyErrorKey.text : null;
-                        return (
-                          <li key={key} className="kg-fam-pair">
-                            <div
-                              className="kg-fam-tie"
-                              aria-label={`${nameA} and ${nameB} share the surname ${group.family_name}`}
-                            >
-                              <span className="kg-fam-name" title={nameA}>
-                                {nameA}
+        )}
+        {familyLoading ? (
+          <p role="status" className="kg-status muted">
+            Loading family hints...
+          </p>
+        ) : familyError ? (
+          <p role="alert" className="kg-status status-error">
+            {familyError}
+          </p>
+        ) : familyView.length === 0 ? (
+          <p className="kg-status muted">No shared surnames — no family hints to review.</p>
+        ) : (
+          <ul className="kg-fam-list">
+            {familyView.map(({ group, pairs }) => {
+              const groupKey = group.family_name.toLowerCase();
+              const expanded = expandedFamilies.has(groupKey);
+              const shown =
+                expanded || pairs.length <= FAMILY_PAIRS_COLLAPSED
+                  ? pairs
+                  : pairs.slice(0, FAMILY_PAIRS_COLLAPSED);
+              return (
+                <li key={groupKey} className="kg-fam-card">
+                  <div className="kg-fam-card-head">
+                    <span className="kg-fam-surname" title={group.family_name}>
+                      {group.family_name}
+                    </span>
+                    <span className="kg-fam-count muted">
+                      {group.members.length} people
+                    </span>
+                  </div>
+                  <ul className="kg-fam-pairs">
+                    {shown.map(([a, b]) => {
+                      const key = familyPairKey(a.id, b.id);
+                      const nameA = entityDisplayName(a);
+                      const nameB = entityDisplayName(b);
+                      const confirmed = confirmedPairKeys.has(key);
+                      const confirming = confirmingPairKey === key;
+                      const err = familyErrorKey?.key === key ? familyErrorKey.text : null;
+                      return (
+                        <li key={key} className="kg-fam-pair">
+                          <div
+                            className="kg-fam-tie"
+                            aria-label={`${nameA} and ${nameB} share the surname ${group.family_name}`}
+                          >
+                            <span className="kg-fam-name" title={nameA}>
+                              {nameA}
+                            </span>
+                            <span className="kg-fam-tie-glyph" aria-hidden="true">
+                              ··········
+                            </span>
+                            <span className="kg-fam-name" title={nameB}>
+                              {nameB}
+                            </span>
+                          </div>
+                          {confirmed ? (
+                            <div className="kg-fam-confirmed">
+                              <span className="kg-fam-check" role="status">
+                                ✓ Related — confirmed
                               </span>
-                              <span className="kg-fam-tie-glyph" aria-hidden="true">
-                                ··········
-                              </span>
-                              <span className="kg-fam-name" title={nameB}>
-                                {nameB}
-                              </span>
+                              <button
+                                type="button"
+                                className="kg-merge-btn kg-fam-view-btn"
+                                ref={el => {
+                                  if (el && justConfirmedKeyRef.current === key) {
+                                    el.focus();
+                                    justConfirmedKeyRef.current = null;
+                                  }
+                                }}
+                                onClick={() => onViewInGraph?.(a)}
+                              >
+                                View in graph
+                              </button>
                             </div>
-                            {confirmed ? (
-                              <div className="kg-fam-confirmed">
-                                <span className="kg-fam-check" role="status">
-                                  ✓ Related — confirmed
+                          ) : (
+                            <div className="kg-fam-actions">
+                              <button
+                                type="button"
+                                className="kg-merge-btn reject"
+                                disabled={confirming}
+                                aria-label={`Dismiss ${nameA} and ${nameB} - not family`}
+                                onClick={() => handleDismissFamily(a, b)}
+                              >
+                                Not family
+                              </button>
+                              <button
+                                type="button"
+                                className="kg-merge-btn approve"
+                                disabled={confirming}
+                                aria-label={`Confirm ${nameA} and ${nameB} are family`}
+                                onClick={() => void handleConfirmFamily(a, b)}
+                              >
+                                {confirming ? "Confirming..." : "Family"}
+                              </button>
+                              <button
+                                type="button"
+                                className="kg-merge-btn"
+                                disabled={confirming}
+                                aria-label={`Unite ${nameA} and ${nameB} as same person`}
+                                onClick={() => setUnitePair([a, b])}
+                              >
+                                Same person
+                              </button>
+                              {err && (
+                                <span role="alert" className="kg-fam-pair-error status-error">
+                                  {err}
                                 </span>
-                                <button
-                                  type="button"
-                                  className="kg-merge-btn kg-fam-view-btn"
-                                  ref={el => {
-                                    if (el && justConfirmedKeyRef.current === key) {
-                                      el.focus();
-                                      justConfirmedKeyRef.current = null;
-                                    }
-                                  }}
-                                  onClick={() => onViewInGraph?.(a)}
-                                >
-                                  View in graph
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="kg-fam-actions">
-                                <button
-                                  type="button"
-                                  className="kg-merge-btn approve"
-                                  disabled={confirming}
-                                  aria-label={`Confirm ${nameA} and ${nameB} are family`}
-                                  onClick={() => void handleConfirmFamily(a, b)}
-                                >
-                                  {confirming ? "Confirming..." : "Confirm family"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="kg-merge-btn reject"
-                                  disabled={confirming}
-                                  aria-label={`Dismiss ${nameA} and ${nameB} - not family`}
-                                  onClick={() => handleDismissFamily(a, b)}
-                                >
-                                  Not family
-                                </button>
-                                {err && (
-                                  <span role="alert" className="kg-fam-pair-error status-error">
-                                    {err}
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                    {pairs.length > FAMILY_PAIRS_COLLAPSED && (
-                      <button
-                        type="button"
-                        className="kg-fam-more"
-                        aria-expanded={expanded}
-                        onClick={() => toggleFamilyExpanded(groupKey)}
-                      >
-                        {expanded ? "Show fewer" : `Show all ${pairs.length} pairs`}
-                      </button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+                              )}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {pairs.length > FAMILY_PAIRS_COLLAPSED && (
+                    <button
+                      type="button"
+                      className="kg-fam-more"
+                      aria-expanded={expanded}
+                      onClick={() => toggleFamilyExpanded(groupKey)}
+                    >
+                      {expanded ? "Show fewer" : `Show all ${pairs.length} pairs`}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+      {unitePair && (
+        <UniteEntitiesModal
+          items={uniteCandidates}
+          initialSurvivorId={preferredSurvivorId}
+          onClose={() => setUnitePair(null)}
+          onCompleted={handleUniteCompleted}
+        />
+      )}
+      <ActionToast
+        key={undoSeq}
+        open={undoVisible && undoState !== null}
+        message={undoState?.message ?? ""}
+        actionLabel="Undo"
+        busyLabel="Undoing…"
+        onAction={undoState ? handleUndoUnite : null}
+        actionBusy={undoBusy}
+        onClose={() => setUndoVisible(false)}
+        durationMs={5000}
+        pauseOnHover
+        showDrain
+        showClose
+        ariaLabel="Family hint merge result"
+        closeLabel="Dismiss merge result"
+      />
     </div>
   );
 }

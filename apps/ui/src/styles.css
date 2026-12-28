@@ -7269,6 +7269,21 @@ tr.row-selected {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  margin: 0;
+}
+
+.kg-fam-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
+.kg-fam-rescan-note {
+  margin: 0.25rem 0 0.5rem;
+  font-size: 0.82rem;
 }
 
 .kg-fam-hint-pill {

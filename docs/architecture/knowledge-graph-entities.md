@@ -216,13 +216,22 @@ from the identity machinery:
   grouping over `metadata->>'family_name'`, nothing more.
 - **It never influences entity MERGE.** Sharing a surname does not make two people the same node,
   nor a merge candidate.
-- **Confirm asserts, dismiss suppresses.** Confirming a pair creates a `manual`-provenance
-  `RELATED_TO` edge (`POST /family-suggestions/confirm`, #532). Dismissing records a persisted
-  "not family" (`POST /family-suggestions/dismiss` → `kg_family_dismissal`, #609). Both keys are
-  the two ids sorted and joined by `|` (`family_pair_key`), so they are direction-independent.
-- **The panel converges to empty.** A pair already linked by a `RELATED_TO` edge (#608) or
-  dismissed (#609) is returned in the group's `hidden_pairs` and not offered again; a group whose
-  every pair is resolved is omitted entirely. The panel renders at the bottom of the KG view.
+- **Three explicit triage actions (#1146).** Each hint row offers **Not family** (dismiss),
+  **Family** (confirm), and **Same person** (opens the shared Unite modal → `POST /unite`).
+  Confirming creates a `manual`-provenance `RELATED_TO` edge (`POST /family-suggestions/confirm`,
+  #532). Dismissing records a persisted "not family" (`POST /family-suggestions/dismiss` →
+  `kg_family_dismissal`, #609). Both keys are the two ids sorted and joined by `|`
+  (`family_pair_key`), so they are direction-independent. **Same person** instead folds one
+  node into the other (`POST /unite`, never a `RELATED_TO` edge), with a 5s Undo toast
+  (`/split` + `/rename`).
+- **Manual Rescan after merges (#1146).** Merging duplicates elsewhere collapses some hints
+  (nodes merged into one disappear from canonical-only groups). The **Rescan family hints**
+  button re-fetches `GET /family-suggestions` from current canonical nodes and drops local
+  optimistic hidden/confirmed state so the server's `hidden_pairs` drives the list. Completing
+  or undoing a Same-person merge from the panel also refreshes automatically.
+- **The panel converges to empty.** A pair already linked by a `manual_family` `RELATED_TO` edge
+  or dismissed is returned in the group's `hidden_pairs` and not offered again; a group whose
+  every pair is resolved is omitted entirely.
 
 ### 11. What is NOT a node
 

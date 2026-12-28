@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, Fragment } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   addDocumentNote,
@@ -7,6 +7,7 @@ import {
   createTag,
   deleteDocumentNote,
   documentFileUrl,
+  documentPageImageUrl,
   documentThumbnailUrl,
   fetchDocumentContent,
   fetchDocumentDetail,
@@ -28,7 +29,7 @@ import {
   rotateDocument,
   retryDocumentFeature,
   unassignDocumentTag,
-  type AuditEvent,
+  updateDocumentMetadata,
   type DocEntity,
   type DocumentDetailData,
   type DocumentNote,
@@ -44,16 +45,18 @@ import {
 import { AuthImg } from "./AuthImg";
 import { downloadFile, openInNewTab } from "./authMedia";
 import { isDocumentStarred, subscribeBucketPrefs, toggleDocumentFavorite } from "./chatBucketPrefs";
+import { DocumentActivityTimeline } from "./DocumentActivityTimeline";
 import { DocumentKgLinksPanel } from "./DocumentKgLinksPanel";
 import { DocumentPreviewModal, hasNormalizedPdf } from "./DocumentPreviewModal";
 import { useBackLayer } from "./backLayers";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";
+import { useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";
 import { entityTypeMeta } from "./entityTypes";
 import { currentUser } from "./session";
 import { tagChipStyle, tagColor } from "./tagPalette";
 
-type Tab = "content" | "entities" | "records" | "activity" | "notes" | "details";
+type Tab = "content" | "text" | "info" | "entities" | "records" | "activity" | "notes" | "more";
 
 // Named-entity types (PERSON/ORG/GPE/LOCATION/EMAIL/URL) get typed chips; CUSTOM_TOKEN is the
 // keyword/tag set. Anything that is NOT a keyword is treated as a named entity, so an unexpected new
@@ -726,113 +729,6 @@ function EntitiesSplit({
   );
 }
 
-/** The Activity subtab (#539): a real table (time / type / actor / severity / description) with
- * expandable rows exposing everything the audit event carries - phase, job + record ids, the full
- * timestamp, and the pretty-printed metadata (attempts, duration, error code/message, evidence).
- * Severity tints the row like the Activity tab / overview rows; expanders are real buttons with
- * aria-expanded for keyboard + screen-reader access. */
-function ActivityTable({ events }: { events: AuditEvent[] }) {
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  return (
-    <table className="jobs activity-table">
-      <thead>
-        <tr>
-          <th aria-label="Expand" className="datatable-expander-col" />
-          <th>Time</th>
-          <th>Type</th>
-          <th>Actor</th>
-          <th>Severity</th>
-          <th>Description</th>
-        </tr>
-      </thead>
-      <tbody>
-        {events.map((ev) => {
-          const isOpen = !!expanded[ev.id];
-          const severity = ev.severity ?? "info";
-          const description =
-            ev.description ||
-            String(ev.metadata?.summary ?? ev.metadata?.error_message ?? "") ||
-            "—";
-          return (
-            <Fragment key={ev.id}>
-              <tr
-                className={
-                  severity === "error"
-                    ? "timeline-entry--error"
-                    : severity === "warning"
-                      ? "timeline-entry--warning"
-                      : undefined
-                }
-              >
-                <td>
-                  <button
-                    type="button"
-                    className="datatable-expander"
-                    aria-expanded={isOpen}
-                    aria-label={isOpen ? "Collapse activity details" : "Expand activity details"}
-                    onClick={() => setExpanded((x) => ({ ...x, [ev.id]: !isOpen }))}
-                  >
-                    {isOpen ? "▾" : "▸"}
-                  </button>
-                </td>
-                <td className="activity-time">
-                  <time dateTime={ev.timestamp} title={ev.timestamp}>
-                    {new Date(ev.timestamp).toLocaleString()}
-                  </time>
-                </td>
-                <td>
-                  <span className="badge">{ev.event_type}</span>
-                </td>
-                <td>
-                  {ev.actor}
-                  {ev.actor_kind ? <span className="muted"> · {ev.actor_kind}</span> : null}
-                </td>
-                <td className="activity-severity">{severity}</td>
-                <td className="activity-desc">{description}</td>
-              </tr>
-              {isOpen && (
-                <tr className="activity-detail-row">
-                  <td colSpan={6}>
-                    <dl className="activity-detail-fields">
-                      {ev.phase && (
-                        <>
-                          <dt>Phase</dt>
-                          <dd>{ev.phase}</dd>
-                        </>
-                      )}
-                      {ev.job_id && (
-                        <>
-                          <dt>Job</dt>
-                          <dd>{ev.job_id}</dd>
-                        </>
-                      )}
-                      {ev.record_kind && (
-                        <>
-                          <dt>Record</dt>
-                          <dd>
-                            {ev.record_kind}
-                            {ev.record_id ? ` · ${ev.record_id}` : ""}
-                          </dd>
-                        </>
-                      )}
-                      <dt>Timestamp</dt>
-                      <dd>{ev.timestamp}</dd>
-                    </dl>
-                    <h5 className="activity-detail-head">Metadata</h5>
-                    <pre className="activity-detail-json">
-                      {JSON.stringify(ev.metadata ?? {}, null, 2)}
-                    </pre>
-                  </td>
-                </tr>
-              )}
-            </Fragment>
-          );
-        })}
-      </tbody>
-    </table>
-  );
-}
-
 /** The document's tag row (#548): chips with remove (editor/admin), an add type-ahead over
  * existing tags, and create-new-inline (the duplicate path assigns the existing tag). Updates
  * are optimistic with rollback on error. Keyed by doc id so a doc change remounts it. */
@@ -993,6 +889,25 @@ function DocumentTagsRow({
   );
 }
 
+function PencilIcon() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
 export function DocumentDetail({
   id,
   mode = "advanced",
@@ -1004,12 +919,12 @@ export function DocumentDetail({
   onClose: () => void;
   onOpenDocument?: (id: string) => void;
 }) {
+  const isPhone = useMediaQuery("(max-width: 640px)");
+  const defaultTab: Tab = isPhone ? "content" : "info";
   const [data, setData] = useState<DocumentDetailData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("content");
-  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Tab>>(
-    () => new Set<Tab>(["content"]),
-  );
+  const [tab, setTab] = useState<Tab>(defaultTab);
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Tab>>(() => new Set<Tab>([defaultTab]));
   const [previewOpen, setPreviewOpen] = useState(false);
   // Back closes the full-screen preview modal before closing the document detail (#1120).
   const closePreviewLayer = useBackLayer(previewOpen, () => setPreviewOpen(false), "doc-preview");
@@ -1034,16 +949,24 @@ export function DocumentDetail({
   const [renameValue, setRenameValue] = useState("");
   const [renameSaving, setRenameSaving] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
-  // Inline split-desk preview (#900) and grouped Simple overflow menu.
   const [layoutPages, setLayoutPages] = useState<LayoutPage[]>([]);
   const [inlinePage, setInlinePage] = useState(1);
   const [inlineBoxes, setInlineBoxes] = useState(false);
   const [inlineImgFailed, setInlineImgFailed] = useState(false);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
+  const [infoAcc, setInfoAcc] = useState({ kg: true, sim: false, pipeline: false });
   const [moreOpen, setMoreOpen] = useState(false);
   const moreWrapRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
-  const headerRef = useRef<HTMLElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  // Location & Document Date inline editing (#1095).
+  const [metaEditing, setMetaEditing] = useState<"location" | "document_date" | null>(null);
+  const [locDraft, setLocDraft] = useState("");
+  const [dateDraft, setDateDraft] = useState("");
+  const [metaSaving, setMetaSaving] = useState(false);
+  const [metaError, setMetaError] = useState<string | null>(null);
+  const [metaErrorField, setMetaErrorField] = useState<"location" | "document_date" | null>(null);
 
   const load = useCallback(
     (signal?: AbortSignal) => {
@@ -1068,41 +991,30 @@ export function DocumentDetail({
 
   // Reset per-document view state when navigating between documents in place.
   useEffect(() => {
-    setTab("content");
-    setVisitedTabs(new Set<Tab>(["content"]));
+    const initial: Tab = isPhone ? "content" : "info";
+    setTab(initial);
+    setVisitedTabs(new Set<Tab>([initial]));
     setInlinePage(1);
     setInlineBoxes(false);
     setInlineImgFailed(false);
+    setPreviewExpanded(false);
+    setInfoAcc({ kg: true, sim: false, pipeline: false });
     setMoreOpen(false);
     setLayoutPages([]);
     setRenaming(false);
     setFullContent(null);
     setFullEntities(null);
+    setMetaEditing(null);
+    setMetaError(null);
+    setMetaErrorField(null);
   }, [id]);
 
-  // Close Simple overflow menu if UI mode changes underneath it.
+  // Close overflow menu if UI mode or layout changes underneath it.
   useEffect(() => {
     setMoreOpen(false);
-  }, [mode]);
+  }, [mode, isPhone]);
 
-  // Keep the sticky preview pane clear of the sticky header at every width/wrap.
-  useEffect(() => {
-    const el = headerRef.current;
-    const root = el?.closest(".doc-detail");
-    if (!el || !(root instanceof HTMLElement)) return;
-    const update = () => {
-      const h = Math.max(64, Math.ceil(el.getBoundingClientRect().height));
-      root.style.setProperty("--doc-detail-head-h", `${h}px`);
-    };
-    update();
-    if (typeof ResizeObserver !== "undefined") {
-      const ro = new ResizeObserver(update);
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-  }, [data, mode, renaming]);
-
-  // OCR geometry for the inline left preview (best-effort; empty for non-OCR documents).
+  // OCR geometry for the page preview (best-effort; empty for non-OCR documents).
   useEffect(() => {
     const c = new AbortController();
     fetchDocumentLayout(id, c.signal)
@@ -1113,8 +1025,7 @@ export function DocumentDetail({
     return () => c.abort();
   }, [id]);
 
-  // Semantic neighbors (#730): fetched once per document, best-effort (a failure just hides the
-  // section).
+  // Semantic neighbors (#730): fetched once per document, best-effort.
   useEffect(() => {
     setSimilar(null);
     let cancelled = false;
@@ -1130,7 +1041,7 @@ export function DocumentDetail({
     };
   }, [id]);
 
-  // KG footprint (#731): fetched once per document, best-effort like the neighbors above.
+  // KG footprint (#731): fetched once per document, best-effort.
   useEffect(() => {
     setRelations(null);
     let cancelled = false;
@@ -1146,7 +1057,7 @@ export function DocumentDetail({
     };
   }, [id]);
 
-  // Notes (#736): fetched once per document; the list is the source of truth for the tab.
+  // Notes (#736): fetched once per document.
   useEffect(() => {
     setNotes(null);
     let cancelled = false;
@@ -1167,7 +1078,7 @@ export function DocumentDetail({
     setVisitedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
   }
 
-  // --- Notes (#736) ---------------------------------------------------------------
+  // --- Notes (#736) ---------------------------------------------------------
 
   function addNote() {
     const body = noteDraft.trim();
@@ -1193,18 +1104,7 @@ export function DocumentDetail({
       );
   }
 
-  const recordsTotal = data?.records?.total ?? 0;
-  useEffect(() => {
-    if (tab === "records" && data && recordsTotal === 0) setTab("content");
-  }, [tab, data, recordsTotal]);
-
-  useEffect(() => {
-    if (mode === "simple" && (tab === "activity" || tab === "details")) {
-      setTab("content");
-    }
-  }, [mode, tab]);
-
-  // Simple overflow menu: close on outside mousedown and on Escape (returning focus to trigger).
+  // Overflow menu: close on outside mousedown and on Escape (returning focus to trigger).
   useEffect(() => {
     if (!moreOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -1273,7 +1173,7 @@ export function DocumentDetail({
       .catch(() => undefined);
   }
 
-  // --- Inline title rename (#537) -------------------------------------------------------------
+  // --- Inline title rename (#537) --------------------------------------------
 
   function startRename() {
     setRenameValue(doc?.title ?? "");
@@ -1309,28 +1209,57 @@ export function DocumentDetail({
       .finally(() => setRenameSaving(false));
   }
 
+  // --- Location & Document Date inline edit (#1095) --------------------------
+
+  function startMetaEdit(field: "location" | "document_date") {
+    setMetaError(null);
+    setMetaErrorField(null);
+    if (field === "location") setLocDraft(doc?.location ?? "");
+    else setDateDraft(doc?.document_date ?? "");
+    setMetaEditing(field);
+  }
+
+  function saveMeta(
+    field: "location" | "document_date",
+    body: {
+      location?: string | null;
+      document_date?: string | null;
+      reset_location?: boolean;
+      reset_document_date?: boolean;
+    },
+  ) {
+    if (metaSaving) return;
+    setMetaSaving(true);
+    setMetaError(null);
+    setMetaErrorField(field);
+    updateDocumentMetadata(id, body)
+      .then((updated) => {
+        setData((d) => (d ? { ...d, document: { ...d.document, ...updated } } : d));
+        setMetaEditing(null);
+        setMetaError(null);
+        setMetaErrorField(null);
+      })
+      .catch((err: unknown) => {
+        setMetaErrorField(field);
+        setMetaError(err instanceof Error ? err.message : "could not update metadata");
+      })
+      .finally(() => setMetaSaving(false));
+  }
+
   const doc = data?.document ?? null;
   const title = doc?.title ?? doc?.original_filename ?? id.slice(0, 8);
   const user = currentUser();
   const canWrite = user?.role !== "viewer";
 
+  const featureRows = Array.isArray(data?.features) ? data.features : [];
+  const categoryRows = Array.isArray(data?.categories) ? data.categories : [];
+  const relEntities = Array.isArray(relations?.entities) ? relations.entities : [];
+  const relTriples = Array.isArray(relations?.relations) ? relations.relations : [];
   const records = data?.records;
   const hasRecords = (records?.total ?? 0) > 0;
   const lowConfidenceCount = records?.low_confidence_count ?? 0;
   const isOcrKind =
     doc?.detected_mime === "application/pdf" || doc?.detected_mime?.startsWith("image/") === true;
-
-  const trustMessages: string[] = [];
-  if (doc?.unidentifiable === true) {
-    trustMessages.push("DokTok could not confidently identify this document.");
-  }
-  if (lowConfidenceCount > 0) {
-    trustMessages.push(
-      lowConfidenceCount === 1
-        ? "1 transaction is low-confidence — review before trusting these totals."
-        : `${lowConfidenceCount.toLocaleString()} transactions are low-confidence — review before trusting these totals.`,
-    );
-  }
 
   const pageCount =
     data?.processing?.page_count ??
@@ -1346,47 +1275,37 @@ export function DocumentDetail({
     if (inlinePage > inlinePageCount) setInlinePage(inlinePageCount);
   }, [inlinePage, inlinePageCount]);
 
-  const factChips: { key: string; label: string; primary?: boolean }[] = [];
-  for (const [idx, c] of (data?.categories ?? []).entries()) {
-    factChips.push({ key: `cat:${c.id}`, label: c.name, primary: idx === 0 });
-  }
-  if (doc?.document_date) factChips.push({ key: "date", label: `Dated ${doc.document_date}` });
-  if (doc?.location) factChips.push({ key: "loc", label: doc.location });
-  if (data && data.entities.total > 0) {
-    factChips.push({
-      key: "entities",
-      label: `${data.entities.total.toLocaleString()} entit${data.entities.total === 1 ? "y" : "ies"}`,
-    });
-  }
-  for (const cur of records?.by_currency ?? []) {
-    const net = cur.credit_minor - cur.debit_minor;
-    factChips.push({
-      key: `cur:${cur.currency ?? "—"}`,
-      label: `Net ${formatSignedMoneyMinor(net, cur.currency)} · ${cur.count.toLocaleString()} txn${cur.count === 1 ? "" : "s"}`,
-    });
-  }
-  if (typeof pageCount === "number" && pageCount > 0) {
-    factChips.push({
-      key: "pages",
-      label: `${pageCount.toLocaleString()} page${pageCount === 1 ? "" : "s"}`,
-    });
-  }
+  const visibleTabs: { key: Tab; label: string }[] = isPhone
+    ? [
+        { key: "content", label: "Content" },
+        { key: "entities", label: `Entities (${data?.entities.total ?? 0})` },
+        ...(hasRecords && records
+          ? [{ key: "records" as Tab, label: `Records (${records.total.toLocaleString()})` }]
+          : []),
+        { key: "notes", label: `Notes (${notes?.length ?? 0})` },
+        { key: "activity", label: "Activity" },
+        ...(mode !== "simple" ? [{ key: "more" as Tab, label: "More" }] : []),
+      ]
+    : [
+        { key: "info", label: "Info" },
+        { key: "text", label: "Text" },
+        { key: "entities", label: `Entities (${data?.entities.total ?? 0})` },
+        ...(hasRecords && records
+          ? [{ key: "records" as Tab, label: `Records (${records.total.toLocaleString()})` }]
+          : []),
+        { key: "activity", label: "Activity" },
+        { key: "notes", label: `Notes (${notes?.length ?? 0})` },
+      ];
 
-  const visibleTabs: { key: Tab; label: string }[] = [
-    { key: "content", label: "Content" },
-    { key: "entities", label: `Entities (${data?.entities.total ?? 0})` },
-  ];
-  if (hasRecords && records) {
-    visibleTabs.push({
-      key: "records",
-      label: `Records (${records.total.toLocaleString()})`,
-    });
-  }
-  if (mode !== "simple") visibleTabs.push({ key: "activity", label: "Activity" });
-  visibleTabs.push({ key: "notes", label: `Notes (${notes?.length ?? 0})` });
-  if (mode !== "simple") {
-    visibleTabs.push({ key: "details", label: "Details & pipeline" });
-  }
+  const visibleTabKeys = visibleTabs.map((t) => t.key).join(",");
+  useEffect(() => {
+    const valid = visibleTabKeys.split(",").filter(Boolean) as Tab[];
+    if (valid.length === 0 || valid.includes(tab)) return;
+    const fallback = (isPhone ? "content" : "info") as Tab;
+    const next = valid.includes(fallback) ? fallback : valid[0];
+    setTab(next);
+    setVisitedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+  }, [visibleTabKeys, tab, isPhone]);
 
   function onTabKeyDown(e: React.KeyboardEvent, key: Tab) {
     const idx = visibleTabs.findIndex((t) => t.key === key);
@@ -1431,655 +1350,1259 @@ export function DocumentDetail({
     action();
   }
 
-  return (
-    <section aria-label="Document detail" className="panel doc-card doc-detail" data-status={doc?.status ?? undefined}>
-      <header ref={headerRef} className="doc-card-head doc-detail-head">
-        <button type="button" className="link-button doc-back" onClick={onClose}>
-          &larr; Back to documents
-        </button>
-        <div className="doc-detail-title-wrap">
-          <div className="doc-detail-title-row">
-            {renaming ? (
-              <span className="doc-rename">
-                <input
-                  aria-label="Document title"
-                  value={renameValue}
-                  disabled={renameSaving}
-                  onChange={(e) => setRenameValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") saveRename();
-                    if (e.key === "Escape") setRenaming(false);
-                  }}
-                />
+  const fileVariantOpts = doc && hasNormalizedPdf(doc) && doc.detected_mime === "application/pdf"
+    ? { variant: "normalized" as const }
+    : {};
+  const openUrl = documentFileUrl(id, fileVariantOpts);
+  const downloadUrl = documentFileUrl(id, { ...fileVariantOpts, disposition: "attachment" });
+
+  function handleOpenClick(e: React.MouseEvent<HTMLAnchorElement>) {
+    e.preventDefault();
+    openInNewTab(openUrl);
+  }
+
+  function handleDownloadClick(e: React.MouseEvent<HTMLAnchorElement>) {
+    e.preventDefault();
+    downloadFile(downloadUrl, doc?.original_filename ?? "document");
+  }
+
+  const factChips: { key: string; label: string; primary?: boolean }[] = [];
+  for (const [idx, c] of (data?.categories ?? []).entries()) {
+    factChips.push({ key: `cat:${c.id}`, label: c.name, primary: idx === 0 });
+  }
+  if (doc?.document_date) factChips.push({ key: "date", label: `Dated ${doc.document_date}` });
+  if (doc?.location) factChips.push({ key: "loc", label: doc.location });
+  if (data && data.entities.total > 0) {
+    factChips.push({
+      key: "entities",
+      label: `${data.entities.total.toLocaleString()} entit${data.entities.total === 1 ? "y" : "ies"}`,
+    });
+  }
+  for (const cur of records?.by_currency ?? []) {
+    const net = cur.credit_minor - cur.debit_minor;
+    factChips.push({
+      key: `cur:${cur.currency ?? "—"}`,
+      label: `Net ${formatSignedMoneyMinor(net, cur.currency)} · ${cur.count.toLocaleString()} txn${cur.count === 1 ? "" : "s"}`,
+    });
+  }
+  if (typeof pageCount === "number" && pageCount > 0) {
+    factChips.push({
+      key: "pages",
+      label: `${pageCount.toLocaleString()} page${pageCount === 1 ? "" : "s"}`,
+    });
+  }
+
+  const lowTrustMessages: string[] = [];
+  if (lowConfidenceCount > 0) {
+    lowTrustMessages.push(
+      lowConfidenceCount === 1
+        ? "1 transaction is low-confidence — review before trusting these totals."
+        : `${lowConfidenceCount.toLocaleString()} transactions are low-confidence — review before trusting these totals.`,
+    );
+  }
+
+  function toggleAcc(key: "kg" | "sim" | "pipeline") {
+    setInfoAcc((cur) => ({ ...cur, [key]: !cur[key] }));
+  }
+
+  function renderMetaRow(field: "location" | "document_date") {
+    if (!doc) return null;
+    const isDate = field === "document_date";
+    const label = isDate ? "Document date" : "Location";
+    const value = isDate ? doc.document_date : doc.location;
+    const manual = (isDate ? doc.document_date_source : doc.location_source) === "manual";
+    const editing = metaEditing === field;
+    const draft = isDate ? dateDraft : locDraft;
+    const inputLabel = label;
+    const draftBody = isDate
+      ? { document_date: draft.trim() || null }
+      : { location: draft.trim() || null };
+
+    return (
+      <div className="dv-l-row" data-field={field}>
+        <dt className="dv-l-key">{label}</dt>
+        <dd className="dv-l-val">
+          {editing ? (
+            <div className="dv-inline-edit">
+              <input
+                type={isDate ? "date" : "text"}
+                className="dv-edit-input"
+                aria-label={inputLabel}
+                value={draft}
+                disabled={metaSaving}
+                placeholder={isDate ? "YYYY-MM-DD" : "Add location…"}
+                onChange={(e) =>
+                  isDate ? setDateDraft(e.target.value) : setLocDraft(e.target.value)
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    saveMeta(field, draftBody);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setMetaEditing(null);
+                    setMetaError(null);
+                    setMetaErrorField(null);
+                  }
+                }}
+              />
+              <div className="dv-inline-edit-btns">
                 <button
                   type="button"
-                  disabled={renameSaving || !renameValue.trim()}
-                  onClick={saveRename}
+                  className="dv-btn dv-btn-primary dv-btn-sm"
+                  disabled={metaSaving}
+                  onClick={() => saveMeta(field, draftBody)}
                 >
-                  {renameSaving ? "Saving…" : "Save"}
+                  {metaSaving ? "Saving…" : "Save"}
                 </button>
                 <button
                   type="button"
-                  disabled={renameSaving}
-                  onClick={() => setRenaming(false)}
+                  className="dv-btn dv-btn-sm"
+                  disabled={metaSaving}
+                  onClick={() => {
+                    setMetaEditing(null);
+                    setMetaError(null);
+                    setMetaErrorField(null);
+                  }}
                 >
                   Cancel
                 </button>
+                <button
+                  type="button"
+                  className="dv-btn dv-btn-ghost dv-btn-sm"
+                  disabled={metaSaving}
+                  onClick={() =>
+                    saveMeta(field, isDate ? { document_date: null } : { location: null })
+                  }
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <span
+                className="dv-field-val"
+                title={manual ? "Manually set — reprocessing keeps this value" : undefined}
+              >
+                {value ? value : <span className="muted dv-not-set">Not set</span>}
               </span>
-            ) : (
-              <h2 title={title}>
-                {title}
-                {doc && canWrite && (
-                  <button
-                    type="button"
-                    className="doc-rename-edit"
-                    aria-label="Rename document"
-                    title="Rename document"
-                    onClick={startRename}
-                  >
-                    ✎
-                  </button>
-                )}
-              </h2>
-            )}
-            {doc?.title_source === "manual" && !renaming && (
-              <span className="doc-renamed muted">
-                renamed
-                {canWrite && (
-                  <button
-                    type="button"
-                    className="link-button"
-                    disabled={renameSaving}
-                    onClick={resetTitle}
-                  >
-                    reset to auto
-                  </button>
-                )}
-              </span>
-            )}
-            {doc && (
-              <span className={`badge status-pill status-${doc.status}`}>{doc.status}</span>
-            )}
-            {renameError && (
-              <p role="alert" className="status-error">
-                {renameError}
-              </p>
-            )}
-          </div>
-          {doc && (
-            <p className="doc-detail-sub">
-              {subLine}
-              {!canWrite && <span className="doc-readonly-hint"> · viewer (read-only)</span>}
+              {canWrite && (
+                <button
+                  type="button"
+                  className="dv-edit-btn"
+                  aria-label={`Edit ${isDate ? "document date" : "location"}`}
+                  title={`Edit ${isDate ? "document date" : "location"}`}
+                  onClick={() => startMetaEdit(field)}
+                >
+                  <PencilIcon />
+                </button>
+              )}
+              {manual && (
+                <span
+                  className="dv-manual-tag"
+                  title="Manually set — reprocessing keeps this value"
+                >
+                  manual
+                </span>
+              )}
+              {manual && canWrite && (
+                <button
+                  type="button"
+                  className="link-button dv-meta-reset"
+                  disabled={metaSaving}
+                  onClick={() =>
+                    saveMeta(
+                      field,
+                      isDate ? { reset_document_date: true } : { reset_location: true },
+                    )
+                  }
+                >
+                  reset to auto
+                </button>
+              )}
+            </>
+          )}
+          {metaError && metaErrorField === field && (
+            <p role="alert" className="status-error dv-meta-error">
+              {metaError}
             </p>
           )}
-        </div>
-        {doc && (
-          <div className="doc-actions doc-detail-actions">
+        </dd>
+      </div>
+    );
+  }
+
+  function renderTitleBlock() {
+    return (
+      <div className="dv-title-block">
+        {renaming ? (
+          <span className="doc-rename dv-rename-form">
+            <input
+              aria-label="Document title"
+              value={renameValue}
+              disabled={renameSaving}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") saveRename();
+                if (e.key === "Escape") setRenaming(false);
+              }}
+            />
             <button
               type="button"
-              className={`doc-fav-btn${starred ? " is-starred" : ""}`}
-              aria-pressed={starred}
-              aria-label={starred ? "Remove from Favorites" : "Add to Favorites"}
-              title={starred ? "Remove from Favorites" : "Add to Favorites"}
-              onClick={() => toggleDocumentFavorite(id, doc.title || doc.original_filename || id)}
+              className="dv-btn dv-btn-primary dv-btn-sm"
+              disabled={renameSaving || !renameValue.trim()}
+              onClick={saveRename}
             >
-              {starred ? "★" : "☆"} {starred ? "Favorited" : "Favorite"}
+              {renameSaving ? "Saving…" : "Save"}
             </button>
             <button
               type="button"
-              className="primary-btn"
+              className="dv-btn dv-btn-sm"
+              disabled={renameSaving}
+              onClick={() => setRenaming(false)}
+            >
+              Cancel
+            </button>
+          </span>
+        ) : (
+          <div className="dv-title-line">
+            <h2 className="dv-title-h" title={title}>
+              {title}
+            </h2>
+            {doc && canWrite && (
+              <button
+                type="button"
+                className="dv-edit-btn"
+                aria-label="Rename document"
+                title="Rename document"
+                onClick={startRename}
+              >
+                <PencilIcon />
+              </button>
+            )}
+          </div>
+        )}
+        {doc?.title_source === "manual" && !renaming && (
+          <span className="doc-renamed dv-manual-wrap" title="Manually set — reprocessing keeps this value">
+            renamed
+            {canWrite && (
+              <button
+                type="button"
+                className="link-button dv-meta-reset"
+                disabled={renameSaving}
+                onClick={resetTitle}
+              >
+                reset to auto
+              </button>
+            )}
+          </span>
+        )}
+        {renameError && (
+          <p role="alert" className="status-error">
+            {renameError}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  function renderStatusPill() {
+    if (!doc) return null;
+    return (
+      <span className={`badge status-pill status-${doc.status} dv-status-pill`}>
+        <i aria-hidden="true" />
+        {doc.status}
+      </span>
+    );
+  }
+
+  function renderFavoriteBtn() {
+    if (!doc) return null;
+    return (
+      <button
+        type="button"
+        className={`dv-icon-btn dv-fav-btn${starred ? " is-starred" : ""}`}
+        aria-pressed={starred}
+        aria-label={starred ? "Remove from Favorites" : "Add to Favorites"}
+        title={starred ? "Remove from Favorites" : "Add to Favorites"}
+        onClick={() => toggleDocumentFavorite(id, doc.title || doc.original_filename || id)}
+      >
+        {starred ? "★" : "☆"}
+      </button>
+    );
+  }
+
+  function renderBanners() {
+    if (!doc) return null;
+    return (
+      <div className="dv-banners">
+        {doc.status === "duplicate" && doc.duplicate_of && (
+          <div className="dv-banner dv-banner-purple" role="status">
+            <span className="dv-banner-txt">
+              This document is a duplicate of an already-ingested document.
+            </span>
+            <div className="dv-banner-act">
+              <button
+                type="button"
+                className="dv-btn dv-btn-sm"
+                onClick={() => onOpenDocument?.(doc.duplicate_of as string)}
+              >
+                Open original →
+              </button>
+            </div>
+          </div>
+        )}
+        {doc.status === "failed" && (
+          <div className="dv-banner dv-banner-danger doc-failed-banner" role="status">
+            <span className="dv-banner-txt">
+              <strong className="dv-fail-strong">Ingestion failed for this document.</strong>{" "}
+              {sizeLabel && (
+                <span className="muted doc-failed-size">{sizeLabel} file size · </span>
+              )}
+              <span className="muted">partial OCR / metadata preserved</span>
+            </span>
+            {canWrite && (
+              <div className="dv-banner-act">
+                <button
+                  type="button"
+                  className="dv-btn dv-btn-primary dv-btn-sm"
+                  onClick={reingest}
+                >
+                  Re-ingest
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {doc.unidentifiable === true && (
+          <div className="dv-banner dv-banner-warn" role="status">
+            <span className="dv-banner-txt trust-strip trust-strip-warning">
+              Needs attention — DokTok could not confidently identify this document.
+            </span>
+            {canWrite && (
+              <div className="dv-banner-act">
+                <button
+                  type="button"
+                  className="dv-btn dv-btn-sm"
+                  onClick={() => reocr("enhanced")}
+                >
+                  Re-OCR enhanced
+                </button>
+                <button type="button" className="dv-btn dv-btn-sm" onClick={reingest}>
+                  Reprocess
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {doc.status === "processing" && (
+          <div className="dv-banner dv-banner-info" role="status">
+            <span className="dv-banner-txt">
+              Processing document — OCR &amp; feature enrichment running…
+            </span>
+          </div>
+        )}
+        {doc.status === "quarantined" && (
+          <div className="dv-banner dv-banner-warn" role="status">
+            <span className="dv-banner-txt">Quarantined — held for review.</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  function renderMoreMenu(up: boolean, scope: "phone" | "laptop") {
+    if (!moreOpen || !doc) return null;
+    return (
+      <div
+        role="group"
+        id="doc-more-actions-group"
+        aria-label="More actions"
+        className={`doc-more-menu dv-more-menu${up ? " dv-up" : ""}`}
+      >
+        <a
+          className="dv-menu-item"
+          href={downloadUrl}
+          download={doc.original_filename}
+          onClick={(e) => {
+            setMoreOpen(false);
+            handleDownloadClick(e);
+          }}
+        >
+          Download
+        </a>
+        {scope === "laptop" && (
+          <a
+            className="dv-menu-item"
+            href={openUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              runMenuAction(() => openInNewTab(openUrl));
+            }}
+          >
+            Open in new tab ↗
+          </a>
+        )}
+        {canWrite && isOcrKind && (scope === "phone" || mode === "simple") && (
+          <>
+            <div className="dv-menu-sep" role="separator" />
+            <button
+              type="button"
+              className="dv-menu-item"
+              onClick={() => runMenuAction(rotateRight)}
+            >
+              Rotate right ↻
+            </button>
+            <button
+              type="button"
+              className="dv-menu-item"
+              onClick={() => runMenuAction(() => reocr("standard"))}
+            >
+              Re-OCR
+            </button>
+            <button
+              type="button"
+              className="dv-menu-item"
+              onClick={() => runMenuAction(() => reocr("enhanced"))}
+            >
+              Re-OCR enhanced
+            </button>
+          </>
+        )}
+        {canWrite && (
+          <>
+            <div className="dv-menu-sep" role="separator" />
+            <button
+              type="button"
+              className="dv-menu-item"
+              onClick={() => runMenuAction(reingest)}
+            >
+              Re-ingest
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  function renderMoreWrap(scope: "phone" | "laptop", up: boolean) {
+    return (
+      <div className="doc-more-wrap dv-more-wrap" ref={moreWrapRef}>
+        <button
+          ref={moreBtnRef}
+          type="button"
+          className={scope === "phone" ? "dv-btn dv-more-btn" : "dv-icon-btn dv-more-btn"}
+          aria-label="More actions"
+          aria-expanded={moreOpen}
+          aria-controls="doc-more-actions-group"
+          onClick={() => setMoreOpen((v) => !v)}
+        >
+          ⋯
+        </button>
+        {renderMoreMenu(up, scope)}
+      </div>
+    );
+  }
+
+  function renderFactChips() {
+    if (factChips.length === 0) return null;
+    return (
+      <ul className="fact-ribbon dv-chips" aria-label="Key facts">
+        {factChips.map((f) => (
+          <li key={f.key} className={f.primary ? "chip chip-primary" : "chip"}>
+            {f.label}
+            {f.primary && <span className="chip-primary-mark"> · primary</span>}
+          </li>
+        ))}
+      </ul>
+    );
+  }
+
+  function renderTagsAndFacts() {
+    if (!doc || !data) return null;
+    return (
+      <div className="dv-tags-facts">
+        {renderFactChips()}
+        <DocumentTagsRow
+          key={doc.id}
+          docId={doc.id}
+          initialTags={data.tags ?? []}
+        />
+        {lowTrustMessages.length > 0 && (
+          <p role="status" aria-live="polite" className="trust-strip dv-trust-strip">
+            {lowTrustMessages.join(" · ")}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  function renderPagerButtons() {
+    return (
+      <>
+        <button
+          type="button"
+          className="dv-btn dv-btn-sm dv-pg-btn"
+          aria-label="Previous page"
+          disabled={safeInlinePage <= 1}
+          onClick={() => setInlinePage((n) => Math.max(1, n - 1))}
+        >
+          ‹
+        </button>
+        <span className="dv-page-label">{safeInlinePage} / {inlinePageCount}</span>
+        <button
+          type="button"
+          className="dv-btn dv-btn-sm dv-pg-btn"
+          aria-label="Next page"
+          disabled={safeInlinePage >= inlinePageCount}
+          onClick={() => setInlinePage((n) => Math.min(inlinePageCount, n + 1))}
+        >
+          ›
+        </button>
+      </>
+    );
+  }
+
+  function renderPreviewControls() {
+    return (
+      <>
+        {layoutPages.length > 0 && (
+          <button
+            type="button"
+            className="dv-btn dv-btn-sm"
+            aria-pressed={inlineBoxes}
+            onClick={() => setInlineBoxes((v) => !v)}
+          >
+            Text regions
+          </button>
+        )}
+        <button
+          type="button"
+          className="dv-btn dv-btn-sm dv-btn-primary"
+          onClick={() => setPreviewOpen(true)}
+        >
+          Expand ⤢
+        </button>
+      </>
+    );
+  }
+
+  function renderPageImage() {
+    return inlineImgFailed ? (
+      <DocumentThumbnail id={id} title={title} />
+    ) : (
+      <div className="dv-paper">
+        <OcrBoxOverlay
+          embedded
+          docId={id}
+          pages={layoutPages}
+          pageNumber={safeInlinePage}
+          showBoxes={inlineBoxes}
+          onImageError={() => setInlineImgFailed(true)}
+        />
+      </div>
+    );
+  }
+
+  function renderPhonePreviewStrip() {
+    return (
+      <div className="dv-prev-strip">
+        <button
+          type="button"
+          className="dv-prev-strip-head"
+          aria-expanded={previewExpanded}
+          onClick={() => setPreviewExpanded((v) => !v)}
+        >
+          <span className="dv-prev-strip-title">
+            <span
+              className="dv-chev"
+              data-open={previewExpanded}
+              aria-hidden="true"
+            >
+              ›
+            </span>
+            Page preview
+          </span>
+          <span className="muted dv-prev-strip-meta">
+            Page {safeInlinePage} / {inlinePageCount}
+          </span>
+        </button>
+        {previewExpanded && (
+          <div className="dv-prev-strip-body">
+            <div className="dv-prev-bar">
+              <div className="dv-pager">{renderPagerButtons()}</div>
+              <div className="dv-pv-ctrls">{renderPreviewControls()}</div>
+            </div>
+            <div className="dv-prev-stage">{renderPageImage()}</div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  function renderTextBlock() {
+    return (
+      <div className="dv-text-block">
+        {data && data.content.length === 0 ? (
+          <p className="empty">No extracted text.</p>
+        ) : data ? (
+          <>
+            <pre className="content dv-ocr-text" aria-label="Document content">
+              {fullContent ?? data.content.excerpt}
+            </pre>
+            {fullContent === null &&
+              data.content.length > data.content.excerpt.length && (
+                <button type="button" className="dv-btn dv-btn-sm" onClick={showFullText}>
+                  Show full text ({data.content.length.toLocaleString()} chars)
+                </button>
+              )}
+          </>
+        ) : null}
+      </div>
+    );
+  }
+
+  function renderSimilarList() {
+    return (
+      <ul className="doc-similar-list dv-sim-list">
+        {(similar ?? []).map((s) => (
+          <li key={s.document_id} className="dv-sim-row">
+            {onOpenDocument ? (
+              <button
+                type="button"
+                className="link-button dv-sim-link"
+                onClick={() => onOpenDocument(s.document_id)}
+              >
+                {s.title ?? s.original_filename}
+              </button>
+            ) : (
+              <span>{s.title ?? s.original_filename}</span>
+            )}
+            <span className="doc-similar-score muted" title="embedding similarity">
+              {Math.round(s.score * 100)}%
+            </span>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+
+  function renderEntitiesPanel() {
+    if (!data || !doc) return null;
+    return (
+      <div className="doc-section dv-section dv-entities-panel">
+        {doc.status === "failed" && (
+          <p className="muted dv-partial-note">
+            Partial entities extracted before failure — still searchable.
+          </p>
+        )}
+        {doc.status === "processing" && (
+          <p className="muted dv-partial-note">
+            Partial entities so far — processing still running…
+          </p>
+        )}
+        {data.entities.total === 0 ? (
+          <p className="empty">No entities extracted.</p>
+        ) : (
+          <>
+            <EntitiesSplit
+              byType={data.entities.by_type}
+              entities={fullEntities ?? data.entities.top}
+            />
+            {fullEntities === null &&
+              data.entities.total > data.entities.top.length && (
+                <button type="button" className="dv-btn dv-btn-sm" onClick={showAllEntities}>
+                  Show all {data.entities.total} entities
+                </button>
+              )}
+          </>
+        )}
+        {(relEntities.length > 0 || relTriples.length > 0) && (
+            <section className="entity-group doc-relations">
+              <h4>Relations</h4>
+              {relEntities.some(
+                (e) => e.mention_value !== e.node_label,
+              ) && (
+                <p className="muted doc-relations-canonical">
+                  Canonical names:{" "}
+                  {relEntities
+                    .filter((e) => e.mention_value !== e.node_label)
+                    .map((e) => `${e.mention_value} → ${e.node_label}`)
+                    .join(" · ")}
+                </p>
+              )}
+              {relTriples.length > 0 && (
+                <ul className="doc-relations-list">
+                  {relTriples.map((r, i) => (
+                    <li
+                      key={`${r.subject}:${r.predicate}:${r.object}:${i}`}
+                    >
+                      <strong>{r.subject}</strong>{" "}
+                      <span className="doc-relation-predicate">
+                        {r.predicate.toLowerCase().replace(/_/g, " ")}
+                      </span>{" "}
+                      <strong>{r.object}</strong>
+                      {r.evidence_count > 1 && (
+                        <span className="tag-count muted">
+                          {" "}
+                          ×{r.evidence_count.toLocaleString()}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+      </div>
+    );
+  }
+
+  function renderNotesPanel() {
+    return (
+      <div className="doc-section doc-notes dv-section">
+        {(user?.role === "editor" || user?.role === "admin") && (
+          <div className="doc-note-composer">
+            <textarea
+              aria-label="New note"
+              placeholder="Add a note about this document…"
+              rows={3}
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+            />
+            <button
+              type="button"
+              className="dv-btn dv-btn-primary"
+              disabled={noteSaving || !noteDraft.trim()}
+              onClick={addNote}
+            >
+              {noteSaving ? "Adding…" : "Add note"}
+            </button>
+            <p className="muted help-text">
+              Notes are indexed — add plate numbers, correct spellings or keywords to make this document easier to find in Search and Chat.
+            </p>
+          </div>
+        )}
+        {noteError && (
+          <p role="alert" className="status-error">
+            {noteError}
+          </p>
+        )}
+        {notes === null ? (
+          <p role="status">Loading notes…</p>
+        ) : notes.length === 0 ? (
+          <p className="empty">No notes yet.</p>
+        ) : (
+          <ul className="doc-notes-list">
+            {notes.map((n) => (
+              <li key={n.id} className="doc-note">
+                <p className="doc-note-head muted">
+                  <strong>{n.author_email}</strong> ·{" "}
+                  <time dateTime={n.created_at} title={n.created_at}>
+                    {new Date(n.created_at).toLocaleString()}
+                  </time>
+                  {(user?.id === n.author_id || user?.role === "admin") && (
+                    <button
+                      type="button"
+                      className="link-button doc-note-delete"
+                      aria-label={`Delete note by ${n.author_email}`}
+                      onClick={() => removeNote(n.id)}
+                    >
+                      Delete
+                    </button>
+                  )}
+                </p>
+                <p className="doc-note-body">{n.body}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  }
+
+  function renderPipeline() {
+    if (!data) return null;
+    return (
+      <section className="dv-pipeline doc-processing-section" aria-label="Pipeline diagnostics">
+        <h3 className="dv-pipe-heading">Processing</h3>
+        {data.processing ? (
+          <ProcessingTelemetrySection
+            telemetry={data.processing}
+            onRetry={canWrite ? retry : undefined}
+            chunkCount={data.chunk_count}
+            extractionMethod={data.extraction?.method || undefined}
+          />
+        ) : (
+          <ul className="proc-list">
+            {featureRows.map((f) => (
+              <li key={f.feature}>
+                <span className="proc-label">
+                  {FEATURE_LABELS[f.feature] ?? f.feature}
+                </span>
+                <span
+                  className={`badge status-${f.status}`}
+                  title={f.last_error ?? undefined}
+                >
+                  {f.status}
+                </span>
+                {canWrite && f.status !== "done" && (
+                  <button
+                    type="button"
+                    className="link-button proc-retry"
+                    onClick={() => retry(f.feature)}
+                  >
+                    Retry
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    );
+  }
+
+  function renderInfoPanel() {
+    if (!data || !doc) return null;
+    const catLabel =
+      categoryRows.length > 0
+        ? categoryRows.map((c, i) => (i === 0 ? `${c.name} (primary)` : c.name)).join(", ")
+        : "—";
+    const pagesDd = String(doc.metadata?.page_count ?? pageCount ?? "-");
+    const chunkCount = data.chunk_count ?? 0;
+    const chunkFeatureDone = featureRows.some(
+      (f) => f.feature === "chunk_embed" && f.status === "done",
+    );
+    const indexedLabel =
+      chunkCount > 0 || chunkFeatureDone
+        ? "indexed"
+        : doc.status === "processing"
+          ? "indexing…"
+          : "—";
+    return (
+      <div className="dv-info-panel">
+        {doc.summary ? (
+          <p className="dv-summary">{doc.summary}</p>
+        ) : (
+          <p className="dv-summary muted">No summary yet.</p>
+        )}
+
+        <div className="dv-info-actions">
+          <button
+            type="button"
+            className="dv-btn dv-btn-primary"
+            onClick={() => setPreviewOpen(true)}
+          >
+            Preview
+          </button>
+          <a
+            className="dv-btn"
+            href={openUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={handleOpenClick}
+          >
+            Open ↗
+          </a>
+          <a
+            className="dv-btn"
+            href={downloadUrl}
+            download={doc.original_filename}
+            onClick={handleDownloadClick}
+          >
+            Download
+          </a>
+        </div>
+
+        {mode === "advanced" && canWrite && isOcrKind && (
+          <div className="dv-adv-direct">
+            <button
+              type="button"
+              className="dv-btn dv-btn-ghost"
+              onClick={rotateRight}
+              title="Rotate 90° clockwise + re-OCR"
+            >
+              Rotate right ↻
+            </button>
+            <button
+              type="button"
+              className="dv-btn dv-btn-ghost"
+              onClick={() => reocr("standard")}
+              title="Re-run OCR from the original"
+            >
+              Re-OCR
+            </button>
+            <button
+              type="button"
+              className="dv-btn dv-btn-ghost"
+              onClick={() => reocr("enhanced")}
+              title="Slower, higher-quality OCR: higher DPI + heavier models + orientation/unwarp"
+            >
+              Re-OCR enhanced
+            </button>
+          </div>
+        )}
+
+        {renderTagsAndFacts()}
+
+        <dl className="dv-ledger">
+          {renderMetaRow("document_date")}
+          {renderMetaRow("location")}
+          <div className="dv-l-row">
+            <dt className="dv-l-key">Category</dt>
+            <dd className="dv-l-val">{catLabel}</dd>
+          </div>
+          <div className="dv-l-row">
+            <dt className="dv-l-key">Size</dt>
+            <dd className="dv-l-val">{sizeLabel || "—"}</dd>
+          </div>
+          <div className="dv-l-row">
+            <dt className="dv-l-key">Pages</dt>
+            <dd className="dv-l-val">{pagesDd}</dd>
+          </div>
+          <div className="dv-l-row">
+            <dt className="dv-l-key">Source file</dt>
+            <dd className="dv-l-val" title={doc.original_filename}>
+              {doc.original_filename}
+            </dd>
+          </div>
+          <div className="dv-l-row">
+            <dt className="dv-l-key">Type</dt>
+            <dd className="dv-l-val">{doc.detected_mime ?? "-"}</dd>
+          </div>
+          <div className="dv-l-row">
+            <dt className="dv-l-key">Ingested</dt>
+            <dd className="dv-l-val">{doc.ingested_at ? doc.ingested_at.slice(0, 10) : "-"}</dd>
+          </div>
+          <div className="dv-l-row">
+            <dt className="dv-l-key">Indexed</dt>
+            <dd className="dv-l-val">
+              <span className={indexedLabel === "indexed" ? "dv-ok" : indexedLabel === "indexing…" ? "dv-warn" : "muted"}>
+                {indexedLabel}
+              </span>
+            </dd>
+          </div>
+        </dl>
+
+        <div className="dv-acc-list">
+          <div className="dv-acc-item">
+            <button
+              type="button"
+              className="dv-acc-head"
+              aria-expanded={infoAcc.kg}
+              onClick={() => toggleAcc("kg")}
+            >
+              <span>Knowledge links</span>
+              <span className="dv-acc-chev muted" aria-hidden="true">
+                {infoAcc.kg ? "▾" : "›"}
+              </span>
+            </button>
+            {infoAcc.kg && (
+              <div className="dv-acc-body">
+                <DocumentKgLinksPanel documentId={id} canWrite={canWrite} />
+              </div>
+            )}
+          </div>
+
+          {similar !== null && similar.length > 0 && (
+            <div className="dv-acc-item">
+              <button
+                type="button"
+                className="dv-acc-head"
+                aria-expanded={infoAcc.sim}
+                onClick={() => toggleAcc("sim")}
+              >
+                <span>Similar documents</span>
+                <span className="dv-acc-meta muted">
+                  {similar.length}
+                  <span className="dv-acc-chev" aria-hidden="true">
+                    {infoAcc.sim ? "▾" : "›"}
+                  </span>
+                </span>
+              </button>
+              {infoAcc.sim && <div className="dv-acc-body">{renderSimilarList()}</div>}
+            </div>
+          )}
+
+          {mode === "advanced" && (
+            <div className="dv-acc-item">
+              <button
+                type="button"
+                className="dv-acc-head"
+                aria-expanded={infoAcc.pipeline}
+                onClick={() => toggleAcc("pipeline")}
+              >
+                <span>Pipeline stages</span>
+                <span className="dv-acc-meta muted">
+                  {data.processing?.steps?.length ?? featureRows.length}
+                  <span className="dv-acc-chev" aria-hidden="true">
+                    {infoAcc.pipeline ? "▾" : "›"}
+                  </span>
+                </span>
+              </button>
+              {infoAcc.pipeline && <div className="dv-acc-body">{renderPipeline()}</div>}
+            </div>
+          )}
+        </div>
+
+        {mode === "simple" && (
+          <p className="muted dv-simple-hint">
+            Switch to Advanced in the header for pipeline diagnostics and OCR tools.
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  function renderPanel(key: Tab) {
+    switch (key) {
+      case "content":
+        return (
+          <div className="dv-content-panel">
+            {renderTextBlock()}
+            {doc && (
+              <div className="dv-phone-kg">
+                <DocumentKgLinksPanel documentId={id} canWrite={canWrite} />
+              </div>
+            )}
+            {similar !== null && similar.length > 0 && (
+              <section className="dv-sim-section" aria-label="Similar documents">
+                <h3 className="dv-sect-h">Similar documents</h3>
+                {renderSimilarList()}
+              </section>
+            )}
+          </div>
+        );
+      case "text":
+        return <div className="dv-section">{renderTextBlock()}</div>;
+      case "info":
+        return renderInfoPanel();
+      case "entities":
+        return renderEntitiesPanel();
+      case "records":
+        return records ? <RecordsTab id={id} summary={records} /> : null;
+      case "activity":
+        return (
+          <div className="dv-section">
+            <DocumentActivityTimeline
+              documentId={id}
+              mode={mode}
+              variant={isPhone ? "spine" : "dayGroups"}
+            />
+          </div>
+        );
+      case "notes":
+        return renderNotesPanel();
+      case "more":
+        return (
+          <div className="dv-section dv-more-panel">
+            {canWrite && (
+              <div className="dv-adv-direct">
+                {isOcrKind && (
+                  <>
+                    <button type="button" className="dv-btn" onClick={rotateRight}>
+                      Rotate right ↻
+                    </button>
+                    <button type="button" className="dv-btn" onClick={() => reocr("standard")}>
+                      Re-OCR
+                    </button>
+                    <button type="button" className="dv-btn" onClick={() => reocr("enhanced")}>
+                      Re-OCR enhanced
+                    </button>
+                  </>
+                )}
+                <button type="button" className="dv-btn" onClick={reingest}>
+                  Reprocess
+                </button>
+              </div>
+            )}
+            {renderPipeline()}
+          </div>
+        );
+      default:
+        return null;
+    }
+  }
+
+  const tabsBar = (
+    <div className="dv-tabs" role="tablist" aria-label="Document sections">
+      {visibleTabs.map((t) => (
+        <button
+          key={t.key}
+          ref={(el) => {
+            tabRefs.current[t.key] = el;
+          }}
+          type="button"
+          role="tab"
+          id={`doc-tab-${t.key}`}
+          aria-selected={tab === t.key}
+          aria-controls={`doc-panel-${t.key}`}
+          tabIndex={tab === t.key ? 0 : -1}
+          className={`dv-tab${tab === t.key ? " active" : ""}`}
+          onClick={() => activateTab(t.key)}
+          onKeyDown={(e) => onTabKeyDown(e, t.key)}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const panels = (
+    <div className="dv-panels">
+      {visibleTabs.map((t) => (
+        <div
+          key={t.key}
+          role="tabpanel"
+          id={`doc-panel-${t.key}`}
+          aria-labelledby={`doc-tab-${t.key}`}
+          hidden={tab !== t.key}
+          className="dv-tabpanel"
+        >
+          {(visitedTabs.has(t.key) ||
+            (t.key !== "records" && t.key !== "activity")) &&
+            renderPanel(t.key)}
+        </div>
+      ))}
+    </div>
+  );
+
+  return (
+    <section
+      aria-label="Document detail"
+      className="panel doc-card doc-detail dv-root"
+      data-layout={isPhone ? "phone-a" : "laptop-c"}
+      data-mode={mode}
+      data-status={doc?.status ?? undefined}
+    >
+      {(!data || !doc) && (
+        <div className="dv-back-row dv-back-row-solo">
+          <button type="button" className="dv-back link-button" onClick={onClose}>
+            ← Back to documents
+          </button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="status-error dv-load-error">
+          Could not load document: {error}
+        </p>
+      )}
+      {!data && !error && <p role="status" className="dv-loading">Loading document…</p>}
+
+      {data && doc && isPhone && (
+        <div className="dv-phone">
+          <div className="dv-phone-scroll">
+            <div className="dv-back-row">
+              <button type="button" className="dv-back link-button" onClick={onClose}>
+                ← Back to documents
+              </button>
+              <div className="dv-back-right">
+                {renderStatusPill()}
+                {renderFavoriteBtn()}
+              </div>
+            </div>
+            {renderTitleBlock()}
+            <p className="doc-detail-sub dv-subline">
+              {subLine}
+              {!canWrite && <span className="doc-readonly-hint"> · viewer (read-only)</span>}
+            </p>
+            {renderBanners()}
+            {renderPhonePreviewStrip()}
+            {doc.summary ? (
+              <p className="dv-summary">{doc.summary}</p>
+            ) : (
+              <p className="dv-summary muted">No summary yet.</p>
+            )}
+            <dl className="dv-ledger">
+              {renderMetaRow("document_date")}
+              {renderMetaRow("location")}
+            </dl>
+            {renderTagsAndFacts()}
+            <div className="dv-tabs-sticky">{tabsBar}</div>
+            {panels}
+          </div>
+          <div className="dv-phone-bottom" role="region" aria-label="Document actions">
+            <button
+              type="button"
+              className="dv-btn dv-btn-primary dv-bottom-btn"
               onClick={() => setPreviewOpen(true)}
             >
               Preview
             </button>
             <a
-              href={documentFileUrl(id, {
-                ...(hasNormalizedPdf(doc) && doc.detected_mime === "application/pdf"
-                  ? { variant: "normalized" as const }
-                  : {}),
-              })}
+              className="dv-btn dv-bottom-btn"
+              href={openUrl}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={(e) => {
-                e.preventDefault();
-                openInNewTab(
-                  documentFileUrl(id, {
-                    ...(hasNormalizedPdf(doc) && doc.detected_mime === "application/pdf"
-                      ? { variant: "normalized" as const }
-                      : {}),
-                  }),
-                );
-              }}
+              onClick={handleOpenClick}
             >
               Open ↗
             </a>
-            <a
-              href={documentFileUrl(id, {
-                ...(hasNormalizedPdf(doc) && doc.detected_mime === "application/pdf"
-                  ? { variant: "normalized" as const }
-                  : {}),
-                disposition: "attachment",
-              })}
-              download={doc.original_filename}
-              onClick={(e) => {
-                e.preventDefault();
-                downloadFile(
-                  documentFileUrl(id, {
-                    ...(hasNormalizedPdf(doc) && doc.detected_mime === "application/pdf"
-                      ? { variant: "normalized" as const }
-                      : {}),
-                    disposition: "attachment",
-                  }),
-                  doc.original_filename,
-                );
-              }}
-            >
-              Download
-            </a>
-            {mode !== "simple" && canWrite && isOcrKind && (
-              <>
-                <button
-                  type="button"
-                  onClick={rotateRight}
-                  title="Rotate 90° clockwise + re-OCR"
-                >
-                  Rotate right ↻
-                </button>
-                <button
-                  type="button"
-                  onClick={() => reocr("standard")}
-                  title="Re-run OCR from the original"
-                >
-                  Re-OCR
-                </button>
-                <button
-                  type="button"
-                  onClick={() => reocr("enhanced")}
-                  title="Slower, higher-quality OCR: higher DPI + heavier models + orientation/unwarp"
-                >
-                  Re-OCR enhanced
-                </button>
-              </>
-            )}
-            {mode === "simple" && canWrite && isOcrKind && (
-              <div className="doc-more-wrap" ref={moreWrapRef}>
-                <button
-                  ref={moreBtnRef}
-                  type="button"
-                  aria-label="More actions"
-                  aria-expanded={moreOpen}
-                  aria-controls="doc-more-actions-group"
-                  onClick={() => setMoreOpen((v) => !v)}
-                >
-                  ⋯
-                </button>
-                {moreOpen && (
-                  <div
-                    role="group"
-                    id="doc-more-actions-group"
-                    aria-label="More actions"
-                    className="doc-more-menu"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => runMenuAction(rotateRight)}
-                    >
-                      Rotate right ↻
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => runMenuAction(() => reocr("standard"))}
-                    >
-                      Re-OCR
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => runMenuAction(() => reocr("enhanced"))}
-                    >
-                      Re-OCR enhanced
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+            {renderMoreWrap("phone", true)}
           </div>
-        )}
-      </header>
-
-      {doc?.status === "duplicate" && doc.duplicate_of && (
-        <div className="banner-warning" role="status">
-          <span>This document is a duplicate of an already-ingested document.</span>
-          <button type="button" onClick={() => onOpenDocument?.(doc.duplicate_of as string)}>
-            Open original →
-          </button>
         </div>
       )}
-      {doc?.status === "failed" && (
-        <div className="banner-warning doc-failed-banner" role="status">
-          <span>Ingestion failed for this document.</span>
-          {sizeLabel && (
-            <span className="muted doc-failed-size">
-              {sizeLabel} file size · partial OCR / metadata preserved
-            </span>
-          )}
-          {canWrite && (
-            <button type="button" onClick={reingest}>
-              Retry ingestion →
-            </button>
-          )}
-        </div>
-      )}
-      {error && (
-        <p role="alert" className="status-error">
-          Could not load document: {error}
-        </p>
-      )}
-      {!data && !error && <p role="status">Loading document…</p>}
 
-      {data && doc && (
-        <div className="doc-detail-body">
-          <aside className="doc-detail-preview-pane" aria-label="Page preview">
-            <div className="doc-detail-preview-bar">
-              <span>
-                {typeof pageCount === "number" && pageCount > 0 || layoutPages.length > 0
-                  ? `Page ${safeInlinePage} / ${inlinePageCount}`
-                  : "Preview"}
-              </span>
-              <div className="doc-detail-preview-controls">
-                {(typeof pageCount === "number" && pageCount > 1) ||
-                inlinePageCount > 1 ? (
-                  <>
-                    <button
-                      type="button"
-                      aria-label="Previous page"
-                      disabled={safeInlinePage <= 1}
-                      onClick={() => setInlinePage((n) => Math.max(1, n - 1))}
-                    >
-                      ‹
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Next page"
-                      disabled={safeInlinePage >= inlinePageCount}
-                      onClick={() =>
-                        setInlinePage((n) => Math.min(inlinePageCount, n + 1))
-                      }
-                    >
-                      ›
-                    </button>
-                  </>
-                ) : null}
-                {layoutPages.length > 0 && (
-                  <button
-                    type="button"
-                    aria-pressed={inlineBoxes}
-                    onClick={() => setInlineBoxes((v) => !v)}
-                  >
-                    Text regions
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="primary-btn"
-                  onClick={() => setPreviewOpen(true)}
-                >
-                  Expand
-                </button>
-              </div>
-            </div>
-            <div className="doc-detail-canvas">
-              {inlineImgFailed ? (
-                <DocumentThumbnail id={id} title={title} />
-              ) : (
-                <div className="doc-detail-canvas-paper">
-                  <OcrBoxOverlay
-                    embedded
-                    docId={id}
-                    pages={layoutPages}
-                    pageNumber={safeInlinePage}
-                    showBoxes={inlineBoxes}
-                    onImageError={() => setInlineImgFailed(true)}
-                  />
-                </div>
-              )}
-            </div>
-          </aside>
-
-          <div className="doc-detail-main">
-            <section
-              className="doc-overview doc-hero doc-detail-hero"
-              aria-label="Document understanding"
-            >
-              <div className="doc-overview-text">
-                {doc.summary ? (
-                  <p className="doc-hero-summary">{doc.summary}</p>
-                ) : (
-                  <p className="muted">No summary yet.</p>
-                )}
-                {factChips.length > 0 && (
-                  <ul className="fact-ribbon" aria-label="Key facts">
-                    {factChips.map((f) => (
-                      <li
-                        key={f.key}
-                        className={f.primary ? "chip chip-primary" : "chip"}
-                      >
-                        {f.label}
-                        {f.primary && (
-                          <span className="chip-primary-mark"> · primary</span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <DocumentTagsRow
-                  key={doc.id}
-                  docId={doc.id}
-                  initialTags={data.tags ?? []}
-                />
-                {trustMessages.length > 0 && (
-                  <p
-                    role="status"
-                    aria-live="polite"
-                    className={`trust-strip${doc.unidentifiable === true ? " trust-strip-warning" : ""}`}
-                  >
-                    {trustMessages.join(" · ")}
-                  </p>
-                )}
-              </div>
-            </section>
-
-            <div className="doc-detail-tabs" role="tablist" aria-label="Document sections">
-              {visibleTabs.map((t) => (
-                <button
-                  key={t.key}
-                  ref={(el) => {
-                    tabRefs.current[t.key] = el;
-                  }}
-                  type="button"
-                  role="tab"
-                  id={`doc-tab-${t.key}`}
-                  aria-selected={tab === t.key}
-                  aria-controls={`doc-panel-${t.key}`}
-                  tabIndex={tab === t.key ? 0 : -1}
-                  className={tab === t.key ? "active" : ""}
-                  onClick={() => activateTab(t.key)}
-                  onKeyDown={(e) => onTabKeyDown(e, t.key)}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            {visibleTabs.map((t) => (
-              <div
-                key={t.key}
-                role="tabpanel"
-                id={`doc-panel-${t.key}`}
-                aria-labelledby={`doc-tab-${t.key}`}
-                hidden={tab !== t.key}
-                className="doc-tabpanel"
+      {data && doc && !isPhone && (
+        <div className="dv-c-laptop">
+          <nav className="dv-c-rail" aria-label="Page thumbnails">
+            <div className="dv-rail-caption muted">Pages</div>
+            {Array.from({ length: inlinePageCount }, (_, i) => i + 1).map((p) => (
+              <button
+                key={p}
+                type="button"
+                className={`dv-thumb-item${safeInlinePage === p ? " on" : ""}`}
+                aria-label={`Page ${p}`}
+                aria-current={safeInlinePage === p ? "page" : undefined}
+                onClick={() => setInlinePage(p)}
               >
-                {visitedTabs.has(t.key) && (
-                  <>
-                    {t.key === "content" && (
-                      <div className="doc-section">
-                        {data.content.length === 0 ? (
-                          <p className="empty">No extracted text.</p>
-                        ) : (
-                          <>
-                            <pre className="content" aria-label="Document content">
-                              {fullContent ?? data.content.excerpt}
-                            </pre>
-                            {fullContent === null &&
-                              data.content.length > data.content.excerpt.length && (
-                                <button type="button" onClick={showFullText}>
-                                  Show full text ({data.content.length.toLocaleString()} chars)
-                                </button>
-                              )}
-                          </>
-                        )}
-                      </div>
-                    )}
-
-                    {t.key === "entities" && (
-                      <div className="doc-section">
-                        <DocumentKgLinksPanel documentId={id} canWrite={canWrite} />
-                        {data.entities.total === 0 ? (
-                          <p className="empty">No entities extracted.</p>
-                        ) : (
-                          <>
-                            <EntitiesSplit
-                              byType={data.entities.by_type}
-                              entities={fullEntities ?? data.entities.top}
-                            />
-                            {fullEntities === null &&
-                              data.entities.total > data.entities.top.length && (
-                                <button type="button" onClick={showAllEntities}>
-                                  Show all {data.entities.total} entities
-                                </button>
-                              )}
-                          </>
-                        )}
-                        {relations !== null &&
-                          (relations.entities.length > 0 ||
-                            relations.relations.length > 0) && (
-                            <section className="entity-group doc-relations">
-                              <h4>Relations</h4>
-                              {relations.entities.some(
-                                (e) => e.mention_value !== e.node_label,
-                              ) && (
-                                <p className="muted doc-relations-canonical">
-                                  Canonical names:{" "}
-                                  {relations.entities
-                                    .filter((e) => e.mention_value !== e.node_label)
-                                    .map((e) => `${e.mention_value} → ${e.node_label}`)
-                                    .join(" · ")}
-                                </p>
-                              )}
-                              {relations.relations.length > 0 && (
-                                <ul className="doc-relations-list">
-                                  {relations.relations.map((r, i) => (
-                                    <li
-                                      key={`${r.subject}:${r.predicate}:${r.object}:${i}`}
-                                    >
-                                      <strong>{r.subject}</strong>{" "}
-                                      <span className="doc-relation-predicate">
-                                        {r.predicate.toLowerCase().replace(/_/g, " ")}
-                                      </span>{" "}
-                                      <strong>{r.object}</strong>
-                                      {r.evidence_count > 1 && (
-                                        <span className="tag-count muted">
-                                          {" "}
-                                          ×{r.evidence_count.toLocaleString()}
-                                        </span>
-                                      )}
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                            </section>
-                          )}
-                      </div>
-                    )}
-
-                    {t.key === "records" && records && (
-                      <RecordsTab id={id} summary={records} />
-                    )}
-
-                    {t.key === "activity" && (
-                      <div className="doc-section">
-                        {data.recent_activity.length === 0 ? (
-                          <p className="empty">No activity recorded.</p>
-                        ) : (
-                          <ActivityTable events={data.recent_activity} />
-                        )}
-                      </div>
-                    )}
-
-                    {t.key === "notes" && (
-                      <div className="doc-section doc-notes">
-                        {(user?.role === "editor" || user?.role === "admin") && (
-                          <div className="doc-note-composer">
-                            <textarea
-                              aria-label="New note"
-                              placeholder="Add a note about this document…"
-                              rows={3}
-                              value={noteDraft}
-                              onChange={(e) => setNoteDraft(e.target.value)}
-                            />
-                            <button
-                              type="button"
-                              disabled={noteSaving || !noteDraft.trim()}
-                              onClick={addNote}
-                            >
-                              {noteSaving ? "Adding…" : "Add note"}
-                            </button>
-                            <p className="muted help-text">
-                              Notes are indexed — add plate numbers, correct spellings or keywords to make this document easier to find in Search and Chat.
-                            </p>
-                          </div>
-                        )}
-                        {noteError && (
-                          <p role="alert" className="status-error">
-                            {noteError}
-                          </p>
-                        )}
-                        {notes === null ? (
-                          <p role="status">Loading notes…</p>
-                        ) : notes.length === 0 ? (
-                          <p className="empty">No notes yet.</p>
-                        ) : (
-                          <ul className="doc-notes-list">
-                            {notes.map((n) => (
-                              <li key={n.id} className="doc-note">
-                                <p className="doc-note-head muted">
-                                  <strong>{n.author_email}</strong> ·{" "}
-                                  <time
-                                    dateTime={n.created_at}
-                                    title={n.created_at}
-                                  >
-                                    {new Date(n.created_at).toLocaleString()}
-                                  </time>
-                                  {(user?.id === n.author_id ||
-                                    user?.role === "admin") && (
-                                    <button
-                                      type="button"
-                                      className="link-button doc-note-delete"
-                                      aria-label={`Delete note by ${n.author_email}`}
-                                      onClick={() => removeNote(n.id)}
-                                    >
-                                      Delete
-                                    </button>
-                                  )}
-                                </p>
-                                <p className="doc-note-body">{n.body}</p>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-
-                    {t.key === "details" && (
-                      <section className="doc-aside-section doc-processing-section">
-                        <h3>Processing</h3>
-                        {data.processing ? (
-                          <ProcessingTelemetrySection
-                            telemetry={data.processing}
-                            onRetry={canWrite ? retry : undefined}
-                            chunkCount={data.chunk_count}
-                            extractionMethod={data.extraction?.method || undefined}
-                          />
-                        ) : (
-                          <ul className="proc-list">
-                            {data.features.map((f) => (
-                              <li key={f.feature}>
-                                <span className="proc-label">
-                                  {FEATURE_LABELS[f.feature] ?? f.feature}
-                                </span>
-                                <span
-                                  className={`badge status-${f.status}`}
-                                  title={f.last_error ?? undefined}
-                                >
-                                  {f.status}
-                                </span>
-                                {canWrite && f.status !== "done" && (
-                                  <button
-                                    type="button"
-                                    className="link-button proc-retry"
-                                    onClick={() => retry(f.feature)}
-                                  >
-                                    Retry
-                                  </button>
-                                )}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </section>
-                    )}
-                  </>
-                )}
-              </div>
+                <span className="dv-thumb-box">
+                  <AuthImg
+                    lazy
+                    src={documentPageImageUrl(id, p, 72)}
+                    alt=""
+                    cacheKey={doc.ingested_at ?? ""}
+                  />
+                </span>
+                <span className="dv-thumb-num">{p}</span>
+              </button>
             ))}
+          </nav>
 
-            <dl className="doc-meta doc-detail-meta">
-              <div>
-                <dt>File</dt>
-                <dd title={doc.original_filename}>{doc.original_filename}</dd>
-              </div>
-              <div>
-                <dt>Type</dt>
-                <dd>{doc.detected_mime ?? "-"}</dd>
-              </div>
-              <div>
-                <dt>Pages</dt>
-                <dd>{String(doc.metadata?.page_count ?? pageCount ?? "-")}</dd>
-              </div>
-              <div>
-                <dt>Document date</dt>
-                <dd className={doc.document_date ? undefined : "muted"}>
-                  {doc.document_date ?? "n/a"}
-                </dd>
-              </div>
-              <div>
-                <dt>Location</dt>
-                <dd className={doc.location ? undefined : "muted"}>
-                  {doc.location ?? "n/a"}
-                </dd>
-              </div>
-              <div>
-                <dt>Ingested</dt>
-                <dd>{doc.ingested_at ? doc.ingested_at.slice(0, 10) : "-"}</dd>
-              </div>
-            </dl>
+          <section className="dv-c-stage" aria-label="Page canvas">
+            <div className="dv-c-canvas-bar">
+              <div className="dv-pager">{renderPagerButtons()}</div>
+              <div className="dv-pv-ctrls">{renderPreviewControls()}</div>
+            </div>
+            <div className="dv-c-canvas">{renderPageImage()}</div>
+          </section>
 
-            {similar !== null && similar.length > 0 && (
-              <section className="doc-aside-section doc-similar doc-detail-similar">
-                <h3>Similar documents</h3>
-                <ul className="doc-similar-list">
-                  {similar.map((s) => (
-                    <li key={s.document_id}>
-                      {onOpenDocument ? (
-                        <button
-                          type="button"
-                          className="link-button"
-                          onClick={() => onOpenDocument(s.document_id)}
-                        >
-                          {s.title ?? s.original_filename}
-                        </button>
-                      ) : (
-                        <span>{s.title ?? s.original_filename}</span>
-                      )}
-                      <span className="doc-similar-score muted" title="embedding similarity">
-                        {Math.round(s.score * 100)}%
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-          </div>
+          <aside className="dv-c-insp" aria-label="Inspector">
+            <div className="dv-c-insp-top">
+              <div className="dv-back-row">
+                <button type="button" className="dv-back link-button" onClick={onClose}>
+                  ← Back to documents
+                </button>
+                <div className="dv-back-right">
+                  {renderStatusPill()}
+                  {renderFavoriteBtn()}
+                  {renderMoreWrap("laptop", false)}
+                </div>
+              </div>
+              {renderTitleBlock()}
+              <p className="doc-detail-sub dv-subline">
+                {subLine}
+                {!canWrite && <span className="doc-readonly-hint"> · viewer (read-only)</span>}
+              </p>
+              {renderBanners()}
+            </div>
+            <div className="dv-c-insp-tabs">{tabsBar}</div>
+            <div className="dv-c-insp-body">{panels}</div>
+          </aside>
         </div>
       )}
 

@@ -11,6 +11,44 @@ afterEach(() => {
   clearSession();
 });
 
+function defaultActivityItems() {
+  const nowIso = new Date().toISOString();
+  return [
+    {
+      id: "a-view",
+      category: "access",
+      event_type: "document.viewed",
+      severity: "info",
+      actor: "lucian",
+      actor_kind: "user",
+      timestamp: nowIso,
+      summary: "Viewed document",
+      phase: "view",
+      details: { view: "Document detail" },
+      thread_id: null,
+      thread_title: null,
+      agent_mode: null,
+      page_start: null,
+    },
+    {
+      id: "a-ocr",
+      category: "processing",
+      event_type: "feature.completed",
+      severity: "info",
+      actor: "worker",
+      actor_kind: "worker",
+      timestamp: nowIso,
+      summary: "OCR completed",
+      phase: "ocr",
+      details: { feature: "ocr", pages: 4 },
+      thread_id: null,
+      thread_title: null,
+      agent_mode: null,
+      page_start: null,
+    },
+  ];
+}
+
 // Build a full DocumentRecordSummary with sane defaults so tests only spell out what they exercise.
 function summary(partial: Record<string, unknown> = {}) {
   return {
@@ -62,18 +100,19 @@ function mockDetail(
 ) {
   const calls: { url: string; method: string; body?: string }[] = [];
   const notesList = [...notes];
+  const currentDoc: Record<string, unknown> = {
+    id: "d1",
+    original_filename: "note.txt",
+    detected_mime: "text/plain",
+    title: "note",
+    status: "active",
+    created_at: "2026-06-10T00:00:00Z",
+    summary: "A short summary.",
+    metadata: { page_count: 1 },
+    ...docOverride,
+  };
   const detail = {
-    document: {
-      id: "d1",
-      original_filename: "note.txt",
-      detected_mime: "text/plain",
-      title: "note",
-      status: "active",
-      created_at: "2026-06-10T00:00:00Z",
-      summary: "A short summary.",
-      metadata: { page_count: 1 },
-      ...docOverride,
-    },
+    document: currentDoc,
     features,
     categories: [{ id: "c1", name: "Invoices" }],
     entities: {
@@ -106,11 +145,51 @@ function mockDetail(
       if (url.endsWith("/title")) {
         // Rename (#537): PATCH sets title + 'manual'; DELETE resets to 'auto' (title text stays).
         const sent = init?.body ? (JSON.parse(init.body as string) as { title?: string }) : {};
+        currentDoc.title = method === "PATCH" ? sent.title : detail.document.title;
+        currentDoc.title_source = method === "PATCH" ? "manual" : "auto";
+        return new Response(JSON.stringify(currentDoc), { status: 200 });
+      }
+      if (url.endsWith("/metadata") && method === "PATCH") {
+        const sent = JSON.parse((init?.body as string) ?? "{}") as Record<string, unknown>;
+        if (sent.reset_location === true) {
+          currentDoc.location_source = "auto";
+          currentDoc.location = currentDoc.auto_location ?? currentDoc.location ?? null;
+        } else if ("location" in sent) {
+          const v = typeof sent.location === "string" ? sent.location.trim() : "";
+          currentDoc.location = v || null;
+          currentDoc.location_source = "manual";
+        }
+        if (sent.reset_document_date === true) {
+          currentDoc.document_date_source = "auto";
+          currentDoc.document_date = currentDoc.auto_document_date ?? currentDoc.document_date ?? null;
+        } else if ("document_date" in sent) {
+          currentDoc.document_date = (sent.document_date as string | null) || null;
+          currentDoc.document_date_source = "manual";
+        }
+        return new Response(JSON.stringify(currentDoc), { status: 200 });
+      }
+      if (url.includes("/activity")) {
+        const qs = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
+        const params = new URLSearchParams(qs);
+        const cat = params.get("category") ?? "all";
+        const limit = Number(params.get("limit") ?? "50");
+        const offset = Number(params.get("offset") ?? "0");
+        const all = defaultActivityItems() as Record<string, unknown>[];
+        const counts = {
+          all: all.length,
+          processing: all.filter((i) => i.category === "processing").length,
+          access: all.filter((i) => i.category === "access").length,
+          edits: all.filter((i) => i.category === "edits").length,
+          chat: all.filter((i) => i.category === "chat").length,
+        };
+        const filtered = cat === "all" ? all : all.filter((i) => i.category === cat);
         return new Response(
           JSON.stringify({
-            ...detail.document,
-            title: method === "PATCH" ? sent.title : detail.document.title,
-            title_source: method === "PATCH" ? "manual" : "auto",
+            items: filtered.slice(offset, offset + limit),
+            total: filtered.length,
+            counts,
+            limit,
+            offset,
           }),
           { status: 200 },
         );
@@ -204,10 +283,23 @@ test("content excerpt expands to full text on demand", async () => {
   const calls = mockDetail();
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+  await openTextTab();
   await userEvent.click(screen.getByRole("button", { name: /Show full text/ }));
   await waitFor(() => expect(screen.getByText("the full text body")).toBeInTheDocument());
   expect(calls.some((c) => c.url.endsWith("/content"))).toBe(true);
 });
+
+async function openTextTab() {
+  fireEvent.click(await screen.findByRole("tab", { name: "Text" }));
+}
+
+async function openPipelineAccordion() {
+  const tab = await screen.findByRole("tab", { name: "Info" });
+  fireEvent.click(tab);
+  const btn = await screen.findByRole("button", { name: /Pipeline stages/ });
+  if (btn.getAttribute("aria-expanded") !== "true") fireEvent.click(btn);
+  await screen.findByText("Processing");
+}
 
 async function openEntitiesTab(name: RegExp) {
   fireEvent.click(screen.getByRole("tab", { name }));
@@ -326,8 +418,7 @@ test("processing telemetry shows the summary strip, OCR outcome and per-step met
     },
   );
   render(<DocumentDetail id="d1" onClose={() => {}} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
-  await waitFor(() => expect(screen.getByText("Processing")).toBeInTheDocument());
+  await openPipelineAccordion();
 
   // Summary strip
   expect(screen.getByText("Total time")).toBeInTheDocument();
@@ -407,12 +498,12 @@ test("processing timeline shows each step once and retries a non-done feature st
     },
   );
   render(<DocumentDetail id="d1" onClose={() => {}} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
-  await waitFor(() => expect(screen.getByText("Processing")).toBeInTheDocument());
+  await openPipelineAccordion();
 
-  // Each step label appears exactly once (no duplicate legacy list).
-  expect(screen.getAllByText("Text")).toHaveLength(1);
-  expect(screen.getAllByText("Entities")).toHaveLength(1);
+  // Each step label appears exactly once in the pipeline (no duplicate legacy list).
+  const pipe = screen.getByLabelText("Pipeline diagnostics");
+  expect(within(pipe).getAllByText("Text")).toHaveLength(1);
+  expect(within(pipe).getAllByText("Entities")).toHaveLength(1);
   // The done step exposes no Retry; only the failed feature step does.
   expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   // last_error stays accessible behind the step's <details>.
@@ -427,8 +518,7 @@ test("processing timeline shows each step once and retries a non-done feature st
 test("processing telemetry degrades to nothing when absent", async () => {
   mockDetail(); // no `processing` key on the detail payload
   render(<DocumentDetail id="d1" onClose={() => {}} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
-  await waitFor(() => expect(screen.getByText("Processing")).toBeInTheDocument());
+  await openPipelineAccordion();
   // None of the telemetry-only labels render
   expect(screen.queryByText("Total time")).not.toBeInTheDocument();
   expect(screen.queryByText("OCR")).not.toBeInTheDocument();
@@ -440,8 +530,7 @@ test("processing aside lists features and retries a failed one", async () => {
     { feature: "entities", status: "failed", feature_version: 1, attempts: 3, max_attempts: 3 },
   ]);
   render(<DocumentDetail id="d1" onClose={() => {}} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
-  await waitFor(() => expect(screen.getByText("Processing")).toBeInTheDocument());
+  await openPipelineAccordion();
   expect(screen.getByText("RAG index")).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -696,67 +785,81 @@ test("an unknown entity type falls back to its raw label (#538)", async () => {
   expect(screen.getByText("xy-42")).toBeInTheDocument();
 });
 
-// ---- Activity subtab (#539) ----
+// ---- Activity subtab (#1096) ----
 
 function openActivityTab() {
   fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
 }
 
-test("the Activity subtab renders a table with type, actor, severity and description (#539)", async () => {
+test("the Activity tab renders the filterable timeline from /activity (#1096)", async () => {
+  const calls = mockDetail();
+  render(<DocumentDetail id="d1" onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+  // Activity is fetched lazily, not on initial mount.
+  expect(calls.some((c) => c.url.includes("/activity"))).toBe(false);
+  openActivityTab();
+  expect(await screen.findByText("Viewed document")).toBeInTheDocument();
+  expect(screen.getByText("OCR completed")).toBeInTheDocument();
+  expect(screen.getAllByText(/lucian/).length).toBeGreaterThan(0);
+  expect(screen.getByRole("button", { name: /All \(/ })).toHaveAttribute("aria-pressed", "true");
+  expect(calls.some((c) => c.url.includes("/activity") && c.url.includes("category=all"))).toBe(true);
+});
+
+test("an activity row expands to show details and collapses again (#1096)", async () => {
   mockDetail();
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
   openActivityTab();
-  for (const col of ["Time", "Type", "Actor", "Severity", "Description"]) {
-    expect(screen.getByRole("columnheader", { name: col })).toBeInTheDocument();
-  }
-  expect(screen.getByText("document.activated")).toBeInTheDocument();
-  expect(screen.getByText(/worker/)).toBeInTheDocument();
-  expect(screen.getByText("info")).toBeInTheDocument(); // missing severity defaults to info
-  expect(screen.getByText("Parsed plain text")).toBeInTheDocument();
+  const row = await screen.findByRole("button", { name: /Viewed document/ });
+  expect(row).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(row);
+  expect(screen.getByRole("button", { name: /Viewed document/ })).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("view", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.getByText("Document detail")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /Viewed document/ }));
+  expect(screen.queryByText("Document detail")).not.toBeInTheDocument();
 });
 
-test("an activity row expands to show metadata, and collapses again (#539)", async () => {
+test("an error-severity activity item gets the error tint and shows error details (#1096)", async () => {
   mockDetail();
-  render(<DocumentDetail id="d1" onClose={() => {}} />);
+  const baseFetch = globalThis.fetch;
+  const errItem = {
+    id: "err1",
+    category: "processing",
+    event_type: "feature.failed",
+    actor: "worker",
+    actor_kind: "worker",
+    severity: "error",
+    timestamp: new Date().toISOString(),
+    summary: "OCR failed",
+    phase: "ocr",
+    details: { error_message: "boom" },
+    thread_id: null,
+    thread_title: null,
+    agent_mode: null,
+    page_start: null,
+  };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/activity")) {
+      return new Response(JSON.stringify({
+        items: [errItem],
+        total: 1,
+        counts: { all: 1, processing: 1, access: 0, edits: 0, chat: 0 },
+        limit: 50,
+        offset: 0,
+      }), { status: 200 });
+    }
+    return baseFetch(input, init);
+  }));
+  const { container } = render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
   openActivityTab();
-  const expander = screen.getByRole("button", { name: "Expand activity details" });
-  expect(expander).toHaveAttribute("aria-expanded", "false");
-  fireEvent.click(expander);
-  expect(screen.getByRole("button", { name: "Collapse activity details" })).toHaveAttribute(
-    "aria-expanded",
-    "true",
-  );
-  // The pretty-printed metadata is visible.
-  expect(screen.getByText(/"summary": "Parsed plain text"/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Collapse activity details" }));
-  expect(screen.queryByText(/"summary": "Parsed plain text"/)).not.toBeInTheDocument();
-});
-
-test("an error-severity activity row gets the error tint class (#539)", async () => {
-  mockDetail([], {}, {
-    recent_activity: [
-      {
-        id: "e1",
-        event_type: "feature.failed",
-        actor: "worker",
-        actor_kind: "worker",
-        severity: "error",
-        document_id: "d1",
-        job_id: "j1",
-        timestamp: "2026-06-10T00:00:00Z",
-        metadata: { error_message: "boom" },
-      },
-    ],
-  });
-  render(<DocumentDetail id="d1" onClose={() => {}} />);
-  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  openActivityTab();
-  expect(screen.getByText("boom")).toBeInTheDocument();
-  expect(screen.getByText("error")).toBeInTheDocument();
-  const row = screen.getByText("feature.failed").closest("tr");
-  expect(row?.className).toContain("timeline-entry--error");
+  fireEvent.click(await screen.findByRole("button", { name: /Feature failed/ }));
+  expect(await screen.findByText("boom")).toBeInTheDocument();
+  const itemEl = container.querySelector('[data-severity="error"]');
+  expect(itemEl).not.toBeNull();
+  expect(itemEl!.className).toContain("dv-act-item--error");
 });
 
 // ---- Detail facts (#732) ----
@@ -784,11 +887,12 @@ test("the Processing summary shows chunk count + extraction method (#732)", asyn
     extraction: { method: "ocr", ocr_confidence: 0.91 },
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Details & pipeline" }));
-  await waitFor(() => expect(screen.getByText("Indexed")).toBeInTheDocument());
-  expect(screen.getByText("3 chunks")).toBeInTheDocument();
-  expect(screen.getByText("Extraction")).toBeInTheDocument();
-  expect(screen.getByText("ocr")).toBeInTheDocument();
+  await openPipelineAccordion();
+  const pipe = screen.getByLabelText("Pipeline diagnostics");
+  await waitFor(() => expect(within(pipe).getByText("Indexed")).toBeInTheDocument());
+  expect(within(pipe).getByText("3 chunks")).toBeInTheDocument();
+  expect(within(pipe).getByText("Extraction")).toBeInTheDocument();
+  expect(within(pipe).getByText("ocr")).toBeInTheDocument();
 });
 
 // ---- Similar documents (#730) ----
@@ -799,20 +903,19 @@ test("similar documents render with links and scores, and open on click (#730)",
   ]);
   const onOpen = vi.fn();
   render(<DocumentDetail id="d1" onClose={() => {}} onOpenDocument={onOpen} />);
-  await waitFor(() =>
-    expect(screen.getByRole("heading", { name: "Similar documents" })).toBeInTheDocument(),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: /Similar documents/ }));
   expect(screen.getByText("94%")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Twin document" }));
   expect(onOpen).toHaveBeenCalledWith("d2");
 });
 
 test("the similar documents section stays hidden when there are no neighbors (#730)", async () => {
-  mockDetail();
+  const calls = mockDetail();
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+  await waitFor(() => expect(calls.some((c) => c.url.endsWith("/similar"))).toBe(true));
   await waitFor(() =>
-    expect(screen.queryByRole("heading", { name: "Similar documents" })).not.toBeInTheDocument(),
+    expect(screen.queryByRole("button", { name: /Similar documents/ })).not.toBeInTheDocument(),
   );
 });
 
@@ -953,7 +1056,6 @@ test("Entities tab shows Knowledge links panel and Notes tab shows indexed hint 
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
 
-  await openEntitiesTab(/Entities \(9\)/);
   expect(await screen.findByRole("heading", { name: "Knowledge links" })).toBeInTheDocument();
   expect(screen.getByLabelText("Link person")).toBeInTheDocument();
   await waitFor(() =>
@@ -1042,12 +1144,13 @@ test("ARIA tabs use roving tabindex, arrow keys and lazy visited panel mounting"
   render(<DocumentDetail id="d1" mode="advanced" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
 
-  const contentTab = screen.getByRole("tab", { name: "Content" });
+  const infoTab = screen.getByRole("tab", { name: "Info" });
+  const textTab = screen.getByRole("tab", { name: "Text" });
   const entitiesTab = screen.getByRole("tab", { name: "Entities (9)" });
-  expect(contentTab).toHaveAttribute("aria-selected", "true");
-  expect(contentTab).toHaveAttribute("tabindex", "0");
+  expect(infoTab).toHaveAttribute("aria-selected", "true");
+  expect(infoTab).toHaveAttribute("tabindex", "0");
   expect(entitiesTab).toHaveAttribute("tabindex", "-1");
-  expect(contentTab.getAttribute("aria-controls")).toBe("doc-panel-content");
+  expect(infoTab.getAttribute("aria-controls")).toBe("doc-panel-info");
   expect(document.getElementById("doc-panel-entities")).toHaveAttribute("hidden");
   expect(document.querySelectorAll('[role="tabpanel"]').length).toBe(
     screen.getAllByRole("tab").length,
@@ -1055,26 +1158,27 @@ test("ARIA tabs use roving tabindex, arrow keys and lazy visited panel mounting"
   // Records content is not mounted (and not fetched) before its tab is visited.
   expect(calls.filter((c) => c.url.includes("/records"))).toHaveLength(0);
 
-  fireEvent.keyDown(contentTab, { key: "ArrowRight" });
-  expect(entitiesTab).toHaveAttribute("aria-selected", "true");
-  expect(document.activeElement).toBe(entitiesTab);
-  expect(document.getElementById("doc-panel-entities")).not.toHaveAttribute("hidden");
+  fireEvent.keyDown(infoTab, { key: "ArrowRight" });
+  expect(textTab).toHaveAttribute("aria-selected", "true");
+  expect(document.activeElement).toBe(textTab);
+  expect(document.getElementById("doc-panel-text")).not.toHaveAttribute("hidden");
 
   fireEvent.click(screen.getByRole("tab", { name: "Records (3)" }));
   await waitFor(() => expect(calls.some((c) => c.url.includes("/records"))).toBe(true));
-  // Switch back to Content: visited Records panel stays mounted but hidden.
-  fireEvent.click(contentTab);
+  // Switch back to Info: visited Records panel stays mounted but hidden.
+  fireEvent.click(infoTab);
   expect(document.getElementById("doc-panel-records")).not.toBeNull();
   expect(document.getElementById("doc-panel-records")).toHaveAttribute("hidden");
 });
 
-test("Simple mode hides Activity and Details & pipeline and groups write actions in a keyboard-safe menu", async () => {
+test("Simple mode keeps Activity, hides pipeline stages and groups write actions in a keyboard-safe menu", async () => {
   mockDetail([], { detected_mime: "application/pdf" });
   render(<DocumentDetail id="d1" mode="simple" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
 
-  expect(screen.queryByRole("tab", { name: "Activity" })).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Activity" })).toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "Details & pipeline" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Pipeline stages/ })).not.toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Entities (9)" })).toBeInTheDocument();
 
   // Write actions are NOT inline in Simple; they live under More actions.
@@ -1101,18 +1205,22 @@ test("Simple mode hides Activity and Details & pipeline and groups write actions
   expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
 });
 
-test("switching from advanced to simple while on Activity resets to Content tab", async () => {
+test("switching from advanced to simple keeps Activity selected and hides pipeline stages", async () => {
   mockDetail();
   const { rerender } = render(<DocumentDetail id="d1" mode="advanced" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
   fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
   expect(screen.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(screen.getByRole("tab", { name: "Info" }));
+  expect(screen.getByRole("button", { name: /Pipeline stages/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
 
   rerender(<DocumentDetail id="d1" mode="simple" onClose={() => {}} />);
   await waitFor(() =>
-    expect(screen.getByRole("tab", { name: "Content" })).toHaveAttribute("aria-selected", "true"),
+    expect(screen.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true"),
   );
-  expect(screen.queryByRole("tab", { name: "Activity" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Info" }));
+  expect(screen.queryByRole("button", { name: /Pipeline stages/ })).not.toBeInTheDocument();
 });
 
 test("viewer role hides write controls across header, banners and pipeline but keeps read links", async () => {
@@ -1149,14 +1257,14 @@ test("viewer role hides write controls across header, banners and pipeline but k
   expect(screen.queryByRole("button", { name: /Rotate right/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Re-OCR/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "reset to auto" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Retry ingestion →" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Re-ingest" })).not.toBeInTheDocument();
   expect(screen.getByText(/read-only/i)).toBeInTheDocument();
 
   expect(screen.getByRole("button", { name: "Preview" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Download" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: /Open/ })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("tab", { name: "Details & pipeline" }));
+  fireEvent.click(screen.getByRole("button", { name: /Pipeline stages/ }));
   await screen.findByText("Processing");
   expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 });
@@ -1184,12 +1292,12 @@ test("left preview pane shows current page image with Text regions off by defaul
   );
   const { container } = render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  expect(container.querySelector(".doc-detail-body")).not.toBeNull();
-  const pane = container.querySelector(".doc-detail-preview-pane") as HTMLElement;
+  expect(container.querySelector(".dv-c-laptop")).not.toBeNull();
+  const pane = container.querySelector(".dv-c-stage") as HTMLElement;
   expect(pane).not.toBeNull();
 
   expect(await within(pane).findByAltText("Page 1")).toBeInTheDocument();
-  expect(screen.getByText("Page 1 / 1")).toBeInTheDocument();
+  expect(screen.getByText("1 / 1")).toBeInTheDocument();
   const inlineToggle = within(pane).getByRole("button", { name: "Text regions" });
   expect(inlineToggle).toHaveAttribute("aria-pressed", "false");
   expect(within(pane).queryByTitle("ACME total")).not.toBeInTheDocument();
@@ -1201,7 +1309,7 @@ test("left preview pane shows current page image with Text regions off by defaul
   const pagesDt = [...document.querySelectorAll("dt")].find((d) => d.textContent === "Pages");
   expect(pagesDt?.nextElementSibling?.textContent).toBe("1");
 
-  fireEvent.click(within(pane).getByRole("button", { name: "Expand" }));
+  fireEvent.click(within(pane).getByRole("button", { name: /Expand/ }));
   expect(await screen.findByLabelText("Close preview")).toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("Close preview"));
   expect(screen.getByRole("heading", { name: /note/ })).toBeInTheDocument();

@@ -31,6 +31,10 @@ export interface DokDocument {
   ingested_at?: string | null;
   document_date?: string | null;
   location?: string | null;
+  document_date_source?: string;
+  location_source?: string;
+  auto_document_date?: string | null;
+  auto_location?: string | null;
   summary?: string | null;
   unidentifiable?: boolean | null;
   duplicate_of?: string | null;
@@ -388,13 +392,6 @@ export async function fetchDocumentContent(id: string, signal?: AbortSignal): Pr
 
 export function fetchDocumentEntities(id: string, signal?: AbortSignal): Promise<DocEntity[]> {
   return getJson<DocEntity[]>(`/api/v1/documents/${encodeURIComponent(id)}/entities`, signal);
-}
-
-export function fetchDocumentActivity(id: string, signal?: AbortSignal): Promise<AuditEvent[]> {
-  return getJson<AuditEvent[]>(
-    `/api/v1/audit?document_id=${encodeURIComponent(id)}`,
-    signal,
-  );
 }
 
 /** Per-feature-run telemetry (duration + LLM token spend). Empty/zero for rows written before
@@ -1717,6 +1714,77 @@ export function renameDocument(id: string, title: string): Promise<DokDocument> 
 /** Hand a renamed title back to the auto path (#537); the next metadata run re-derives it. */
 export function resetDocumentTitle(id: string): Promise<DokDocument> {
   return sendJson<DokDocument>(`/api/v1/documents/${encodeURIComponent(id)}/title`, "DELETE");
+}
+
+/** Edit or reset Location / Document Date (#1095). Only send keys the user changed: the backend
+ * uses model_fields_set, so an explicit `null` sets a manual None while omission leaves it alone. */
+export function updateDocumentMetadata(
+  id: string,
+  body: {
+    location?: string | null;
+    document_date?: string | null;
+    reset_location?: boolean;
+    reset_document_date?: boolean;
+  },
+): Promise<DokDocument> {
+  return sendJson<DokDocument>(
+    `/api/v1/documents/${encodeURIComponent(id)}/metadata`,
+    "PATCH",
+    body,
+  );
+}
+
+export type DocumentActivityCategory = "all" | "processing" | "access" | "edits" | "chat";
+
+export interface DocumentActivityItem {
+  id: string;
+  category: "processing" | "access" | "edits" | "chat";
+  event_type: string;
+  severity: string;
+  actor: string;
+  actor_kind: string;
+  timestamp: string;
+  summary: string;
+  phase: string;
+  details: Record<string, unknown>;
+  thread_id: string | null;
+  thread_title: string | null;
+  agent_mode: string | null;
+  page_start: number | null;
+}
+
+export interface DocumentActivityPage {
+  items: DocumentActivityItem[];
+  total: number;
+  counts: {
+    all: number;
+    processing: number;
+    access: number;
+    edits: number;
+    chat: number;
+  };
+  limit: number;
+  offset: number;
+}
+
+/** Per-document filterable activity timeline (#1096). */
+export function fetchDocumentActivity(
+  id: string,
+  params?: {
+    category?: DocumentActivityCategory;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal,
+): Promise<DocumentActivityPage> {
+  const q = new URLSearchParams();
+  q.set("category", params?.category ?? "all");
+  q.set("limit", String(params?.limit ?? 50));
+  q.set("offset", String(params?.offset ?? 0));
+  return getJson<DocumentActivityPage>(
+    `/api/v1/documents/${encodeURIComponent(id)}/activity?${q.toString()}`,
+    signal,
+  );
 }
 
 /** A semantic neighbor of a document (#730), ranked by chunk-embedding cosine closeness. */

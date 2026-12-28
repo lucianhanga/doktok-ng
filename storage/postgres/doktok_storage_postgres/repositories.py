@@ -1654,8 +1654,9 @@ class PostgresKnowledgeGraphRepository:
     def replace_mentions_for_document(
         self, tenant_id: str, document_id: str, mentions: list[KgEntityMention]
     ) -> None:
-        # One transaction: delete the document's prior links then insert the current set, so a crash
-        # never leaves a half-resolved document.
+        # One transaction: delete the document's non-manual links then insert the current set, so a
+        # crash never leaves a half-resolved document. Preserved manual mentions already exist in
+        # kg_entity_mentions and must neither be re-inserted nor overwritten by auto data.
         with self._db.connection() as conn, conn.transaction():
             conn.execute(
                 "DELETE FROM kg_entity_mentions WHERE tenant_id=%s AND document_id=%s "
@@ -1664,7 +1665,17 @@ class PostgresKnowledgeGraphRepository:
                 "AND metadata->>'origin'='manual')",
                 (tenant_id, document_id, tenant_id, document_id),
             )
+            manual_ids = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT id FROM document_entities WHERE tenant_id=%s AND document_id=%s "
+                    "AND metadata->>'origin'='manual'",
+                    (tenant_id, document_id),
+                ).fetchall()
+            }
             for mention in mentions:
+                if mention.mention_id in manual_ids:
+                    continue
                 conn.execute(
                     "INSERT INTO kg_entity_mentions "
                     "(mention_id, tenant_id, canonical_entity_id, document_id, chunk_id, "

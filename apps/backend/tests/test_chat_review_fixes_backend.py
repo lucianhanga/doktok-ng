@@ -63,6 +63,7 @@ def test_tool_registry_memory_search_opt_in(monkeypatch: pytest.MonkeyPatch) -> 
 
 @pytest.fixture()
 def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setattr(chat_mod, "schedule_turn_learning", lambda *a, **k: None)
     monkeypatch.setattr(chat_mod, "get_retriever", lambda r: object())
     monkeypatch.setattr(chat_mod, "get_configured_graph_retriever", lambda r: object())
     monkeypatch.setattr(chat_mod, "get_configured_reranker", lambda r: object())

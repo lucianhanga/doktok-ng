@@ -18,7 +18,10 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     # Ignore ambient DOKTOK_* (e.g. exported by `make` from .env) so settings come only from the
     # explicit values each test passes.
     for key in list(os.environ):
-        if key.startswith("DOKTOK_"):
+        if key.startswith("DOKTOK_") and key not in (
+            "DOKTOK_DATABASE_URL",
+            "DOKTOK_TEST_DATABASE_URL",
+        ):
             monkeypatch.delenv(key, raising=False)
 
 

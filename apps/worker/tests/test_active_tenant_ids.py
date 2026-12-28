@@ -14,7 +14,10 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     # Settings(_env_file=None) still honors real process env vars; scrub them so a developer's
     # exported .env (e.g. under `make check`) cannot leak into these assertions.
     for key in list(os.environ):
-        if key.startswith("DOKTOK_"):
+        if key.startswith("DOKTOK_") and key not in (
+            "DOKTOK_DATABASE_URL",
+            "DOKTOK_TEST_DATABASE_URL",
+        ):
             monkeypatch.delenv(key, raising=False)
 
 

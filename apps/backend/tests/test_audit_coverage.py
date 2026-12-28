@@ -34,7 +34,10 @@ JWT_SECRET = "f21-test-secret"  # pragma: allowlist secret
 @pytest.fixture(autouse=True)
 def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in list(os.environ):
-        if key.startswith("DOKTOK_"):
+        if key.startswith("DOKTOK_") and key not in (
+            "DOKTOK_DATABASE_URL",
+            "DOKTOK_TEST_DATABASE_URL",
+        ):
             monkeypatch.delenv(key, raising=False)
 
 
@@ -84,7 +87,8 @@ def test_upload_records_the_uploader_identity(tmp_path: Path) -> None:
 
 def test_chat_thread_delete_and_truncate_are_audited(tmp_path: Path) -> None:
     client, audit, threads = _client(tmp_path)
-    thread = threads.create_thread("tenant-a")
+    # Owned by u_edit: legacy NULL-owner threads are admin/token-only (#1139).
+    thread = threads.create_thread("tenant-a", user_id="u_edit")
 
     assert (
         client.delete(f"/api/v1/chat/threads/{thread.id}", headers=_bearer("u_edit")).status_code
@@ -95,7 +99,7 @@ def test_chat_thread_delete_and_truncate_are_audited(tmp_path: Path) -> None:
     assert deleted[0].actor == "u_edit"
     assert deleted[0].metadata.get("thread_id") == thread.id
 
-    other = threads.create_thread("tenant-a")
+    other = threads.create_thread("tenant-a", user_id="u_edit")
     resp = client.delete(
         f"/api/v1/chat/threads/{other.id}/messages/m-1/after", headers=_bearer("u_edit")
     )

@@ -12,6 +12,7 @@ untrusted data for the prompt (the prompt-injection fence).
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -83,12 +84,38 @@ class ToolRegistry:
         ]
 
 
+_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,6}\b")
+
+
+def _norm_text(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _web_query_leaks_context(query: str, retrieved_texts: list[str]) -> bool:
+    """Detect verbatim retrieved-passage spans (8+ words) or IBANs in an outbound web query."""
+    q = query.strip()
+    if not q:
+        return False
+    if _IBAN_RE.search(q):
+        return True
+    tokens = _norm_text(q).split()
+    if len(tokens) < 8 or not retrieved_texts:
+        return False
+    haystack = "\n".join(_norm_text(t) for t in retrieved_texts)
+    for i in range(len(tokens) - 7):
+        shingle = " ".join(tokens[i : i + 8])
+        if len(shingle) >= 40 and shingle in haystack:
+            return True
+    return False
+
+
 class ToolGateway:
     """Validate-then-dispatch chokepoint. Never raises into the caller: a bad name or bad args or a
     tool exception all come back as ``ToolResult(ok=False)`` so the agent loop can recover."""
 
     def __init__(self, registry: ToolRegistry) -> None:
         self._registry = registry
+        self._context_by_tenant: dict[str, list[str]] = {}
 
     def invoke(self, tenant_id: str, name: str, raw_args: Mapping[str, object]) -> ToolResult:
         tool = self._registry.get(name)
@@ -97,11 +124,29 @@ class ToolGateway:
         try:
             args = tool.args_model.model_validate(dict(raw_args))
         except ValidationError as exc:
-            return ToolResult(tool=name, summary=f"Invalid arguments for '{name}': {exc}", ok=False)
+            logger.info("tool %s rejected invalid arguments (%s)", name, type(exc).__name__)
+            return ToolResult(tool=name, summary=f"Invalid arguments for '{name}'.", ok=False)
+        if name == "internet_search":
+            query = getattr(args, "query", "")
+            if isinstance(query, str) and _web_query_leaks_context(
+                query, self._context_by_tenant.get(tenant_id, [])
+            ):
+                logger.warning("internet_search query blocked by verbatim-span/IBAN DLP guard")
+                return ToolResult(
+                    tool=name,
+                    summary="Internet search query blocked by the data-loss prevention guard.",
+                    ok=False,
+                )
         try:
             result = tool.run(tenant_id, args)
         except Exception as exc:  # noqa: BLE001 - a tool failure must not crash the agent loop
             logger.warning("tool %s failed", name, exc_info=True)
-            return ToolResult(tool=name, summary=f"Tool '{name}' failed: {exc}", ok=False)
+            return ToolResult(
+                tool=name, summary=f"Tool '{name}' failed ({type(exc).__name__}).", ok=False
+            )
+        if name != "internet_search" and result.ok and result.summary:
+            ctx = self._context_by_tenant.setdefault(tenant_id, [])
+            ctx.append(result.summary[:20000])
+            del ctx[:-16]
         logger.debug("tool %s -> %s", name, result.summary[:120])
         return result

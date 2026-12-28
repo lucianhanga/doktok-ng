@@ -1239,6 +1239,8 @@ class ChatRequest(BaseModel):
     memory_write: bool | None = None
     # Explicit incognito (#997): no memory recall/write regardless of other flags.
     incognito: bool = False
+    # Internet search is opt-in per chat turn (#1136); incognito never searches the web.
+    web_search: bool = False
     force_agentic: bool = False
     # Re-run the answer to an existing user message in place as a new answer version (#1151).
     target_user_message_id: str | None = None
@@ -1314,6 +1316,8 @@ class ChatThread(BaseModel):
     title: str = ""
     created_at: datetime
     updated_at: datetime
+    # Owning user for named-user callers; None for legacy rows and token-only threads (#1139).
+    user_id: str | None = None
     message_count: int = 0
     title_source: str = "auto"  # 'auto' | 'manual'
     # Per-chat aggregates across all assistant turns (M8 #11), computed on read.

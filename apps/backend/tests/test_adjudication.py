@@ -52,7 +52,10 @@ TENANT = "tenant-a"
 @pytest.fixture(autouse=True)
 def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in list(os.environ):
-        if key.startswith("DOKTOK_"):
+        if key.startswith("DOKTOK_") and key not in (
+            "DOKTOK_DATABASE_URL",
+            "DOKTOK_TEST_DATABASE_URL",
+        ):
             monkeypatch.delenv(key, raising=False)
     # The F-15 adjudicator-error TTL is process-global process state: clear it per test so one
     # test's failing adjudication cannot suppress the same pair in a later test.

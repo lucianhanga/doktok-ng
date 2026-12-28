@@ -11,6 +11,7 @@ containing credentials back to tool callers (the tool layer reports exception cl
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from html.parser import HTMLParser
@@ -105,6 +106,30 @@ def _parse_ddg_html(html_text: str, limit: int) -> list[WebSearchHit]:
     return out
 
 
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+
+def _fetch_bounded(client: httpx.Client, method: str, url: str, **kwargs: Any) -> tuple[bytes, str]:
+    """Fetch without redirects, raising on non-2xx and aborting bodies over 2 MiB."""
+    with client.stream(method, url, **kwargs) as resp:
+        resp.raise_for_status()
+        content_length = resp.headers.get("content-length")
+        if (
+            content_length
+            and content_length.isdigit()
+            and int(content_length) > _MAX_RESPONSE_BYTES
+        ):
+            raise ValueError("web search response exceeds size limit")
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in resp.iter_bytes():
+            total += len(chunk)
+            if total > _MAX_RESPONSE_BYTES:
+                raise ValueError("web search response exceeds size limit")
+            chunks.append(chunk)
+        return b"".join(chunks), resp.charset_encoding or "utf-8"
+
+
 def build_web_searcher(
     settings: Settings,
     *,
@@ -120,10 +145,12 @@ def build_web_searcher(
 
     def _search(query: str, limit: int) -> list[WebSearchHit]:
         q = query.strip()
-        n = max(1, min(limit, 10))
+        n = max(1, min(limit, max(1, settings.web_search_max_results), 10))
         if not q:
             return []
-        with httpx.Client(timeout=timeout, transport=transport, follow_redirects=True) as client:
+        if len(q) > 300:
+            raise ValueError("web search query exceeds 300 characters")
+        with httpx.Client(timeout=timeout, transport=transport, follow_redirects=False) as client:
             chosen = provider
             if chosen == "auto":
                 chosen = (
@@ -132,13 +159,14 @@ def build_web_searcher(
                     else ("brave" if settings.brave_search_api_key else "duckduckgo")
                 )
             if chosen == "tavily" and settings.tavily_api_key:
-                resp = client.post(
+                body, _enc = _fetch_bounded(
+                    client,
+                    "POST",
                     "https://api.tavily.com/search",
                     json={"api_key": settings.tavily_api_key, "query": q, "max_results": n},
                 )
-                resp.raise_for_status()
-                data = resp.json()
-                rows = data.get("results", []) if isinstance(data, dict) else []
+                parsed = json.loads(body)
+                rows = parsed.get("results", []) if isinstance(parsed, dict) else []
                 return [
                     WebSearchHit(
                         title=str(r.get("title") or ""),
@@ -149,7 +177,9 @@ def build_web_searcher(
                     if str(r.get("url") or "").startswith(("http://", "https://"))
                 ]
             if chosen == "brave" and settings.brave_search_api_key:
-                resp = client.get(
+                body, _enc = _fetch_bounded(
+                    client,
+                    "GET",
                     "https://api.search.brave.com/res/v1/web/search",
                     params={"q": q, "count": n},
                     headers={
@@ -157,9 +187,10 @@ def build_web_searcher(
                         "X-Subscription-Token": settings.brave_search_api_key,
                     },
                 )
-                resp.raise_for_status()
-                data = resp.json()
-                rows = (data.get("web") or {}).get("results", []) if isinstance(data, dict) else []
+                parsed = json.loads(body)
+                rows = (
+                    (parsed.get("web") or {}).get("results", []) if isinstance(parsed, dict) else []
+                )
                 return [
                     WebSearchHit(
                         title=str(r.get("title") or ""),
@@ -170,12 +201,13 @@ def build_web_searcher(
                     if str(r.get("url") or "").startswith(("http://", "https://"))
                 ]
             # Keyless fallback (also fallback when explicit tavily/brave key missing).
-            resp = client.get(
+            body, encoding = _fetch_bounded(
+                client,
+                "GET",
                 "https://html.duckduckgo.com/html/",
                 params={"q": q},
                 headers={"User-Agent": _DDG_UA},
             )
-            resp.raise_for_status()
-            return _parse_ddg_html(resp.text, n)
+            return _parse_ddg_html(body.decode(encoding, errors="replace"), n)
 
     return _search

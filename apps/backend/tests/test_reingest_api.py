@@ -44,7 +44,10 @@ AUTH = {"Authorization": "Bearer tok-a"}
 @pytest.fixture(autouse=True)
 def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in list(os.environ):
-        if key.startswith("DOKTOK_"):
+        if key.startswith("DOKTOK_") and key not in (
+            "DOKTOK_DATABASE_URL",
+            "DOKTOK_TEST_DATABASE_URL",
+        ):
             monkeypatch.delenv(key, raising=False)
 
 

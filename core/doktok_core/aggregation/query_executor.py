@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
+import contextvars
 import json
+import threading
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
@@ -20,10 +23,76 @@ from typing import Any
 from doktok_core.aggregation.enumeration import _SYNONYM_TO_KEY, _TYPE_EXCLUDES, _TYPE_SYNONYMS
 from doktok_core.aggregation.query_plan import AggregatePlan
 from doktok_core.chat.query_expansion import build_fts_tsquery
+from doktok_core.db_statement_timeout import statement_timeout_scope
 from doktok_core.search_fold import fold_search_text, query_umlaut_variants, ue_to_u_form
 
 QueryRunner = Callable[[str, Sequence[Any]], list[dict[str, Any]]]
 JudgeFn = Callable[[str], str]
+
+
+class JudgeCallBudget:
+    """Thread-safe budget of inner judge LLM calls shared across tool calls / fan-out."""
+
+    def __init__(self, max_calls: int) -> None:
+        self._max_calls = max(0, int(max_calls))
+        self._used = 0
+        self._lock = threading.Lock()
+
+    @property
+    def max_calls(self) -> int:
+        return self._max_calls
+
+    @property
+    def used(self) -> int:
+        with self._lock:
+            return self._used
+
+    @property
+    def remaining(self) -> int:
+        with self._lock:
+            return max(0, self._max_calls - self._used)
+
+    def consume(self, n: int = 1) -> bool:
+        """Atomically reserve ``n`` LLM calls; returns False (consuming nothing) if over budget."""
+        if n < 0:
+            raise ValueError("consume amount must be non-negative")
+        if n == 0:
+            return True
+        with self._lock:
+            if self._used + n > self._max_calls:
+                return False
+            self._used += n
+            return True
+
+
+_ACTIVE_JUDGE_BUDGET: contextvars.ContextVar[JudgeCallBudget | None] = contextvars.ContextVar(
+    "doktok_active_judge_budget", default=None
+)
+
+
+def get_active_judge_budget() -> JudgeCallBudget | None:
+    return _ACTIVE_JUDGE_BUDGET.get()
+
+
+@contextlib.contextmanager
+def use_judge_budget(budget: JudgeCallBudget | None) -> Iterator[JudgeCallBudget | None]:
+    if budget is None:
+        yield None
+        return
+    token = _ACTIVE_JUDGE_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _ACTIVE_JUDGE_BUDGET.reset(token)
+
+
+@contextlib.contextmanager
+def statement_timeout(query_runner: QueryRunner, timeout_ms: int | None) -> Iterator[None]:
+    """Apply statement_timeout to Postgres transactions opened inside the scope."""
+    del query_runner  # Postgres connections apply the scope locally per transaction
+    with statement_timeout_scope(timeout_ms):
+        yield
+
 
 _GENERIC_KIND_TERMS = frozenset(
     {
@@ -485,7 +554,11 @@ def _fetch_page(
 
 
 def _compute_groups(
-    plan: AggregatePlan, w: _Where, total_count: int, query_runner: QueryRunner
+    plan: AggregatePlan,
+    w: _Where,
+    total_count: int,
+    query_runner: QueryRunner,
+    group_row_cap: int = 2000,
 ) -> tuple[list[tuple[str, int]], int]:
     gb = plan.group_by or "person"
     if gb in ("month", "year"):
@@ -506,7 +579,7 @@ def _compute_groups(
         null_n = int(null_row[0]["n"]) if null_row else 0
         return groups, null_n
 
-    items = _fetch_page(plan, w, query_runner, limit=0, no_limit=True)
+    items = _fetch_page(plan, w, query_runner, limit=max(1, min(int(group_row_cap), 10000)))
     counter: Counter[str] = Counter()
     for it in items:
         names = it.person_names if gb == "person" else it.category_names
@@ -525,6 +598,36 @@ def execute_aggregate(
     judge_batch_size: int = 20,
     judge_max_calls: int = 12,
     tenant_id: str = "",
+    judge_budget: JudgeCallBudget | None = None,
+    statement_timeout_ms: int | None = 15000,
+    group_row_cap: int = 2000,
+) -> AggregateResult:
+    """Execute an ``AggregatePlan`` under a statement timeout and optional shared judge budget."""
+    with statement_timeout(query_runner, statement_timeout_ms):
+        return _execute_aggregate_impl(
+            plan,
+            query_runner,
+            judge=judge,
+            candidate_cap=candidate_cap,
+            judge_batch_size=judge_batch_size,
+            judge_max_calls=judge_max_calls,
+            tenant_id=tenant_id,
+            judge_budget=judge_budget,
+            group_row_cap=group_row_cap,
+        )
+
+
+def _execute_aggregate_impl(
+    plan: AggregatePlan,
+    query_runner: QueryRunner,
+    *,
+    judge: JudgeFn | None = None,
+    candidate_cap: int = 400,
+    judge_batch_size: int = 20,
+    judge_max_calls: int = 12,
+    tenant_id: str = "",
+    judge_budget: JudgeCallBudget | None = None,
+    group_row_cap: int = 2000,
 ) -> AggregateResult:
     """Execute an ``AggregatePlan`` exactly in SQL (Tier A); Tier B hook for semantic criteria."""
     if plan.semantic_criteria and judge is not None:
@@ -538,6 +641,7 @@ def execute_aggregate(
             judge_batch_size=judge_batch_size,
             judge_max_calls=judge_max_calls,
             tenant_id=tenant_id,
+            judge_budget=judge_budget,
         )
 
     extra_assumptions: list[str] = []
@@ -569,7 +673,9 @@ def execute_aggregate(
     next_cursor: str | None = None
 
     if plan.operation == "group_count":
-        group_counts, null_group_count = _compute_groups(plan, w, total_count, query_runner)
+        group_counts, null_group_count = _compute_groups(
+            plan, w, total_count, query_runner, group_row_cap=group_row_cap
+        )
         items: list[AggregateDocItem] = []
     else:
         fetch_n = min(plan.limit, 30) if plan.operation == "count" else plan.limit + 1

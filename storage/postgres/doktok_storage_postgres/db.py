@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from doktok_core.db_statement_timeout import current_statement_timeout_ms
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
@@ -35,7 +36,15 @@ class Database:
     @contextmanager
     def connection(self) -> Iterator[Connection]:
         with self._pool.connection() as conn:
-            yield conn
+            timeout_ms = current_statement_timeout_ms()
+            if timeout_ms is not None and timeout_ms > 0:
+                with conn.transaction():
+                    conn.execute(
+                        "SELECT set_config('statement_timeout', %s, true)", (str(timeout_ms),)
+                    )
+                    yield conn
+            else:
+                yield conn
 
     def close(self) -> None:
         self._pool.close()

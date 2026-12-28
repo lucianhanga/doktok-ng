@@ -1,4 +1,4 @@
-"""In-memory chat-thread repository for tests and local/dev runs (tenant-scoped, M6.4 #248)."""
+"""In-memory chat-thread repository for tests and local/dev runs (user-scoped, M6.4 #248, #1139)."""
 
 from __future__ import annotations
 
@@ -76,31 +76,84 @@ class InMemoryMemoryRepository:
         return before - len(self._rows)
 
 
+def _thread_visible(thread: ChatThread | None, user_id: str | None, is_admin: bool) -> bool:
+    if thread is None:
+        return False
+    if user_id is None:
+        return True
+    if thread.user_id == user_id:
+        return True
+    return thread.user_id is None and is_admin
+
+
 class InMemoryChatThreadRepository:
     def __init__(self) -> None:
         self._threads: dict[tuple[str, str], ChatThread] = {}
         self._messages: dict[tuple[str, str], list[ChatMessage]] = {}
         self._summaries: dict[tuple[str, str], tuple[str, int]] = {}
 
-    def get_summary(self, tenant_id: str, thread_id: str) -> tuple[str, int]:
+    def _accessible(
+        self, tenant_id: str, thread_id: str, user_id: str | None, is_admin: bool
+    ) -> bool:
+        return _thread_visible(self._threads.get((tenant_id, thread_id)), user_id, is_admin)
+
+    def _summary_allowed(
+        self, tenant_id: str, thread_id: str, user_id: str | None, is_admin: bool
+    ) -> bool:
+        thread = self._threads.get((tenant_id, thread_id))
+        return thread is None or _thread_visible(thread, user_id, is_admin)
+
+    def get_summary(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> tuple[str, int]:
+        if not self._summary_allowed(tenant_id, thread_id, user_id, is_admin):
+            return "", 0
         return self._summaries.get((tenant_id, thread_id), ("", 0))
 
     def update_summary(
-        self, tenant_id: str, thread_id: str, summary: str, summary_through: int
+        self,
+        tenant_id: str,
+        thread_id: str,
+        summary: str,
+        summary_through: int,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> None:
-        self._summaries[(tenant_id, thread_id)] = (summary, summary_through)
+        if self._summary_allowed(tenant_id, thread_id, user_id, is_admin):
+            self._summaries[(tenant_id, thread_id)] = (summary, summary_through)
 
-    def create_thread(self, tenant_id: str, title: str = "") -> ChatThread:
+    def create_thread(
+        self, tenant_id: str, title: str = "", *, user_id: str | None = None
+    ) -> ChatThread:
         now = datetime.now(UTC)
-        thread = ChatThread(id=uuid.uuid4().hex, title=title, created_at=now, updated_at=now)
+        thread = ChatThread(
+            id=uuid.uuid4().hex,
+            title=title,
+            created_at=now,
+            updated_at=now,
+            user_id=user_id or None,
+        )
         self._threads[(tenant_id, thread.id)] = thread
         self._messages[(tenant_id, thread.id)] = []
         return thread
 
-    def list_threads(self, tenant_id: str, *, limit: int = 50) -> list[ChatThread]:
+    def list_threads(
+        self,
+        tenant_id: str,
+        *,
+        limit: int = 50,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> list[ChatThread]:
         threads = []
         for (tid, _), t in self._threads.items():
-            if tid != tenant_id:
+            if tid != tenant_id or not _thread_visible(t, user_id, is_admin):
                 continue
             msgs = self._messages.get((tid, t.id), [])
             tokens = sum(m.metrics.total_tokens for m in msgs if m.metrics is not None)
@@ -119,7 +172,16 @@ class InMemoryChatThreadRepository:
         threads.sort(key=lambda t: t.updated_at, reverse=True)
         return threads[:limit]
 
-    def get_messages(self, tenant_id: str, thread_id: str) -> list[ChatMessage]:
+    def get_messages(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> list[ChatMessage]:
+        if not self._accessible(tenant_id, thread_id, user_id, is_admin):
+            return []
         return list(self._messages.get((tenant_id, thread_id), []))
 
     def append_message(
@@ -136,7 +198,13 @@ class InMemoryChatThreadRepository:
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> ChatMessage:
+        if (tenant_id, thread_id) in self._threads and not self._accessible(
+            tenant_id, thread_id, user_id, is_admin
+        ):
+            raise KeyError("thread not found")
         message = ChatMessage(
             id=uuid.uuid4().hex,
             role=role,
@@ -177,7 +245,11 @@ class InMemoryChatThreadRepository:
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> ChatMessage | None:
+        if not self._accessible(tenant_id, thread_id, user_id, is_admin):
+            return None
         msgs = self._messages.get((tenant_id, thread_id))
         if msgs is None:
             return None
@@ -221,14 +293,41 @@ class InMemoryChatThreadRepository:
             )
         return updated
 
-    def thread_exists(self, tenant_id: str, thread_id: str) -> bool:
-        return (tenant_id, thread_id) in self._threads
+    def thread_exists(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> bool:
+        return self._accessible(tenant_id, thread_id, user_id, is_admin)
 
-    def delete_thread(self, tenant_id: str, thread_id: str) -> None:
+    def delete_thread(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> None:
+        if not self._accessible(tenant_id, thread_id, user_id, is_admin):
+            return
         self._threads.pop((tenant_id, thread_id), None)
         self._messages.pop((tenant_id, thread_id), None)
+        self._summaries.pop((tenant_id, thread_id), None)
 
-    def delete_messages_from(self, tenant_id: str, thread_id: str, message_id: str) -> int:
+    def delete_messages_from(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        message_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> int:
+        if not self._accessible(tenant_id, thread_id, user_id, is_admin):
+            return 0
         msgs = self._messages.get((tenant_id, thread_id))
         if not msgs:
             return 0
@@ -239,19 +338,40 @@ class InMemoryChatThreadRepository:
         self._messages[(tenant_id, thread_id)] = msgs[:idx]
         return removed
 
-    def update_title(self, tenant_id: str, thread_id: str, title: str) -> ChatThread | None:
-        thread = self._threads.get((tenant_id, thread_id))
-        if thread is None:
+    def update_title(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        title: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> ChatThread | None:
+        if not self._accessible(tenant_id, thread_id, user_id, is_admin):
             return None
+        thread = self._threads[(tenant_id, thread_id)]
         updated = thread.model_copy(update={"title": title, "title_source": "manual"})
         self._threads[(tenant_id, thread_id)] = updated
         return updated.model_copy(
             update={"message_count": len(self._messages.get((tenant_id, thread_id), []))}
         )
 
-    def set_auto_title(self, tenant_id: str, thread_id: str, title: str) -> None:
+    def set_auto_title(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        title: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> None:
         clean = title.strip()
         thread = self._threads.get((tenant_id, thread_id))
-        if thread is None or not clean or thread.title_source != "auto":
+        if (
+            not self._accessible(tenant_id, thread_id, user_id, is_admin)
+            or thread is None
+            or not clean
+            or thread.title_source != "auto"
+        ):
             return
         self._threads[(tenant_id, thread_id)] = thread.model_copy(update={"title": clean})

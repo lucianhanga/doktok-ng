@@ -30,7 +30,11 @@ from pydantic import BaseModel, Field, field_validator
 
 from doktok_core.aggregation.counting import CountIntent, count_answer, count_documents
 from doktok_core.aggregation.format import format_aggregate_answer, format_aggregate_text
-from doktok_core.aggregation.query_executor import AggregateResult
+from doktok_core.aggregation.query_executor import (
+    AggregateResult,
+    JudgeCallBudget,
+    use_judge_budget,
+)
 from doktok_core.aggregation.query_plan import AggregatePlan
 from doktok_core.aggregation.router import aggregation_answer
 from doktok_core.chat.pipeline_common import merge_candidate_hits
@@ -156,6 +160,7 @@ class QueryDocumentsArgs(BaseModel):
     offset: int = Field(default=0, ge=0)
     semantic_criteria: str | None = Field(
         default=None,
+        max_length=300,
         description=(
             "Content-meaning criterion (e.g. 'already paid by bank transfer') triggering budgeted "
             "Tier B candidate verification. Leave null for pure structured/keyword filters."
@@ -181,14 +186,21 @@ class QueryDocumentsTool:
     )
     args_model: type[BaseModel] = QueryDocumentsArgs
 
-    def __init__(self, *, runner: AggregateRunnerFn) -> None:
+    def __init__(
+        self,
+        *,
+        runner: AggregateRunnerFn,
+        judge_budget: JudgeCallBudget | None = None,
+    ) -> None:
         self._runner = runner
+        self.judge_budget = judge_budget
 
     def run(self, tenant_id: str, args: QueryDocumentsArgs) -> ToolResult:
         plan = AggregatePlan.model_validate({"is_aggregate": True, **args.model_dump()})
         if plan.operation == "extremum" and "limit" not in args.model_fields_set:
             plan = plan.model_copy(update={"limit": 1})
-        result = self._runner(tenant_id, plan)
+        with use_judge_budget(self.judge_budget):
+            result = self._runner(tenant_id, plan)
         summary = format_aggregate_text(plan, result, "en")
         if result.has_more and result.next_cursor:
             summary += (

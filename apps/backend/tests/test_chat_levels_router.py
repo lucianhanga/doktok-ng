@@ -48,7 +48,10 @@ class _FakeChat:
 @pytest.fixture(autouse=True)
 def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in list(os.environ):
-        if key.startswith("DOKTOK_"):
+        if key.startswith("DOKTOK_") and key not in (
+            "DOKTOK_DATABASE_URL",
+            "DOKTOK_TEST_DATABASE_URL",
+        ):
             monkeypatch.delenv(key, raising=False)
 
 
@@ -354,7 +357,12 @@ def test_agentic_enables_web_tool_and_remember_memory_flag(
 
     r = client.post(
         "/api/v1/chat",
-        json={"question": "agentic with web search?", "agent_mode": "agentic"},
+        # Explicit web_search opt-in (#1136): default is now off.
+        json={
+            "question": "agentic with web search?",
+            "agent_mode": "agentic",
+            "web_search": True,
+        },
         headers=AUTH,
     )
     assert r.status_code == 200 and r.json()["answer"] == "ok"

@@ -1,4 +1,4 @@
-"""Backend reingest durability tests (#978): write-before-purge + docs.active fallback."""
+"""Backend reingest durability tests: canonical fallback + atomic staging before re-extract."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from doktok_api.routers.documents import _purge_and_requeue, _read_original
+from doktok_api.routers.documents import _read_original, _stage_inplace_reextract
 from doktok_contracts.schemas import Document, DocumentStatus
 from doktok_core.documents.inmemory import InMemoryDocumentRepository
-from doktok_core.ingestion.inmemory import InMemoryIngestionJobRepository
+from doktok_core.features.inmemory import InMemoryFeatureRepository
 
 PDF_BYTES = b"%PDF-1.4 bytes to reingest safely"
 
@@ -39,8 +39,7 @@ def _failed_doc(
 
 def test_read_original_falls_back_to_docs_active_artifacts(tmp_path: Path) -> None:
     files_root = tmp_path / "files"
-    repo, doc = _failed_doc(files_root, staged_exists=False)
-    # Simulate an attempt that wrote canonical artifacts before failing activation.
+    _repo, doc = _failed_doc(files_root, staged_exists=False)
     active_dir = files_root / "t1" / "docs.active" / doc.id
     active_dir.mkdir(parents=True)
     (active_dir / "original.pdf").write_bytes(PDF_BYTES)
@@ -48,12 +47,12 @@ def test_read_original_falls_back_to_docs_active_artifacts(tmp_path: Path) -> No
     assert _read_original(doc, files_root) == PDF_BYTES
 
 
-def test_purge_and_requeue_write_failure_preserves_doc_and_staged_source(
+def test_inplace_stage_write_failure_preserves_doc_and_staged_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files_root = tmp_path / "files"
     repo, doc = _failed_doc(files_root, staged_exists=True)
-    jobs = InMemoryIngestionJobRepository()
+    features = InMemoryFeatureRepository()
 
     def failing_replace(self: Path, target: Path) -> Path:
         raise OSError("simulated disk write / rename failure")
@@ -61,25 +60,27 @@ def test_purge_and_requeue_write_failure_preserves_doc_and_staged_source(
     monkeypatch.setattr(Path, "replace", failing_replace)
 
     with pytest.raises(OSError):
-        _purge_and_requeue(doc, PDF_BYTES, files_root, "t1", repo, jobs)
+        _stage_inplace_reextract(doc, PDF_BYTES, files_root, repo, features)
 
-    # Original DB row still present and staged source still intact on disk.
-    assert repo.get("t1", doc.id) is not None
+    preserved = repo.get("t1", doc.id)
+    assert preserved is not None and preserved.status is DocumentStatus.FAILED
     staged = Path(doc.metadata["staged_source"])
     assert staged.is_file() and staged.read_bytes() == PDF_BYTES
-    # No partial target or leftover temp dotfiles in ingest/.
-    ingest_dir = files_root / "t1" / "ingest"
-    entries = list(ingest_dir.iterdir()) if ingest_dir.exists() else []
-    assert entries == []
+    in_process = files_root / "t1" / "in.process"
+    remaining_jobs = [p.name for p in in_process.iterdir()]
+    assert remaining_jobs == ["job-x"]
 
 
-def test_purge_and_requeue_happy_path_writes_ingest_and_purges_old(tmp_path: Path) -> None:
+def test_inplace_stage_happy_path_keeps_row_id_and_sets_pending(tmp_path: Path) -> None:
     files_root = tmp_path / "files"
     repo, doc = _failed_doc(files_root, staged_exists=True)
-    jobs = InMemoryIngestionJobRepository()
+    features = InMemoryFeatureRepository()
 
-    name = _purge_and_requeue(doc, PDF_BYTES, files_root, "t1", repo, jobs)
-    assert name == "0003195.pdf"
-    assert (files_root / "t1" / "ingest" / name).read_bytes() == PDF_BYTES
-    assert repo.get("t1", doc.id) is None
-    assert not Path(doc.metadata["staged_source"]).exists()
+    _stage_inplace_reextract(doc, PDF_BYTES, files_root, repo, features)
+
+    updated = repo.get("t1", doc.id)
+    assert updated is not None and updated.id == "doc978"
+    assert updated.status is DocumentStatus.PROCESSING
+    target = Path(str(updated.metadata["staged_source"]))
+    assert target.read_bytes() == PDF_BYTES
+    assert target.name == "0003195.pdf"

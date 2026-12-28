@@ -154,9 +154,41 @@ class InMemoryDocumentRepository:
         now = datetime.now(UTC)
         doc.status = DocumentStatus.ACTIVE
         doc.storage_path = storage_path
-        doc.metadata = {**doc.metadata, **metadata}
+        doc.metadata = dict(metadata)
         doc.activated_at = now
         doc.ingested_at = now
+        return True
+
+    def prepare_reextract(
+        self,
+        tenant_id: str,
+        document_id: str,
+        *,
+        sha256: str,
+        detected_mime: str | None,
+        staged_source: str,
+        size_bytes: int,
+    ) -> bool:
+        doc = self._docs.get(document_id)
+        if doc is None or doc.tenant_id != tenant_id:
+            return False
+        metadata = {
+            k: v
+            for k, v in doc.metadata.items()
+            if k not in ("error_code", "error_message", "inplace_reextract", "staged_source")
+        }
+        metadata.update(
+            {
+                "staged_source": staged_source,
+                "size_bytes": size_bytes,
+                "inplace_reextract": True,
+            }
+        )
+        doc.status = DocumentStatus.PROCESSING
+        doc.sha256 = sha256
+        if detected_mime is not None:
+            doc.detected_mime = detected_mime
+        doc.metadata = metadata
         return True
 
     def fail(
@@ -444,9 +476,11 @@ class InMemoryDocumentNoteRepository:
 
     def __init__(self) -> None:
         self._notes: dict[str, DocumentNote] = {}
+        self._note_embeddings: dict[str, list[float] | None] = {}
 
-    def add_note(self, note: DocumentNote) -> None:
+    def add_note(self, note: DocumentNote, *, embedding: Sequence[float] | None = None) -> None:
         self._notes[note.id] = note.model_copy(deep=True)
+        self._note_embeddings[note.id] = list(embedding) if embedding is not None else None
 
     def list_for_document(
         self, tenant_id: str, document_id: str, *, limit: int = 100

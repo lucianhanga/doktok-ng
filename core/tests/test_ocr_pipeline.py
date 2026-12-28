@@ -434,7 +434,7 @@ def test_extract_pdf_uses_sandwich_builder_without_extra_png_render() -> None:
     assert captured[0][0].lines[0].text == "recognized"
 
 
-def test_sandwich_specs_use_each_pages_own_ocr_lines_and_geometry(tmp_path) -> None:
+def test_sandwich_specs_use_each_pages_own_ocr_lines_and_geometry(tmp_path: Path) -> None:
     import fitz
     from doktok_contracts.media import OcrTextLine
     from doktok_modalities_files.render import SearchablePdfBuilder

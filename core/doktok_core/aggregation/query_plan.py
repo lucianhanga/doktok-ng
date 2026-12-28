@@ -278,8 +278,14 @@ Critical rules:
   ["Führerschein", "driving license", "permis de conducere"]). Use [] for generic "all documents".
 - exclude_terms: ancillary title words for documents ABOUT a kind rather than the kind itself
   (e.g. for passports ["Abholschein", "Quittung", "Antrag"]). Never put the kind term itself here.
-- entity: person or organization name to filter by; entity_role "person"/"owner"/"holder" restricts
-  to that person's documents, "mention"/"org" matches mention semantics.
+- entity: person or organization name to filter by, WITHOUT honorifics/titles — omit "Herr",
+  "Herrn",
+  "Frau", "Dr.", "Prof.", "Mr", "Mrs", "Ms" ("Herr Keilmann" -> "Keilmann", "Dr. med. Keilmann" ->
+  "Keilmann"); entity_role "person"/"owner"/"holder" restricts to that person's documents,
+  "mention"/"org" matches mention semantics.
+- Noisy German voice/STT word order or grammar ("suche mich für die letzte Brief für Herr Keilmann
+  dieser Monat"): normalize to the intended kind ("Brief"), entity and time range without inventing
+  extra tags, categories or filters that were not clearly requested.
 - time_field: "created_at" for uploaded/imported/added ("last uploaded invoice"), otherwise
   "document_date" for the date written on paper ("latest contract", "oldest invoice").
 - order: "asc" for first/oldest/earliest, "desc" for last/latest/newest. limit: 1 for single

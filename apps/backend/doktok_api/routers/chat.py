@@ -45,8 +45,12 @@ from doktok_core.aggregation.enumeration import (
     looks_like_enumeration,
     run_enumeration_llm,
 )
-from doktok_core.aggregation.format import format_aggregate_answer
-from doktok_core.aggregation.query_executor import JudgeCallBudget, execute_aggregate
+from doktok_core.aggregation.format import format_aggregate_answer, relaxed_filter_assumption
+from doktok_core.aggregation.query_executor import (
+    AggregateResult,
+    JudgeCallBudget,
+    execute_aggregate,
+)
 from doktok_core.aggregation.query_plan import (
     passes_aggregate_gate,
     plan_document_aggregate,
@@ -168,7 +172,8 @@ def _try_document_aggregate(
 
     Cheap multilingual gate first; LLM only fills typed AggregatePlan slots (with recent history),
     SQL does all counting/sorting/pagination. Returns None on non-match or failure so callers fall
-    back to money aggregation and then semantic RAG. Exact 0 is a grounded answer.
+    back to money aggregation and then semantic RAG. ``count`` keeps exact 0 as a grounded answer;
+    non-count operations relax restrictive filters once and fall through to RAG if still 0.
     """
     if not passes_aggregate_gate(question):
         return None
@@ -180,18 +185,45 @@ def _try_document_aggregate(
         if plan is None or not plan.is_aggregate:
             return None
         settings = http_request.app.state.settings
-        result = execute_aggregate(
-            plan,
-            get_aggregate_query_runner(http_request),
-            judge=model.complete,
-            candidate_cap=int(getattr(settings, "chat_aggregate_candidate_cap", 400)),
-            judge_batch_size=int(getattr(settings, "chat_aggregate_judge_batch_size", 20)),
-            judge_max_calls=int(getattr(settings, "chat_aggregate_judge_max_calls", 12)),
-            statement_timeout_ms=int(
+        exec_kwargs: dict[str, Any] = {
+            "judge": model.complete,
+            "candidate_cap": int(getattr(settings, "chat_aggregate_candidate_cap", 400)),
+            "judge_batch_size": int(getattr(settings, "chat_aggregate_judge_batch_size", 20)),
+            "judge_max_calls": int(getattr(settings, "chat_aggregate_judge_max_calls", 12)),
+            "statement_timeout_ms": int(
                 getattr(settings, "chat_aggregate_statement_timeout_ms", 15000)
             ),
-            tenant_id=tenant_id,
-        )
+            "tenant_id": tenant_id,
+        }
+        runner = get_aggregate_query_runner(http_request)
+
+        def _has_hits(res: AggregateResult) -> bool:
+            if res.total_count <= 0:
+                return False
+            return res.operation == "group_count" or bool(res.items)
+
+        result = execute_aggregate(plan, runner, **exec_kwargs)
+        if plan.operation != "count" and not _has_hits(result):
+            if plan.date_from or plan.date_to:
+                plan = plan.model_copy(update={"date_from": None, "date_to": None})
+                result = execute_aggregate(plan, runner, **exec_kwargs)
+                if _has_hits(result):
+                    result.assumptions.append(
+                        relaxed_filter_assumption("relax_date_note", answer_language)
+                    )
+            if not _has_hits(result) and (
+                plan.category or plan.tags or plan.type_terms or plan.doc_type
+            ):
+                plan = plan.model_copy(
+                    update={"category": None, "tags": [], "type_terms": [], "doc_type": None}
+                )
+                result = execute_aggregate(plan, runner, **exec_kwargs)
+                if _has_hits(result):
+                    result.assumptions.append(
+                        relaxed_filter_assumption("relax_narrow_note", answer_language)
+                    )
+            if not _has_hits(result):
+                return None
         return format_aggregate_answer(plan, result, answer_language)
     except Exception:  # noqa: BLE001 - routing is additive; never break chat
         logger.debug("document aggregate routing failed; falling back", exc_info=True)

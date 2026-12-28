@@ -301,3 +301,59 @@ def test_keyset_cursor_paginates_all_65_with_ties_and_nulls(db: Database) -> Non
             assert pages < 20
         assert len(seen) == 65 and len(set(seen)) == 65
         assert set(seen) == expected
+
+
+def test_entity_union_kg_and_document_entities_with_honorific_and_relaxed_date(
+    db: Database,
+) -> None:
+    _doc(db, "k1", "Brief alt", doc_date=date(2026, 11, 3))
+    _doc(db, "k2", "Brief Dezember", doc_date=date(2026, 12, 16))
+    de1 = _de(db, "k1", "K. Familie")
+    _de(db, "k2", "Keilmann")
+    with db.connection() as conn:
+        conn.execute(
+            "INSERT INTO kg_entities (id, tenant_id, entity_type, normalized_value) "
+            "VALUES ('kg-keil', %s, 'PERSON', 'Keilmann')",
+            (TENANT,),
+        )
+        conn.execute(
+            "INSERT INTO kg_entity_mentions (mention_id, tenant_id, canonical_entity_id, "
+            "document_id, entity_type, normalized_value) "
+            "VALUES (%s, %s, 'kg-keil', 'k1', 'PERSON', 'K. Familie')",
+            (de1, TENANT),
+        )
+
+    run = _runner(db)
+    # Union of KG mention (k1, no matching DE row) and document_entities LIKE (k2).
+    dec_plan = AggregatePlan(
+        is_aggregate=True,
+        operation="list",
+        entity="Herr Keilmann",
+        date_from="2026-12-01",
+        date_to="2026-12-31",
+        limit=10,
+    )
+    dec_res = execute_aggregate(dec_plan, run, tenant_id=TENANT)
+    assert dec_res.total_count == 1 and dec_res.items[0].document_id == "k2"
+
+    relaxed = execute_aggregate(
+        dec_plan.model_copy(update={"date_from": None, "date_to": None}),
+        run,
+        tenant_id=TENANT,
+    )
+    assert relaxed.total_count == 2
+    assert {it.document_id for it in relaxed.items} == {"k1", "k2"}
+
+    # Reversed: document only in document_entities (k2) is not dropped when KG matches k1 only.
+    other_dec = execute_aggregate(
+        AggregatePlan(
+            is_aggregate=True,
+            operation="count",
+            entity="Dr. med. Keilmann",
+            date_from="2026-12-01",
+            date_to="2026-12-31",
+        ),
+        run,
+        tenant_id=TENANT,
+    )
+    assert other_dec.total_count == 1

@@ -4,6 +4,7 @@ import json
 import os
 from collections.abc import Iterator, Sequence
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -235,3 +236,220 @@ def test_explicit_agentic_skips_structured_aggregate(
     )
     assert r.status_code == 200 and r.json()["answer"] == "Agentic deep answer"
     assert model.prompts == []
+
+
+def _doc_agg_item(did: str = "doc-dec-16") -> Any:
+    from doktok_core.aggregation.query_executor import AggregateDocItem
+
+    return AggregateDocItem(
+        document_id=did,
+        title="Brief Keilmann",
+        original_filename="brief.pdf",
+        document_date=date(2026, 12, 16),
+        snippet="Brief an Keilmann",
+    )
+
+
+def _doc_agg_result(plan: Any, items: list[Any], total: int) -> Any:
+    from doktok_core.aggregation.query_executor import AggregateResult
+
+    return AggregateResult(
+        plan=plan,
+        operation=plan.operation,
+        total_count=total,
+        returned_count=len(items),
+        items=items,
+        has_more=False,
+        next_cursor=None,
+        scope_label="all active documents",
+    )
+
+
+def _fake_http_request() -> Any:
+
+    settings = SimpleNamespace()
+    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=settings)))
+
+
+def _extremum_plan(**kw: Any) -> Any:
+    from doktok_core.aggregation.query_plan import AggregatePlan
+
+    base: dict[str, Any] = {
+        "is_aggregate": True,
+        "operation": "extremum",
+        "entity": "Herr Keilmann",
+        "date_from": "2026-12-01",
+        "date_to": "2026-12-31",
+        "limit": 1,
+    }
+    base.update(kw)
+    return AggregatePlan(**base)
+
+
+def test_document_aggregate_relaxes_date_range_and_notes_assumption(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(
+        chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
+    )
+    monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: lambda s, p: [])
+    plan = _extremum_plan()
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
+
+    seen_plans: list[Any] = []
+
+    def fake_exec(p: Any, *a: Any, **kw: Any) -> Any:
+        seen_plans.append(p)
+        assert kw.get("statement_timeout_ms") == 15000
+        if p.date_from or p.date_to:
+            return _doc_agg_result(p, [], 0)
+        return _doc_agg_result(p, [_doc_agg_item()], 1)
+
+    monkeypatch.setattr(chat_mod, "execute_aggregate", fake_exec)
+    ans = chat_mod._try_document_aggregate(
+        "suche mich für die letzte Brief für Herr Keilmann dieser Monat",
+        _fake_http_request(),
+        "t1",
+        answer_language="de",
+    )
+    assert ans is not None
+    assert len(seen_plans) == 2
+    assert seen_plans[1].date_from is None and seen_plans[1].date_to is None
+    assert [c.document_id for c in ans.citations] == ["doc-dec-16"]
+    assert "Ergebnis ohne Datumsfilter" in ans.answer
+    assert "Annahmen" in ans.answer
+
+
+@pytest.mark.parametrize(
+    ("lang", "needle"),
+    [
+        ("en", "without the date filter"),
+        ("ro", "fără filtrul de dată"),
+    ],
+)
+def test_document_aggregate_date_relaxation_notes_localized(
+    monkeypatch: pytest.MonkeyPatch, lang: str, needle: str
+) -> None:
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(
+        chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
+    )
+    monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: lambda s, p: [])
+    plan = _extremum_plan()
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        chat_mod,
+        "execute_aggregate",
+        lambda p, *a, **k: _doc_agg_result(
+            p, [] if p.date_to else [_doc_agg_item()], 0 if p.date_to else 1
+        ),
+    )
+    ans = chat_mod._try_document_aggregate(
+        "latest letter for Herr Keilmann this month",
+        _fake_http_request(),
+        "t1",
+        answer_language=lang,
+    )
+    assert ans is not None and needle in ans.answer
+
+
+def test_document_aggregate_falls_back_to_none_when_relaxed_still_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(
+        chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
+    )
+    monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: lambda s, p: [])
+    plan = _extremum_plan(category="Finanzen", tags=["Keilmann"], type_terms=["Brief"])
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
+
+    calls: list[Any] = []
+
+    def fake_exec(p: Any, *a: Any, **kw: Any) -> Any:
+        calls.append(p)
+        return _doc_agg_result(p, [], 0)
+
+    monkeypatch.setattr(chat_mod, "execute_aggregate", fake_exec)
+    ans = chat_mod._try_document_aggregate(
+        "suche mich für die letzte Brief für Herr Keilmann dieser Monat",
+        _fake_http_request(),
+        "t1",
+    )
+    assert ans is None
+    assert len(calls) <= 3
+
+
+def test_document_aggregate_count_zero_not_relaxed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(
+        chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
+    )
+    monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: lambda s, p: [])
+    plan = _extremum_plan(operation="count")
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
+    calls: list[Any] = []
+
+    def fake_exec(p: Any, *a: Any, **kw: Any) -> Any:
+        calls.append(p)
+        return _doc_agg_result(p, [], 0)
+
+    monkeypatch.setattr(chat_mod, "execute_aggregate", fake_exec)
+    ans = chat_mod._try_document_aggregate(
+        "Wie viele Briefe für Herr Keilmann in diesem Monat?", _fake_http_request(), "t1"
+    )
+    assert ans is not None and "0" in ans.answer
+    assert len(calls) == 1
+
+
+def test_document_aggregate_nonzero_extremum_not_relaxed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(
+        chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
+    )
+    monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: lambda s, p: [])
+    plan = _extremum_plan()
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
+    calls: list[Any] = []
+
+    def fake_exec(p: Any, *a: Any, **kw: Any) -> Any:
+        calls.append(p)
+        return _doc_agg_result(p, [_doc_agg_item("d1")], 1)
+
+    monkeypatch.setattr(chat_mod, "execute_aggregate", fake_exec)
+    ans = chat_mod._try_document_aggregate(
+        "letzte Brief für Keilmann", _fake_http_request(), "t1", answer_language="de"
+    )
+    assert ans is not None and [c.document_id for c in ans.citations] == ["d1"]
+    assert "ohne Datumsfilter" not in ans.answer
+    assert len(calls) == 1
+
+
+def test_chat_endpoint_falls_through_to_pipeline_when_structured_still_empty(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = _extremum_plan(doc_type=None, type_terms=[], category=None, tags=[])
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
+    monkeypatch.setattr(
+        chat_mod, "execute_aggregate", lambda p, *a, **kw: _doc_agg_result(p, [], 0)
+    )
+    monkeypatch.setattr(chat_mod, "_try_aggregation", lambda *a, **k: None)
+
+    def fake_level(*a: Any, **k: Any) -> Iterator[ChatEvent]:
+        yield ChatEvent(type="token", delta="RAG answer about Keilmann")
+        yield ChatEvent(type="done", grounded=True)
+
+    monkeypatch.setattr(chat_mod, "_level_events", fake_level)
+    resp = client.post(
+        "/api/v1/chat",
+        json={
+            "question": "suche mich für die letzte Brief für Herr Keilmann dieser Monat",
+            "agent_mode": "deep",
+        },
+        headers=AUTH,
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["answer"] == "RAG answer about Keilmann"
+    assert data.get("agent_mode") != "structured"

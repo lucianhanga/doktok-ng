@@ -257,6 +257,21 @@ def _title_like_clause(terms: Sequence[str], params: list[Any]) -> str:
     return "(" + " OR ".join(ors) + ")" if ors else ""
 
 
+_HONORIFICS = frozenset({"herr", "herrn", "frau", "dr", "med", "prof", "mr", "mrs", "ms"})
+
+
+def _strip_honorifics(surface: str) -> str:
+    kept: list[str] = []
+    for tok in (surface or "").split():
+        parts = [fold_search_text(p) for p in tok.split(".") if p.strip(".,")]
+        if parts and all(p in _HONORIFICS for p in parts):
+            continue
+        cleaned = tok.strip(",")
+        if cleaned:
+            kept.append(cleaned)
+    return " ".join(kept).strip()
+
+
 def _person_doc_ids_for_tenant(
     tenant_id: str, plan: AggregatePlan, query_runner: QueryRunner, extra_assumptions: list[str]
 ) -> tuple[list[str], str]:
@@ -268,7 +283,9 @@ def _person_doc_ids_for_tenant(
         etype = "ORG"
     else:
         etype = None
-    entity = (plan.entity or "").strip()
+    raw_entity = (plan.entity or "").strip()
+    cleaned_entity = _strip_honorifics(raw_entity)
+    entity = cleaned_entity or raw_entity
 
     def _lookup(surface: str) -> list[str]:
         exact = _fold_variants(surface)
@@ -305,6 +322,7 @@ def _person_doc_ids_for_tenant(
             [*q1, *q2],
         )
         canonical_ids = sorted({str(r["cid"]) for r in cid_rows if r.get("cid")})
+        doc_ids: set[str] = set()
         if canonical_ids:
             m_rows = query_runner(
                 "SELECT DISTINCT m.document_id AS doc_id FROM kg_entity_mentions m "
@@ -314,9 +332,7 @@ def _person_doc_ids_for_tenant(
                 "THEN e.id ELSE e.canonical_id END = ANY(%s::text[])",
                 [tenant_id, canonical_ids],
             )
-            ids = sorted({str(r["doc_id"]) for r in m_rows if r.get("doc_id")})
-            if ids:
-                return ids
+            doc_ids.update(str(r["doc_id"]) for r in m_rows if r.get("doc_id"))
         de_et_sql = "AND entity_type = %s" if etype else ""
         de_params: list[Any] = [tenant_id]
         if etype:
@@ -329,11 +345,17 @@ def _person_doc_ids_for_tenant(
             "OR doktok_fold(normalized_value) LIKE %s)",
             de_params,
         )
-        return sorted({str(r["doc_id"]) for r in de_rows if r.get("doc_id")})
+        doc_ids.update(str(r["doc_id"]) for r in de_rows if r.get("doc_id"))
+        return sorted(doc_ids)
 
     ids = _lookup(entity)
     used_surface = entity
-    parts = entity.split()
+    if not ids and raw_entity and raw_entity != entity:
+        raw_ids = _lookup(raw_entity)
+        if raw_ids:
+            ids = raw_ids
+            used_surface = raw_entity
+    parts = used_surface.split()
     if not ids and len(parts) >= 2 and len(parts[-1]) >= 3:
         alt = parts[-1]
         alt_ids = _lookup(alt)

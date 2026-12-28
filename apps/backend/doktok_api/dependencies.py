@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from doktok_core.memory.service import MemoryStatusTracker
     from doktok_core.tools import ToolRegistry
     from doktok_core.visualizations.map_service import EmbeddingMapService
-    from doktok_storage_postgres import Database
+    from doktok_storage_postgres import Database, PostgresSearchHistoryRepository
 
 logger = logging.getLogger("doktok.api")
 
@@ -309,6 +309,36 @@ def get_tag_repository(request: Request) -> TagRepository:
     repository = PostgresTagRepository(_get_database(request))
     registry.register(TagRepository, repository)
     return repository
+
+
+def history_principal(tenant: TenantContext) -> str | None:
+    """Principal key for per-user search history (#1203): ``tenant.user_id`` for named users;
+    ``token:<token_id>`` when a token caller carries a specific token id; ``None`` for pure
+    operator tokens with neither (never recorded in search history)."""
+    if tenant.user_id:
+        return tenant.user_id
+    token_id = getattr(tenant, "token_id", None)
+    if isinstance(token_id, str) and token_id:
+        return f"token:{token_id}"
+    return None
+
+
+def get_search_history_repository(request: Request) -> PostgresSearchHistoryRepository:
+    from doktok_storage_postgres import PostgresSearchHistoryRepository
+
+    return PostgresSearchHistoryRepository(_get_database(request))
+
+
+def get_search_history_provider(
+    request: Request,
+) -> Callable[[], PostgresSearchHistoryRepository]:
+    """Lazy provider so ``GET /search`` never opens a DB pool when recording is skipped
+    (``record=false``, ``incognito=true``, or a principal-less operator token)."""
+
+    def _load() -> PostgresSearchHistoryRepository:
+        return get_search_history_repository(request)
+
+    return _load
 
 
 def get_audit_repository(request: Request) -> AuditLogRepository:

@@ -33,6 +33,7 @@ def _clean_test_tenants(database: Database) -> None:
         conn.execute("DELETE FROM mem0_memory_history WHERE tenant_id LIKE 'test%'")
         conn.execute("DELETE FROM mem0_session_messages WHERE tenant_id LIKE 'test%'")
         conn.execute("DELETE FROM document_activity WHERE tenant_id LIKE 'test%'")
+        conn.execute("DELETE FROM user_search_history WHERE tenant_id LIKE 'test%'")
         conn.execute("DELETE FROM document_chunks WHERE tenant_id LIKE 'test%'")
         conn.execute("DELETE FROM kg_entity_aliases WHERE tenant_id LIKE 'test%'")
         conn.execute("DELETE FROM kg_entity_mentions WHERE tenant_id LIKE 'test%'")

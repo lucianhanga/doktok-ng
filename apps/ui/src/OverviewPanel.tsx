@@ -743,6 +743,8 @@ export function OverviewPanel({
   onStatsRefreshChange,
   onOpenChat,
   onOpenFavorites,
+  onOpenSearch,
+  onOpenHistory,
 }: {
   mode?: UiMode;
   active?: boolean;
@@ -752,6 +754,8 @@ export function OverviewPanel({
   onStatsRefreshChange?: (refreshing: boolean) => void;
   onOpenChat?: () => void;
   onOpenFavorites?: () => void;
+  onOpenSearch?: () => void;
+  onOpenHistory?: () => void;
   onOpenDocument?: (id: string) => void;
 }) {
   const statsCacheKey = `doktok.ov.stats.${currentUser()?.tenant_id ?? "default"}`;
@@ -1213,7 +1217,11 @@ export function OverviewPanel({
                     ? onOpenChat
                     : t.key === "favorites"
                       ? onOpenFavorites
-                      : undefined
+                      : t.key === "search"
+                        ? onOpenSearch
+                        : t.key === "history"
+                          ? onOpenHistory
+                          : undefined
                 }
               >
                 {t.icon}

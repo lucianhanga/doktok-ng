@@ -151,6 +151,9 @@ class AuditEventType(StrEnum):
     # Read-only MCP tool invocations (#1141): records the tool name, caller scope and outcome,
     # never returned document content.
     MCP_TOOL_CALLED = "mcp.tool_called"
+    # Admin clearing/purging a target user's search history (#1203): audit details carry actor,
+    # target user_id and deleted count ONLY - never the search query text.
+    USER_HISTORY_CLEARED = "user.history_cleared"
 
 
 class EntityType(StrEnum):

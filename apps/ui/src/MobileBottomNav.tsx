@@ -18,7 +18,8 @@ export type SectionId =
   | "activity"
   | "settings"
   | "admin"
-  | "favorites";
+  | "favorites"
+  | "history";
 
 // bottom4 shell (#1034, chosen in Epic #1032 Round 3): Overview, Documents, Chat + More.
 // Activity lives inside the More sheet together with Insights, Settings, and Admin.

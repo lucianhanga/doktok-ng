@@ -1223,18 +1223,32 @@ test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {
 });
 
 
-test("Overview Simple Option A: Chat & Favorites tiles call handlers, Search/History inert (#1077, #1079, #1101)", async () => {
+test("Overview Simple Option A: Chat, Favorites, Search & History tiles call their handlers (#1077, #1079, #1101, #1203)", async () => {
   const onShowDocumentsFilter = vi.fn();
   const onOpenChat = vi.fn();
   const onOpenFavorites = vi.fn();
+  const onOpenSearch = vi.fn();
+  const onOpenHistory = vi.fn();
   stubApi();
-  const { container } = render(<OverviewPanel mode="simple" onShowDocumentsFilter={onShowDocumentsFilter} onOpenChat={onOpenChat} onOpenFavorites={onOpenFavorites} />);
+  const { container } = render(
+    <OverviewPanel
+      mode="simple"
+      onShowDocumentsFilter={onShowDocumentsFilter}
+      onOpenChat={onOpenChat}
+      onOpenFavorites={onOpenFavorites}
+      onOpenSearch={onOpenSearch}
+      onOpenHistory={onOpenHistory}
+    />,
+  );
   const group = await screen.findByRole("group", { name: "Quick tiles" });
   const btns = within(group).getAllByRole("button");
   expect(btns.map((b) => b.textContent)).toEqual(["Search", "Chat", "Favorites", "History"]);
   const beforeHash = window.location.hash;
   fireEvent.click(btns[0]);
+  expect(onOpenSearch).toHaveBeenCalledTimes(1);
+  expect(onOpenHistory).not.toHaveBeenCalled();
   fireEvent.click(btns[3]);
+  expect(onOpenHistory).toHaveBeenCalledTimes(1);
   expect(onOpenChat).not.toHaveBeenCalled();
   fireEvent.click(btns[2]);
   expect(onOpenFavorites).toHaveBeenCalledTimes(1);

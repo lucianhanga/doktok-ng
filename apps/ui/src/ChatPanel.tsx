@@ -1395,6 +1395,22 @@ export function ChatPanel({
     }
   }, []);
 
+  // In-app thread deep links (#1203, History view): ChatPanel stays mounted across tab switches,
+  // so also follow later `#/chat?thread=<id>` hash changes, not just the initial mount.
+  useEffect(() => {
+    function onHashChange() {
+      const q = window.location.hash.split("?")[1] ?? "";
+      const targetId = new URLSearchParams(q).get("thread");
+      if (targetId) {
+        didDeepLinkThread.current = true;
+        didAutoResume.current = true;
+        resume(targetId);
+      }
+    }
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
   // Restore the last active thread on return so Chat doesn't come back to an empty panel. The id is
   // captured at mount (before the persist effect below can overwrite it) and resumed once the thread
   // list confirms it still exists. Runs at most once, and never overrides an already-open thread.

@@ -1470,8 +1470,10 @@ export async function downloadBackupArchive(exportId: string, passphrase: string
 /** Result of validating an uploaded archive. `ok` gates the whole flow: when false, `errors[]`
  * explains why (wrong passphrase / corrupt / incompatible) and apply must be blocked. When true,
  * `staged_id` identifies the validated archive for the apply step. `compatible=false` blocks apply
- * (version mismatch); `secrets_key_match=false` is a non-blocking amber warning (the stored OpenAI
- * key won't decrypt). `warnings[]` are additional non-blocking notes. */
+ * (version mismatch). `secrets_key_match=false` means DOKTOK_SECRETS_KEY differs from the archive's:
+ * the keyed manifest HMAC cannot verify, so `ok=false` and apply is refused by default (explicit
+ * break-glass env override required; member SHA-256s are still verified, stored OpenAI key won't
+ * decrypt). `warnings[]` are non-blocking notes. */
 export interface RestorePreview {
   staged_id: string;
   ok: boolean;

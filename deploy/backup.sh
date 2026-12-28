@@ -29,12 +29,15 @@ compose+=(--env-file "$COMPOSE_ENV_FILE")
 # Anomaly guard (#747): count live documents and refuse to back up a database that looks destroyed,
 # so a post-disaster run can't overwrite/expire the last good backup history. A guard that can't
 # count (db down, no psql) never blocks the backup - it only warns.
+# Keep the backend-writable request inbox provisioned when this runs as root (M4).
+ensure_status_requests_dir || true
+
 cur_docs=""
 if [ "$mode" = "compose" ]; then
     cur_docs="$("${compose[@]}" exec -T db psql -U doktok -d doktok -tAc \
         'select count(*) from documents' 2>/dev/null | tr -d '[:space:]' || true)"
 elif command -v psql >/dev/null 2>&1; then
-    cur_docs="$(psql "$DATABASE_URL" -tAc 'select count(*) from documents' 2>/dev/null \
+    cur_docs="$(_pg_run psql -tAc 'select count(*) from documents' 2>/dev/null \
         | tr -d '[:space:]' || true)"
 fi
 case "$cur_docs" in
@@ -43,6 +46,9 @@ case "$cur_docs" in
 esac
 
 if [ "$mode" = "compose" ]; then
+    # Any failure in this branch is a failed pg base backup (files leg has its own failure trap):
+    # mark base_backup_ok=false + pg ok=false so the per-minute WAL stamp cannot mask it (M3).
+    trap 'update_pg_base_status false "pgbase backup failed (compose)"; log_event pg failure false "pgbackrest backup failed"; exit 1' ERR
     # Containerized (staging/prod/dev): same scripts, run where the tools + data are (M12 #377). Files
     # run in the backup-runner (restic + mounts); pg runs inside the db container (pgbackrest lives
     # there), then the runner records the pg sentinel into the shared backup dir.
@@ -70,7 +76,10 @@ if [ "$mode" = "compose" ]; then
         ''|*[!0-9]*) ;;
         *) pg_extra="${pg_extra:+${pg_extra},}\"doc_count\":${cur_docs}" ;;
     esac
-    "${compose[@]}" run --rm backup-runner deploy/write-status.sh pg true "pgbackrest $type" "$pg_extra"
+    trap - ERR
+    base_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    pg_extra="${pg_extra:+${pg_extra},}\"base_backup_at\":\"${base_now}\",\"base_backup_ok\":true"
+    update_pg_base_status true "pgbackrest $type" "$pg_extra"
     # Record the pg leg into the append-only history too (M12 DRP hardening), from the runner that
     # has the shared backup dir mounted. The files leg logs its own history inside backup-files.sh.
     "${compose[@]}" run --rm backup-runner deploy/log-event.sh pg success true "pgbackrest $type" "$pg_extra"

@@ -104,8 +104,18 @@ repo IDs. So wiping/recreating the **local** restic repo does not break future A
 | `/etc/doktok/backup.env` | `0600`, `root:root` | `DOKTOK_RESTIC_PASSWORD`, `DOKTOK_PGBACKREST_CIPHER_PASS`, `DOKTOK_AZURE_SAS` (`rwcl` no-delete), `DOKTOK_AZURE_SAS_PRUNE` (`rwcld` delete), non-secret `DOKTOK_AZURE_ACCOUNT` / `DOKTOK_AZURE_CONTAINER` |
 | Repo `.env` (or `.env.production` per `DOKTOK_COMPOSE_ENV_FILE`) | `0600`, deploy user | `DOKTOK_SECRETS_KEY` (encrypts API keys in DB `app_settings`), `DOKTOK_DB_PASSWORD` (Postgres password), restic/pgBackRest passphrases for compose substitution |
 
-`DOKTOK_SECRETS_KEY` note: DB + files restore without it, but encrypted API keys stored in Settings
-cannot be decrypted — you would re-enter them in Settings. `DOKTOK_COMPOSE_ENV_FILE` must match the
+`DOKTOK_SECRETS_KEY` note (#1140 M8): for **pgBackRest + restic full-system restores**, DB + files
+restore without it, but encrypted API keys stored in Settings cannot be decrypted — you re-enter them
+in Settings. For **portable `.tgz.enc` restore**, `manifest_hmac` is HMAC-SHA256 keyed by a purpose-derived
+key from `DOKTOK_SECRETS_KEY` (never an unkeyed SHA-256 fallback — export refuses an empty key). The HMAC
+is verified **before full tree extraction** and **again immediately before destructive apply**. Restoring
+on a box with a DIFFERENT (or empty) `DOKTOK_SECRETS_KEY` therefore fails HMAC and is refused by default.
+Cross-box portable restore is supported by carrying the same `DOKTOK_SECRETS_KEY` to B (recommended).
+A cross-key restore is only possible via the explicit **break-glass** override
+(`DOKTOK_BACKUP_RESTORE_BREAK_GLASS=true` for backend preview AND `DOKTOK_BACKUP_RESTORE_BREAK_GLASS=1`
+in `/etc/doktok/backup.env` for the root importer): break-glass skips HMAC equality ONLY — member SHA-256
+hashes are still verified, the OpenAI key still won't decrypt, and the override is recorded in warnings.
+`DOKTOK_COMPOSE_ENV_FILE` must match the
 actual env file name on that box (production `.81` uses `.env`; some scripts default to
 `.env.production` if unset).
 
@@ -357,9 +367,10 @@ restores its repo into a fresh data dir. Three things must travel with the repos
 2. **The passphrases** - `DOKTOK_RESTIC_PASSWORD` and `DOKTOK_PGBACKREST_CIPHER_PASS`. They are NOT
    in the backup (off-box by design); the repos are unrecoverable without them (full checklist and
    Azure/SAS rules: [Off-box DRP secret backup](#off-box-drp-secret-backup-required--do-this-on-day-1)). Carry
-   `DOKTOK_SECRETS_KEY` too - `app_settings` (incl. the OpenAI key) is in the DB backup and B needs
-   the same key to decrypt the stored OpenAI key (everything else restores regardless; without it you
-   just re-enter the key in Settings).
+   `DOKTOK_SECRETS_KEY` too - for pgBackRest/restic restores B needs it to decrypt the stored OpenAI key
+   (without it you re-enter the key in Settings), and for **portable `.tgz.enc` restore** B needs the SAME
+   `DOKTOK_SECRETS_KEY` to verify the keyed manifest HMAC (a different key fails verification and is
+   refused unless explicit break-glass is enabled).
 3. **The same PostgreSQL major version** - pg17 -> pg17 (`restore-pg.sh` refuses a mismatch; #356).
    Dev and the device both run `pgvector/pgvector:pg17`, so this holds across them.
 

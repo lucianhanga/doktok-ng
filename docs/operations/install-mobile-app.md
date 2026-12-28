@@ -25,7 +25,17 @@ A manifest alone is not enough. Home-screen icons fall back to opening a normal 
 ## HTTPS / certificate options on LAN
 
 - **Self-signed LAN certificate (current default Caddy setup):** download the public root CA from
-  `http://<server>/doktok-root-ca.crt` (or `.pem`) served by Caddy:
+  `http://<server>/doktok-root-ca.crt` (or `.pem`) served by Caddy. **MITM warning:** `:80` is plain
+  HTTP, so a LAN attacker can substitute `rootCA.crt` on the download. Treat the download as
+  untrusted transport ONLY: before installing/trusting it, compare the certificate's **SHA-256
+  fingerprint** on the phone's certificate install screen with the one printed by
+  `deploy/generate-selfsigned-certs.sh` (`SHA256 Fingerprint=AA:BB:...`, also saved in
+  `<CERT_DIR>/rootCA.fingerprint.txt`), obtained **out of band** (SSH session/console to the server,
+  or a second trusted channel — never from the same HTTP page or download response):
+  ```bash
+  ssh user@<server> openssl x509 -in <CERT_DIR>/rootCA.crt -noout -fingerprint -sha256
+  ```
+  If even one hex pair differs, do NOT install the profile.
   - **Android:** Settings → Security → Encryption & credentials → Install a certificate → **CA
     certificate**, then install `rootCA.crt`. Note: Android Chrome may still apply its own WebAPK
     rules for user-installed CAs; if *Install app* is still not offered on your Android version, use a

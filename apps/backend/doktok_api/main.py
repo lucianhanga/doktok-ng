@@ -576,6 +576,19 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                         )
                     except ValueError:
                         pass
+                if leg == "pg":
+                    base_at = raw.get("base_backup_at")
+                    if isinstance(base_at, str) and base_at:
+                        try:
+                            base_dt = datetime.fromisoformat(base_at.replace("Z", "+00:00"))
+                            gauges["doktok_backup_pg_base_backup_age_seconds"] = round(
+                                (datetime.now(UTC) - base_dt).total_seconds(), 1
+                            )
+                        except ValueError:
+                            pass
+                    base_ok = raw.get("base_backup_ok")
+                    if isinstance(base_ok, bool):
+                        gauges["doktok_backup_pg_base_backup_ok"] = 1.0 if base_ok else 0.0
         except Exception:  # noqa: BLE001 - metrics must never raise
             pass
         return Response(content=m.render(gauges), media_type="text/plain; version=0.0.4")

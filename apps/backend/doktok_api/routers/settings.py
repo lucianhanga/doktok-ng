@@ -786,8 +786,22 @@ def get_drp(request: Request, tenant: Tenant, repo: Repo) -> DrpStatusResponse:
         status.pg = _leg_status(raw.get("pg"), cfg.rpo_pg_seconds, now)
         status.offsite = _leg_status(raw.get("offsite"), cfg.rpo_offsite_seconds, now)
         status.drill = _leg_status(raw.get("drill"), 3_024_000, now)  # ~35 days
-        wal = (raw.get("pg") or {}).get("wal_lag_s")
+        pg_raw = raw.get("pg") or {}
+        wal = pg_raw.get("wal_lag_s")
         status.wal_lag_seconds = int(wal) if isinstance(wal, int | float) else None
+        base_at_raw = pg_raw.get("base_backup_at")
+        if isinstance(base_at_raw, str) and base_at_raw:
+            try:
+                base_ts = datetime.fromisoformat(base_at_raw.replace("Z", "+00:00"))
+                status.pg_base_backup_at = base_ts
+                status.pg_base_backup_age_seconds = int((now - base_ts).total_seconds())
+            except ValueError:
+                pass
+        base_ok_raw = pg_raw.get("base_backup_ok")
+        if isinstance(base_ok_raw, bool):
+            status.pg_base_backup_ok = base_ok_raw
+            if not base_ok_raw:
+                status.pg.state = "failed"
     config = DrpConfig(
         deploy_mode=settings.deploy_mode,
         repo_location=settings.backup_dir,
@@ -1400,6 +1414,7 @@ async def preview_backup_restore(
             secrets_key=settings.secrets_key,
             running_schema_version=_running_schema_version(),
             actor=actor_identity(tenant),
+            allow_break_glass=settings.backup_restore_break_glass,
         )
         # Restore the status to idle after a NON-destructive preview (nothing was applied).
         restore_mod.write_restore_status(_status_dir(request), state="idle")

@@ -96,6 +96,7 @@ write_status() {
     # WAL-freshness updater uses it so last_run_at reflects the last archived WAL, not the run time.
     local ts="${WRITE_STATUS_TS:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
     mkdir -p "$STATUS_DIR"
+    chmod 0755 "$STATUS_DIR" 2>/dev/null || true
     local tmp
     tmp="$(mktemp "${STATUS_DIR}/.${leg}.XXXXXX")"
     printf '{"leg":"%s","ok":%s,"last_run_at":"%s","detail":"%s"%s}\n' \
@@ -155,6 +156,7 @@ log_event() {
     local leg="$1" event="$2" ok="${3:-false}" detail="${4:-}" extra="${5:-}"
     local ts="${WRITE_STATUS_TS:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
     mkdir -p "$STATUS_DIR"
+    chmod 0755 "$STATUS_DIR" 2>/dev/null || true
     local file="${STATUS_DIR}/history.jsonl"
     local lock="${STATUS_DIR}/.history.lock"
 
@@ -238,4 +240,120 @@ offsite_azure_env() {
 offsite_snapshot_count() {
     offsite_restic snapshots --no-lock --json 2>/dev/null \
         | python3 -c 'import sys, json; print(len(json.load(sys.stdin)))' 2>/dev/null || printf '0'
+}
+
+# --- Password-free process argv for PostgreSQL client tools (#1140 M9) ---------------------
+# Never pass password-bearing DB URLs on argv (`ps` / `/proc` expose argv). Extract the
+# password into PGPASSWORD in the child env and pass a passwordless DSN via `-d`.
+
+_pg_safe_dsn() {
+    python3 - "$1" <<'EOF'
+import re, sys
+from urllib.parse import urlsplit, urlunsplit
+url = sys.argv[1]
+if url.startswith(("postgresql://", "postgres://")):
+    p = urlsplit(url)
+    if p.password is not None:
+        user = p.username or ""
+        host = p.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = "[" + host + "]"
+        port = f":{p.port}" if p.port else ""
+        netloc = f"{user}@{host}{port}" if user else f"{host}{port}"
+        url = urlunsplit((p.scheme, netloc, p.path, p.query, p.fragment))
+else:
+    url = re.sub(r"(?:^|\s)password=('(?:[^']|'')*'|\S+)", " ", url)
+print(url.strip())
+EOF
+}
+
+_pg_password() {
+    python3 - "$1" <<'EOF'
+import re, sys
+from urllib.parse import unquote, urlsplit
+url = sys.argv[1]
+if url.startswith(("postgresql://", "postgres://")):
+    print(unquote(urlsplit(url).password or ""), end="")
+else:
+    m = re.search(r"(?:^|\s)password=('(?:[^']|'')*'|\S+)", url)
+    if m:
+        raw = m.group(1)
+        print(raw[1:-1].replace("''", "'") if raw.startswith("'") else raw, end="")
+EOF
+}
+
+# _pg_run <psql|pg_dump|pg_restore> [args...] - runs tool with `-d <passwordless-dsn>` and
+# PGPASSWORD set (never password on argv; `-w` so it never blocks on an interactive prompt).
+_pg_run() {
+    local tool="$1"; shift
+    local dsn pw
+    dsn="$(_pg_safe_dsn "$DATABASE_URL")"
+    pw="$(_pg_password "$DATABASE_URL")"
+    if [ -n "$pw" ]; then
+        PGPASSWORD="$pw" command "$tool" -w -d "$dsn" "$@"
+    else
+        command "$tool" -w -d "$dsn" "$@"
+    fi
+}
+
+# ensure_status_requests_dir - provision $STATUS_DIR/requests so the backend (uid 10001 in the
+# compose container) can drop drill/restore request files (#1140 M4). Run as root on the host.
+ensure_status_requests_dir() {
+    mkdir -p "$STATUS_DIR" "${STATUS_DIR}/requests"
+    chmod 0755 "$STATUS_DIR" 2>/dev/null || true
+    if [ "$(id -u 2>/dev/null || echo 1)" = "0" ]; then
+        chown 10001:10001 "${STATUS_DIR}/requests" 2>/dev/null || true
+        chmod 0750 "${STATUS_DIR}/requests" 2>/dev/null || true
+    else
+        chmod 0775 "${STATUS_DIR}/requests" 2>/dev/null || true
+    fi
+}
+
+# update_pg_base_status <ok:true|false> <detail> [extra-json] - record a base-backup attempt result
+# in pg.json WITHOUT clobbering the WAL freshness timestamp or base_backup_at (#1140 M3). WAL
+# archiving and base backups are tracked separately so a fresh WAL stamp cannot mask a failed or
+# overdue base backup. Preserves existing size/backup_id/base_backup_at fields.
+update_pg_base_status() {
+    local base_ok="$1" detail="$2" extra="${3:-}" now
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mkdir -p "$STATUS_DIR"
+    chmod 0755 "$STATUS_DIR" 2>/dev/null || true
+    PG_SENTINEL="${STATUS_DIR}/pg.json" \
+    BASE_OK="$base_ok" BASE_DETAIL="$detail" BASE_EXTRA="$extra" BASE_NOW="$now" \
+    python3 - <<'EOF'
+import json, os
+path = os.environ["PG_SENTINEL"]
+try:
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        data = {}
+except Exception:
+    data = {}
+now = os.environ["BASE_NOW"]
+base_ok = os.environ["BASE_OK"] == "true"
+extra_raw = os.environ.get("BASE_EXTRA") or ""
+data["leg"] = "pg"
+data.setdefault("last_run_at", now)
+data["detail"] = os.environ["BASE_DETAIL"]
+data["base_backup_ok"] = base_ok
+if base_ok:
+    data["base_backup_at"] = now
+    data["base_backup_error_at"] = ""
+else:
+    data["base_backup_error_at"] = now
+    data["ok"] = False
+if extra_raw:
+    try:
+        frag = json.loads("{" + extra_raw + "}")
+        if isinstance(frag, dict):
+            data.update(frag)
+    except Exception:
+        pass
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(data) + "\n")
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+EOF
 }

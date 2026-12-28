@@ -9,7 +9,7 @@ DRILL_TABLES=(documents document_chunks kg_entities tags document_notes users te
 DRILL_TABLES_SQL="documents document_chunks kg_entities tags document_notes users tenants"
 
 # drill_db_counts <compose|host> [extra psql args...] - print "d|c|e|t|n|u|te|fd" counts.
-# Compose mode queries via `docker compose exec -T db`; host mode via psql on $DATABASE_URL.
+# Compose mode queries via `docker compose exec -T db`; host mode via _pg_run (PGPASSWORD env).
 # Falls back per-table to -1 when a table is missing (e.g. pre-migration), so a drill against a
 # damaged instance reports instead of dying.
 drill_db_counts() {
@@ -33,7 +33,7 @@ drill_db_counts() {
         row="$("${c[@]}" exec -T db psql -U doktok -d doktok -tAc "$sql" 2>/dev/null \
             | tr -d '[:space:]' || true)"
     else
-        row="$(psql "${DATABASE_URL}" -tAc "$sql" 2>/dev/null | tr -d '[:space:]' || true)"
+        row="$(_pg_run psql -tAc "$sql" 2>/dev/null | tr -d '[:space:]' || true)"
     fi
     printf '%s' "$row"
 }
@@ -77,6 +77,22 @@ drill_counts_match() {
 # the DB's documents.sha256 (the DB is the manifest). The provider command must print
 # "<doc_id>|<sha256>" rows; the restored layout is <dir>/<tenant>/docs.active/<doc_id>/original.*.
 # Prints mismatches; returns 1 if any checked hash differs or a restored original is missing.
+# drill_sha_rows <compose|host> - print "<id>|<sha256>" via psql with no DB password on argv (M9).
+drill_sha_rows() {
+    local mode="$1"
+    if [ "$mode" = "compose" ]; then
+        local compose_files="${DOKTOK_COMPOSE_FILES:-docker-compose.prod.yml}"
+        local compose_env="${DOKTOK_COMPOSE_ENV_FILE:-.env.production}"
+        local c=(docker compose) f
+        for f in ${compose_files//,/ }; do c+=(-f "$f"); done
+        c+=(--env-file "$compose_env")
+        "${c[@]}" exec -T db psql -U doktok -d doktok -tAc \
+            "SELECT id || '|' || sha256 FROM documents" 2>/dev/null || true
+    else
+        _pg_run psql -tAc "SELECT id || '|' || sha256 FROM documents" 2>/dev/null || true
+    fi
+}
+
 drill_verify_hashes() {
     local restored_dir="$1" provider_cmd="$2" sample="${3:-25}"
     local checked=0 bad=0 line

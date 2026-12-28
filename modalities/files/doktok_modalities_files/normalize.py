@@ -3,6 +3,12 @@
 Gotenberg (https://gotenberg.dev, MIT, Docker-published) wraps headless LibreOffice. It runs locally
 in the compose stack, so document content never leaves the host. The converted PDF then flows
 through the existing canonical PDF path (extract / render / OCR / preview).
+
+Link/egress hardening (#1134): outbound link fetching is blocked server-side in compose via
+Gotenberg `command` flags (`--libreoffice-deny-list=.*`, `--libreoffice-deny-private-ips=true`,
+`--libreoffice-deny-public-ips=true`, plus a worker-only internal network). Here we ALSO pass
+explicit LibreOffice export options so linked/relative targets are never exported or converted
+into live filesystem/web link targets in the resulting PDF.
 """
 
 from __future__ import annotations
@@ -10,6 +16,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import httpx
+
+# Gotenberg LibreOffice form fields (verified against Gotenberg 8.40 routes.go).
+SAFE_LIBREOFFICE_OPTIONS: dict[str, str] = {
+    "exportLinksRelativeFsys": "false",
+    "convertOooTargetToPdfTarget": "false",
+    "updateIndexes": "false",
+}
 
 
 class GotenbergNormalizer:
@@ -25,6 +38,7 @@ class GotenbergNormalizer:
             response = httpx.post(
                 f"{self._base_url}/forms/libreoffice/convert",
                 files={"files": (source.name, handle, mime)},
+                data=dict(SAFE_LIBREOFFICE_OPTIONS),
                 timeout=self._timeout,
             )
         response.raise_for_status()

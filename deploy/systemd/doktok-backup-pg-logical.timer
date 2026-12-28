@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the DokTok weekly logical pg_dump safety net
+
+[Timer]
+OnCalendar=Sun 04:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

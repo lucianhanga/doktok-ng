@@ -29,6 +29,9 @@
 	encode zstd gzip
 
 	# Public root CA certificate download for installing device trust (PUBLIC cert only —
+	# served over plain :80 so MITM substitution is possible: operators MUST verify the root CA
+	# SHA-256 fingerprint out-of-band (printed by generate-selfsigned-certs.sh / rootCA.fingerprint.txt)
+	# on the phone BEFORE trusting the profile — see docs/operations/install-mobile-app.md.
 	# private keys live in /etc/caddy/certs/*.key which is never served by any route).
 	handle /doktok-root-ca.crt {
 		root * /etc/caddy/certs

@@ -26,7 +26,13 @@ sudo ./deploy/install-systemd.sh
 systemctl list-timers 'doktok-*'
 ```
 
+It also provisions `<DOKTOK_BACKUP_DIR>/status/requests` owned `10001:10001` mode `0750` (and `status`
+mode `0755`) so the backend container's uid 10001 can drop request files (#1140 M4; Docker's automatic
+bind-mount dir creation would otherwise create a root-owned `0755` dir the backend cannot write).
+
 It installs `doktok-backup-diff.timer` (hourly), `doktok-backup-full.timer` (weekly),
+`doktok-backup-pg-logical.timer` (weekly Sun 04:30, `umask 0077` + `0600` dumps), `doktok-check-backup.timer`
+(every 30 min, checks WAL + pg base-backup recency/errors separately, #1140 M3),
 `doktok-pg-wal-freshness.timer` (every minute), `doktok-azure-sync.timer` (hourly - the
 incremental offsite restic sync, #827), `doktok-restore-drill.timer` (weekly Sun 03:00), and
 the `doktok-restore-drill-ondemand.path` (on-demand drill trigger). All run from
@@ -67,9 +73,9 @@ for the host-mode / optional timers; the shipped compose-mode units omit both.
 | doktok-pg-wal-freshness | every 1 min | `deploy/pg-wal-freshness.sh` (stamps the pg WAL recovery point) |
 | doktok-backup-files | every 15 min | `deploy/backup-files.sh` (host-mode only; compose uses backup-diff) |
 | doktok-backup-pg | hourly (diff) + weekly full | `deploy/backup-pg.sh diff` / `full` (host-mode only) |
-| doktok-backup-pg-logical | weekly | `deploy/backup-pg-logical.sh` (portable logical safety-net) |
+| doktok-backup-pg-logical | weekly (Sun 04:30, shipped) | `deploy/backup-pg-logical.sh` (portable logical safety-net, 0600) |
 | doktok-azure-sync | hourly | `deploy/azure-sync.sh` |
-| doktok-check-backup | every 30 min | `deploy/check-backup-freshness.sh` |
+| doktok-check-backup | every 30 min (shipped) | `deploy/check-backup-freshness.sh` (checks WAL + base backup separately) |
 | doktok-restore-drill | weekly (Sun 03:00) | `deploy/restore-drill.sh` (shipped unit; records drill sentinel + history) |
 | doktok-restore-drill-ondemand | on request file | `deploy/restore-drill.sh` (triggered by the backend dropping `status/requests/drill.request`) |
 | doktok-restore-import-ondemand | on request file | `deploy/restore-import.sh <staged_id>` (DESTRUCTIVE portable restore; triggered by the backend dropping `status/requests/restore.request` after a successful preview) |
@@ -175,15 +181,22 @@ The oneshot `doktok-restore-import-ondemand.service` (a) reads the staged_id out
 (`StartLimitIntervalSec=3600`/`StartLimitBurst=1` - at most one restore per hour, belt-and-braces for
 the backend's own single-flight). The importer:
 
+0. copies staging (including `.validated` from the `doktok-exports` named volume in compose mode) into a
+   private root-only 0700 work dir, acquires `flock` + stops backup/WAL timers for the duration;
 1. takes a MANDATORY pre-restore safety snapshot (`backup.sh full`) - aborts if it fails;
 2. quiesces (sets `<DOKTOK_BACKUP_DIR>/status/maintenance.flag`, which the backend reads to park all
-   mutating requests with 503; stops the worker; terminates other DB sessions);
-3. imports the DB (`pg_restore --clean --if-exists`, ensure pgvector, `migrate` forward, `ANALYZE`);
-4. atomically swaps `files_root` with the staged `files/` (rename-based; keeps the old tree);
-5. lifts maintenance, restarts the worker, writes `status/restore.json` state=done + a `restore`
-   history event.
+   mutating requests with 503; quiesces+stops the worker; terminates other DB sessions);
+3. **re-verifies `.validated` marker, manifest HMAC (via `DOKTOK_SECRETS_KEY`) and every member SHA-256**
+   on the private copy immediately before apply (TOCTOU guard), takes a local `pg_dump` rollback dump,
+   then imports the DB (`pg_restore --clean --if-exists`, ensure pgvector, `migrate` forward, `ANALYZE`);
+4. swaps `files_root` with the staged `files/` (atomic rename on host; safe content swap in the named
+   volume in compose; prior tree kept in `.old` for rollback);
+5. restarts the worker and timers, lifts maintenance, cleans staging, writes `status/restore.json`
+   state=done + a `restore` history event.
 
-On ANY failure the ERR trap rolls back from the safety snapshot and LEAVES `maintenance.flag` ON for a
-human (the system never comes back half-restored). The backend polls progress via
+On ANY failure the ERR trap rolls back the DB from the local same-mode logical dump **into running
+Postgres** (never a physical `restore-pg.sh` pgBackRest restore into a live data dir) and restores the
+prior files tree, restarts worker + timers in deterministic order, and LEAVES `maintenance.flag` ON for a
+human (the system never comes back half-restored or left with services stopped). The backend polls progress via
 `GET /api/v1/settings/backup/restore/status`, which reads `status/restore.json` (OUTSIDE Postgres,
 because the DB is being rewritten mid-restore).

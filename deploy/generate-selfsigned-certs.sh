@@ -195,5 +195,13 @@ echo "  Public root CA to install on devices: $ROOT_CRT"
 echo "  Server certificate + key:             $SERVER_CRT / $SERVER_KEY"
 echo "Leaf validity:"
 openssl x509 -in "$SERVER_CRT" -noout -dates -ext subjectAltName
-echo "Root CA SHA-256 fingerprint (for verifying device trust):"
-openssl x509 -in "$ROOT_CRT" -noout -fingerprint -sha256
+CA_FP="$(openssl x509 -in "$ROOT_CRT" -noout -fingerprint -sha256 | sed 's/.*=//')"
+{
+    printf 'Root CA SHA-256 fingerprint (colon-separated, compare BEFORE trusting on phone):\n'
+    printf '  %s\n' "$CA_FP"
+    printf 'Out-of-band verification on the server (SSH / console - NOT over HTTP):\n'
+    printf '  openssl x509 -in %s -noout -fingerprint -sha256\n' "$ROOT_CRT"
+} | tee "$CERT_DIR/rootCA.fingerprint.txt"
+chmod 0644 "$CERT_DIR/rootCA.fingerprint.txt"
+echo "WARNING: downloading rootCA.crt over plain HTTP alone is NOT proof of authenticity -"
+echo "compare this SHA-256 fingerprint out-of-band on the phone install screen BEFORE trusting it."

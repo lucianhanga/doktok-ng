@@ -17,7 +17,7 @@ source deploy/lib.sh
 require pgbackrest
 : "${DOKTOK_PGDATA:?set DOKTOK_PGDATA (the Postgres data directory pgBackRest can read)}"
 : "${DOKTOK_PGBACKREST_CIPHER_PASS:?set DOKTOK_PGBACKREST_CIPHER_PASS (and store it off the box)}"
-trap 'write_status pg false "backup failed"; log_event pg failure false "backup failed"; err "postgres backup FAILED"; exit 1' ERR
+trap 'update_pg_base_status false "pgbackrest base backup failed"; log_event pg failure false "backup failed"; err "postgres backup FAILED"; exit 1' ERR
 
 pg_t0="$(date +%s%3N 2>/dev/null || echo 0)"
 # The log/lock dirs are NOT created by stanza-create; without them every pgbackrest run warns
@@ -51,14 +51,14 @@ pgbackrest --config="$conf" --stanza=doktok backup --type="$type"
 pg_extra="$(pgbackrest --config="$conf" --stanza=doktok info --output=json 2>/dev/null | pg_backup_extra || true)"
 # Record the live document count as the anomaly guard's next baseline (#747); best-effort.
 if command -v psql >/dev/null 2>&1; then
-    cur_docs="$(psql "$DATABASE_URL" -tAc 'select count(*) from documents' 2>/dev/null \
+    cur_docs="$(_pg_run psql -tAc 'select count(*) from documents' 2>/dev/null \
         | tr -d '[:space:]' || true)"
     case "$cur_docs" in
         ''|*[!0-9]*) ;;
         *) pg_extra="${pg_extra:+${pg_extra},}\"doc_count\":${cur_docs}" ;;
     esac
 fi
-write_status pg true "pgbackrest ${type}" "$pg_extra"
+update_pg_base_status true "pgbackrest ${type}" "$pg_extra"
 pg_dur=0
 [ "${pg_t0:-0}" -gt 0 ] && pg_dur="$(( $(date +%s%3N 2>/dev/null || echo 0) - pg_t0 ))"
 log_event pg success true "pgbackrest ${type}" "${pg_extra:+${pg_extra},}\"duration_ms\":${pg_dur}"

@@ -187,8 +187,8 @@ SSE_EVENTS: list[dict[str, str]] = [
     },
     {
         "type": "done",
-        "when": "Terminal success frame (followed by stream close)",
-        "payload": "grounded: bool (false when REFUSAL or ungrounded/interrupted/budget-cut)",
+        "when": "Terminal success frame (emitted after persistence; followed by stream close)",
+        "payload": "grounded: bool (false when REFUSAL or ungrounded/interrupted/budget-cut), agent_mode (effective pipeline: structured/auto/quick/deep/agentic)",
         "ui": "Finalizes the turn, moves live turn into exchanges, clears streaming flag, marks unread badge if backgrounded.",
     },
     {
@@ -2721,6 +2721,11 @@ tr.fallback-no { opacity: .9; }
       <thead><tr><th>Event type</th><th>When emitted</th><th>Payload fields</th><th>UI behavior</th></tr></thead>
       <tbody>__SSE_ROWS__</tbody>
     </table>
+  </div>
+  <div class="panel" style="margin-top:14px">
+    <h3>Verified auto-escalation &amp; manual “Deep dive” (#1151, #1152)</h3>
+    <p>Simple <code>auto</code> no longer relies only on the draft model’s self-check marker. A deterministic <strong>draft verification gate</strong> (<code>core/doktok_core/chat/escalation.py</code>, zero extra LLM calls) checks numeric identifiers, owner name and passport kind only inside cited chunk spans and overrides a false <code>pass</code>. The understand step now emits <code>intent_kind</code>, <code>exclude_entities</code> (negated names are excluded from positive search phrases), <code>doc_type</code> and <code>country_or_issuer</code>; <code>multi_hop</code> questions route straight to Agentic. Repeated user rejections escalate: 1st correction → Deep corrective with rejected document IDs excluded; 2nd correction → straight to Agentic. Inner Agentic tool and judge (<code>verification</code>, <code>role=verifier</code>) steps are forwarded into <code>steps</code> instead of being collapsed into five label strings.</p>
+    <p>Manual triggers: <code>POST /chat/stream</code> with <code>force_agentic: true</code> or a leading <code>!</code> on the question runs Agentic directly with the extended manual budget (6 tool rounds · 18 LLM calls · 150s), bypassing the SQL shortcut (explicit <code>agent_mode="agentic"</code> also bypasses it). Clicking <strong>Deep dive</strong> in the answer footer of a non-Agentic turn (or pressing <strong>⌘/Ctrl+Shift+Enter</strong>) sends <code>target_user_message_id</code>: the backend re-runs that stored question with later user corrections and rejected doc IDs as context and, on successful completion, updates the existing assistant row in place while archiving the old answer into <code>previous_answers</code> (migration 0067, newest 9 kept, original position preserved). The UI shows a small <code>‹ 2/2 ›</code> version switcher on that turn, keeps later turns intact, and hides the button once Agentic has run. Failed or stopped retries leave the prior answer untouched.</p>
   </div>
   <div class="grid-2" style="margin-top:14px">
     <div class="panel"><h3>Multi-thread background streaming in the UI</h3><p><code>ChatPanel.tsx</code> keeps per-thread accumulators (<code>liveRef: Map&lt;key, Streaming&gt;</code>) and abort controllers (<code>controllersRef</code>). Switching threads while an answer is generating does not cancel it — when a backgrounded thread finishes it gets an <strong>unread badge</strong>, and switching back to Chat tab surfaces a tab-level unread indicator when completed off-tab.</p></div>

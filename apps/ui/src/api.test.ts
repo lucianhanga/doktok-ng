@@ -217,3 +217,54 @@ test("chatStream dispatches step_start, step completion, and step_progress handl
   expect(doneSteps).toEqual(["x1:42:100:20"]);
   expect(reasoning).toBe("thinking");
 });
+
+test("chatStream sends heavy options and returns agent_mode from done event", async () => {
+  const enc = new TextEncoder();
+  const frames = [
+    "data: " + JSON.stringify({ type: "meta", agent_mode: "auto" }) + "\n\n",
+    "data: " + JSON.stringify({ type: "token", delta: "ok" }) + "\n\n",
+    "data: " + JSON.stringify({ type: "done", grounded: true, agent_mode: "agentic" }) + "\n\n",
+  ];
+  const mockFetch = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(enc.encode(frames.join("")));
+      controller.close();
+    },
+  }), { status: 200 }));
+  vi.stubGlobal("fetch", mockFetch);
+
+  const res = await chatStream(
+    "q",
+    [],
+    undefined,
+    {},
+    undefined,
+    "t1",
+    "agentic",
+    undefined,
+    undefined,
+    { forceAgentic: true, targetUserMessageId: "u-123" },
+  );
+  expect(res).toEqual({ grounded: true, agentMode: "agentic" });
+  const init = (mockFetch.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit]>)[0][1];
+  const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+  expect(body.force_agentic).toBe(true);
+  expect(body.target_user_message_id).toBe("u-123");
+  expect(body.agent_mode).toBe("agentic");
+});
+
+test("chatStream without heavy options omits force_agentic and target_user_message_id", async () => {
+  const enc = new TextEncoder();
+  const mockFetch = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(enc.encode("data: {\"type\":\"done\",\"grounded\":true}\n\n"));
+      controller.close();
+    },
+  }), { status: 200 }));
+  vi.stubGlobal("fetch", mockFetch);
+  const res = await chatStream("q", [], undefined, {});
+  expect(res.agentMode).toBeNull();
+  const body = JSON.parse(String((mockFetch.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit]>)[0][1].body)) as Record<string, unknown>;
+  expect("force_agentic" in body).toBe(false);
+  expect("target_user_message_id" in body).toBe(false);
+});

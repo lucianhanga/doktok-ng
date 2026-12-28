@@ -2149,3 +2149,188 @@ test("Simple mic button opens EN/DE/RO flag picker and starts dictation in chose
     else (window as unknown as Record<string, unknown>).SpeechRecognition = prev;
   }
 });
+
+// ---- Deep dive & answer versions (#1152) ----
+
+function stubDeepDiveThread(initialMessages: Array<Record<string, unknown>>) {
+  const serverMessages = initialMessages.map((m) => ({ ...m }));
+  const streamBodies: Array<Record<string, unknown>> = [];
+  const deleteUrls: string[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (init?.method === "DELETE" && url.includes("/messages/")) {
+      deleteUrls.push(url);
+      return new Response(null, { status: 204 });
+    }
+    if (url.endsWith("/api/v1/chat/stream")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      streamBodies.push(body);
+      const targetUid = body.target_user_message_id as string | undefined;
+      if (targetUid) {
+        // Mirror backend persistence: archive current assistant reply and replace in place.
+        const ui = serverMessages.findIndex((m) => m.id === targetUid && m.role === "user");
+        const ai = serverMessages.findIndex((m, i) => i > ui && m.role === "assistant");
+        const old = serverMessages[ai] as Record<string, unknown>;
+        const prior = (old.previous_answers as Array<Record<string, unknown>> | undefined) ?? [];
+        const snapshot = {
+          content: old.content, citations: old.citations ?? [], steps: old.steps ?? [],
+          agent_mode: old.agent_mode ?? null, created_at: old.created_at,
+        };
+        serverMessages[ai] = {
+          ...old,
+          content: "deep dive verified answer",
+          agent_mode: "agentic",
+          previous_answers: [...prior, snapshot],
+        };
+      }
+      return sseResponse([
+        frame("meta", { agent_mode: "agentic" }),
+        frame("step", { trace_step: { id: "j1", kind: "verification", label: "Checking answer against sources", role: "verifier", status: "done", duration_ms: 1200, verdict: "pass" } }),
+        frame("token", { delta: "deep dive verified answer" }),
+        frame("sources", { citations: [] }),
+        frame("done", { grounded: true, agent_mode: "agentic" }),
+      ]);
+    }
+    if (url.includes("/threads/t/messages") || url.includes("/threads/t1/messages")) {
+      return new Response(JSON.stringify(serverMessages), { status: 200 });
+    }
+    if (url.includes("/api/v1/chat/threads")) {
+      return new Response(JSON.stringify([
+        { id: "t1", title: "prior", created_at: "2026-06-14T00:00:00Z", updated_at: "2026-06-14T00:00:03Z", message_count: serverMessages.length },
+      ]), { status: 200 });
+    }
+    return new Response("[]", { status: 200 });
+  });
+  return { fetchMock, streamBodies, deleteUrls };
+}
+
+test("Deep dive re-runs a turn in place as versions, hides button after Agentic and keeps later turns", async () => {
+  const { fetchMock, streamBodies, deleteUrls } = stubDeepDiveThread([
+    { id: "u1", role: "user", content: "first question", created_at: "2026-06-14T00:00:00Z" },
+    { id: "a1", role: "assistant", content: "wrong v1 answer", agent_mode: "auto", created_at: "2026-06-14T00:00:01Z" },
+    { id: "u2", role: "user", content: "second question", created_at: "2026-06-14T00:00:02Z" },
+    { id: "a2", role: "assistant", content: "second answer untouched", agent_mode: "auto", created_at: "2026-06-14T00:00:03Z" },
+  ]);
+  vi.stubGlobal("fetch", fetchMock);
+  render(<ChatPanel />);
+  await waitFor(() => expect(screen.getByText("prior")).toBeInTheDocument());
+  await userEvent.click(screen.getByText("prior"));
+  await waitFor(() => expect(screen.getByText("second question")).toBeInTheDocument());
+
+  const buttons = screen.getAllByRole("button", { name: "Deep dive" });
+  expect(buttons).toHaveLength(2);
+  await userEvent.click(buttons[0]);
+
+  await waitFor(() => expect(screen.getByText(/deep dive verified answer/)).toBeInTheDocument());
+  expect(streamBodies).toHaveLength(1);
+  expect(streamBodies[0].target_user_message_id).toBe("u1");
+  expect(streamBodies[0].force_agentic).toBe(true);
+  expect(streamBodies[0].agent_mode).toBe("agentic");
+  expect(deleteUrls).toEqual([]); // later turns never deleted
+  expect(screen.getByText("second answer untouched")).toBeInTheDocument();
+  expect(screen.queryByText("wrong v1 answer")).not.toBeInTheDocument();
+  // Turn 0 ran Agentic -> its button hidden; turn 1 still offers Deep dive.
+  expect(screen.getAllByRole("button", { name: "Deep dive" })).toHaveLength(1);
+
+  const pager = screen.getByRole("group", { name: "Answer versions" });
+  expect(pager).toHaveTextContent("2/2");
+
+  await userEvent.click(screen.getByRole("button", { name: "Previous answer version" }));
+  expect(screen.getByText(/wrong v1 answer/)).toBeInTheDocument();
+  expect(screen.queryByText(/deep dive verified answer/)).not.toBeInTheDocument();
+  expect(pager).toHaveTextContent("1/2");
+
+  await userEvent.click(screen.getByRole("button", { name: "Next answer version" }));
+  expect(screen.getByText(/deep dive verified answer/)).toBeInTheDocument();
+});
+
+test("Resume restores previous_answers versions and hides Deep dive on agentic turns", async () => {
+  const { fetchMock } = stubDeepDiveThread([
+    { id: "u1", role: "user", content: "only question", created_at: "2026-06-14T00:00:00Z" },
+    {
+      id: "a1", role: "assistant", content: "agentic verified answer", agent_mode: "agentic",
+      previous_answers: [{ content: "old non-agentic answer", citations: [], agent_mode: "auto" }],
+      created_at: "2026-06-14T00:00:01Z",
+    },
+  ]);
+  vi.stubGlobal("fetch", fetchMock);
+  render(<ChatPanel />);
+  await waitFor(() => expect(screen.getByText("prior")).toBeInTheDocument());
+  await userEvent.click(screen.getByText("prior"));
+  await waitFor(() => expect(screen.getByText("agentic verified answer")).toBeInTheDocument());
+
+  expect(screen.queryByRole("button", { name: "Deep dive" })).not.toBeInTheDocument();
+  const pager = screen.getByRole("group", { name: "Answer versions" });
+  expect(pager).toHaveTextContent("2/2");
+  await userEvent.click(screen.getByRole("button", { name: "Previous answer version" }));
+  expect(screen.getByText("old non-agentic answer")).toBeInTheDocument();
+});
+
+test("Cmd/Ctrl+Shift+Enter sends composer text with force_agentic and clears composer", async () => {
+  vi.stubGlobal("fetch", stubChat(() =>
+    sseResponse([frame("meta", {}), frame("token", { delta: "Agentic answer" }), frame("done", { grounded: true, agent_mode: "agentic" })]),
+  ));
+  const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+  render(<ChatPanel />);
+  const input = screen.getByLabelText("Question");
+  await userEvent.type(input, "force this question");
+  fireEvent.keyDown(window, { key: "Enter", ctrlKey: true, shiftKey: true });
+
+  await waitFor(() => expect(screen.getByText(/Agentic answer/)).toBeInTheDocument());
+  expect(input).toHaveValue("");
+  const streamCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/api/v1/chat/stream"));
+  expect(streamCalls.length).toBe(1);
+  const body = JSON.parse(String(streamCalls[0][1]?.body)) as Record<string, unknown>;
+  expect(body.force_agentic).toBe(true);
+  expect(body.agent_mode).toBe("agentic");
+});
+
+test("'!' prefix strips marker and forces Agentic with force_agentic", async () => {
+  vi.stubGlobal("fetch", stubChat(() =>
+    sseResponse([frame("meta", {}), frame("token", { delta: "Bang answer" }), frame("done", { grounded: true, agent_mode: "agentic" })]),
+  ));
+  const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+  render(<ChatPanel />);
+  const input = screen.getByLabelText("Question");
+  await userEvent.type(input, "!find passport");
+  await userEvent.keyboard("{Enter}");
+
+  await waitFor(() => expect(screen.getByText(/Bang answer/)).toBeInTheDocument());
+  const streamCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/api/v1/chat/stream"));
+  const body = JSON.parse(String(streamCalls[0][1]?.body)) as Record<string, unknown>;
+  expect(body.question).toBe("find passport");
+  expect(body.force_agentic).toBe(true);
+  expect(body.agent_mode).toBe("agentic");
+  expect(screen.getByText("find passport")).toBeInTheDocument();
+});
+
+test("Failed Deep dive stream keeps the previous answer and does not create a version", async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.endsWith("/api/v1/chat/stream")) {
+      return new Response("boom", { status: 500 });
+    }
+    if (url.includes("/threads/t1/messages")) {
+      return new Response(JSON.stringify([
+        { id: "u1", role: "user", content: "q1", created_at: "2026-06-14T00:00:00Z" },
+        { id: "a1", role: "assistant", content: "original answer safe", agent_mode: "auto", created_at: "2026-06-14T00:00:01Z" },
+      ]), { status: 200 });
+    }
+    if (url.includes("/api/v1/chat/threads")) {
+      return new Response(JSON.stringify([
+        { id: "t1", title: "prior", created_at: "2026-06-14T00:00:00Z", updated_at: "2026-06-14T00:00:03Z", message_count: 2 },
+      ]), { status: 200 });
+    }
+    return new Response("[]", { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<ChatPanel />);
+  await waitFor(() => expect(screen.getByText("prior")).toBeInTheDocument());
+  await userEvent.click(screen.getByText("prior"));
+  await waitFor(() => expect(screen.getByText("original answer safe")).toBeInTheDocument());
+
+  await userEvent.click(screen.getByRole("button", { name: "Deep dive" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Deep dive" })).toBeInTheDocument());
+  expect(screen.getByText("original answer safe")).toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Answer versions" })).not.toBeInTheDocument();
+});

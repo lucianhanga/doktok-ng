@@ -154,8 +154,13 @@ Steps before the answer body starts:
 
 Exact numerical questions are handled in SQL, never by counting top-k passages. `_try_structured(question,
 http_request, tenant_id, history, answer_language)` runs on **both** `/api/v1/chat` and
-`/api/v1/chat/stream` and for **all chat levels** (Simple `auto`, Quick, Deep and Agentic) after thread
-history loading and before `_level_events`:
+`/api/v1/chat/stream` after thread history loading and before `_level_events` — **except** when it is
+explicitly bypassed (#1151): explicit `agent_mode="agentic"` (or legacy `"agent"`/`"multi"` explicitly
+sent), `force_agentic=true` / `!` prefix, `target_user_message_id` manual retries, and rejection feedback
+follow-ups with prior assistant turns all bypass the SQL shortcut so they can reach Agentic/tools.
+Specific-kind `extremum` plans (e.g. *last passport*) now match kind on title/filename rather than
+full-text mentions of "passport number", enrich `semantic_criteria` with kind/country criteria and
+exclude terms so Tier B LLM judge verification always runs before picking #1.
 
 1. **Unified document aggregate (`_try_document_aggregate`):** handles corpus **count**, exhaustive
    **list**, **extremum** (first/last/top-N) and **group_count** (person/month/year/category) in DE, EN
@@ -572,6 +577,55 @@ Typical LLM calls per turn:
 
 ---
 
+### 8.1 Verified auto-escalation and manual "Deep dive" (#1151, #1152)
+
+**Automatic heavy-process triggers in Simple `auto` cascade (`core/doktok_core/chat/escalation.py`):**
+- **Stage 1 search plan enrichment:** `SearchPlan` adds `intent_kind` (`fact_qa`, `document_lookup`,
+  `count_or_enumeration`, `multi_hop`), `exclude_entities`, `doc_type`, `country_or_issuer`, `recency`.
+  The prompt forbids putting negated names into positive search phrases (they go to `exclude_entities`,
+  also stripped from `entities` by the parser); hits dominated by excluded people without the target
+  person are filtered out. `intent_kind == "multi_hop"` routes straight to Agentic after understand.
+- **Deterministic draft verification gate (`draft_gate_failure`):** runs with **zero extra LLM calls**
+  on Fast and Deep drafts, checking only the spans of hits actually cited by `[n]` (`hits[n-1]`):
+  long numeric identifiers (>=6 digits, non-date) must appear in cited text; cited text must contain a
+  target person name token (not only another family member); passport queries require a passport term
+  in cited text. A failed gate overrides the model's self-reported `pass` marker and auto-escalates
+  (step detail shows *Verification gate failed (identifier/owner/kind check) → auto-escalating.*).
+- **Conversation rejection streaks (EN/DE/RO):** `is_rejection_feedback` / `rejection_streak` detect
+  user corrections (*"this is the german one"*, *"belongs to Magdalena and not Viviana"*, DE *falsch /
+  nicht … sondern*, RO *greșit / nu asta*). **Streak 1** skips SQL shortcut and Fast early-return and
+  runs Deep corrective with previously cited rejected document IDs excluded; **streak >= 2** goes
+  straight to Agentic (`route` step *Escalated to Agentic (repeated correction)*).
+- **Inner Agentic steps preserved:** Stage 7 keeps its outer step lifecycle but forwards inner
+  `step_start` and `step` events, so tool calls and judge (`verification`, `role="verifier"`) steps with
+  real durations, verdicts and token counts are persisted and shown by the existing UI components.
+
+**Manual triggers (no re-prompting):**
+- **`force_agentic: true`** (or **`!` prefix** on the question — server strips `!` and 400s on bare `!`)
+  forces `level="agentic"` and the manual heavy budget: `max(6)` tool rounds, `max(18)` LLM calls,
+  `max(150s)` wall clock. `agent_mode` is reported on SSE `meta`/`done` and persisted on messages.
+- **`target_user_message_id` on `POST /api/v1/chat/stream`** (requires `thread_id`, `incognito=false`):
+  re-runs the stored user message without appending a new user row and without re-titling; history comes
+  from messages before it, and the last 6 subsequent user corrections plus rejected document IDs are
+  passed to drafts/Agentic as `extra_context`. On successful, non-aborted, non-empty completion the
+  following assistant row is updated in place via `ChatThreadRepository.replace_message_with_version`,
+  which pushes its prior snapshot onto **`previous_answers`** (`jsonb`, capped at the newest **9**,
+  oldest→newest) while keeping row position and original `created_at` (migration `0067` adds
+  `chat_messages.agent_mode` and `chat_messages.previous_answers`). Failed/aborted retries never
+  overwrite the prior answer. Display order for the UI version list is `[...previous_answers, current]`.
+
+**Frontend (`ChatPanel.tsx`, `api.ts`):**
+- A thin native-token **`Deep dive`** button renders in the answer footer (`.chat-inv-footer` after
+  sources/usage) in both Simple and Advanced on finished turns that have not already run Agentic (if any
+  version has `agent_mode === "agentic"`, the button is hidden; turns that auto-escalated to Agentic also
+  record `agent_mode="agentic"` and hide it).
+- Multiple versions show a small **`‹ 2/2 ›`** switcher on the same turn — purely local selection of
+  which `ExchangeVersion` renders in the unchanged `ChatSpineLadder` / `ChatNarrationStream` / sources
+  components; later turns are never deleted.
+- **`⌘/Ctrl+Shift+Enter`** in Chat: with composer text, sends it as a new forced-Agentic turn; with empty
+  composer, runs Deep dive on the most recent non-Agentic turn. Typing **`!`** at the start of a message
+  also forces Agentic. While retry streams, its live steps/answer overlay that turn's slot in place.
+
 ## 9. SSE protocol reference
 
 SSE frames are formatted by `_sse` in `chat.py` as `event: <type>\ndata: <json>\n\n` (the UI parser
@@ -580,7 +634,7 @@ skipping them).
 
 | Event | Emitted by | Payload highlights | Persisted / UI role |
 | --- | --- | --- | --- |
-| `meta` | Pipelines / shortcuts | `rewritten_query`, `filters` | UI filter/rewrite pills; turn shell |
+| `meta` | Pipelines / shortcuts | `rewritten_query`, `filters`, optional `agent_mode` | UI filter/rewrite pills; turn shell |
 | `step_start` | Pipelines, Agentic tools, Judge | `trace_step` (`status="running"`), `delta` | Live step row with timer (not persisted alone) |
 | `step_progress` | Agentic draft / step updates; Simple auto-cascade stages 5–6 drafts and stage 7 tool/judge lines | `step_id`, `delta` | Live step body text (Simple spine shows it live, markers stripped; not persisted alone) |
 | `step` | Completed stage / tool / judge | `trace_step` (`status`, `duration_ms`, summaries, `hit_count`, token usage), `verdict` | Appended to persisted `steps` list (once per step) |
@@ -590,12 +644,13 @@ skipping them).
 | `ranking` | Pipelines before `sources` | `ranking: RankedChunk[]` | Saved on message (Advanced diagnostics) |
 | `sources` | End of turn / shortcuts (in Simple auto-cascade: once — early exit, draft pass or deduplicated stage 7) | `citations: Citation[]` (with `cited` flags) | Simple R2 Document Bucket (or *Answered from memory* note when empty) / Advanced S1 source cards + clickable inline `[n]`; saved on message |
 | `metrics` | Just before `done` | `TurnMetrics` (`total_ms`, `prompt_tokens`, `answer_tokens`, `reasoning_ms`, etc.) | Saved on message |
-| `done` | Terminal success frame | `grounded: bool` | Completes turn (`grounded=false` on refusal/error/unverified) |
+| `done` | Terminal success frame (emitted after persistence, exactly one per turn) | `grounded: bool`, `agent_mode` (`structured` / `auto` / `quick` / `deep` / `agentic`) | Completes turn (`grounded=false` on refusal/error/unverified); records effective pipeline |
 | `error` | Router/pipeline catch-all | `message` | User-safe error banner; followed by `done(grounded=false)`; semaphore released |
 
 Message persistence: assistant rows store `content`, `reasoning`, `citations`, `ranking`, `metrics`,
-`steps` (completed steps only) and `memories` (`jsonb`, migration `0063`), so reopening a thread or
-opening `#/chat?thread=<id>` restores the same answer, trace and memory chips.
+`steps` (completed steps only), `memories` (`jsonb`, migration `0063`), `agent_mode` and
+`previous_answers` (`jsonb`, migration `0067`), so reopening a thread or opening `#/chat?thread=<id>`
+restores the active answer, earlier versions, trace and memory chips.
 
 ---
 

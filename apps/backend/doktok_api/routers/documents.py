@@ -35,6 +35,7 @@ from doktok_contracts.schemas import (
     AuditEventType,
     Category,
     Document,
+    DocumentActivityPage,
     DocumentContent,
     DocumentContentMeta,
     DocumentDetail,
@@ -73,7 +74,7 @@ from doktok_core.documents.artifacts import (
 from doktok_core.features.catalog import FEATURE_CATALOG, FEATURE_GROUPS_BY_ID
 from doktok_core.features.telemetry import build_processing_summary, build_processing_telemetry
 from doktok_core.knowledge_graph.manual_links import MANUAL_DOC_PREDICATES
-from doktok_core.security.roles import Role
+from doktok_core.security.roles import Role, role_at_least
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
@@ -95,6 +96,11 @@ from doktok_api.dependencies import (
     get_tenant_registry,
     resolve_caller_role,
 )
+from doktok_api.document_activity import (
+    ChatCitationSource,
+    build_document_activity_page,
+    get_chat_citation_source,
+)
 from doktok_api.ratelimit import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -110,6 +116,7 @@ Features = Annotated[FeatureRepository, Depends(get_feature_repository)]
 Categories = Annotated[CategoryRepository, Depends(get_category_repository)]
 Jobs = Annotated[IngestionJobRepository, Depends(get_job_repository)]
 Audit = Annotated[AuditLogRepository, Depends(get_audit_repository)]
+ChatCitations = Annotated[ChatCitationSource, Depends(get_chat_citation_source)]
 Records = Annotated[RecordRepository, Depends(get_record_repository)]
 Kg = Annotated[KnowledgeGraphRepository, Depends(get_knowledge_graph_repository)]
 
@@ -453,6 +460,35 @@ def get_document_detail(
         chunk_count=chunk_count,
         extraction=extraction,
         tags=tag_repo.list_for_document(tenant.tenant_id, document_id),
+    )
+
+
+@router.get("/{document_id}/activity", response_model=DocumentActivityPage)
+def get_document_activity(
+    document_id: str,
+    request: Request,
+    tenant: Tenant,
+    repo: Repo,
+    audit: Audit,
+    chat_citations: ChatCitations,
+    category: Annotated[Literal["all", "processing", "access", "edits", "chat"], Query()] = "all",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> DocumentActivityPage:
+    """Merged audit + chat-citation timeline for one document (#1096)."""
+    if repo.get(tenant.tenant_id, document_id) is None:
+        raise HTTPException(status_code=404, detail="document not found")
+
+    user_id = tenant.user_id if tenant.user_id else None
+    is_admin = user_id is not None and role_at_least(
+        resolve_caller_role(request, tenant), Role.ADMIN
+    )
+    events = audit.list_events(tenant.tenant_id, document_id=document_id, limit=1000, offset=0)
+    chat_items = chat_citations.list_for_document(
+        tenant.tenant_id, document_id, user_id=user_id, is_admin=is_admin, limit=1000
+    )
+    return build_document_activity_page(
+        events, chat_items, category=category, limit=limit, offset=offset
     )
 
 
@@ -1677,6 +1713,7 @@ def get_document_file(
     document_id: str,
     tenant: Tenant,
     repo: Repo,
+    audit: Audit,
     variant: Annotated[Literal["original", "normalized"], Query()] = "original",
     disposition: Annotated[Literal["inline", "attachment"], Query()] = "inline",
 ) -> FileResponse:
@@ -1685,6 +1722,7 @@ def get_document_file(
     Untrusted active content (HTML/SVG/JS or quarantined docs) is NEVER rendered inline on the UI
     origin: forced to attachment + application/octet-stream with CSP sandbox and nosniff (#1135).
     """
+    requested_attachment = disposition == "attachment"
     document = repo.get(tenant.tenant_id, document_id)
     if document is None or not document.storage_path:
         raise HTTPException(status_code=404, detail="document not found")
@@ -1702,6 +1740,18 @@ def get_document_file(
         media_type = "application/octet-stream"
         disposition = "attachment"
         headers["Content-Security-Policy"] = "sandbox"
+    if requested_attachment:
+        bucket = int(datetime.now(UTC).timestamp()) // _VIEW_DEDUP_SECONDS
+        record_activity(
+            audit,
+            tenant.tenant_id,
+            AuditEventType.DOCUMENT_DOWNLOADED,
+            actor=actor_identity(tenant),
+            actor_kind="user",
+            document_id=document_id,
+            details={"filename": document.original_filename, "variant": variant},
+            event_id=f"dl-{tenant.tenant_id}-{document_id}-{bucket}",
+        )
     return FileResponse(
         path,
         media_type=media_type,

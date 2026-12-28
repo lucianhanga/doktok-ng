@@ -11,6 +11,7 @@ export interface EntityTypeMeta {
 export const ENTITY_TYPE_META: Record<string, EntityTypeMeta> = {
   PERSON: { label: "Person", color: "#1d6fa8", badge: "P" },
   ORG: { label: "Organization", color: "#7c3aed", badge: "O" },
+  VEHICLE: { label: "Vehicle", color: "#4f46e5", badge: "V" },
   GPE: { label: "Place", color: "#0d7d7d", badge: "G" },
   LOCATION: { label: "Location", color: "#0f766e", badge: "L" },
   EMAIL: { label: "Email", color: "#c2410c", badge: "E" },

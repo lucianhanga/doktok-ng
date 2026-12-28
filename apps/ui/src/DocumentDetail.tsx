@@ -44,6 +44,7 @@ import {
 import { AuthImg } from "./AuthImg";
 import { downloadFile, openInNewTab } from "./authMedia";
 import { isDocumentStarred, subscribeBucketPrefs, toggleDocumentFavorite } from "./chatBucketPrefs";
+import { DocumentKgLinksPanel } from "./DocumentKgLinksPanel";
 import { DocumentPreviewModal } from "./DocumentPreviewModal";
 import { useBackLayer } from "./backLayers";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";
@@ -1822,6 +1823,7 @@ export function DocumentDetail({
 
                     {t.key === "entities" && (
                       <div className="doc-section">
+                        <DocumentKgLinksPanel documentId={id} canWrite={canWrite} />
                         {data.entities.total === 0 ? (
                           <p className="empty">No entities extracted.</p>
                         ) : (
@@ -1912,6 +1914,9 @@ export function DocumentDetail({
                             >
                               {noteSaving ? "Adding…" : "Add note"}
                             </button>
+                            <p className="muted help-text">
+                              Notes are indexed — add plate numbers, correct spellings or keywords to make this document easier to find in Search and Chat.
+                            </p>
                           </div>
                         )}
                         {noteError && (

@@ -7,6 +7,7 @@ import { useInterval } from "./hooks";
 import { loadJSON, removeKey, saveJSON } from "./persist";
 
 const PAGE_SIZE = 100;
+const MAX_PAGE_SIZE = 500;
 const FILTERS_KEY = "doktok.activity.filters";
 const TABLE_KEY = "doktok.activity.table";
 
@@ -121,6 +122,8 @@ export function ActivityPanel({
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [resetNonce, setResetNonce] = useState(0);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [moreError, setMoreError] = useState<string | null>(null);
 
   // Remember filters across tab switches / reloads.
   useEffect(() => {
@@ -137,34 +140,85 @@ export function ActivityPanel({
   // How many rows are currently loaded; the live refresh re-fetches exactly this window so paging
   // position is preserved while new events still appear at the top.
   const loadedCount = useRef(PAGE_SIZE);
+  const eventsRef = useRef<AuditEvent[]>([]);
+  const loadedOnceRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refresh = useCallback(() => {
-    const count = loadedCount.current;
-    fetchActivity({ limit: count })
-      .then((events) => {
-        loadedCount.current = Math.max(PAGE_SIZE, events.length);
-        setHasMore(events.length === count);
-        setState({ kind: "ok", events });
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    const count = Math.max(PAGE_SIZE, loadedCount.current);
+    const requests: Promise<AuditEvent[]>[] = [];
+    for (let offset = 0; offset < count; offset += MAX_PAGE_SIZE) {
+      requests.push(fetchActivity({ limit: Math.min(MAX_PAGE_SIZE, count - offset), offset }));
+    }
+    Promise.all(requests)
+      .then((pages) => {
+        if (!mountedRef.current) return;
+        const seen = new Set<string>();
+        const merged: AuditEvent[] = [];
+        for (const page of pages) {
+          for (const e of page) {
+            if (!seen.has(e.id)) {
+              seen.add(e.id);
+              merged.push(e);
+            }
+          }
+        }
+        loadedCount.current = Math.max(PAGE_SIZE, merged.length);
+        eventsRef.current = merged;
+        loadedOnceRef.current = true;
+        setHasMore(merged.length >= count);
+        setRefreshError(null);
+        setState({ kind: "ok", events: merged });
       })
-      .catch((err: unknown) =>
-        setState({ kind: "error", message: err instanceof Error ? err.message : "unknown error" }),
-      );
+      .catch((err: unknown) => {
+        if (!mountedRef.current) return;
+        const message = err instanceof Error ? err.message : "unknown error";
+        if (loadedOnceRef.current) {
+          setRefreshError(message);
+        } else {
+          setState({ kind: "error", message });
+        }
+      })
+      .finally(() => {
+        inFlightRef.current = false;
+      });
   }, []);
 
   const loadMore = useCallback(() => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoadingMore(true);
-    fetchActivity({ limit: PAGE_SIZE, offset: loadedCount.current })
+    setMoreError(null);
+    fetchActivity({ limit: PAGE_SIZE, offset: eventsRef.current.length })
       .then((next) => {
-        setState((prev) => {
-          const existing = prev.kind === "ok" ? prev.events : [];
-          const seen = new Set(existing.map((e) => e.id));
-          const merged = [...existing, ...next.filter((e) => !seen.has(e.id))];
-          loadedCount.current = merged.length;
-          return { kind: "ok", events: merged };
-        });
+        if (!mountedRef.current) return;
+        const existing = eventsRef.current;
+        const seen = new Set(existing.map((e) => e.id));
+        const merged = [...existing, ...next.filter((e) => !seen.has(e.id))];
+        loadedCount.current = merged.length;
+        eventsRef.current = merged;
+        loadedOnceRef.current = true;
+        setState({ kind: "ok", events: merged });
         setHasMore(next.length === PAGE_SIZE);
       })
-      .finally(() => setLoadingMore(false));
+      .catch((err: unknown) => {
+        if (!mountedRef.current) return;
+        setMoreError(err instanceof Error ? err.message : "unknown error");
+      })
+      .finally(() => {
+        inFlightRef.current = false;
+        if (mountedRef.current) setLoadingMore(false);
+      });
   }, []);
 
   useEffect(refresh, [refresh]);
@@ -323,6 +377,11 @@ export function ActivityPanel({
       {state.kind === "ok" && events.length === 0 && (
         <p className="empty">No activity yet. Ingest a document to see its timeline here.</p>
       )}
+      {state.kind === "ok" && refreshError && (
+        <p role="status" className="status-error activity-refresh-note">
+          Refresh failed (showing last loaded activity): {refreshError}
+        </p>
+      )}
       {state.kind === "ok" && events.length > 0 && (
         <>
           <DataTable<AuditEvent>
@@ -347,6 +406,14 @@ export function ActivityPanel({
               </button>
             )}
           </div>
+          {moreError && (
+            <p role="status" className="status-error activity-more-error">
+              Could not load more: {moreError}{" "}
+              <button type="button" onClick={loadMore} disabled={loadingMore}>
+                Retry more
+              </button>
+            </p>
+          )}
         </>
       )}
     </section>

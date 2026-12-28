@@ -737,10 +737,12 @@ function DocumentTagsRow({
   docId,
   initialTags,
   canEdit,
+  onMutated,
 }: {
   docId: string;
   initialTags: { id: string; name: string; color: string }[];
   canEdit: boolean;
+  onMutated?: () => void;
 }) {
   const [tags, setTags] = useState(initialTags);
   const [allTags, setAllTags] = useState<TagOut[] | null>(null);
@@ -771,10 +773,12 @@ function DocumentTagsRow({
     const prev = tags;
     setTags((cur) => cur.filter((t) => t.id !== tag.id));
     setError(null);
-    unassignDocumentTag(docId, tag.id).catch((e: unknown) => {
-      setTags(prev);
-      setError(e instanceof Error ? e.message : "could not remove the tag");
-    });
+    unassignDocumentTag(docId, tag.id)
+      .then(() => onMutated?.())
+      .catch((e: unknown) => {
+        setTags(prev);
+        setError(e instanceof Error ? e.message : "could not remove the tag");
+      });
   }
 
   async function addTag(tag: { id: string; name: string; color: string }) {
@@ -785,6 +789,7 @@ function DocumentTagsRow({
     setError(null);
     try {
       await assignDocumentTag(docId, tag.id);
+      onMutated?.();
     } catch (e) {
       setTags(prev);
       setError(e instanceof Error ? e.message : "could not add the tag");
@@ -968,6 +973,7 @@ export function DocumentDetail({
   const [metaSaving, setMetaSaving] = useState(false);
   const [metaError, setMetaError] = useState<string | null>(null);
   const [metaErrorField, setMetaErrorField] = useState<"location" | "document_date" | null>(null);
+  const [activityRefreshNonce, setActivityRefreshNonce] = useState(0);
 
   const load = useCallback(
     (signal?: AbortSignal) => {
@@ -1090,6 +1096,7 @@ export function DocumentDetail({
       .then((n) => {
         setNotes((cur) => [n, ...(cur ?? [])]);
         setNoteDraft("");
+        setActivityRefreshNonce((n) => n + 1);
       })
       .catch((e: unknown) =>
         setNoteError(e instanceof Error ? e.message : "could not add the note"),
@@ -1099,7 +1106,10 @@ export function DocumentDetail({
 
   function removeNote(noteId: string) {
     deleteDocumentNote(id, noteId)
-      .then(() => setNotes((cur) => (cur ?? []).filter((n) => n.id !== noteId)))
+      .then(() => {
+        setNotes((cur) => (cur ?? []).filter((n) => n.id !== noteId));
+        setActivityRefreshNonce((n) => n + 1);
+      })
       .catch((e: unknown) =>
         setNoteError(e instanceof Error ? e.message : "could not delete the note"),
       );
@@ -1191,6 +1201,7 @@ export function DocumentDetail({
       .then((updated) => {
         setData((d) => (d ? { ...d, document: { ...d.document, ...updated } } : d));
         setRenaming(false);
+        setActivityRefreshNonce((n) => n + 1);
       })
       .catch((err: unknown) =>
         setRenameError(err instanceof Error ? err.message : "could not rename"),
@@ -1239,6 +1250,7 @@ export function DocumentDetail({
         setMetaEditing(null);
         setMetaError(null);
         setMetaErrorField(null);
+        setActivityRefreshNonce((n) => n + 1);
       })
       .catch((err: unknown) => {
         setMetaErrorField(field);
@@ -1835,6 +1847,7 @@ export function DocumentDetail({
           docId={doc.id}
           initialTags={data.tags ?? []}
           canEdit={canWrite}
+          onMutated={() => setActivityRefreshNonce((n) => n + 1)}
         />
         {lowTrustMessages.length > 0 && (
           <p role="status" aria-live="polite" className="trust-strip dv-trust-strip">
@@ -2397,6 +2410,8 @@ export function DocumentDetail({
               documentId={id}
               mode={mode}
               variant={isPhone ? "spine" : "dayGroups"}
+              active={tab === "activity"}
+              refreshNonce={activityRefreshNonce}
             />
           </div>
         );

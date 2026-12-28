@@ -18,6 +18,7 @@ import {
   revokeAdminToken,
   setAdminUserRole,
 } from "./api";
+import { UserHistoryPanel } from "./UserHistoryPanel";
 
 const ROLES = ["viewer", "editor", "admin"] as const;
 
@@ -243,6 +244,7 @@ export function AdminPanel() {
     onConfirm: () => void;
   } | null>(null);
   const [resetFor, setResetFor] = useState<AdminUser | null>(null);
+  const [historyFor, setHistoryFor] = useState<AdminUser | null>(null);
 
   // Invite panel
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -603,6 +605,14 @@ export function AdminPanel() {
                     >
                       {u.status === "deactivated" ? "Reactivate" : "Deactivate"}
                     </button>
+                    <button
+                      type="button"
+                      className="link-button"
+                      aria-expanded={historyFor?.id === u.id}
+                      onClick={() => setHistoryFor((prev) => (prev?.id === u.id ? null : u))}
+                    >
+                      History
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -701,6 +711,14 @@ export function AdminPanel() {
         </div>
       )}
 
+      {historyFor && (
+        <Dialog
+          title={`History — ${historyFor.display_name || historyFor.email}`}
+          onCancel={() => setHistoryFor(null)}
+        >
+          <UserHistoryPanel userId={historyFor.id} userLabel={historyFor.email} />
+        </Dialog>
+      )}
       {resetFor && (
         <ResetPasswordDialog
           user={resetFor}

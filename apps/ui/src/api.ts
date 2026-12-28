@@ -274,8 +274,15 @@ export interface SearchHit {
   score: number;
 }
 
-export async function search(query: string, signal?: AbortSignal): Promise<SearchHit[]> {
-  const response = await fetch(`/api/v1/search?q=${encodeURIComponent(query)}`, { signal });
+export async function search(
+  query: string,
+  signal?: AbortSignal,
+  options?: { record?: boolean; incognito?: boolean },
+): Promise<SearchHit[]> {
+  const params = new URLSearchParams({ q: query });
+  if (options?.record !== undefined) params.set("record", String(options.record));
+  if (options?.incognito !== undefined) params.set("incognito", String(options.incognito));
+  const response = await fetch(`/api/v1/search?${params.toString()}`, { signal });
   if (!response.ok) {
     throw new Error(`Search request failed: ${response.status}`);
   }

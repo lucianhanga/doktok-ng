@@ -53,7 +53,7 @@ def rotate_source(data: bytes, mime: str | None, degrees: int) -> bytes:
 # a legit long scan can exhaust the worker's memory cgroup when every page PNG is held in memory.
 MAX_PAGE_PIXELS = 50_000_000  # ~150 MB RGB per page; larger pages are downscaled to fit
 MAX_TOTAL_PNG_BYTES = 1_000_000_000  # legacy whole-document PNG list cap
-MAX_WINDOW_PNG_BYTES = 256_000_000  # per-window PNG buffer cap for bounded-memory OCR (#932)
+MAX_WINDOW_PNG_BYTES = 256_000_000  # per-window byte budget (max of PNG size & w*h*3 RGB) (#932)
 MIN_EFFECTIVE_DPI = 25  # below this OCR is useless; fail the document instead
 
 
@@ -103,10 +103,12 @@ class PyMuPdfRenderer:
                 zoom = _bounded_zoom(page.rect, dpi)
                 pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
                 data = pix.tobytes("png")
-                total_bytes += len(data)
+                # Flat-color giant pages compress to tiny PNGs but decode into huge RGB buffers;
+                # budget uncompressed RGB estimate (w*h*3) as well as PNG bytes (#1221).
+                total_bytes += max(len(data), pix.width * pix.height * 3)
                 if total_bytes > MAX_WINDOW_PNG_BYTES:
                     raise RenderLimitExceededError(
-                        f"render window exceeds {MAX_WINDOW_PNG_BYTES} PNG bytes"
+                        f"render window exceeds {MAX_WINDOW_PNG_BYTES} byte budget (PNG/RGB)"
                     )
                 out[i] = data
         return out

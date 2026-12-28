@@ -509,9 +509,9 @@ def build_services(
             orient_vote=True,  # reliable 4-way 90/180/270 orientation (slower, ~4x per page)
             enable_mkldnn=settings.ocr_enable_mkldnn,
         )
-    # Live-reload OCR parallelism from Settings (M7.6): the worker calls this between ingest scans
-    # (no OCR in flight) to resize the PaddleOCR pool without a restart. Paddle-only; the Ollama OCR
-    # path has no predictor pool to resize.
+    # Live-reload OCR parallelism from Settings (M7.6): the worker calls this between ingest scans.
+    # Pool swap + drain are non-blocking and safe while staged OCR is active; extract lane WIP
+    # limits and per-doc ocr_concurrency remain fixed at the startup value until process restart.
     ocr_reload: Callable[[], None] | None = None
     if isinstance(ocr_extractor, PaddleOcr | RapidOcr):
         resizable = ocr_extractor

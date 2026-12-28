@@ -99,26 +99,43 @@ def test_entity_documents_are_paginated(tmp_path: Path) -> None:
     client, _ = _client(tmp_path, mention_docs=5)
     resp = client.get("/api/v1/entities/e1/documents?limit=2", headers=AUTH)
     assert resp.status_code == 200
-    assert len(resp.json()) == 2
+    body = resp.json()
+    assert body["total"] == 5
+    assert len(body["items"]) == 2
+
+
+def test_entity_documents_offset_pages_have_exact_total(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path, mention_docs=7)
+    p1 = client.get("/api/v1/entities/e1/documents?limit=3&offset=0", headers=AUTH).json()
+    p2 = client.get("/api/v1/entities/e1/documents?limit=3&offset=3", headers=AUTH).json()
+    p3 = client.get("/api/v1/entities/e1/documents?limit=3&offset=6", headers=AUTH).json()
+    assert p1["total"] == p2["total"] == p3["total"] == 7
+    ids = [d["id"] for p in (p1, p2, p3) for d in p["items"]]
+    assert len(ids) == len(set(ids)) == 7
+    assert len(p3["items"]) == 1
 
 
 def test_entity_documents_default_page_returns_all(tmp_path: Path) -> None:
     client, _ = _client(tmp_path, mention_docs=5)
     resp = client.get("/api/v1/entities/e1/documents", headers=AUTH)
     assert resp.status_code == 200
-    assert len(resp.json()) == 5
+    body = resp.json()
+    assert len(body["items"]) == 5
+    assert body["total"] == 5
 
 
 def test_entity_documents_are_batch_fetched(tmp_path: Path) -> None:
     client, docs = _client(tmp_path, mention_docs=3)
     resp = client.get("/api/v1/entities/e1/documents", headers=AUTH)
     assert resp.status_code == 200
-    assert {d["id"] for d in resp.json()} == {"d0", "d1", "d2"}
+    body = resp.json()
+    assert {d["id"] for d in body["items"]} == {"d0", "d1", "d2"}
+    assert body["total"] == 3
     assert docs.get_calls == 0  # no N+1: every document came from the single batched fetch
 
 
 def test_mentions_dedup_documents(tmp_path: Path) -> None:
     client, _ = _client(tmp_path, mention_docs=3)
     resp = client.get("/api/v1/entities/e1/documents", headers=AUTH)
-    ids = [d["id"] for d in resp.json()]
+    ids = [d["id"] for d in resp.json()["items"]]
     assert len(ids) == len(set(ids))

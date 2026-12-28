@@ -98,6 +98,7 @@ export const MAX_THUMBNAIL_CONCURRENCY = 5;
 export const THUMBNAIL_TRANSIENT_RETRY_DELAYS_MS = [250, 750, 1500] as const;
 export const THUMBNAIL_NOT_FOUND_RETRY_DELAYS_MS = [2000, 6000, 15000] as const;
 export const THUMBNAIL_PERSISTENT_CACHE_NAME = "doktok-thumbnails-v1";
+export const THUMBNAIL_PERSISTENT_TTL_MS = 86_400_000;
 
 export type ThumbnailPriority = "high" | "normal";
 
@@ -176,9 +177,19 @@ async function readPersistentThumbnail(entry: ThumbEntry): Promise<Blob | null> 
   if (!storage) return null;
   try {
     const cache = await storage.open(THUMBNAIL_PERSISTENT_CACHE_NAME);
-    const res = await cache.match(thumbnailCacheRequestUrl(entry.fetchUrl, entry.version));
+    const cacheKey = thumbnailCacheRequestUrl(entry.fetchUrl, entry.version);
+    const res = await cache.match(cacheKey);
     if (!res || !res.ok) return null;
-    return await res.blob();
+    const storedAt = Number(res.headers.get("x-stored-at") ?? "");
+    if (Number.isFinite(storedAt) && storedAt > 0 && Date.now() - storedAt > THUMBNAIL_PERSISTENT_TTL_MS) {
+      if (typeof cache.delete === "function") await cache.delete(cacheKey);
+      return null;
+    }
+    const blob = await res.blob();
+    if (!Number.isFinite(storedAt) || storedAt <= 0) {
+      persistThumbnailBlob(entry, blob);
+    }
+    return blob;
   } catch {
     return null;
   }
@@ -192,7 +203,9 @@ function persistThumbnailBlob(entry: ThumbEntry, blob: Blob): void {
     .then((cache) =>
       cache.put(
         thumbnailCacheRequestUrl(entry.fetchUrl, entry.version),
-        new Response(blob, { headers: { "Content-Type": blob.type || "image/webp" } }),
+        new Response(blob, {
+          headers: { "Content-Type": blob.type || "image/webp", "x-stored-at": String(Date.now()) },
+        }),
       ),
     )
     .catch(() => undefined);
@@ -433,6 +446,37 @@ export function clearThumbnailBlobCache(): void {
     }
   } catch {
     // Best-effort persistent cache purge.
+  }
+}
+
+export async function invalidateThumbnailCacheForDocument(docId: string): Promise<void> {
+  const rawSegment = `/documents/${docId}/`;
+  const encodedSegment = `/documents/${encodeURIComponent(docId)}/`;
+  const matches = (url: string) => url.includes(rawSegment) || url.includes(encodedSegment);
+  for (const [key, entry] of Array.from(thumbEntries)) {
+    if (!matches(entry.fetchUrl)) continue;
+    if (entry.abortTimer !== undefined) clearTimeout(entry.abortTimer);
+    if (entry.retryTimer !== undefined) clearTimeout(entry.retryTimer);
+    entry.cancelled = true;
+    if (entry.refs === 0 && entry.url && !entry.revoked) {
+      entry.revoked = true;
+      URL.revokeObjectURL(entry.url);
+    }
+    thumbEntries.delete(key);
+  }
+  const storage = getThumbnailCacheStorage();
+  if (!storage) return;
+  try {
+    const cache = await storage.open(THUMBNAIL_PERSISTENT_CACHE_NAME);
+    if (typeof cache.keys !== "function") return;
+    const requests = await cache.keys();
+    for (const req of requests) {
+      const raw: unknown = req;
+      const url = typeof raw === "string" ? raw : (raw as Request).url;
+      if (matches(url)) await cache.delete(url);
+    }
+  } catch {
+    // Best-effort persistent cache invalidation.
   }
 }
 

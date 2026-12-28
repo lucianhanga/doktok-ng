@@ -1319,3 +1319,45 @@ describe("KnowledgeGraphPanel Step A item 4 (#1128)", () => {
     expect(screen.getByRole("button", { name: "Reset predicates to default" })).toBeInTheDocument();
   });
 });
+
+test("KG entity documents show server total and Load more appends next 50 (#1226)", async () => {
+  const base = stubFetch();
+  const allDocs = Array.from({ length: 120 }, (_, i) => ({
+    id: `doc-${i}`,
+    original_filename: `entity-doc-${i}.pdf`,
+    detected_mime: "application/pdf",
+    title: null,
+    status: "active",
+    created_at: "2026-06-10T00:00:00Z",
+  }));
+  const urls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (/\/entities\/[^/]+\/documents/.test(url)) {
+        urls.push(url);
+        const u = new URL(url, "http://localhost");
+        const limit = Number(u.searchParams.get("limit") ?? "50");
+        const offset = Number(u.searchParams.get("offset") ?? "0");
+        return new Response(JSON.stringify({ items: allDocs.slice(offset, offset + limit), total: 120 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return base(input, init);
+    }),
+  );
+
+  const { container } = render(<KnowledgeGraphPanel />);
+  await waitFor(() => screen.getByText("Alice"));
+  fireEvent.click(screen.getByText("Alice"));
+
+  await waitFor(() => expect(screen.getByText("Documents (120)")).toBeInTheDocument());
+  await waitFor(() => expect(container.querySelectorAll(".kg-doc-list .kg-doc-item")).toHaveLength(50));
+
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  await waitFor(() => expect(container.querySelectorAll(".kg-doc-list .kg-doc-item")).toHaveLength(100));
+  expect(screen.getByText("Documents (120)")).toBeInTheDocument();
+  expect(urls.some((u) => u.includes("limit=50") && u.includes("offset=50"))).toBe(true);
+});

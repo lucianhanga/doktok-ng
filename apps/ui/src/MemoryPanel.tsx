@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   createMemory,
@@ -26,6 +26,7 @@ import { loadJSON, saveJSON } from "./persist";
 
 const FILTER_CATEGORIES = ["all", "preference", "profile", "instruction", "explicit", "general"];
 const PINNED_IDS_KEY = "memory-pinned-ids";
+const PAGE_SIZE = 100;
 
 function fmtDate(raw: string | null | undefined): string {
   if (!raw) return "";
@@ -35,6 +36,8 @@ function fmtDate(raw: string | null | undefined): string {
 
 export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
   const [memories, setMemories] = useState<Memory[] | null>(null);
+  const [total, setTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [status, setStatus] = useState<MemoryStatusInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,6 +68,7 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
   );
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [catFilter, setCatFilter] = useState("all");
 
   const [showAdd, setShowAdd] = useState(false);
@@ -76,28 +80,83 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
   const [openHistoryId, setOpenHistoryId] = useState<string | null>(null);
   const [historyById, setHistoryById] = useState<Record<string, MemoryRevision[]>>({});
 
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const listSeqRef = useRef(0);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 250);
+    return () => clearTimeout(t);
+  }, [search]);
+
   const load = useCallback(() => {
-    setError(null);
-    fetchMemories()
-      .then(setMemories)
-      .catch((e) => setError(e instanceof Error ? e.message : "Could not load memories"));
+    setReloadNonce((n) => n + 1);
     fetchMemoryStatus()
       .then(setStatus)
       .catch(() => undefined); // status chip is optional
   }, []);
 
-  useEffect(load, [load]);
+  useEffect(() => {
+    fetchMemoryStatus()
+      .then(setStatus)
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    const seq = ++listSeqRef.current;
+    const ctrl = new AbortController();
+    setLoadingMore(false);
+    setError(null);
+    fetchMemories({
+      q: debouncedSearch.trim() || undefined,
+      category: catFilter !== "all" ? catFilter : undefined,
+      limit: PAGE_SIZE,
+      offset: 0,
+      signal: ctrl.signal,
+    })
+      .then((res) => {
+        if (ctrl.signal.aborted || seq !== listSeqRef.current) return;
+        const items = Array.isArray(res.items) ? res.items : [];
+        setMemories(items);
+        setTotal(typeof res.total === "number" ? res.total : items.length);
+      })
+      .catch((e) => {
+        if (ctrl.signal.aborted || seq !== listSeqRef.current) return;
+        setError(e instanceof Error ? e.message : "Could not load memories");
+      });
+    return () => ctrl.abort();
+  }, [debouncedSearch, catFilter, reloadNonce]);
+
+  async function loadMore() {
+    if (loadingMore || !memories || memories.length >= total) return;
+    const seq = listSeqRef.current;
+    setLoadingMore(true);
+    try {
+      const res = await fetchMemories({
+        q: debouncedSearch.trim() || undefined,
+        category: catFilter !== "all" ? catFilter : undefined,
+        limit: PAGE_SIZE,
+        offset: memories.length,
+      });
+      if (seq !== listSeqRef.current) return;
+      const items = Array.isArray(res.items) ? res.items : [];
+      setTotal(typeof res.total === "number" ? res.total : items.length);
+      setMemories((prev) => {
+        const base = prev ?? [];
+        const seen = new Set(base.map((m) => m.id));
+        return [...base, ...items.filter((m) => !seen.has(m.id))];
+      });
+    } catch (e) {
+      if (seq === listSeqRef.current) {
+        setError(e instanceof Error ? e.message : "Could not load memories");
+      }
+    } finally {
+      if (seq === listSeqRef.current) setLoadingMore(false);
+    }
+  }
 
   const filtered = useMemo(() => {
     const list = memories ?? [];
-    const q = search.trim().toLowerCase();
     return list
-      .filter((m) => {
-        const cat = m.category || "general";
-        if (catFilter !== "all" && cat !== catFilter) return false;
-        if (q && !m.text.toLowerCase().includes(q)) return false;
-        return true;
-      })
       .map((m, idx) => ({ m, idx }))
       .sort((a, b) => {
         const pa = pinnedSet.has(a.m.id) ? 1 : 0;
@@ -105,7 +164,7 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
         return pb !== pa ? pb - pa : a.idx - b.idx;
       })
       .map((x) => x.m);
-  }, [memories, search, catFilter, pinnedSet]);
+  }, [memories, pinnedSet]);
 
   // Category-grouped sections when browsing everything without search; flat list when filtered.
   const groups = useMemo(() => {
@@ -144,6 +203,7 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
     try {
       const created = await createMemory(text, newCat);
       setMemories((prev) => [created, ...(prev ?? [])]);
+      setTotal((t) => t + 1);
       setNewText("");
       setShowAdd(false);
     } catch (e) {
@@ -197,6 +257,7 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
     try {
       await deleteMemory(id);
       setMemories((prev) => (prev ?? []).filter((m) => m.id !== id));
+      setTotal((t) => Math.max(0, t - 1));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not delete memory");
     } finally {
@@ -217,6 +278,7 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
     try {
       await forgetAllMemories();
       setMemories([]);
+      setTotal(0);
       setHistoryById({});
       setOpenHistoryId(null);
     } catch (e) {
@@ -234,7 +296,7 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
             <div>
               <h3>What DokTok remembers</h3>
               <p className="muted memory-lead">
-                Durable facts &amp; preferences · <span style={{ whiteSpace: "nowrap" }}>{memories ? `${filtered.length} saved` : "…"}</span>
+                Durable facts &amp; preferences · <span style={{ whiteSpace: "nowrap" }}>{memories ? `${total} saved` : "…"}</span>
               </p>
             </div>
             <button type="button" className="kg-ctrl-btn" onClick={load} disabled={busy}>
@@ -297,6 +359,7 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
               <h3>What DokTok remembers</h3>
               <p className="muted memory-lead">
                 Durable preferences and facts about you — extracted with Mem0 and recalled across chats.
+                {memories ? ` · ${total} saved` : ""}
                 {status?.principal_scope === "tenant_token"
                   ? " Stored under your API token's scope."
                   : " Scoped to your user account — other users in this workspace have their own memory."}
@@ -432,7 +495,7 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
       {memories === null && !error && <p className="muted">Loading…</p>}
       {memories !== null && filtered.length === 0 && (
         <p className="muted">
-          {memories.length === 0
+          {total === 0 && !debouncedSearch.trim() && catFilter === "all"
             ? 'Nothing remembered yet. Chat with "Save new memories" on, or say "Remember this: …" in Chat.'
             : "No memories match this search or category filter."}
         </p>
@@ -593,6 +656,19 @@ export function MemoryPanel({ mode = "advanced" }: { mode?: UiMode } = {}) {
           </section>
         ))}
       </div>
+      {memories !== null && memories.length < total && (
+        <div className="memory-load-more">
+          <button
+            type="button"
+            className="kg-ctrl-btn"
+            onClick={() => void loadMore()}
+            disabled={loadingMore}
+          >
+            {loadingMore ? "Loading…" : "Load more"}
+          </button>
+          <span className="muted">Showing {memories.length} of {total}</span>
+        </div>
+      )}
     </section>
   );
 }

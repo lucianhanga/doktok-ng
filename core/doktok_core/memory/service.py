@@ -674,8 +674,24 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
         category: str | None = None,
         limit: int = 200,
     ) -> list[Memory]:
+        items, _ = self.list_memories_page(
+            tenant_id, user_id, query=query, category=category, limit=limit
+        )
+        return items
+
+    def list_memories_page(
+        self,
+        tenant_id: str,
+        user_id: str | None,
+        *,
+        query: str | None = None,
+        category: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> tuple[list[Memory], int]:
         engine, principal = self._engine_for(tenant_id, user_id)
-        raw = engine.get_all(filters={"user_id": principal}, top_k=max(limit * 2, 300))
+        top_k = min(max((offset + limit) * 2, 500), 100_000)
+        raw = engine.get_all(filters={"user_id": principal}, top_k=top_k)
         items = raw.get("results", []) if isinstance(raw, dict) else list(raw)
         needle = (query or "").strip().casefold()
         out: list[Memory] = []
@@ -706,7 +722,7 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
             key=lambda m: (m.created_at or datetime.min.replace(tzinfo=UTC)).isoformat(),
             reverse=True,
         )
-        return out[:limit]
+        return out[offset : offset + limit], len(out)
 
     def update_memory(
         self, tenant_id: str, user_id: str | None, memory_id: str, text: str

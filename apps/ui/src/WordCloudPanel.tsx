@@ -50,6 +50,7 @@ function makeFontSizer(words: CloudDatum[]): (d: CloudDatum) => number {
 
 export function WordCloudPanel() {
   const [entities, setEntities] = useState<EntitySummary[]>([]);
+  const [allTypes, setAllTypes] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<"2d" | "3d">("2d");
@@ -60,7 +61,7 @@ export function WordCloudPanel() {
     const ctrl = new AbortController();
     setLoading(true);
     setError(null);
-    fetchEntities(typeFilter ?? undefined, ctrl.signal)
+    fetchEntities(typeFilter ?? undefined, ctrl.signal, 500)
       .then((rows) => {
         setEntities(rows);
         setLoading(false);
@@ -73,11 +74,19 @@ export function WordCloudPanel() {
     return () => ctrl.abort();
   }, [typeFilter]);
 
-  // The distinct types present, for the filter chips (derived from an unfiltered-ish view).
-  const types = useMemo(() => {
-    const set = new Set(entities.map((e) => e.entity_type));
-    return Array.from(set).sort();
-  }, [entities]);
+  // Chip options come from an unfiltered fetch once on mount so selecting a chip never hides others.
+  useEffect(() => {
+    const ctrl = new AbortController();
+    fetchEntities(undefined, ctrl.signal, 500)
+      .then((rows) => {
+        if (ctrl.signal.aborted) return;
+        setAllTypes(Array.from(new Set(rows.map((e) => e.entity_type))).sort());
+      })
+      .catch(() => undefined);
+    return () => ctrl.abort();
+  }, []);
+
+  const types = allTypes;
 
   const words: CloudDatum[] = useMemo(() => {
     // Entities are NOT unique by normalized_value (e.g. "münchen" as GPE and ORG): dedupe by text,

@@ -289,9 +289,16 @@ export interface EntitySummary {
   occurrences: number;
 }
 
-export async function fetchEntities(type?: string, signal?: AbortSignal): Promise<EntitySummary[]> {
-  const qs = type ? `?type=${encodeURIComponent(type)}` : "";
-  const response = await fetch(`/api/v1/entities${qs}`, { signal });
+export async function fetchEntities(
+  type?: string,
+  signal?: AbortSignal,
+  limit?: number,
+): Promise<EntitySummary[]> {
+  const params = new URLSearchParams();
+  if (type) params.set("type", type);
+  if (limit !== undefined) params.set("limit", String(limit));
+  const qs = params.toString();
+  const response = await fetch(`/api/v1/entities${qs ? `?${qs}` : ""}`, { signal });
   if (!response.ok) {
     throw new Error(`Entities request failed: ${response.status}`);
   }
@@ -318,15 +325,20 @@ export async function fetchEntityDocuments(
 export async function fetchKgEntityDocuments(
   entityId: string,
   signal?: AbortSignal,
-): Promise<DokDocument[]> {
+  opts?: { limit?: number; offset?: number },
+): Promise<{ items: DokDocument[]; total: number }> {
+  const params = new URLSearchParams();
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
+  const qs = params.toString();
   const response = await fetch(
-    `/api/v1/entities/${encodeURIComponent(entityId)}/documents`,
+    `/api/v1/entities/${encodeURIComponent(entityId)}/documents${qs ? `?${qs}` : ""}`,
     { signal },
   );
   if (!response.ok) {
     throw new Error(`KG entity documents request failed: ${response.status}`);
   }
-  return (await response.json()) as DokDocument[];
+  return (await response.json()) as { items: DokDocument[]; total: number };
 }
 
 /** Map an HTTP status to a user-facing message (auth expiry / server / generic). */
@@ -2631,14 +2643,18 @@ export interface MemoryStatusInfo {
 }
 
 /** List the caller's own long-term memories (newest first). */
-export async function fetchMemories(opts: { q?: string; category?: string } = {}): Promise<Memory[]> {
+export async function fetchMemories(
+  opts: { q?: string; category?: string; limit?: number; offset?: number; signal?: AbortSignal } = {},
+): Promise<{ items: Memory[]; total: number }> {
   const p = new URLSearchParams();
   if (opts.q?.trim()) p.set("q", opts.q.trim());
   if (opts.category && opts.category !== "all") p.set("category", opts.category);
+  if (opts.limit !== undefined) p.set("limit", String(opts.limit));
+  if (opts.offset !== undefined) p.set("offset", String(opts.offset));
   const qs = p.toString();
-  const r = await fetch(`/api/v1/chat/memories${qs ? `?${qs}` : ""}`);
+  const r = await fetch(`/api/v1/chat/memories${qs ? `?${qs}` : ""}`, { signal: opts.signal });
   if (!r.ok) throw friendlyHttpError(r.status);
-  return (await r.json()) as Memory[];
+  return (await r.json()) as { items: Memory[]; total: number };
 }
 
 export async function createMemory(text: string, category = "explicit"): Promise<Memory> {

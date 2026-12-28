@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -69,6 +69,23 @@ function makeStub(items: unknown[] = [M1], opts: { lastError?: string | null } =
         const id = url.split("/").pop() ?? "";
         list = list.filter((x) => (x as { id: string }).id !== id);
         return new Response(null, { status: 204 });
+      }
+      if (method === "GET" && url.includes("/api/v1/chat/memories")) {
+        const u = new URL(url, "http://localhost");
+        const q = (u.searchParams.get("q") ?? "").toLowerCase();
+        const cat = u.searchParams.get("category");
+        const limit = Number(u.searchParams.get("limit") ?? "100");
+        const offset = Number(u.searchParams.get("offset") ?? "0");
+        const filtered = list.filter((x) => {
+          const item = x as { text: string; category?: string };
+          if (cat && (item.category || "general") !== cat) return false;
+          if (q && !item.text.toLowerCase().includes(q)) return false;
+          return true;
+        });
+        return new Response(
+          JSON.stringify({ items: filtered.slice(offset, offset + limit), total: filtered.length }),
+          { status: 200 },
+        );
       }
       return new Response(JSON.stringify(list), { status: 200 });
     }),
@@ -164,7 +181,7 @@ test("shows memory search/category filter and background status error banner", a
   expect(screen.getByText(/Recent memory background issue: ollama timeout/)).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Profile" }));
-  expect(screen.queryByText("Prefers answers in German")).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText("Prefers answers in German")).not.toBeInTheDocument());
   expect(screen.getByText("Lives in Berlin")).toBeInTheDocument();
 });
 
@@ -201,4 +218,51 @@ test("Pin persists, sorts pinned first into Pinned group; Simple hides confidenc
   expect(screen.queryByRole("heading", { name: "Pinned (1)" })).not.toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Preference (1)" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Profile (1)" })).toBeInTheDocument();
+});
+
+test("server search and Load more use q/limit/offset and show accurate total", async () => {
+  const calls: string[] = [];
+  const firstHundred = Array.from({ length: 100 }, (_, i) => ({
+    ...M1,
+    id: `m${i}`,
+    text: `Fact number ${i}`,
+  }));
+  const nextHundred = Array.from({ length: 100 }, (_, i) => ({
+    ...M1,
+    id: `m${100 + i}`,
+    text: `Fact number ${100 + i}`,
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/memories/status")) {
+        return new Response(JSON.stringify({ engine: "mem0", last_error: null, last_consolidation_at: null, total_saved: 250, principal_scope: "user" }), { status: 200 });
+      }
+      const u = new URL(url, "http://localhost");
+      const q = u.searchParams.get("q");
+      const offset = Number(u.searchParams.get("offset") ?? "0");
+      if (q === "needle") {
+        return new Response(JSON.stringify({ items: [{ ...M1, id: "m-old", text: "Older needle memory" }], total: 1 }), { status: 200 });
+      }
+      const page = offset === 0 ? firstHundred : nextHundred;
+      return new Response(JSON.stringify({ items: page, total: 250 }), { status: 200 });
+    }),
+  );
+
+  render(<MemoryPanel />);
+  await waitFor(() => expect(screen.getByText("Fact number 0")).toBeInTheDocument());
+  expect(screen.getByText(/250 saved/)).toBeInTheDocument();
+  expect(screen.queryByText("Older needle memory")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  await waitFor(() => expect(screen.getByText("Fact number 199")).toBeInTheDocument());
+  expect(calls.some((u) => u.includes("offset=100") && u.includes("limit=100"))).toBe(true);
+
+  fireEvent.change(screen.getByLabelText("Search memories"), { target: { value: "needle" } });
+  await waitFor(() => expect(screen.getByText("Older needle memory")).toBeInTheDocument());
+  expect(screen.getByText(/1 saved/)).toBeInTheDocument();
+  expect(screen.queryByText("Fact number 0")).toBeNull();
+  expect(calls.some((u) => u.includes("q=needle"))).toBe(true);
 });

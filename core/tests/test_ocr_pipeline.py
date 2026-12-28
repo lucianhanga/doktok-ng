@@ -432,3 +432,79 @@ def test_extract_pdf_uses_sandwich_builder_without_extra_png_render() -> None:
     assert captured[0][0].height_px == 1400
     assert captured[0][0].rotation == 90
     assert captured[0][0].lines[0].text == "recognized"
+
+
+def test_sandwich_specs_use_each_pages_own_ocr_lines_and_geometry(tmp_path) -> None:
+    import fitz
+    from doktok_contracts.media import OcrTextLine
+    from doktok_modalities_files.render import SearchablePdfBuilder
+
+    pdf = tmp_path / "3page.pdf"
+    doc = fitz.open()
+    for _ in range(3):
+        doc.new_page(width=595, height=842)
+    doc.save(str(pdf))
+    doc.close()
+
+    render_calls: list[list[int]] = []
+
+    class _PdfText:
+        def extract_pages(self, path: str) -> list[str]:  # noqa: ARG002
+            return ["", "", ""]
+
+    class _Renderer:
+        def render_pages(self, path: str, dpi: int = 200) -> list[bytes]:  # noqa: ARG002
+            return [b"p0", b"p1", b"p2"]
+
+        def render_pages_subset(
+            self, path: str, page_indices: Sequence[int], dpi: int = 200
+        ) -> dict[int, bytes]:
+            render_calls.append(list(page_indices))
+            return {i: f"png-{i}".encode() for i in page_indices}
+
+    texts = ["Alpha one page zero", "Bravo two page one", "Charlie three page two"]
+    widths = [1000, 1200, 1500]
+    heights = [1400, 1500, 1600]
+
+    ocr_results = {
+        i: OcrPageResult(
+            text=texts[i],
+            lines=[OcrTextLine(texts[i], 10, 20, 400, 60)],
+            width=widths[i],
+            height=heights[i],
+            rotation=0,
+            confidence=0.95,
+        )
+        for i in range(3)
+    }
+
+    # Run through extract_document with ocr_concurrency=1 for deterministic order:
+    class _SeqOcr:
+        def ocr_image(self, image_png: bytes) -> OcrPageResult:  # noqa: ARG002
+            idx = int(image_png.split(b"-")[1])
+            return ocr_results[idx]
+
+    result, normalized = extract_document(
+        "application/pdf",
+        str(pdf),
+        text_extractor=DirectTextExtractor(),
+        pdf_extractor=_PdfText(),
+        ocr=_SeqOcr(),
+        renderer=_Renderer(),
+        builder=SearchablePdfBuilder(),
+        classifier=FakeClassifier([1.0, 1.0, 1.0]),
+        ocr_image_coverage=0.8,
+        ocr_concurrency=1,
+    )
+    assert result.extraction_method == "ocr"
+    assert normalized is not None and normalized.startswith(b"%PDF")
+    with fitz.open(stream=normalized, filetype="pdf") as out:
+        assert out.page_count == 3
+        for i in range(3):
+            page_text = out[i].get_text()
+            assert texts[i] in " ".join(page_text.split()), (
+                f"page {i} wrong overlay text: {page_text!r}"
+            )
+            for other in range(3):
+                if other != i:
+                    assert texts[other] not in " ".join(page_text.split())

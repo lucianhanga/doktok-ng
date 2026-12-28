@@ -32,6 +32,48 @@ from doktok_modalities_files.render import SearchablePdfBuilder
 THUMB_SIZE = (96, 96)
 
 
+def _norm_text(text: str) -> str:
+    return " ".join((text or "").lower().split())
+
+
+def overlay_text_mismatch_pages(doc: Any, page_entries: list[dict[str, Any]]) -> list[int]:
+    """Return 0-based page indices whose embedded PDF text does not match content.json lines.
+
+    Catches the stale-loop-variable corruption where every page carries the last page's OCR
+    lines: pages with expected non-empty text are checked for their own sample lines (first /
+    middle / last) inside the extracted PDF text for that page.
+    """
+    out: list[int] = []
+    n = min(len(doc), len(page_entries))
+    for i in range(n):
+        entry = page_entries[i] or {}
+        raw_lines = [
+            str(ln.get("text") or "").strip()
+            for ln in (entry.get("lines") or [])
+            if isinstance(ln, dict) and str(ln.get("text") or "").strip()
+        ]
+        expected_text = str(entry.get("text") or "").strip()
+        pdf_text = _norm_text(doc[i].get_text())
+        if not raw_lines and not expected_text:
+            continue  # blank page — nothing expected in the text layer
+        if not pdf_text:
+            out.append(i)
+            continue
+        if raw_lines:
+            candidates = [s for s in raw_lines if len(s) >= 3]
+            picks: list[str] = []
+            for idx in (0, len(candidates) // 2, len(candidates) - 1):
+                if 0 <= idx < len(candidates) and candidates[idx] not in picks:
+                    picks.append(candidates[idx])
+            probes = [_norm_text(p) for p in picks] or [_norm_text(raw_lines[0])]
+            found = sum(1 for p in probes if p in pdf_text)
+            if found * 2 < len(probes):
+                out.append(i)
+        elif _norm_text(expected_text[:40]) not in pdf_text:
+            out.append(i)
+    return out
+
+
 @dataclass
 class DocRebuildResult:
     document_id: str
@@ -41,6 +83,7 @@ class DocRebuildResult:
     method: str = ""
     visual_mad: float = 0.0
     detail: str = ""
+    mismatched_pages: int = 0
 
 
 def _pil_gray_thumb(image_bytes: bytes | None = None, fitz_pix: Any = None) -> Any:
@@ -279,6 +322,8 @@ def rebuild_document(
     min_savings_ratio: float = 0.95,
     skip_recent_seconds: float = 900.0,
     now_ts: float | None = None,
+    repair_text: bool = False,
+    force: bool = False,
 ) -> DocRebuildResult:
     import time
 
@@ -290,7 +335,7 @@ def rebuild_document(
     if not target.is_file() or target.stat().st_size == 0:
         return DocRebuildResult(doc_id, "skipped_no_searchable")
     st = target.stat()
-    if skip_recent_seconds > 0:
+    if skip_recent_seconds > 0 and not force:
         now = time.time() if now_ts is None else now_ts
         recent = now - st.st_mtime < skip_recent_seconds
         if content_path.exists():
@@ -316,19 +361,37 @@ def rebuild_document(
     try:
         if len(old_doc) == 0:
             return DocRebuildResult(doc_id, "skipped_empty_pdf", old_bytes=st.st_size)
+        mismatch = overlay_text_mismatch_pages(old_doc, page_entries) if repair_text else []
+        needs_text_repair = repair_text and bool(mismatch)
+        if repair_text and not needs_text_repair and not force:
+            return DocRebuildResult(
+                doc_id,
+                "skipped_text_ok",
+                old_bytes=st.st_size,
+                method="already_matching",
+            )
         candidate = build_candidate_pdf(doc_dir, old_doc, page_entries)
         if candidate is None:
             return DocRebuildResult(doc_id, "skipped_no_method", old_bytes=st.st_size)
         new_bytes, method = candidate
-        if len(new_bytes) >= st.st_size * min_savings_ratio:
+        if not needs_text_repair and not force and len(new_bytes) >= st.st_size * min_savings_ratio:
             return DocRebuildResult(
                 doc_id,
                 "skipped_already_small",
                 old_bytes=st.st_size,
                 new_bytes=len(new_bytes),
                 method=method,
+                mismatched_pages=len(mismatch),
             )
         ok, mad, reason = verify_candidate(old_doc, new_bytes, len(old_doc))
+        if ok and (needs_text_repair or repair_text):
+            import fitz
+
+            with fitz.open(stream=new_bytes, filetype="pdf") as new_doc:
+                still_bad = overlay_text_mismatch_pages(new_doc, page_entries)
+            if still_bad:
+                ok = False
+                reason = f"candidate text still mismatched on {len(still_bad)} pages"
         if not ok:
             return DocRebuildResult(
                 doc_id,
@@ -338,6 +401,7 @@ def rebuild_document(
                 method=method,
                 visual_mad=mad,
                 detail=reason,
+                mismatched_pages=len(mismatch),
             )
         if apply:
             fd, tmp_name = tempfile.mkstemp(
@@ -362,6 +426,7 @@ def rebuild_document(
             new_bytes=len(new_bytes),
             method=method,
             visual_mad=mad,
+            mismatched_pages=len(mismatch),
         )
     finally:
         old_doc.close()

@@ -133,6 +133,7 @@ function stubFetch(opts: {
   splitErr?: boolean;
   familyErr?: boolean;
   confirmErr?: boolean;
+  getFamily?: () => KgSurnameGroup[];
   onFetch?: (url: string) => void;
 } = {}): FetchMock {
   const {
@@ -151,6 +152,7 @@ function stubFetch(opts: {
     splitErr = false,
     familyErr = false,
     confirmErr = false,
+    getFamily,
     onFetch,
   } = opts;
 
@@ -210,6 +212,12 @@ function stubFetch(opts: {
         headers: { "content-type": "application/json" },
       });
     }
+    if (/\/entities\/[^/]+\/rename/.test(url)) {
+      return new Response(JSON.stringify(HANGA_A), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
     if (url.includes("/family-suggestions/confirm")) {
       if (confirmErr) return new Response(null, { status: 400 });
       return new Response(JSON.stringify(confirmResult), {
@@ -222,7 +230,7 @@ function stubFetch(opts: {
     }
     if (url.includes("/family-suggestions")) {
       if (familyErr) return new Response(null, { status: 500 });
-      return new Response(JSON.stringify(family), {
+      return new Response(JSON.stringify(getFamily ? getFamily() : family), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -768,6 +776,112 @@ describe("KgFamilyHintsPanel - possible family (shared surname)", () => {
     await waitFor(() => screen.getByText("Possible family"));
     expect(screen.getByText(/no shared surnames/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Confirm .* are family/i })).not.toBeInTheDocument();
+  });
+
+  it("offers exactly the three triage actions plus Rescan family hints", async () => {
+    stubFetch({ family: [HANGA_GROUP] });
+    render(<KgFamilyHintsPanel />);
+    await waitFor(() => screen.getByText("Possible family"));
+
+    const actions = screen.getAllByRole("button", {
+      name: /are family|not family|as same person/i,
+    });
+    expect(actions.map(b => b.textContent)).toEqual([
+      "Not family",
+      "Family",
+      "Same person",
+    ]);
+    expect(
+      screen.getByRole("button", { name: /Rescan family hints/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("Rescan family hints refetches canonical groups and clears stale local state", async () => {
+    let serverFamily = [HANGA_GROUP];
+    const mockFetch = stubFetch({ getFamily: () => serverFamily });
+    render(<KgFamilyHintsPanel />);
+    await waitFor(() => screen.getByText("Daniel Dennis Hanga"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Dismiss .* not family/i }));
+    await waitFor(() => screen.getByText(/no shared surnames/i));
+
+    // Simulate a merge done elsewhere: server now surfaces a different canonical group.
+    serverFamily = [
+      {
+        family_name: "Aigner",
+        members: [
+          { ...HANGA_A, id: "a1", normalized_value: "K Aigner" },
+          { ...HANGA_B, id: "a2", normalized_value: "Kirsten Aigner" },
+        ],
+        hidden_pairs: [],
+      },
+    ];
+    fireEvent.click(screen.getByRole("button", { name: /Rescan family hints/i }));
+
+    await waitFor(() => screen.getByText("Kirsten Aigner"));
+    expect(screen.queryByText(/no shared surnames/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Rescanned from current graph — 1 pair to review\./i)).toBeInTheDocument();
+    const listCalls = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(
+      ([u]) => String(u).includes("/family-suggestions?"),
+    );
+    expect(listCalls.length).toBe(2);
+  });
+
+  it("Same person unites via the modal, rescans hints, and Undo splits + rescans again", async () => {
+    const aignerGroup: KgSurnameGroup = {
+      family_name: "Aigner",
+      members: [
+        { ...HANGA_A, normalized_value: "k aigner", display_name: "K Aigner" },
+        { ...HANGA_B, normalized_value: "kirsten aigner", display_name: "Kirsten Aigner" },
+      ],
+      hidden_pairs: [],
+    };
+    const mockFetch = stubFetch({ family: [aignerGroup] });
+    render(<KgFamilyHintsPanel />);
+    await waitFor(() => screen.getByText("Kirsten Aigner"));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Unite .* as same person/i }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Unite selected entities" });
+    expect(dialog).toBeInTheDocument();
+    // Fuller name preselected as survivor by default.
+    const survivorRadio = screen.getByRole("radio", {
+      name: "Unite survivor Kirsten Aigner",
+    }) as HTMLInputElement;
+    expect(survivorRadio.checked).toBe(true);
+
+    fireEvent.click(screen.getByLabelText(/I checked that these records belong/i));
+    fireEvent.click(screen.getByRole("button", { name: "Unite into one" }));
+
+    await waitFor(() => {
+      const uniteCalls = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(
+        ([u]) => String(u).endsWith("/entities/unite"),
+      );
+      expect(uniteCalls.length).toBe(1);
+      expect(String(uniteCalls[0][1]?.body)).toContain('"canonical_id":"p2"');
+      expect(String(uniteCalls[0][1]?.body)).toContain('"alias_ids":["p1"]');
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => screen.getByRole("button", { name: "Undo" }));
+    const listAfterUnite = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(
+      ([u]) => String(u).includes("/family-suggestions?"),
+    ).length;
+    expect(listAfterUnite).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      const splitCalls = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(
+        ([u]) => String(u).includes("/entities/p1/split"),
+      );
+      expect(splitCalls.length).toBe(1);
+    });
+    await waitFor(() => {
+      const renameCalls = (mockFetch.mock.calls as Array<[RequestInfo | URL, RequestInit | undefined]>).filter(
+        ([u]) => String(u).includes("/entities/p2/rename"),
+      );
+      expect(renameCalls.length).toBe(1);
+    });
   });
 });
 

@@ -163,6 +163,8 @@ function mockDetail(
         return new Response(JSON.stringify(similar), { status: 200 });
       if (url.endsWith("/relations"))
         return new Response(JSON.stringify(relations), { status: 200 });
+      if (url.endsWith("/kg-links"))
+        return new Response("[]", { status: 200 });
       if (url.endsWith("/detail")) return new Response(JSON.stringify(detail), { status: 200 });
       if (url.includes("/records"))
         return new Response(JSON.stringify(recordsPage), { status: 200 });
@@ -207,12 +209,17 @@ test("content excerpt expands to full text on demand", async () => {
   expect(calls.some((c) => c.url.endsWith("/content"))).toBe(true);
 });
 
+async function openEntitiesTab(name: RegExp) {
+  fireEvent.click(screen.getByRole("tab", { name }));
+  await screen.findByText("No knowledge links yet.");
+}
+
 test("entities tab shows a summary and loads the full list on demand", async () => {
   mockDetail();
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
 
-  fireEvent.click(screen.getByRole("tab", { name: /Entities \(9\)/ }));
+  await openEntitiesTab(/Entities \(9\)/);
   expect(screen.getByText("a@b.com")).toBeInTheDocument(); // top entity
   await userEvent.click(screen.getByRole("button", { name: /Show all 9 entities/ }));
   await waitFor(() => expect(screen.getByText("e8@x.com")).toBeInTheDocument());
@@ -539,7 +546,7 @@ test("named entities and keywords render in distinct sections", async () => {
   );
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("tab", { name: /Entities \(2\)/ }));
+  await openEntitiesTab(/Entities \(2\)/);
 
   expect(screen.getByRole("heading", { name: "Named entities" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Keywords" })).toBeInTheDocument();
@@ -635,7 +642,7 @@ test("named entities render grouped by type with friendly labels, counts and fre
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("tab", { name: /Entities \(3\)/ }));
+  await openEntitiesTab(/Entities \(3\)/);
   // Friendly labels with counts - never the raw type strings.
   expect(screen.getByText("Person")).toBeInTheDocument();
   expect(screen.getByText("(2)")).toBeInTheDocument();
@@ -667,7 +674,7 @@ test("the entity filter narrows every group live (#538)", async () => {
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("tab", { name: /Entities \(7\)/ }));
+  await openEntitiesTab(/Entities \(7\)/);
   fireEvent.change(screen.getByLabelText("Filter entities"), { target: { value: "ada" } });
   expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
   expect(screen.queryByText("Grace Hopper")).not.toBeInTheDocument();
@@ -684,7 +691,7 @@ test("an unknown entity type falls back to its raw label (#538)", async () => {
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("tab", { name: /Entities \(1\)/ }));
+  await openEntitiesTab(/Entities \(1\)/);
   expect(screen.getByText("WEIRD_NEW_TYPE")).toBeInTheDocument();
   expect(screen.getByText("xy-42")).toBeInTheDocument();
 });
@@ -832,7 +839,7 @@ test("the Relations section renders triples and canonical-name hints (#731)", as
   });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("tab", { name: /Entities \(9\)/ }));
+  await openEntitiesTab(/Entities \(9\)/);
   await waitFor(() =>
     expect(screen.getByRole("heading", { name: "Relations" })).toBeInTheDocument(),
   );
@@ -847,7 +854,7 @@ test("the Relations section stays hidden without a KG footprint (#731)", async (
   mockDetail();
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("tab", { name: /Entities \(9\)/ }));
+  await openEntitiesTab(/Entities \(9\)/);
   await waitFor(() => expect(screen.getByText("a@b.com")).toBeInTheDocument());
   expect(screen.queryByRole("heading", { name: "Relations" })).not.toBeInTheDocument();
 });
@@ -938,6 +945,27 @@ test("a viewer reads notes but gets no composer (#736)", async () => {
   openNotesTab();
   await waitFor(() => expect(screen.getByText("second note")).toBeInTheDocument());
   expect(screen.queryByLabelText("New note")).not.toBeInTheDocument();
+});
+
+test("Entities tab shows Knowledge links panel and Notes tab shows indexed hint (#1156, #1155)", async () => {
+  mockDetail();
+  setSession("tok", { id: "u1", email: "e@x.com", role: "editor", tenant_id: "t1" });
+  render(<DocumentDetail id="d1" onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
+
+  await openEntitiesTab(/Entities \(9\)/);
+  expect(await screen.findByRole("heading", { name: "Knowledge links" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Link person")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.queryByText(/Loading knowledge links/)).not.toBeInTheDocument(),
+  );
+
+  openNotesTab();
+  expect(
+    screen.getByText(
+      "Notes are indexed — add plate numbers, correct spellings or keywords to make this document easier to find in Search and Chat.",
+    ),
+  ).toBeInTheDocument();
 });
 
 // ---- Document tag assignment (#548) ----

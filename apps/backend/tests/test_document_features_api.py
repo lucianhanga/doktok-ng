@@ -27,6 +27,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
 class FakeFeatureRepository:
     def __init__(self) -> None:
         self.reset_calls: list[tuple[str, str, str]] = []
+        self.feature_rows: list[DocumentFeature] | None = None
 
     def record_done(self, tenant_id, document_id, feature, feature_version) -> None: ...  # type: ignore[no-untyped-def]
     def ensure_for_active(self, tenant_id, features) -> int:  # type: ignore[no-untyped-def]
@@ -42,6 +43,8 @@ class FakeFeatureRepository:
     def mark_failed(self, feature_id, *, error, next_attempt_at) -> None: ...  # type: ignore[no-untyped-def]
 
     def list_for_document(self, tenant_id: str, document_id: str) -> list[DocumentFeature]:
+        if self.feature_rows is not None:
+            return self.feature_rows
         now = datetime.now(UTC)
         return [
             DocumentFeature(
@@ -64,7 +67,7 @@ class FakeFeatureRepository:
         self.reset_calls.append((tenant_id, document_id, feature))
         return feature == "entities"
 
-    def requeue_running(self, tenant_id: str) -> int:
+    def requeue_running(self, tenant_id: str, *, reclaim_before: datetime | None = None) -> int:
         return 0
 
 
@@ -84,14 +87,7 @@ def _doc(doc_id: str, tenant: str) -> Document:
 
 
 def _client(repo: FakeFeatureRepository) -> TestClient:
-    registry = build_registry()
-    registry.register(FeatureRepository, repo)
-    registry.register(
-        AuditLogRepository,  # type: ignore[type-abstract]
-        InMemoryAuditLogRepository(),
-    )
-    settings = Settings(env="test", tenant_tokens=TOKENS, _env_file=None)  # type: ignore[call-arg]
-    return TestClient(create_app(settings=settings, registry=registry))
+    return _client_with_docs(repo, _doc("d1", "tenant-a"))
 
 
 def _client_with_docs(feat_repo: FakeFeatureRepository, *docs: Document) -> TestClient:
@@ -242,8 +238,21 @@ def test_reprocess_group_entities_response_shape() -> None:
 
 
 def test_reprocess_group_knowledge_graph_resets_only_graph_features() -> None:
-    """The knowledge_graph group resets only entity_graph and relations."""
+    """Healthy upstreams are untouched: KG group resets only entity_graph and relations (#1220)."""
     repo = FakeFeatureRepository()
+    now = datetime.now(UTC)
+    repo.feature_rows = [
+        DocumentFeature(
+            id=f"f-{name}",
+            tenant_id="tenant-a",
+            document_id="doc-1",
+            feature=name,
+            status=FeatureStatus.DONE,
+            created_at=now,
+            updated_at=now,
+        )
+        for name in ("extract", "entities", "ner")
+    ]
     d1 = _doc("doc-1", "tenant-a")
     resp = _client_with_docs(repo, d1).post(
         "/api/v1/documents/features/group/knowledge_graph/reprocess-all", headers=_auth()
@@ -315,3 +324,63 @@ def test_group_reprocess_all_skips_failed_documents() -> None:
     assert resp.json()["count"] == 1
     touched = {call[1] for call in repo.reset_calls}
     assert touched == {"doc-active"}
+
+
+def test_kg_group_reprocess_resets_failed_ner_upstream_and_reports_blocked() -> None:
+    from doktok_core.features.inmemory import InMemoryFeatureRepository
+
+    docs = InMemoryDocumentRepository()
+    docs.add(_doc("doc-kg", "tenant-a"))
+    feats = InMemoryFeatureRepository(document_repo=docs)
+    feats.seed_for_document(
+        "tenant-a",
+        "doc-kg",
+        [("extract", 1), ("entities", 1), ("ner", 1), ("entity_graph", 1), ("relations", 1)],
+    )
+    for name in ("extract", "entities"):
+        row = next(r for r in feats.rows if r.feature == name)
+        feats.mark_done(row.id, feature_version=1)
+    ner = next(r for r in feats.rows if r.feature == "ner")
+    ner.status = FeatureStatus.FAILED
+    ner.attempts = ner.max_attempts
+    ner.last_error = "ner boom"
+    for name in ("entity_graph", "relations"):
+        r = next(r for r in feats.rows if r.feature == name)
+        r.status = FeatureStatus.FAILED
+        r.attempts = r.max_attempts
+        r.last_error = "upstream_failed:ner"
+
+    doc_repo = docs
+    registry = build_registry()
+    registry.register(DocumentRepository, doc_repo)  # type: ignore[type-abstract]
+    registry.register(FeatureRepository, feats)  # type: ignore[type-abstract]
+    registry.register(
+        AuditLogRepository,  # type: ignore[type-abstract]
+        InMemoryAuditLogRepository(),
+    )
+    settings = Settings(env="test", tenant_tokens=TOKENS, _env_file=None)  # type: ignore[call-arg]
+    client = TestClient(create_app(settings=settings, registry=registry))
+
+    resp = client.post(
+        "/api/v1/documents/features/group/knowledge_graph/reprocess-all", headers=_auth()
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["count"] == 1 and body["blocked"] == 0
+    rows = {r.feature: r for r in feats.list_for_document("tenant-a", "doc-kg")}
+    assert rows["ner"].status is FeatureStatus.PENDING and rows["ner"].attempts == 0
+    assert rows["entities"].status is FeatureStatus.DONE  # healthy upstream untouched
+    assert rows["entity_graph"].status is FeatureStatus.PENDING
+    assert rows["relations"].status is FeatureStatus.PENDING
+
+    # Now break extract (outside reprocess_set and not resettable): group reprocess reports blocked.
+    for r in feats.rows:
+        feats.reset("tenant-a", "doc-kg", r.feature)  # back to pending first
+    extract_row = next(r for r in feats.rows if r.feature == "extract")
+    extract_row.status = FeatureStatus.FAILED
+    extract_row.attempts = extract_row.max_attempts
+    blocked_resp = client.post(
+        "/api/v1/documents/features/group/knowledge_graph/reprocess-all", headers=_auth()
+    )
+    assert blocked_resp.status_code == 200
+    assert blocked_resp.json()["blocked"] == 1

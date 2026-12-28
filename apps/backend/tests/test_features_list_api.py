@@ -44,7 +44,7 @@ class FakeFeatureRepository:
     def reset(self, tenant_id: str, document_id: str, feature: str) -> bool:
         return False
 
-    def requeue_running(self, tenant_id: str) -> int:
+    def requeue_running(self, tenant_id: str, *, reclaim_before: datetime | None = None) -> int:
         return 0
 
     def _rows(self, tenant_id: str) -> list[DocumentFeature]:

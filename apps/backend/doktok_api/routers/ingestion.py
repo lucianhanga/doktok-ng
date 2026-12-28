@@ -14,13 +14,25 @@ from pathlib import Path
 from typing import Annotated
 
 from doktok_contracts.ports import IngestionJobRepository
-from doktok_contracts.schemas import AuditEventType, IngestionJob, IngestUploadResult, JobStatus
+from doktok_contracts.schemas import (
+    AuditEventType,
+    DocumentStatus,
+    IngestionJob,
+    IngestUploadResult,
+    JobStatus,
+)
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.ingestion.layout import FilesystemLayout
 from doktok_core.ingestion.pipeline import reap_stale_upload_parts
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 
-from doktok_api.dependencies import Tenant, get_audit_repository, get_job_repository
+from doktok_api.dependencies import (
+    Tenant,
+    get_audit_repository,
+    get_document_repository,
+    get_feature_repository,
+    get_job_repository,
+)
 
 router = APIRouter(prefix="/api/v1/ingestion", tags=["ingestion"])
 
@@ -213,10 +225,12 @@ def get_job(job_id: str, tenant: Tenant, repo: Repo) -> IngestionJob:
 
 @router.post("/jobs/{job_id}/retry", response_model=IngestionJob)
 def retry_job(job_id: str, tenant: Tenant, request: Request, repo: Repo) -> IngestionJob:
-    """Manually requeue a failed/quarantined job (#848): move its stranded source file back into
-    the tenant ingest folder under its original name, so the worker's next scan picks it up as a
-    fresh job. The failed row stays as a tombstone (same shape as the worker's stale-job
-    recovery), and the crash tripwire still applies if the file keeps killing workers."""
+    """Manually requeue a failed/quarantined job (#848).
+
+    Jobs linked to a failed/quarantined document row re-extract that document in place through
+    the exact same staged path as the document Re-ingest button (#1219), preserving its id and
+    never moving files out from under a tombstone. Jobs without a document row fall back to the
+    legacy re-queue (moving the stranded file back into the tenant ingest folder)."""
     job = repo.get(tenant.tenant_id, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
@@ -226,6 +240,39 @@ def retry_job(job_id: str, tenant: Tenant, request: Request, repo: Repo) -> Inge
             detail=f"only failed/quarantined jobs can be retried (status: {job.status})",
         )
     src = Path(job.source_path)
+    if job.document_id:
+        from doktok_api.routers.documents import (
+            _resolve_original_file,
+            queue_document_reextract,
+        )
+
+        doc_repo = get_document_repository(request)
+        document = doc_repo.get(tenant.tenant_id, job.document_id)
+        if (
+            request.app.state.settings.staged_ingestion
+            and document is not None
+            and document.status
+            in (
+                DocumentStatus.FAILED,
+                DocumentStatus.QUARANTINED,
+            )
+        ):
+            try:
+                _resolve_original_file(document, Path(request.app.state.settings.files_root))
+            except HTTPException:
+                pass
+            else:
+                audit = get_audit_repository(request)
+                queue_document_reextract(
+                    request,
+                    tenant,
+                    document,
+                    doc_repo,
+                    get_feature_repository(request),
+                    audit,
+                    description=f"Re-ingested from job retry ({job.error_code or job.status})",
+                )
+                return job
     if not src.is_file():
         raise HTTPException(
             status_code=409,

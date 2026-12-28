@@ -62,6 +62,7 @@ from doktok_contracts.schemas import (
     SimilarDocument,
     SortDir,
     Tag,
+    TenantContext,
     TokenMatch,
 )
 from doktok_core.audit.logger import actor_identity, record_activity
@@ -71,7 +72,11 @@ from doktok_core.documents.artifacts import (
     THUMBNAIL_REL,
     page_thumbnail_rel,
 )
-from doktok_core.features.catalog import FEATURE_CATALOG, FEATURE_GROUPS_BY_ID
+from doktok_core.features.catalog import (
+    FEATURE_CATALOG,
+    FEATURE_DEPENDENCIES,
+    FEATURE_GROUPS_BY_ID,
+)
 from doktok_core.features.telemetry import build_processing_summary, build_processing_telemetry
 from doktok_core.knowledge_graph.manual_links import MANUAL_DOC_PREDICATES
 from doktok_core.security.roles import Role, role_at_least
@@ -656,10 +661,56 @@ def get_document_categories(
 
 @router.post("/{document_id}/features/{feature}/retry")
 def retry_document_feature(
-    document_id: str, feature: str, tenant: Tenant, features: Features, audit: Audit
+    document_id: str,
+    feature: str,
+    request: Request,
+    tenant: Tenant,
+    repo: Repo,
+    features: Features,
+    audit: Audit,
 ) -> dict[str, str]:
-    if not features.reset(tenant.tenant_id, document_id, feature):
+    doc = repo.get(tenant.tenant_id, document_id)
+    row = next(
+        (
+            r
+            for r in features.list_for_document(tenant.tenant_id, document_id)
+            if r.feature == feature
+        ),
+        None,
+    )
+    if doc is None or row is None:
         raise HTTPException(status_code=404, detail="feature not found for this document")
+    if doc.status is DocumentStatus.FAILED:
+        if feature == "extract":
+            queue_document_reextract(
+                request,
+                tenant,
+                doc,
+                repo,
+                features,
+                audit,
+                description="Feature retry on extract re-queued as document re-ingest",
+            )
+            return {"status": "queued"}
+        raise HTTPException(
+            status_code=409,
+            detail="document is failed; retry extract or re-ingest the document first",
+        )
+    if row.status is FeatureStatus.RUNNING:
+        raise HTTPException(
+            status_code=409,
+            detail="feature is currently running; retry once the current attempt finishes",
+        )
+    if doc.status not in (DocumentStatus.ACTIVE, DocumentStatus.PROCESSING):
+        raise HTTPException(
+            status_code=409,
+            detail=f"document status {doc.status} does not allow feature retry",
+        )
+    if not features.reset(tenant.tenant_id, document_id, feature):
+        raise HTTPException(
+            status_code=409,
+            detail="feature could not be re-queued in its current state",
+        )
     record_activity(
         audit,
         tenant.tenant_id,
@@ -712,6 +763,7 @@ class GroupReprocessResponse(BaseModel):
     status: str
     count: int
     features: list[str]
+    blocked: int = 0
 
 
 @router.post(
@@ -723,29 +775,60 @@ def reprocess_all_documents_group(
 ) -> GroupReprocessResponse:
     """Re-queue all features in a named group for every document in the tenant's corpus.
 
-    ``group`` must be a known group id (else 404).  Every feature in the group's reprocess_set is
-    reset for each tenant document; the reconciler then runs them in dependency order automatically.
-    A single audit row is written for the bulk action.  Returns ``{status, count, features}`` where
-    ``count`` is the number of documents for which at least one feature reset succeeded and
-    ``features`` is the full reprocess_set that was targeted.
+    ``group`` must be a known group id (else 404). Every feature in the group's reprocess_set is
+    reset for each tenant document; failed upstream prerequisites outside reprocess_set (e.g.
+    ``ner``/``entities`` for the knowledge_graph group, #1220) are reset FIRST so dependents are
+    genuinely claimable instead of waiting forever on a failed upstream. Healthy ``done`` upstreams
+    are left untouched. ``count`` is the number of documents with at least one group feature reset;
+    ``blocked`` counts documents whose upstream prerequisites outside the reset set (such as an
+    unextracted ``extract`` row) are still not done.
     """
     feature_group = FEATURE_GROUPS_BY_ID.get(group)
     if feature_group is None:
         raise HTTPException(status_code=404, detail="unknown feature group")
+    group_features = set(feature_group.reprocess_set)
+    outside_prereqs: set[str] = set()
+    frontier = list(group_features)
+    while frontier:
+        current = frontier.pop()
+        for feat, prereq in FEATURE_DEPENDENCIES:
+            if feat == current and prereq not in outside_prereqs and prereq not in group_features:
+                outside_prereqs.add(prereq)
+                frontier.append(prereq)
+    resettable_upstreams = outside_prereqs - {"extract"}
+
     with _heavy_action_guard(request, tenant.tenant_id, "reprocess", use_semaphore=False):
         ids, _total, _truncated = repo.list_document_ids(
             tenant.tenant_id, status=(DocumentStatus.ACTIVE, DocumentStatus.PROCESSING)
         )
         count = 0
+        blocked = 0
         for doc_id in ids:
+            before = {r.feature: r for r in features.list_for_document(tenant.tenant_id, doc_id)}
+            reset_ok: dict[str, bool] = {}
+            for up in sorted(resettable_upstreams):
+                row = before.get(up)
+                if row is not None and row.status is FeatureStatus.FAILED:
+                    reset_ok[up] = features.reset(tenant.tenant_id, doc_id, up)
             # Reset ALL features in the set for this document (no short-circuit) so the reconciler
-            # sees every feature as pending.  Count the document if any reset succeeded.
+            # sees every feature as pending with a fresh attempt budget. Count the document if
+            # any group feature reset succeeded.
             results = [
                 features.reset(tenant.tenant_id, doc_id, feat)
                 for feat in feature_group.reprocess_set
             ]
+            for feat, ok in zip(feature_group.reprocess_set, results, strict=True):
+                reset_ok[feat] = ok
             if any(results):
                 count += 1
+
+            unblocked = all(
+                reset_ok.get(req, False)
+                or ((r := before.get(req)) is not None and r.status is FeatureStatus.DONE)
+                for req in outside_prereqs
+            )
+            if not unblocked:
+                blocked += 1
     record_activity(
         audit,
         tenant.tenant_id,
@@ -755,12 +838,18 @@ def reprocess_all_documents_group(
         description=f"reprocess group {feature_group.label} ({count} docs)",
         record_kind="feature",
         record_id=group,
-        details={"group": group, "features": list(feature_group.reprocess_set), "count": count},
+        details={
+            "group": group,
+            "features": list(feature_group.reprocess_set),
+            "count": count,
+            "blocked": blocked,
+        },
     )
     return GroupReprocessResponse(
         status="queued",
         count=count,
         features=list(feature_group.reprocess_set),
+        blocked=blocked,
     )
 
 
@@ -825,6 +914,17 @@ def _read_original(document: Document, files_root: Path) -> bytes:
     reading so multi-MB scans are never duplicated in API-process memory.
     """
     return _resolve_original_file(document, files_root).read_bytes()
+
+
+def _ensure_staged_reextract(request: Request) -> None:
+    if not request.app.state.settings.staged_ingestion:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "re-ingest/rotate require staged ingestion (staged_ingestion=True) so a worker "
+                "extract processor is registered"
+            ),
+        )
 
 
 def _ensure_no_running_features(
@@ -950,13 +1050,15 @@ def _stage_inplace_reextract(
                 for offset in range(0, size_bytes, _STAGE_COPY_CHUNK):
                     out.write(view[offset : offset + _STAGE_COPY_CHUNK])
         tmp.replace(target)
-        prepared = repo.prepare_reextract(
+        prepared = repo.prepare_reextract_with_features(
             tenant_id,
             document.id,
             sha256=sha256,
             detected_mime=document.detected_mime,
             staged_source=str(target.resolve()),
             size_bytes=size_bytes,
+            stages=_REEXTRACT_STAGES,
+            feature_repo=features,
         )
     except Exception:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -967,13 +1069,42 @@ def _stage_inplace_reextract(
         shutil.rmtree(workdir, ignore_errors=True)
         raise HTTPException(status_code=404, detail="document not found")
 
-    features.seed_for_document(
-        tenant_id,
-        document.id,
-        [("extract", 1), *[(spec.name, spec.version) for spec in FEATURE_CATALOG]],
+
+_REEXTRACT_STAGES: list[tuple[str, int]] = [
+    ("extract", 1),
+    *[(spec.name, spec.version) for spec in FEATURE_CATALOG],
+]
+
+
+def queue_document_reextract(
+    request: Request,
+    tenant: TenantContext,
+    document: Document,
+    repo: DocumentRepository,
+    features: FeatureRepository,
+    audit: AuditLogRepository,
+    *,
+    profile: str = "standard",
+    description: str | None = None,
+) -> None:
+    """Shared document-level in-place re-ingest path for re-ingest, job retry and extract retry."""
+    _ensure_staged_reextract(request)
+    _ensure_no_running_features(features, tenant.tenant_id, document.id)
+    files_root = Path(request.app.state.settings.files_root)
+    source_path = _resolve_original_file(document, files_root)
+    with _heavy_action_guard(request, tenant.tenant_id, "reingest"):
+        _stage_inplace_reextract(document, source_path, files_root, repo, features)
+    record_activity(
+        audit,
+        tenant.tenant_id,
+        AuditEventType.DOCUMENT_REINGESTED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        document_id=document.id,
+        doc_filename=document.original_filename,
+        description=description or f"Re-ingested by user ({profile} profile)",
+        details={"profile": profile},
     )
-    for row in features.list_for_document(tenant_id, document.id):
-        features.reset(tenant_id, document.id, row.feature)
 
 
 @router.post("/{document_id}/reingest")
@@ -993,22 +1124,7 @@ def reingest_document(
     document = repo.get(tenant.tenant_id, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="document not found")
-    _ensure_no_running_features(features, tenant.tenant_id, document_id)
-    files_root = Path(request.app.state.settings.files_root)
-    source_path = _resolve_original_file(document, files_root)
-    with _heavy_action_guard(request, tenant.tenant_id, "reingest"):
-        _stage_inplace_reextract(document, source_path, files_root, repo, features)
-    record_activity(
-        audit,
-        tenant.tenant_id,
-        AuditEventType.DOCUMENT_REINGESTED,
-        actor=actor_identity(tenant),
-        actor_kind="user",
-        document_id=document.id,
-        doc_filename=document.original_filename,
-        description=f"Re-ingested by user ({profile} profile)",
-        details={"profile": profile},
-    )
+    queue_document_reextract(request, tenant, document, repo, features, audit, profile=profile)
     return {
         "status": "queued",
         "filename": document.original_filename,
@@ -1036,6 +1152,7 @@ def rotate_document(
     if document is None:
         raise HTTPException(status_code=404, detail="document not found")
     _ensure_no_running_features(features, tenant.tenant_id, document_id)
+    _ensure_staged_reextract(request)
     files_root = Path(request.app.state.settings.files_root)
     source_path = _resolve_original_file(document, files_root)
     try:

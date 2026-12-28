@@ -11,6 +11,7 @@ from typing import Any
 
 from doktok_contracts.errors import DuplicateActiveDocumentError
 from doktok_contracts.media import ExtractedTerm
+from doktok_contracts.ports import FeatureRepository
 from doktok_contracts.schemas import (
     CONFIDENCE_HIGH,
     CONFIDENCE_MEDIUM,
@@ -128,6 +129,13 @@ _DOC_COLUMNS = (
     "document_date_source, location_source, auto_document_date, auto_location"
 )
 _DOC_COLUMNS_D = ", ".join(f"d.{c}" for c in _DOC_COLUMNS.split(", "))
+_PREPARE_REEXTRACT_SQL = (
+    "UPDATE documents SET status='processing', sha256=%s, "
+    "detected_mime=COALESCE(%s, detected_mime), "
+    "metadata = (metadata - 'error_code' - 'error_message' - 'inplace_reextract' "
+    "- 'staged_source') || %s::jsonb "
+    "WHERE id=%s AND tenant_id=%s"
+)
 
 
 def _row_to_document(row: dict[str, Any]) -> Document:
@@ -658,14 +666,58 @@ class PostgresDocumentRepository:
         }
         with self._db.connection() as conn:
             cur = conn.execute(
-                "UPDATE documents SET status='processing', sha256=%s, "
-                "detected_mime=COALESCE(%s, detected_mime), "
-                "metadata = (metadata - 'error_code' - 'error_message' - 'inplace_reextract' "
-                "- 'staged_source') || %s::jsonb "
-                "WHERE id=%s AND tenant_id=%s",
+                _PREPARE_REEXTRACT_SQL,
                 (sha256, detected_mime, Json(payload), document_id, tenant_id),
             )
             return cur.rowcount > 0
+
+    def prepare_reextract_with_features(
+        self,
+        tenant_id: str,
+        document_id: str,
+        *,
+        sha256: str,
+        detected_mime: str | None,
+        staged_source: str,
+        size_bytes: int,
+        stages: Sequence[tuple[str, int]],
+        feature_repo: FeatureRepository | None = None,
+    ) -> bool:
+        del feature_repo  # both tables are updated in one Postgres transaction below
+        payload = {
+            "staged_source": staged_source,
+            "size_bytes": size_bytes,
+            "inplace_reextract": True,
+        }
+        names = [name for name, _ in stages]
+        versions = [version for _, version in stages]
+        with self._db.connection() as conn, conn.transaction():
+            cur = conn.execute(
+                _PREPARE_REEXTRACT_SQL,
+                (sha256, detected_mime, Json(payload), document_id, tenant_id),
+            )
+            if cur.rowcount == 0:
+                return False
+            if names:
+                conn.execute(
+                    "INSERT INTO document_features "
+                    "(id, tenant_id, document_id, feature, feature_version, status) "
+                    "SELECT gen_random_uuid()::text, %s, %s, s.name, s.version, 'pending' "
+                    "FROM unnest(%s::text[], %s::int[]) AS s(name, version) "
+                    "ON CONFLICT (tenant_id, document_id, feature) DO NOTHING",
+                    (tenant_id, document_id, names, versions),
+                )
+            # One bulk statement resets every feature (including extract and any running rows)
+            # before commit, so claim_next never observes pending downstream rows with extract
+            # still done. Late completions from pre-reset running rows are fenced separately.
+            conn.execute(
+                "UPDATE document_features SET status='pending', attempts=0, last_error=NULL, "
+                "next_attempt_at=NULL, last_attempt_at=NULL, completed_at=NULL, "
+                "run_started_at=now(), updated_at=now() "
+                "WHERE tenant_id=%s AND document_id=%s",
+                (tenant_id, document_id),
+            )
+            return True
 
     def fail(
         self,
@@ -689,7 +741,8 @@ class PostgresDocumentRepository:
                 conn.execute(
                     "UPDATE document_features SET status='failed', attempts=max_attempts, "
                     "next_attempt_at=NULL, last_error=%s, updated_at=now() "
-                    "WHERE tenant_id=%s AND document_id=%s AND status IN ('pending', 'running')",
+                    "WHERE tenant_id=%s AND document_id=%s "
+                    "AND status IN ('pending', 'running', 'done')",
                     (
                         f"document failed ({error_code}): {error_message}"[:2000],
                         tenant_id,
@@ -3576,6 +3629,39 @@ def _row_to_feature(row: dict[str, Any]) -> DocumentFeature:
     )
 
 
+def _mark_dependents_upstream_failed(
+    conn: Any,
+    tenant_id: str,
+    document_id: str,
+    root_feature: str,
+    dependencies: Sequence[tuple[str, str]],
+) -> None:
+    """Fail still-open transitive dependents of a terminally failed feature (#1220).
+
+    Keeps feature badges honest (``failed`` with ``upstream_failed:<feature>`` instead of an
+    eternal ``pending``); an explicit retry/group reprocess resets ``attempts`` and status."""
+    if not dependencies:
+        return
+    dep_features = [d[0] for d in dependencies]
+    dep_prereqs = [d[1] for d in dependencies]
+    reason = f"upstream_failed:{root_feature}: prerequisite {root_feature} failed terminally"
+    conn.execute(
+        "WITH RECURSIVE deps(feature, prereq) AS ("
+        "  SELECT * FROM unnest(%s::text[], %s::text[]) AS t(feature, prereq)"
+        "), descendants(feature) AS ("
+        "  SELECT d.feature FROM deps d WHERE d.prereq = %s "
+        "  UNION "
+        "  SELECT d.feature FROM deps d JOIN descendants c ON d.prereq = c.feature"
+        ") "
+        "UPDATE document_features f SET status='failed', attempts=f.max_attempts, "
+        "next_attempt_at=NULL, last_error=%s, updated_at=now() "
+        "WHERE f.tenant_id=%s AND f.document_id=%s "
+        "AND f.feature IN (SELECT feature FROM descendants) "
+        "AND f.status IN ('pending', 'running')",
+        (dep_features, dep_prereqs, root_feature, reason[:2000], tenant_id, document_id),
+    )
+
+
 class PostgresFeatureRepository:
     """The document_features ledger (ADR-0009). Claiming is multi-worker safe via SKIP LOCKED."""
 
@@ -3705,15 +3791,27 @@ class PostgresFeatureRepository:
                 # runs). Reclaiming such rows unconditionally retries them forever (2026-10-25:
                 # 585 attempts on gliner-relex relations). Once attempts hit max_attempts, fail
                 # the row so it surfaces as 'Needs attention' instead of spinning invisibly.
-                conn.execute(
-                    "UPDATE document_features SET status='failed', "
-                    "last_error='attempts exhausted: never ran to completion (likely crashed/OOM)'"
-                    ", next_attempt_at=NULL, updated_at=now() "
-                    "WHERE tenant_id=%(tenant)s AND status='running' "
-                    "AND attempts >= max_attempts AND last_attempt_at < %(reclaim_before)s",
-                    params,
-                )
                 cur = conn.cursor(row_factory=dict_row)
+                crashed = cur.execute(
+                    "WITH crashed AS ("
+                    "  UPDATE document_features SET status='failed', "
+                    "  last_error='attempts exhausted: never ran to completion "
+                    "(likely crashed/OOM)'"
+                    ", next_attempt_at=NULL, updated_at=now() "
+                    "  WHERE tenant_id=%(tenant)s AND status='running' "
+                    "  AND attempts >= max_attempts AND last_attempt_at < %(reclaim_before)s"
+                    "  RETURNING tenant_id, document_id, feature"
+                    ") SELECT tenant_id, document_id, feature FROM crashed",
+                    params,
+                ).fetchall()
+                for dead in crashed:
+                    _mark_dependents_upstream_failed(
+                        conn,
+                        dead["tenant_id"],
+                        dead["document_id"],
+                        dead["feature"],
+                        dependencies,
+                    )
                 row = cur.execute(
                     # ``deps`` is the (feature, prerequisite) edge set. A row is only claimable
                     # when none of its prerequisites is still missing a 'done' row on the same
@@ -3734,7 +3832,7 @@ class PostgresFeatureRepository:
                     # no-op and the reconciler would mark no-op runs 'done' (#911).
                     "EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
                     "AND d.id=f.document_id AND d.status IN ('processing', 'active')) AND ("
-                    "    f.status='pending'"
+                    "    (f.status='pending' AND f.attempts < f.max_attempts)"
                     "    OR (f.status='failed' AND f.attempts < f.max_attempts "
                     "        AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= %(now)s))"
                     "    OR (f.status='running' AND f.attempts < f.max_attempts "
@@ -3780,28 +3878,36 @@ class PostgresFeatureRepository:
         return _row_to_feature(row) if row else None
 
     def mark_done(
-        self, feature_id: str, *, feature_version: int, metrics: FeatureMetrics | None = None
-    ) -> None:
+        self,
+        feature_id: str,
+        *,
+        feature_version: int,
+        metrics: FeatureMetrics | None = None,
+        expected_attempts: int | None = None,
+    ) -> bool:
         # When metrics are supplied, persist them onto the row (jsonb); otherwise leave the column
         # as-is so a re-run without measurement doesn't clobber a prior measurement.
+        fence = " AND f.status='running' AND f.attempts=%s" if expected_attempts is not None else ""
+        extra: tuple[Any, ...] = () if expected_attempts is None else (expected_attempts,)
         with self._db.connection() as conn:
             if metrics is None:
-                conn.execute(
+                cur = conn.execute(
                     "UPDATE document_features f SET status='done', feature_version=%s, "
                     "completed_at=now(), last_error=NULL, updated_at=now() WHERE f.id=%s"
                     " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
-                    "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
-                    (feature_version, feature_id),
+                    "AND d.id=f.document_id AND d.status IN ('processing', 'active'))" + fence,
+                    (feature_version, feature_id) + extra,
                 )
             else:
-                conn.execute(
+                cur = conn.execute(
                     "UPDATE document_features f SET status='done', feature_version=%s, "
                     "completed_at=now(), last_error=NULL, metrics=%s, "
                     "updated_at=now() WHERE f.id=%s"
                     " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
-                    "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
-                    (feature_version, Json(metrics.model_dump()), feature_id),
+                    "AND d.id=f.document_id AND d.status IN ('processing', 'active'))" + fence,
+                    (feature_version, Json(metrics.model_dump()), feature_id) + extra,
                 )
+            return cur.rowcount > 0
 
     def feature_counts_for_documents(
         self, tenant_id: str, document_ids: list[str]
@@ -3822,15 +3928,53 @@ class PostgresFeatureRepository:
             ).fetchall()
         return {r["document_id"]: (int(r["done"]), int(r["failed"])) for r in rows}
 
-    def mark_failed(self, feature_id: str, *, error: str, next_attempt_at: datetime) -> None:
-        with self._db.connection() as conn:
-            conn.execute(
+    def mark_failed(
+        self,
+        feature_id: str,
+        *,
+        error: str,
+        next_attempt_at: datetime,
+        terminal: bool = False,
+        expected_attempts: int | None = None,
+        dependencies: Sequence[tuple[str, str]] = (),
+    ) -> bool:
+        fence = " AND f.status='running' AND f.attempts=%s" if expected_attempts is not None else ""
+        extra: tuple[Any, ...] = () if expected_attempts is None else (expected_attempts,)
+        with self._db.connection() as conn, conn.transaction():
+            cur = conn.cursor(row_factory=dict_row)
+            row = cur.execute(
                 "UPDATE document_features f SET status='failed', last_error=%s, "
-                "next_attempt_at=%s, updated_at=now() WHERE f.id=%s"
+                "attempts=CASE WHEN %s THEN max_attempts ELSE f.attempts END, "
+                "next_attempt_at=CASE WHEN %s OR f.attempts >= f.max_attempts THEN NULL "
+                "ELSE %s END, updated_at=now() WHERE f.id=%s"
                 " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
-                "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
-                (error[:2000], next_attempt_at, feature_id),
+                "AND d.id=f.document_id AND d.status IN ('processing', 'active'))"
+                + fence
+                + " RETURNING f.tenant_id, f.document_id, f.feature, f.attempts, f.max_attempts",
+                (error[:2000], terminal, terminal, next_attempt_at, feature_id) + extra,
+            ).fetchone()
+            if row is None:
+                return False
+            if row["attempts"] >= row["max_attempts"] and dependencies:
+                _mark_dependents_upstream_failed(
+                    conn,
+                    row["tenant_id"],
+                    row["document_id"],
+                    row["feature"],
+                    dependencies,
+                )
+            return True
+
+    def heartbeat(
+        self, feature_id: str, *, expected_attempts: int, at: datetime | None = None
+    ) -> bool:
+        with self._db.connection() as conn:
+            cur = conn.execute(
+                "UPDATE document_features SET last_attempt_at=COALESCE(%s, now()), "
+                "updated_at=now() WHERE id=%s AND status='running' AND attempts=%s",
+                (at, feature_id, expected_attempts),
             )
+            return cur.rowcount > 0
 
     def list_for_document(self, tenant_id: str, document_id: str) -> list[DocumentFeature]:
         with self._db.connection() as conn:
@@ -3888,14 +4032,16 @@ class PostgresFeatureRepository:
             )
             return cur.rowcount > 0
 
-    def requeue_running(self, tenant_id: str) -> int:
-        # Keep attempts as-is (the orphaned attempt counted); clearing last_attempt_at + status
-        # makes claim_next pick it up on the next pass instead of after the lease window.
+    def requeue_running(self, tenant_id: str, *, reclaim_before: datetime) -> int:
+        # Only lease-expired rows with remaining attempts: a fresh lease may belong to a live
+        # worker from an overlapping rolling restart (#1220). Attempts are kept (the attempt
+        # counted); clearing last_attempt_at + status lets claim_next pick it up immediately.
         with self._db.connection() as conn:
             cur = conn.execute(
                 "UPDATE document_features SET status='pending', last_attempt_at=NULL, "
-                "updated_at=now() WHERE tenant_id=%s AND status='running'",
-                (tenant_id,),
+                "updated_at=now() WHERE tenant_id=%s AND status='running' "
+                "AND attempts < max_attempts AND (last_attempt_at < %s OR last_attempt_at IS NULL)",
+                (tenant_id, reclaim_before),
             )
             return cur.rowcount
 

@@ -897,6 +897,7 @@ def _relocate_source(services: IngestionServices, job: IngestionJob, dest_dir: P
     target = dest_dir / _original_filename(job)
     if Path(job.source_path).exists():
         services.file_storage.move(job.source_path, str(target))
+    job.source_path = str(target)
     workdir = services.layout.job_workdir(job.id)
     if workdir.exists():
         shutil.rmtree(workdir, ignore_errors=True)
@@ -1008,7 +1009,10 @@ def _quarantine(services: IngestionServices, job: IngestionJob, workdir: Path) -
     job.error_message = f"disallowed content type {job.detected_mime}"
     job.finished_at = datetime.now(UTC)
     if workdir.exists():
+        src = Path(job.source_path)
         services.quarantine_service.quarantine(str(workdir), reason=job.error_message)
+        rel = src.relative_to(workdir) if src.is_relative_to(workdir) else Path(src.name)
+        job.source_path = str(services.layout.quarantine_dir(job.id) / rel)
     # The processing invariant: every accepted file ends with a terminal DOCUMENT row (audit
     # 2026-10 F1) - a quarantined file must be visible in Documents, not only as a job row.
     job.document_id = _record_terminal_document(

@@ -1363,3 +1363,57 @@ test("size omitted cleanly in subline when size_bytes metadata absent (#1042)", 
   expect(sub.textContent).toContain("3 pages");
   expect(sub.textContent).not.toContain("NaN");
 });
+
+test.each([false, true])(
+  "failed feature Retry surfaces a visible error banner (phone=%s)",
+  async (phone) => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      matches: phone && query === "(max-width: 640px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList);
+    mockDetail([
+      { feature: "entities", status: "failed", feature_version: 1, attempts: 3, max_attempts: 3 },
+    ]);
+    const baseFetch = globalThis.fetch as unknown as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/features/entities/retry") && (init?.method ?? "GET") === "POST") {
+          return new Response(JSON.stringify({ detail: "conflict" }), { status: 409 });
+        }
+        return baseFetch(input, init);
+      }),
+    );
+    try {
+      render(<DocumentDetail id="d1" onClose={() => {}} />);
+      if (phone) {
+        fireEvent.click(await screen.findByRole("tab", { name: /more/i }));
+        await screen.findByRole("button", { name: "Retry" });
+      } else {
+        await openPipelineAccordion();
+      }
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(
+          screen.getAllByRole("alert").some(
+            (el) =>
+              el.textContent?.includes("Could not retry entities") &&
+              el.textContent?.includes("409"),
+          ),
+        ).toBe(true),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

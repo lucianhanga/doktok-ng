@@ -70,7 +70,7 @@ def test_aggregate_gate_rejects_false_positives(question: str) -> None:
 def test_plan_validation_and_limits() -> None:
     plan = AggregatePlan(is_aggregate=True, operation="extremum")
     assert plan.limit == 50
-    assert plan.entity_role == "person"
+    assert plan.entity_role == "mention"
     with pytest.raises(ValidationError):
         AggregatePlan(is_aggregate=True, operation="sum")  # type: ignore[arg-type]
     with pytest.raises(ValidationError):

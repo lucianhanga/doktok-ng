@@ -138,7 +138,9 @@ class QueryDocumentsArgs(BaseModel):
         default_factory=list, max_length=12, description="Ancillary title terms to exclude."
     )
     entity: str | None = Field(default=None, description="Person/org name filter.")
-    entity_role: str = Field(default="person", description="person/owner/holder vs mention/org.")
+    entity_role: str = Field(
+        default="mention", description="mention (default, untyped) vs person/owner/holder or org."
+    )
     date_from: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     date_to: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     category: str | None = None

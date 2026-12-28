@@ -90,7 +90,7 @@ class AggregatePlan(BaseModel):
     type_terms: list[str] = Field(default_factory=list, max_length=12)
     exclude_terms: list[str] = Field(default_factory=list, max_length=12)
     entity: str | None = None
-    entity_role: str = "person"
+    entity_role: str = "mention"
     date_from: str | None = None
     date_to: str | None = None
     category: str | None = None
@@ -128,7 +128,7 @@ class AggregatePlan(BaseModel):
     @field_validator("entity_role", mode="before")
     @classmethod
     def _clean_role(cls, v: object) -> str:
-        return str(v).strip().lower() if v and str(v).strip() else "person"
+        return str(v).strip().lower() if v and str(v).strip() else "mention"
 
 
 def is_non_aggregate_question(question: str) -> bool:
@@ -229,7 +229,7 @@ def parse_aggregate_plan(raw: str, question: str = "") -> AggregatePlan | None:
                 "type_terms": type_terms,
                 "exclude_terms": _clean_str_list(data.get("exclude_terms"), 12),
                 "entity": data.get("entity") if isinstance(data.get("entity"), str) else None,
-                "entity_role": data.get("entity_role") or "person",
+                "entity_role": data.get("entity_role") or "mention",
                 "date_from": data.get("date_from")
                 if isinstance(data.get("date_from"), str)
                 else None,
@@ -283,8 +283,10 @@ Critical rules:
   "Frau", "Dr.", "Prof.", "Mr", "Mrs", "Ms" and combined honorific prefixes ("Herr Dr", "Frau Prof.
   Dr.", "Herrn Dr.") so only the bare name remains ("Herr Keilmann" -> "Keilmann", "Dr. med.
   Keilmann" -> "Keilmann", "Herr Dr Keilmann" -> "Keilmann", "Frau Prof. Dr. Müller" -> "Müller");
-  entity_role "person"/"owner"/"holder" restricts to that person's documents, "mention"/"org"
-  matches mention semantics. Recorded assumptions must also refer to that clean bare entity name
+  entity_role defaults to "mention" (untyped match across all entity types) — use "mention" unless
+  the entity is clearly a specific person (then "person"/"owner"/"holder" restricts to that person;
+  "org" restricts to organizations). Recorded assumptions must also refer to that clean bare entity
+  name
   ("Keilmann"), never repeat raw honorific strings such as "Herr Dr Keilmann".
 - Noisy German voice/STT word order or grammar ("suche mich für die letzte Brief für Herr Keilmann
   dieser Monat"): normalize to the intended kind ("Brief"), entity and time range without inventing

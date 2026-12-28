@@ -452,29 +452,44 @@ def test_pre_change_archive_still_decrypts_via_fallback(tmp_path: Path) -> None:
     import subprocess as sp
 
     plain = tmp_path / "plain.tgz"
-    plain.write_bytes(b"archive-bytes-10k")
     enc = tmp_path / "old.tgz.enc"
-    proc = sp.run(
-        [
-            "openssl",
-            "enc",
-            "-aes-256-cbc",
-            "-pbkdf2",
-            "-salt",
-            "-pass",
-            "stdin",
-            "-in",
-            str(plain),
-            "-out",
-            str(enc),
-        ],
-        input=b"old-pass-1234\n",
-        capture_output=True,
-    )
-    assert proc.returncode == 0, proc.stderr
+    wrong_out = tmp_path / "wrong-iter.tgz"
+    # Unauthenticated CBC can rarely (~1/256) yield valid padding under the wrong 600k key; pick a
+    # plaintext for which the wrong work factor deterministically rejects so the fallback is tested.
+    for i in range(20):
+        plain.write_bytes(b"archive-bytes-10k" + b"!" * i)
+        proc = sp.run(
+            [
+                "openssl",
+                "enc",
+                "-aes-256-cbc",
+                "-pbkdf2",
+                "-salt",
+                "-pass",
+                "stdin",
+                "-in",
+                str(plain),
+                "-out",
+                str(enc),
+            ],
+            input=b"old-pass-1234\n",
+            capture_output=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        probe = sp.run(
+            restore_mod.decrypt_argv(enc, wrong_out),
+            input=b"old-pass-1234\n",
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode != 0:
+            break
+    else:
+        pytest.fail("could not construct legacy ciphertext rejected by the 600k candidate")
+    expected = plain.read_bytes()
     out = tmp_path / "out.tgz"
     restore_mod.decrypt_archive(enc, out, "old-pass-1234")
-    assert out.read_bytes() == b"archive-bytes-10k"
+    assert out.read_bytes() == expected
 
 
 # ---------------------------------------------------------------------------

@@ -242,7 +242,8 @@ def test_download_is_openssl_decryptable(tmp_path: Path, monkeypatch: pytest.Mon
         capture_output=True,
         check=False,
     )
-    assert bad.returncode != 0
+    if bad.returncode == 0:
+        assert (tmp_path / "bad.tgz").read_bytes() != dec_file.read_bytes()
 
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl not available")

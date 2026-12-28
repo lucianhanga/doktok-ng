@@ -5397,7 +5397,8 @@ class PostgresChatThreadRepository:
             )
             removed = cur.rowcount
             conn.execute(
-                "UPDATE chat_threads SET updated_at = now() WHERE id=%s AND tenant_id=%s",
+                "UPDATE chat_threads SET summary = '', summary_through = 0, updated_at = now() "
+                "WHERE id=%s AND tenant_id=%s",
                 (thread_id, tenant_id),
             )
         return removed

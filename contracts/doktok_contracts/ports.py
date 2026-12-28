@@ -1623,8 +1623,9 @@ class ChatThreadRepository(Protocol):
         is_admin: bool = False,
     ) -> int:
         """Delete ``message_id`` and every message after it in the thread (chronological order).
-        Used to truncate a conversation when a question is deleted or edited. Returns the count
-        removed (0 if the message isn't in the caller's thread)."""
+        Used to truncate a conversation when a question is deleted or edited. Also resets the
+        thread's rolling summary (``summary=''``, ``summary_through=0``) atomically. Returns the
+        count removed (0 if the message isn't in the caller's thread)."""
         ...
 
     def update_title(

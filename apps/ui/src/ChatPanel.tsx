@@ -11,6 +11,7 @@ import {
   metricsTotalTokens,
   renameChatThread,
   type ChatThread,
+  type ChatMessage,
   type ChatTurn,
   type Citation,
   type QueryFilters,
@@ -142,6 +143,18 @@ function fmtRelTime(ts: number): string {
   return `${Math.round(h / 24)}d ago`;
 }
 
+interface ExchangeVersion {
+  answer: RagAnswer;
+  reasoning?: string;
+  steps?: TraceStep[];
+  segments?: NarrationSegment[];
+  stepLiveText?: Record<string, string>;
+  ranking?: RankedChunk[];
+  metrics?: TurnMetrics | null;
+  startedAt?: number;
+  agentMode?: string | null;
+}
+
 interface Exchange {
   question: string;
   answer: RagAnswer;
@@ -153,6 +166,9 @@ interface Exchange {
   metrics?: TurnMetrics | null;
   stopped?: boolean; // the user pressed Stop (or Esc) mid-stream
   startedAt?: number; // epoch-ms when the question was submitted (for relative timestamps)
+  agentMode?: string | null;
+  versions?: ExchangeVersion[]; // oldest -> newest, set once a turn has multiple versions
+  activeVersion?: number;
 }
 
 /** The in-progress turn while tokens stream in. */
@@ -173,6 +189,9 @@ interface Streaming {
   stopped: boolean;
   startedAt: number; // epoch-ms when the question was submitted
   voiceTtsLang?: VoiceLangCode;
+  retryTurnIndex?: number; // when set, stream overlays this existing turn instead of appending
+  agentMode?: string | null;
+  failed?: boolean;
 }
 
 /** A unified view of either a completed exchange or the streaming turn, for rendering. */
@@ -194,6 +213,82 @@ interface TurnView {
   metrics: TurnMetrics | null;
   stopped: boolean;
   startedAt?: number; // epoch-ms when the question was submitted
+}
+
+function legacyVersionOf(ex: Exchange): ExchangeVersion {
+  return {
+    answer: ex.answer,
+    reasoning: ex.reasoning,
+    steps: ex.steps,
+    segments: ex.segments,
+    stepLiveText: ex.stepLiveText,
+    ranking: ex.ranking,
+    metrics: ex.metrics,
+    startedAt: ex.startedAt,
+    agentMode: ex.agentMode ?? null,
+  };
+}
+
+function currentVersionOf(ex: Exchange): ExchangeVersion {
+  if (ex.versions && ex.versions.length > 0) {
+    const idx = Math.max(0, Math.min(ex.activeVersion ?? ex.versions.length - 1, ex.versions.length - 1));
+    return ex.versions[idx];
+  }
+  return legacyVersionOf(ex);
+}
+
+function exchangeHasAgentic(ex: Exchange): boolean {
+  if (ex.agentMode === "agentic") return true;
+  return (ex.versions ?? []).some((v) => v.agentMode === "agentic");
+}
+
+function exchangesFromMessages(messages: ChatMessage[]): Exchange[] {
+  const restored: Exchange[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role !== "user") continue;
+    const reply = messages[i + 1]?.role === "assistant" ? messages[i + 1] : null;
+    if (!reply && i === messages.length - 1) continue;
+    const cur: ExchangeVersion = {
+      answer: {
+        answer: reply?.content ?? "",
+        citations: reply?.citations ?? [],
+        grounded: true,
+        memories: reply?.memories ?? [],
+      },
+      reasoning: reply?.reasoning || undefined,
+      steps: reply?.steps ?? [],
+      ranking: reply?.ranking ?? [],
+      metrics: reply?.metrics ?? null,
+      agentMode: reply?.agent_mode ?? null,
+    };
+    const prior: ExchangeVersion[] = (reply?.previous_answers ?? []).map((v) => ({
+      answer: {
+        answer: v.content,
+        citations: v.citations ?? [],
+        grounded: true,
+        memories: v.memories ?? [],
+      },
+      reasoning: v.reasoning || undefined,
+      steps: v.steps ?? [],
+      ranking: v.ranking ?? [],
+      metrics: v.metrics ?? null,
+      agentMode: v.agent_mode ?? null,
+    }));
+    const versions = prior.length ? [...prior, cur] : undefined;
+    restored.push({
+      question: messages[i].content,
+      reasoning: cur.reasoning,
+      steps: cur.steps,
+      ranking: cur.ranking,
+      metrics: cur.metrics,
+      agentMode: cur.agentMode ?? null,
+      startedAt: Date.parse(messages[i].created_at) || undefined,
+      answer: cur.answer,
+      ...(versions ? { versions, activeVersion: versions.length - 1 } : {}),
+    });
+    if (reply) i++;
+  }
+  return restored;
 }
 
 /** Render the inferred retrieval filters (category / date range) as a short readable phrase. */
@@ -513,6 +608,12 @@ function AnswerBlock({
   showReasoning = true,
   turnsToRemove = 1,
   mode,
+  showDeepDive = false,
+  deepDiveDisabled = false,
+  onDeepDive,
+  versionCount = 1,
+  versionIndex,
+  onVersionChange,
 }: {
   turn: TurnView;
   onOpenDocument?: (id: string) => void;
@@ -523,6 +624,12 @@ function AnswerBlock({
   showReasoning?: boolean;
   turnsToRemove?: number;
   mode: UiMode;
+  showDeepDive?: boolean;
+  deepDiveDisabled?: boolean;
+  onDeepDive?: () => void;
+  versionCount?: number;
+  versionIndex?: number;
+  onVersionChange?: (index: number) => void;
 }) {
   const [questionExpanded, setQuestionExpanded] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -759,6 +866,45 @@ function AnswerBlock({
           )}
           {mode === "advanced" && !turn.streaming && (
             <InlineContextDisclosure metrics={turn.metrics} />
+          )}
+          {!turn.streaming && ((showDeepDive && onDeepDive) || (versionCount ?? 1) > 1) && (
+            <div className="chat-inv-footer">
+              {showDeepDive && onDeepDive && (
+                <button
+                  type="button"
+                  className="chat-inv-btn"
+                  disabled={deepDiveDisabled}
+                  aria-label="Deep dive"
+                  title="Deep dive: run Agentic (tools + judge) on this question — shortcut ⌘/Ctrl+Shift+Enter"
+                  onClick={onDeepDive}
+                >
+                  Deep dive
+                </button>
+              )}
+              {(versionCount ?? 1) > 1 && versionIndex != null && (
+                <span className="chat-ver-pager" role="group" aria-label="Answer versions">
+                  <button
+                    type="button"
+                    disabled={versionIndex <= 0}
+                    aria-label="Previous answer version"
+                    title="Previous answer version"
+                    onClick={() => onVersionChange?.(versionIndex - 1)}
+                  >
+                    ‹
+                  </button>
+                  <span>{versionIndex + 1}/{versionCount}</span>
+                  <button
+                    type="button"
+                    disabled={versionIndex >= (versionCount ?? 1) - 1}
+                    aria-label="Next answer version"
+                    title="Next answer version"
+                    onClick={() => onVersionChange?.(versionIndex + 1)}
+                  >
+                    ›
+                  </button>
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -1298,7 +1444,7 @@ export function ChatPanel({
     if (key === currentKey()) setStreaming(next);
   }
 
-  function appendExchange(s: Streaming, grounded: boolean) {
+  function appendExchange(s: Streaming, grounded: boolean, agentMode: string | null = null) {
     const draftText = Object.values(s.stepLiveText ?? {}).join("\n\n").trim();
     const answerText = s.answer.trim() ? s.answer : s.stopped ? draftText : s.answer;
     if (!answerText.trim() && (!s.stopped || (s.steps.length === 0 && !s.reasoning.trim()))) {
@@ -1318,6 +1464,7 @@ export function ChatPanel({
         metrics: s.metrics,
         stopped: s.stopped,
         startedAt: s.startedAt,
+        agentMode,
         answer: {
           answer: answerText,
           citations: s.citations,
@@ -1331,14 +1478,59 @@ export function ChatPanel({
     ]);
   }
 
-  function completeStream(key: string, grounded: boolean) {
+  function commitRetryExchange(s: Streaming, grounded: boolean, agentMode: string | null) {
+    const draftText = Object.values(s.stepLiveText ?? {}).join("\n\n").trim();
+    const answerText = s.answer.trim() ? s.answer : s.stopped ? draftText : s.answer;
+    if (s.stopped || s.failed || !answerText.trim()) return;
+    const newVer: ExchangeVersion = {
+      answer: {
+        answer: answerText,
+        citations: s.citations,
+        grounded,
+        memories: s.memories,
+        saved_memories: s.savedMemories,
+        rewritten_query: s.rewrittenQuery,
+        filters: s.filters,
+      },
+      reasoning: s.reasoning || undefined,
+      steps: s.steps.map((st) => (st.status === "running" ? { ...st, status: "done" } : st)),
+      segments: s.segments,
+      stepLiveText: s.stepLiveText,
+      ranking: s.ranking,
+      metrics: s.metrics,
+      agentMode,
+    };
+    setExchanges((prev) =>
+      prev.map((ex, idx) => {
+        if (idx !== s.retryTurnIndex) return ex;
+        const priorVersions = ex.versions && ex.versions.length ? ex.versions : [legacyVersionOf(ex)];
+        const versions = [...priorVersions, newVer];
+        return {
+          ...ex,
+          answer: newVer.answer,
+          reasoning: newVer.reasoning,
+          steps: newVer.steps,
+          segments: newVer.segments,
+          stepLiveText: newVer.stepLiveText,
+          ranking: newVer.ranking,
+          metrics: newVer.metrics,
+          agentMode,
+          versions,
+          activeVersion: versions.length - 1,
+        };
+      }),
+    );
+  }
+
+  function completeStream(key: string, grounded: boolean, agentMode: string | null = null) {
     controllersRef.current.delete(key);
     const acc = liveRef.current.get(key);
     liveRef.current.delete(key);
     setFlag(setStreamingThreads, key, false);
     refreshThreads(); // title seeded from the first message; updated_at bumped
     if (key === currentKey()) {
-      if (acc) appendExchange(acc, grounded);
+      if (acc && acc.retryTurnIndex != null) commitRetryExchange(acc, grounded, agentMode);
+      else if (acc) appendExchange(acc, grounded, agentMode);
       setStreaming(null);
     } else if (acc?.answer.trim()) {
       setFlag(setUnreadThreads, key, true); // finished in the background -> unread badge
@@ -1372,10 +1564,12 @@ export function ChatPanel({
 
   function ask(
     e?: { preventDefault?: () => void },
-    opts?: { text?: string; queryLanguage?: string; ttsLang?: VoiceLangCode },
+    opts?: { text?: string; queryLanguage?: string; ttsLang?: VoiceLangCode; forceAgentic?: boolean },
   ) {
     e?.preventDefault?.();
-    const q = (opts?.text ?? question).trim();
+    let q = (opts?.text ?? question).trim();
+    const forceA = opts?.forceAgentic === true || q.startsWith("!");
+    if (q.startsWith("!")) q = q.slice(1).trim();
     const qLang = opts?.queryLanguage ?? draftVoiceLang ?? undefined;
     if (!q || streaming) return; // one in-flight turn per conversation
     setQuestion("");
@@ -1430,7 +1624,7 @@ export function ChatPanel({
             { role: "assistant" as const, content: ex.answer.answer },
           ]);
       try {
-        const { grounded } = await chatStream(
+        const { grounded, agentMode: doneAgentMode } = await chatStream(
           q,
           history,
           // Advanced can force reasoning on; Simple follows the configured setting and hides it.
@@ -1465,12 +1659,13 @@ export function ChatPanel({
             onRanking: (r) => patchThread(key, (s) => ({ ...s, ranking: r })),
             onMetrics: (m) => patchThread(key, (s) => ({ ...s, metrics: m })),
             onError: (m) => {
+              patchThread(key, (s) => ({ ...s, failed: true }));
               if (key === currentKey()) setErrorMsg(m);
             },
           },
           controller.signal,
           tid,
-          mode === "simple" ? "auto" : chatMode,
+          forceA ? "agentic" : mode === "simple" ? "auto" : chatMode,
           (memoryRead || memoryWrite) && !incognito,
           {
             memory_read: memoryRead && !incognito,
@@ -1478,8 +1673,9 @@ export function ChatPanel({
             incognito,
             ...(qLang ? { query_language: qLang } : {}),
           },
+          forceA ? { forceAgentic: true } : undefined,
         );
-        completeStream(key, grounded);
+        completeStream(key, grounded, doneAgentMode);
       } catch (err) {
         if (controller.signal.aborted) {
           patchThread(key, (s) => ({ ...s, stopped: true })); // mark the turn as user-stopped
@@ -1669,6 +1865,138 @@ export function ChatPanel({
     }
   }, [newConversationNonce]);
 
+  function selectVersionAt(turnIndex: number, nextIndex: number) {
+    setExchanges((prev) =>
+      prev.map((ex, idx) => {
+        if (idx !== turnIndex || !ex.versions || !ex.versions.length) return ex;
+        const clamped = Math.max(0, Math.min(ex.versions.length - 1, nextIndex));
+        const v = ex.versions[clamped];
+        return {
+          ...ex,
+          activeVersion: clamped,
+          answer: v.answer,
+          reasoning: v.reasoning,
+          steps: v.steps,
+          segments: v.segments,
+          stepLiveText: v.stepLiveText,
+          ranking: v.ranking,
+          metrics: v.metrics,
+          agentMode: v.agentMode ?? null,
+        };
+      }),
+    );
+  }
+
+  async function runDeepDive(turnIndex: number) {
+    if (streaming) return;
+    const ex = exchanges[turnIndex];
+    if (!ex || exchangeHasAgentic(ex)) return;
+    setErrorMsg(null);
+    const q = ex.question;
+    const tid = threadRef.current;
+    const key = tid ?? LOCAL_KEY;
+    let targetUserMessageId: string | undefined;
+    if (tid && !incognito) {
+      try {
+        const msgs = await getThreadMessages(tid);
+        if (threadRef.current !== tid || streaming) return;
+        targetUserMessageId = msgs.filter((m) => m.role === "user")[turnIndex]?.id;
+      } catch {
+        targetUserMessageId = undefined;
+      }
+    }
+    const priorHistory: ChatTurn[] = tid
+      ? []
+      : exchanges.slice(0, turnIndex).flatMap((item) => [
+          { role: "user" as const, content: item.question },
+          { role: "assistant" as const, content: item.answer.answer },
+        ]);
+    const init: Streaming = {
+      question: q,
+      answer: "",
+      reasoning: "",
+      steps: [],
+      segments: [],
+      stepLiveText: {},
+      citations: [],
+      memories: [],
+      savedMemories: [],
+      rewrittenQuery: null,
+      filters: null,
+      ranking: [],
+      metrics: null,
+      stopped: false,
+      startedAt: Date.now(),
+      retryTurnIndex: turnIndex,
+    };
+    setStreaming(init);
+    liveRef.current.set(key, init);
+    setFlag(setStreamingThreads, key, true);
+    const controller = new AbortController();
+    controllersRef.current.set(key, controller);
+    try {
+      const { grounded, agentMode: doneAgentMode } = await chatStream(
+        q,
+        priorHistory,
+        mode === "advanced" ? showReasoning : undefined,
+        {
+          onMeta: (rq, flt) => patchThread(key, (s) => ({ ...s, rewrittenQuery: rq, filters: flt })),
+          onStepStart: (step) =>
+            patchThread(key, (s) => {
+              const r = upsertLiveStep(s.steps, { ...step, status: "running" });
+              return { ...s, steps: r.steps, segments: narrationWithStep(s.segments ?? [], r.key) };
+            }),
+          onStep: (step) =>
+            patchThread(key, (s) => {
+              const r = upsertLiveStep(s.steps, step);
+              return { ...s, steps: r.steps, segments: narrationWithStep(s.segments ?? [], r.key) };
+            }),
+          onStepProgress: (stepId, d) =>
+            patchThread(key, (s) => ({
+              ...s,
+              stepLiveText: { ...(s.stepLiveText ?? {}), [stepId]: (s.stepLiveText?.[stepId] ?? "") + d },
+            })),
+          onReasoning: (d) =>
+            patchThread(key, (s) => ({
+              ...s,
+              reasoning: s.reasoning + d,
+              segments: narrationWithReasoning(s.segments ?? [], d),
+            })),
+          onToken: (d) => patchThread(key, (s) => ({ ...s, answer: s.answer + d })),
+          onSources: (c) => patchThread(key, (s) => ({ ...s, citations: c })),
+          onMemory: (m, saved) => patchThread(key, (s) => ({ ...s, memories: m, savedMemories: saved })),
+          onRanking: (r) => patchThread(key, (s) => ({ ...s, ranking: r })),
+          onMetrics: (m) => patchThread(key, (s) => ({ ...s, metrics: m })),
+          onError: (m) => {
+            patchThread(key, (s) => ({ ...s, failed: true }));
+            if (key === currentKey()) setErrorMsg(m);
+          },
+        },
+        controller.signal,
+        tid ?? null,
+        "agentic",
+        (memoryRead || memoryWrite) && !incognito,
+        {
+          memory_read: memoryRead && !incognito,
+          memory_write: memoryWrite && !incognito,
+          incognito,
+        },
+        { forceAgentic: true, ...(targetUserMessageId ? { targetUserMessageId } : {}) },
+      );
+      completeStream(key, grounded, doneAgentMode ?? "agentic");
+    } catch (err) {
+      controllersRef.current.delete(key);
+      liveRef.current.delete(key);
+      setFlag(setStreamingThreads, key, false);
+      if (key === currentKey()) {
+        setStreaming(null);
+        if (!controller.signal.aborted) {
+          setErrorMsg(err instanceof Error ? err.message : "Deep dive failed");
+        }
+      }
+    }
+  }
+
   // Delete a turn (and everything after it) from the UI + the persisted thread. Maps the turn index
   // to its user message by reloading the thread, so it works after resume without tracking ids.
   async function truncateFrom(turnIndex: number) {
@@ -1709,28 +2037,7 @@ export function ChatPanel({
         // are persisted with the assistant turn, so a resumed thread re-shows them (and the
         // top-documents source cards). A trailing user turn with no reply is the in-flight question
         // of a still-streaming thread - the live accumulator renders it, so skip it here.
-        const restored: Exchange[] = [];
-        for (let i = 0; i < messages.length; i++) {
-          if (messages[i].role !== "user") continue;
-          const reply = messages[i + 1]?.role === "assistant" ? messages[i + 1] : null;
-          if (!reply && i === messages.length - 1) continue;
-          restored.push({
-            question: messages[i].content,
-            reasoning: reply?.reasoning || undefined,
-            steps: reply?.steps ?? [],
-            ranking: reply?.ranking ?? [],
-            metrics: reply?.metrics ?? null,
-            startedAt: Date.parse(messages[i].created_at) || undefined,
-            answer: {
-              answer: reply?.content ?? "",
-              citations: reply?.citations ?? [],
-              grounded: true,
-              memories: reply?.memories ?? [],
-            },
-          });
-          if (reply) i++;
-        }
-        setExchanges(restored);
+        setExchanges(exchangesFromMessages(messages));
         threadRef.current = id;
         setThreadId(id);
         setStreaming(liveForId);
@@ -1776,27 +2083,31 @@ export function ChatPanel({
     }
   };
 
-  const turns: TurnView[] = exchanges.map((ex) => ({
-    question: ex.question,
-    reasoning: ex.reasoning ?? "",
-    steps: ex.steps ?? [],
-    segments: ex.segments,
-    stepLiveText: ex.stepLiveText,
-    answer: ex.answer.answer,
-    citations: ex.answer.citations,
-    memories: ex.answer.memories ?? [],
-    savedMemories: ex.answer.saved_memories ?? [],
-    rewrittenQuery: ex.answer.rewritten_query ?? null,
-    filters: ex.answer.filters ?? null,
-    grounded: ex.answer.grounded,
-    streaming: false,
-    ranking: ex.ranking ?? [],
-    metrics: ex.metrics ?? null,
-    stopped: ex.stopped ?? false,
-    startedAt: ex.startedAt,
-  }));
+  const completedTurns: TurnView[] = exchanges.map((ex) => {
+    const v = currentVersionOf(ex);
+    return {
+      question: ex.question,
+      reasoning: v.reasoning ?? "",
+      steps: v.steps ?? [],
+      segments: v.segments,
+      stepLiveText: v.stepLiveText,
+      answer: v.answer.answer,
+      citations: v.answer.citations,
+      memories: v.answer.memories ?? [],
+      savedMemories: v.answer.saved_memories ?? [],
+      rewrittenQuery: v.answer.rewritten_query ?? null,
+      filters: v.answer.filters ?? null,
+      grounded: v.answer.grounded,
+      streaming: false,
+      ranking: v.ranking ?? [],
+      metrics: v.metrics ?? null,
+      stopped: ex.stopped ?? false,
+      startedAt: v.startedAt ?? ex.startedAt,
+    };
+  });
+  let turns: TurnView[] = completedTurns;
   if (streaming) {
-    turns.push({
+    const sView: TurnView = {
       question: streaming.question,
       reasoning: streaming.reasoning,
       steps: streaming.steps,
@@ -1814,11 +2125,44 @@ export function ChatPanel({
       metrics: streaming.metrics,
       stopped: false,
       startedAt: streaming.startedAt,
-    });
+    };
+    if (
+      streaming.retryTurnIndex != null &&
+      streaming.retryTurnIndex >= 0 &&
+      streaming.retryTurnIndex < completedTurns.length
+    ) {
+      turns = completedTurns.map((tv, idx) =>
+        idx === streaming.retryTurnIndex ? { ...sView, question: tv.question } : tv,
+      );
+    } else {
+      turns = [...completedTurns, sView];
+    }
   }
 
   // Scroll to bottom when a new exchange completes (e.g., after question submission + answer).
   useEffect(() => { scrollTranscriptToBottom(); }, [turns.length]);
+
+  // ⌘/Ctrl+Shift+Enter (#1152): composer text -> new Agentic turn; empty composer -> Deep dive last
+  // non-Agentic turn without typing. Listener lives only while ChatPanel is mounted.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.key !== "Enter") return;
+      e.preventDefault();
+      if (streaming) return;
+      if (question.trim()) {
+        ask(undefined, { text: question.trim(), forceAgentic: true });
+        return;
+      }
+      for (let i = exchanges.length - 1; i >= 0; i -= 1) {
+        if (!exchangeHasAgentic(exchanges[i])) {
+          void runDeepDive(i);
+          break;
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   // Right-rail handlers. The "Sources (n)" chip opens a turn's sources; a citation/source-card
   // opens the document preview. Both share one rail track (never two right columns at once).
@@ -1997,6 +2341,12 @@ export function ChatPanel({
                   showReasoning={showReasoning}
                   turnsToRemove={exchanges.length - i}
                   mode={mode}
+                  showDeepDive={!turn.streaming && exchanges[i] ? !exchangeHasAgentic(exchanges[i]) : false}
+                  deepDiveDisabled={streaming !== null}
+                  onDeepDive={() => void runDeepDive(i)}
+                  versionCount={streaming?.retryTurnIndex === i ? 0 : exchanges[i]?.versions?.length ?? 1}
+                  versionIndex={exchanges[i]?.activeVersion ?? Math.max(0, (exchanges[i]?.versions?.length ?? 1) - 1)}
+                  onVersionChange={(next) => selectVersionAt(i, next)}
                 />
               </li>
             ))}

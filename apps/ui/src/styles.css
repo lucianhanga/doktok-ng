@@ -17015,3 +17015,52 @@ button.ov-warn-line:hover {
     min-height: 44px;
   }
 }
+
+/* Deep dive action & answer version switcher (#1152): thin native-token controls only. */
+.chat-inv-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.4rem;
+}
+
+.chat-inv-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 0.2rem 0.55rem;
+  font: inherit;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.chat-inv-btn:hover:not(:disabled) { border-color: var(--accent); }
+.chat-inv-btn:disabled { opacity: 0.55; cursor: default; }
+
+.chat-ver-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.74rem;
+  padding: 0.05rem 0.2rem;
+}
+.chat-ver-pager button {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  padding: 0 0.3rem;
+  font-size: 0.85rem;
+  line-height: 1.3;
+}
+.chat-ver-pager button:disabled { opacity: 0.35; cursor: default; }
+.chat-ver-pager span { min-width: 1.8rem; text-align: center; }

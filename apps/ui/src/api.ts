@@ -2138,7 +2138,7 @@ export interface ChatEvent {
   metrics?: TurnMetrics | null;
   step_id?: string;
   memories?: MemorySource[];
-  saved_memories?: MemorySource[];
+  saved_memories?: MemorySource[];  agent_mode?: string | null;
 }
 
 /** Coerce a `step` SSE frame to a TraceStep, tolerating older delta-only frames (label = delta). */
@@ -2219,7 +2219,13 @@ export async function chatStream(
     incognito: boolean;
     query_language?: string;
   },
-): Promise<{ grounded: boolean }> {
+  // Heavy-process controls (#1152): force_agentic runs Agentic + extended budget; targetUserMessageId
+  // re-runs an existing threaded turn in place and archives the prior answer in previous_answers.
+  heavyOpts?: {
+    forceAgentic?: boolean;
+    targetUserMessageId?: string;
+  },
+): Promise<{ grounded: boolean; agentMode: string | null }> {
   const response = await fetch("/api/v1/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2231,6 +2237,8 @@ export async function chatStream(
       reasoning,
       thread_id: threadId ?? null,
       agent_mode: mode ?? "classic",
+      ...(heavyOpts?.forceAgentic ? { force_agentic: true } : {}),
+      ...(heavyOpts?.targetUserMessageId ? { target_user_message_id: heavyOpts.targetUserMessageId } : {}),
       remember: memoryOpts ? memoryOpts.memory_read || memoryOpts.memory_write : remember ?? false,
       ...(memoryOpts
         ? {
@@ -2250,6 +2258,7 @@ export async function chatStream(
   const decoder = new TextDecoder();
   let buffer = "";
   let grounded = false;
+  let agentMode: string | null = null;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -2259,6 +2268,7 @@ export async function chatStream(
     for (const event of parsed.events) {
       switch (event.type) {
         case "meta":
+          if (event.agent_mode) agentMode = event.agent_mode;
           handlers.onMeta?.(event.rewritten_query ?? null, event.filters ?? null);
           break;
         case "step_start": {
@@ -2297,11 +2307,12 @@ export async function chatStream(
           break;
         case "done":
           grounded = event.grounded ?? false;
+          if (event.agent_mode) agentMode = event.agent_mode;
           break;
       }
     }
   }
-  return { grounded };
+  return { grounded, agentMode };
 }
 
 // ---- Chat threads (M6.4 #248): server-side conversation persistence ----
@@ -2318,6 +2329,18 @@ export interface ChatThread {
   total_inference_ms?: number;
 }
 
+export interface ChatAnswerVersion {
+  content: string;
+  reasoning?: string;
+  citations?: Citation[];
+  ranking?: RankedChunk[];
+  metrics?: TurnMetrics | null;
+  steps?: TraceStep[];
+  memories?: MemorySource[];
+  agent_mode?: string | null;
+  created_at?: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -2331,6 +2354,10 @@ export interface ChatMessage {
   // The persisted per-turn activity trace, so a resumed turn re-shows the composition bar.
   steps?: TraceStep[];
   memories?: MemorySource[];
+  // Effective pipeline used ("structured" | "auto" | "quick" | "deep" | "agentic"), #1151.
+  agent_mode?: string | null;
+  // Oldest -> newest prior answer snapshots; active answer is the top-level fields (#1152).
+  previous_answers?: ChatAnswerVersion[];
 }
 
 export interface MemorySource {

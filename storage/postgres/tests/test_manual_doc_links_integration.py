@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -372,7 +373,12 @@ def test_api_kg_links_and_inplace_reingest_with_postgres_audit_and_survival(
         env="test",
         tenant_tokens=tokens,
         files_root=str(files_root),
-        database_url=str(db_dsn(db)),
+        database_url=(
+            os.environ.get("DOKTOK_TEST_DATABASE_URL")
+            or os.environ.get("DOKTOK_DATABASE_URL")
+            or str(db_dsn(db))
+        ),
+        staged_ingestion=True,
         _env_file=None,
     )  # type: ignore[call-arg]
     client = TestClient(create_app(settings=settings, registry=registry))

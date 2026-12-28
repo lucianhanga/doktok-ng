@@ -3,6 +3,7 @@ from __future__ import annotations
 from doktok_contracts.schemas import QueryFilters, SearchHit
 from doktok_core.chat.query_expansion import (
     ascii_fold,
+    build_anchor_tsquery,
     build_fts_tsquery,
     multi_query_search,
     parse_search_plan,
@@ -139,3 +140,19 @@ def test_search_plan_prompt_forbids_negated_entities_in_positive_terms() -> None
     rendered = SEARCH_PLAN_PROMPT.format(question="passport Viviana not Magdalena", history="")
     assert "exclude_entities" in rendered and "intent_kind" in rendered
     assert "multi_hop" in rendered and "NEVER" in rendered
+
+
+def test_build_anchor_tsquery_is_or_only_folded_and_camel_split() -> None:
+    tsq = build_anchor_tsquery(
+        ["Für StefanMihai DanielDennis Führerschein", "Stefan"], max_anchors=8
+    )
+    assert "&" not in tsq
+    parts = tsq.split(" | ")
+    assert "'stefan':*" in parts
+    assert "'mihai':*" in parts
+    assert "'daniel':*" in parts
+    assert "'dennis':*" in parts
+    assert "'fuhrerschein':*" in parts
+    assert "'für'" not in tsq and "'fur'" not in tsq
+    assert len(build_anchor_tsquery(["alpha", "beta", "gamma"], max_anchors=2).split(" | ")) == 2
+    assert build_anchor_tsquery(["der", "die", "das"]) == ""

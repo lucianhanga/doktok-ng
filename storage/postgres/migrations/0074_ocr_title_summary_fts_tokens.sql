@@ -1,6 +1,6 @@
--- #1240: index title + summary + filename in title_tsv, and normalize OCR-glued tokens in both
--- chunk tsv and title_tsv (camelCase split before lowercasing fold, field-number dot split like
--- '2.DanielDennis' -> 'daniel' 'dennis', while keeping folded/dot-compound lexemes for compat).
+-- #1240: index title + summary + filename in title_tsv, and normalize OCR tokens generically on
+-- Unicode letter/number boundaries (not just dot/camel rules): index BOTH original folded text and
+-- separator/case/letter-digit split sub-tokens so exact compound tokens and sub-word tokens coexist.
 -- Build GIN indexes serially to avoid /dev/shm DiskFull on populated tables (same as 0065).
 SET LOCAL max_parallel_maintenance_workers = 0;
 SET LOCAL maintenance_work_mem = '64MB';
@@ -12,15 +12,21 @@ IMMUTABLE
 STRICT
 PARALLEL SAFE
 AS $$
-  SELECT doktok_fold(camel) || ' ' ||
-         regexp_replace(
-             doktok_fold(camel),
-             '([[:alnum:]])\.([[:alpha:]])',
-             '\1 \2',
-             'g'
-         )
+  SELECT
+    doktok_fold(input) || ' ' ||
+    regexp_replace(doktok_fold(input), '[^[:alnum:]]+', ' ', 'g') || ' ' ||
+    doktok_fold(split_parts)
   FROM (
-      SELECT regexp_replace($1, '([[:lower:]])([[:upper:]])', '\1 \2', 'g') AS camel
+    SELECT regexp_replace(
+      regexp_replace(
+        regexp_replace(
+          regexp_replace($1, '([[:lower:]])([[:upper:]])', '\1 \2', 'g'),
+          '([[:alpha:]])([[:digit:]])', '\1 \2', 'g'
+        ),
+        '([[:digit:]])([[:alpha:]])', '\1 \2', 'g'
+      ),
+      '[^[:alnum:]]+', ' ', 'g'
+    ) AS split_parts
   ) s
 $$;
 

@@ -15,7 +15,11 @@ from typing import Any
 
 from doktok_contracts.ports import EmbeddingProvider
 from doktok_contracts.schemas import QueryFilters, SearchHit
-from doktok_core.chat.query_expansion import build_and_tsquery, build_fts_tsquery
+from doktok_core.chat.query_expansion import (
+    build_anchor_tsquery,
+    build_and_tsquery,
+    build_fts_tsquery,
+)
 from doktok_core.knowledge_graph.entity_bridge import (
     EntityCandidate,
     bounded_mention_doc_weights,
@@ -33,6 +37,8 @@ from psycopg.rows import dict_row
 logger = logging.getLogger(__name__)
 
 _RRF_K = 60  # standard reciprocal-rank-fusion constant
+# Relaxed anchor-OR fallback fires only when strict FTS yields < min(3, limit) rows (#1240).
+_RELAXED_FALLBACK_MIN = 3
 _SNIPPET_CHARS = 240
 _BRIDGE_TTL_SEC = 20.0
 _BRIDGE_CACHE_MAX = 256
@@ -416,6 +422,59 @@ class HybridPostgresRetriever:
         by_doc = {str(r["document_id"]): dict(r) for r in rows}
         return [by_doc[d] for d in doc_ids if d in by_doc]
 
+    def _fts_text_rows(
+        self,
+        tenant_id: str,
+        anchor_terms: Sequence[str],
+        tsq: str,
+        and_ts: str,
+        flt: str,
+        fparams: tuple[object, ...],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Strict title/body FTS rows; on sparse results run one bounded anchor-OR fallback.
+
+        The fallback costs one extra parameterized query ONLY when strict FTS returns fewer than
+        ``min(_RELAXED_FALLBACK_MIN, limit)`` rows. Strict hits stay first (and keep their title-
+        weighted rank); relaxed hits are deduped by chunk id and appended in their own rank order.
+        """
+        if limit <= 0:
+            return []
+        select_sql, select_params = _fts_rank_select(tsq, and_ts)
+        with self._db.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            rows = cur.execute(
+                f"{_SELECT}, {select_sql} "
+                "FROM document_chunks c "
+                "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
+                "WHERE c.tenant_id = %s AND (c.tsv @@ to_tsquery('simple', %s) "
+                "OR d.title_tsv @@ to_tsquery('simple', %s))"
+                f"{flt} ORDER BY rank DESC LIMIT %s",
+                (*select_params, tenant_id, tsq, tsq, *fparams, limit),
+            ).fetchall()
+            merged: list[dict[str, Any]] = [dict(r) for r in rows]
+            if len(merged) < min(_RELAXED_FALLBACK_MIN, limit):
+                relaxed_ts = build_anchor_tsquery(anchor_terms)
+                if relaxed_ts:
+                    rselect_sql, rselect_params = _fts_rank_select(relaxed_ts, and_ts)
+                    rrows = cur.execute(
+                        f"{_SELECT}, {rselect_sql} "
+                        "FROM document_chunks c "
+                        "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
+                        "WHERE c.tenant_id = %s AND (c.tsv @@ to_tsquery('simple', %s) "
+                        "OR d.title_tsv @@ to_tsquery('simple', %s))"
+                        f"{flt} ORDER BY rank DESC LIMIT %s",
+                        (*rselect_params, tenant_id, relaxed_ts, relaxed_ts, *fparams, limit),
+                    ).fetchall()
+                    seen = {r["chunk_id"] for r in merged}
+                    for r in rrows:
+                        if r["chunk_id"] not in seen:
+                            seen.add(r["chunk_id"])
+                            merged.append(dict(r))
+                            if len(merged) >= limit:
+                                break
+        return merged[:limit]
+
     def fts_or_search(
         self,
         tenant_id: str,
@@ -442,20 +501,10 @@ class HybridPostgresRetriever:
             base_hits: list[SearchHit] = []
         else:
             and_ts = build_and_tsquery(phrases, spell_variants=spell_map or None)
-            select_sql, select_params = _fts_rank_select(tsquery_str, and_ts)
             flt, fparams = _filter_sql(filters)
-            with self._db.connection() as conn:
-                cur = conn.cursor(row_factory=dict_row)
-                rows = cur.execute(
-                    f"{_SELECT}, {select_sql} "
-                    "FROM document_chunks c "
-                    "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
-                    "WHERE c.tenant_id = %s AND (c.tsv @@ to_tsquery('simple', %s) "
-                    "OR d.title_tsv @@ to_tsquery('simple', %s))"
-                    f"{flt} ORDER BY rank DESC LIMIT %s",
-                    (*select_params, tenant_id, tsquery_str, tsquery_str, *fparams, limit),
-                ).fetchall()
-            text_rows = [dict(r) for r in rows]
+            text_rows = self._fts_text_rows(
+                tenant_id, phrases, tsquery_str, and_ts, flt, fparams, limit
+            )
             mention_rows = self._mention_chunk_rows(tenant_id, seed_weights, tsquery_str, filters)
             base_hits = _fuse_fts(text_rows, mention_rows, limit)
         return self._merge_notes(base_hits, tenant_id, bridge_text, None, limit, filters)
@@ -494,20 +543,14 @@ class HybridPostgresRetriever:
                 f"{flt} ORDER BY c.embedding <=> %s::vector LIMIT %s",
                 (query_vec, tenant_id, *fparams, query_vec, candidates),
             ).fetchall()
-            # Folded tsv + title weight + prefix/umlaut variants (#1086).
-            text_rows: list[dict[str, Any]] = []
-            if tsq:
-                and_ts = build_and_tsquery([query], spell_variants=spell_map or None)
-                select_sql, select_params = _fts_rank_select(tsq, and_ts)
-                text_rows = cur.execute(
-                    f"{_SELECT}, {select_sql} "
-                    "FROM document_chunks c "
-                    "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
-                    "WHERE c.tenant_id = %s AND (c.tsv @@ to_tsquery('simple', %s) "
-                    "OR d.title_tsv @@ to_tsquery('simple', %s))"
-                    f"{flt} ORDER BY rank DESC LIMIT %s",
-                    (*select_params, tenant_id, tsq, tsq, *fparams, candidates),
-                ).fetchall()
+
+        # Folded tsv + title weight + prefix/umlaut variants (#1086).
+        text_rows: list[dict[str, Any]] = []
+        if tsq:
+            and_ts = build_and_tsquery([query], spell_variants=spell_map or None)
+            text_rows = self._fts_text_rows(
+                tenant_id, [query], tsq, and_ts, flt, fparams, candidates
+            )
 
         mention_rows = self._mention_chunk_rows(tenant_id, seed_weights, tsq, filters)
         base_hits = _fuse(vector_rows, text_rows, limit, mention_rows=mention_rows)

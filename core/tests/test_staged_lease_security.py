@@ -389,11 +389,19 @@ def test_sweep_orphaned_workdirs_fences_leases_and_staged_sources(tmp_path: Path
     staged.write_bytes(b"%PDF")
     services.document_repo.add(_doc("doc-ref", staged, sha="e" * 64))
 
+    failed_dir = layout.job_workdir("failed-reingest-dir")
+    failed_staged = failed_dir / "failed-source.pdf"
+    failed_dir.mkdir(parents=True)
+    failed_staged.write_bytes(b"%PDF failed staged original")
+    failed_doc = _doc("doc-failed", failed_staged, sha="f" * 64)
+    failed_doc.status = DocumentStatus.FAILED
+    services.document_repo.add(failed_doc)
+
     fresh = layout.job_workdir("fresh-dir")
     fresh.mkdir(parents=True)
     (fresh / "part").write_bytes(b"partial")
 
-    for d in (orphan, active, referenced):
+    for d in (orphan, active, referenced, failed_dir):
         _backdate(d, 3600)
 
     removed = sweep_orphaned_workdirs(services, older_than=cutoff)
@@ -402,6 +410,7 @@ def test_sweep_orphaned_workdirs_fences_leases_and_staged_sources(tmp_path: Path
     assert not orphan.exists()
     assert active.is_dir() and referenced.is_dir() and fresh.is_dir()
     assert staged.is_file()
+    assert failed_staged.is_file()  # failed docs can still re-ingest from staged_source
 
 
 def test_recover_stale_jobs_reaps_old_upload_parts(tmp_path: Path) -> None:

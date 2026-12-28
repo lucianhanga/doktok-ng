@@ -581,6 +581,16 @@ def sweep_orphaned_workdirs(services: IngestionServices, *, older_than: datetime
     cutoff_ts = _as_utc(older_than).timestamp()
     terminal = {JobStatus.ACTIVE, JobStatus.FAILED, JobStatus.QUARANTINED, JobStatus.DUPLICATE}
     protected = _processing_staged_paths(services)
+    try:
+        failed_docs, _total, _cursor = services.document_repo.list_documents(
+            services.tenant_id, status=DocumentStatus.FAILED, limit=10_000
+        )
+        for doc in failed_docs:
+            staged = doc.metadata.get("staged_source")
+            if isinstance(staged, str) and staged:
+                protected.add(Path(staged).resolve())
+    except Exception:  # noqa: BLE001 - best-effort protection on top of the per-job checks
+        logger.debug("could not list failed staged_source paths (tenant=%s)", services.tenant_id)
     removed = 0
     for workdir in in_proc.iterdir():
         try:
@@ -598,8 +608,10 @@ def sweep_orphaned_workdirs(services: IngestionServices, *, older_than: datetime
                 if job.status not in terminal:
                     continue  # non-terminal job still owns this workdir
                 if job.document_id:
-                    doc = services.document_repo.get(services.tenant_id, job.document_id)
-                    staged = doc.metadata.get("staged_source") if doc is not None else None
+                    owner_doc = services.document_repo.get(services.tenant_id, job.document_id)
+                    staged = (
+                        owner_doc.metadata.get("staged_source") if owner_doc is not None else None
+                    )
                     if isinstance(staged, str) and staged:
                         protected.add(Path(staged).resolve())
             if any(_path_in_workdir(p, resolved) for p in protected):

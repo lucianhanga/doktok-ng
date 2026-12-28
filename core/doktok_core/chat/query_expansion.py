@@ -438,6 +438,30 @@ def build_and_tsquery(
     return " & ".join(parts)
 
 
+def build_anchor_tsquery(terms: Sequence[str], *, max_anchors: int = 8) -> str:
+    """Relaxed OR of folded content-word lexemes (never '&') for sparse-candidate fallback.
+
+    Splits camelCase and punctuation boundaries, drops stopwords, folds diacritics like the SQL
+    ``doktok_fold`` index function, and uses prefix matching for tokens >=5 chars.
+    """
+    parts: list[str] = []
+    for term in terms:
+        expanded = re.sub(r"([a-zäöü])([A-ZÄÖÜ])", r"\1 \2", term or "")
+        for w in _WORD_RE.findall(expanded):
+            lw = w.lower()
+            if lw in _STOPWORDS or lw in _AND_EXTRA_STOP:
+                continue
+            fw = fold_search_text(lw)
+            if not fw or (len(fw) < 3 and not fw.isdigit()):
+                continue
+            lex = f"'{fw}':*" if len(fw) >= 5 else f"'{fw}'"
+            if lex not in parts:
+                parts.append(lex)
+            if len(parts) >= max_anchors:
+                return " | ".join(parts)
+    return " | ".join(parts)
+
+
 def multi_query_search(
     retriever: Retriever,
     tenant_id: str,

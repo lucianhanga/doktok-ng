@@ -259,6 +259,12 @@ def test_backfill_dry_run_apply_and_idempotency(
             "WHERE edge_id='emp-bad'"
         )
 
+    kg.upsert_entities([_ent("mag", EntityType.PERSON, "magdalena cotirlea", "Cotarlea Magdalena")])
+    with db.connection() as conn:
+        conn.execute(
+            "UPDATE kg_entities SET display_name='Cotarlea Magdalena', "
+            "metadata=metadata || '{\"family_name\":\"Magdalena\"}'::jsonb WHERE id='mag'"
+        )
     # Dry run must NOT write anything
     dry = run_kg_hygiene(db, apply=False, tenant_id=TENANT)
     assert dry["applied"] == 0
@@ -310,6 +316,9 @@ def test_backfill_dry_run_apply_and_idempotency(
         assert sl_left == 0
     viv_row = kg.get_entity(TENANT, "viv")
     assert viv_row is not None and viv_row.display_name == "Viviana Cotirlea"
+    mag_row = kg.get_entity(TENANT, "mag")
+    assert mag_row is not None and mag_row.display_name == "Magdalena Cotirlea"
+    assert mag_row.metadata.get("family_name") == "Cotirlea"
     dennis_row = kg.get_entity(TENANT, "dennis")
     assert dennis_row is not None and dennis_row.metadata.get("family_name") == "Hanga"
 
@@ -318,3 +327,4 @@ def test_backfill_dry_run_apply_and_idempotency(
     assert ap2["self_loops_deleted"] == 0 and ap2["related_to_noise_deleted"] == 0
     assert ap2["employed_by_dropped"] == 0 and ap2["employed_by_reclassified_customer"] == 0
     assert ap2["org_folds_planned"] == 0
+    assert ap2["person_display_changed"] == 0 and ap2["family_name_changed"] == 0

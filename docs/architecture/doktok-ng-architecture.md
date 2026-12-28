@@ -156,6 +156,12 @@ atomically moves the file to `in.process`, computes SHA-256, detects MIME by con
 the security policy, routes by file type, extracts, chunks, embeds, indexes (vectors + FTS), extracts
 entities, writes audit events, and only then marks the document `active`.
 
+In the prod Compose topology (#1189), two extra services feed this same `ingest/` and
+`ingest.enhanced/` intake: `drop-samba` (LAN-only SMB share `[doktok-drop]` on TCP 445) and
+`drop-bridge` (worker-image bridge that moves stable, allowlisted files into the configured
+tenant's `ingest` folders via `FilesystemLayout`). See
+[`docs/operations/drop-folder-scanner.md`](../operations/drop-folder-scanner.md).
+
 **Office documents** (`.docx`/`.xlsx`/`.pptx`) take one extra step in the `normalizing` stage: the
 extraction service routes their OOXML MIME types through the `DocumentNormalizer` port, which converts
 them to a PDF via a local Gotenberg container (§20). The converted PDF then reuses the entire existing

@@ -104,6 +104,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.production up -d
   `make deploy-box` from a workstation ([deploy/deploy-to-box.sh](deploy/deploy-to-box.sh)) ·
   small-CPU hybrid setups ([N95 runbook](docs/operations/deployment-trigkey-n95.md) /
   [ADR-0020](docs/adr/ADR-0020-hybrid-deployment-topology.md)).
+- **Scanner drop folder:** [LAN SMB drop folder (ScanSnap iX1600)](docs/operations/drop-folder-scanner.md).
 - **Voice over LAN:** Chrome speech recognition needs `localhost` or HTTPS. Easiest zero-cert access to
   a prod box is an SSH tunnel (`ssh -N -L 18080:localhost:80 user@server` → `http://localhost:18080`),
   or enable Caddy `tls internal` — see

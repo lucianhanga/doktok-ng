@@ -1,6 +1,8 @@
 # Production stack for the hybrid N95 deployment (M11 #318). Runs the full app as containers:
-# Postgres+pgvector, Gotenberg, Ollama (embedder only), backend, worker, and the Caddy UI/proxy.
-# Only Caddy publishes a host port; everything else is reachable only on the internal network.
+# Postgres+pgvector, Gotenberg, Ollama (embedder only), backend, worker, and the Caddy UI/proxy,
+# plus the LAN scanner drop folder (drop-samba + drop-bridge, #1189).
+# Caddy publishes HTTP(S) and drop-samba publishes TCP 445 on DOKTOK_SMB_BIND_IP; everything else
+# is reachable only on the internal network.
 # See docs/operations/deployment-trigkey-n95.md and ADR-0020.
 #
 # Hybrid AI split: OCR + embeddings run locally (PaddleOCR + the Ollama embedder); the enrichment
@@ -285,6 +287,68 @@ services:
     stop_grace_period: 60s
     restart: unless-stopped
 
+  # LAN SMB drop share for ScanSnap / network scanners (#1189). Built locally from
+  # deploy/drop-samba (no GHCR image needed; compose pull skips it). Files land on the host bind
+  # ${DOKTOK_DROP_HOST_DIR:-/srv/doktok-drop} with fixed uid/gid 20001:20001 and move into ingest
+  # via drop-bridge. Docs: docs/operations/drop-folder-scanner.md
+  drop-samba:
+    build:
+      context: ./deploy/drop-samba
+    container_name: doktok-prod-drop-samba
+    environment:
+      DOKTOK_DROP_GUEST: ${DOKTOK_DROP_GUEST:-true}
+      DOKTOK_DROP_SMB_USER: ${DOKTOK_DROP_SMB_USER:-}
+      DOKTOK_DROP_SMB_PASSWORD: ${DOKTOK_DROP_SMB_PASSWORD:-}
+    volumes:
+      - ${DOKTOK_DROP_HOST_DIR:-/srv/doktok-drop}:/drop
+      - doktok-samba-state:/var/lib/samba
+    ports:
+      - "${DOKTOK_SMB_BIND_IP:-0.0.0.0}:445:445"
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          memory: ${DOKTOK_DROP_SAMBA_MEM_LIMIT:-256m}
+          cpus: "${DOKTOK_DROP_SAMBA_CPUS:-0.5}"
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  # Bridges completed scanner files from /drop into {files_root}/{tenant}/ingest (and
+  # ingest.enhanced). Runs as worker uid 10001 plus group 20001 so it can read/unlink files
+  # created with force group doktokdrop (0664 / 0775). Not given DB credentials or app secrets.
+  drop-bridge:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    image: ${DOKTOK_IMAGE_REGISTRY:-}doktok-ng-worker:${DOKTOK_IMAGE_TAG:-latest}
+    container_name: doktok-prod-drop-bridge
+    command: ["python", "-m", "doktok_worker.drop_bridge"]
+    group_add: ["20001"]
+    depends_on:
+      worker:
+        condition: service_started
+    environment:
+      DOKTOK_FILES_ROOT: /data/files
+      DOKTOK_DROP_DIR: /drop
+      DOKTOK_DROP_TENANT_ID: ${DOKTOK_DROP_TENANT_ID:-dev}
+      DOKTOK_DROP_STABLE_SECONDS: ${DOKTOK_DROP_STABLE_SECONDS:-8}
+      DOKTOK_DROP_POLL_SECONDS: ${DOKTOK_DROP_POLL_SECONDS:-3}
+      DOKTOK_DROP_MAX_FILE_MB: ${DOKTOK_DROP_MAX_FILE_MB:-200}
+      DOKTOK_DROP_MIN_FREE_MB: ${DOKTOK_DROP_MIN_FREE_MB:-1024}
+      DOKTOK_LOG_FORMAT: ${DOKTOK_LOG_FORMAT:-json}
+      DOKTOK_LOG_LEVEL: ${DOKTOK_LOG_LEVEL:-INFO}
+    volumes:
+      - doktok-files:/data/files
+      - ${DOKTOK_DROP_HOST_DIR:-/srv/doktok-drop}:/drop
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          memory: ${DOKTOK_DROP_BRIDGE_MEM_LIMIT:-128m}
+          cpus: "${DOKTOK_DROP_BRIDGE_CPUS:-0.25}"
+    stop_grace_period: 15s
+    restart: unless-stopped
+
   caddy:
     build:
       context: .
@@ -345,6 +409,7 @@ volumes:
   doktok-files:
   doktok-caddy:
   doktok-exports:  # writable staging for portable backup exports (M12 Phase 1)
+  doktok-samba-state:  # machine SID + passdb for drop-samba (#1189)
 
 # Dedicated converter network shared ONLY with worker. internal: true = no NAT egress to internet/LAN
 # from Gotenberg at all; network segmentation also blocks lateral access to db / ollama / backend.

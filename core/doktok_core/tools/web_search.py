@@ -22,7 +22,7 @@ class WebSearchHit:
 
 
 class WebSearchArgs(BaseModel):
-    query: str = Field(description="The internet search query.")
+    query: str = Field(min_length=1, max_length=300, description="The internet search query.")
     max_results: int = Field(default=5, ge=1, le=8, description="Maximum results to return.")
 
 
@@ -39,13 +39,29 @@ class InternetSearchTool:
     )
     args_model: type[BaseModel] = WebSearchArgs
 
-    def __init__(self, search_fn: Callable[[str, int], list[WebSearchHit]]) -> None:
+    def __init__(
+        self,
+        search_fn: Callable[[str, int], list[WebSearchHit]],
+        *,
+        max_results_cap: int | None = None,
+        no_egress: bool = False,
+    ) -> None:
         self._search = search_fn
+        self._max_results_cap = max_results_cap
+        self._no_egress = no_egress
 
     def run(self, tenant_id: str, args: WebSearchArgs) -> ToolResult:
         del tenant_id  # search fetcher is tenant-bound at construction by composition
+        if self._no_egress:
+            return ToolResult(
+                tool=self.name,
+                summary="Internet search is disabled by the egress policy.",
+                ok=False,
+            )
+        cap = 8 if self._max_results_cap is None else min(8, max(1, self._max_results_cap))
+        limit = min(max(1, args.max_results), cap)
         try:
-            hits = self._search(args.query.strip(), min(max(1, args.max_results), 8))
+            hits = self._search(args.query.strip(), limit)
         except Exception as exc:  # noqa: BLE001 - report error class only (never URLs/keys)
             return ToolResult(
                 tool=self.name,
@@ -56,7 +72,7 @@ class InternetSearchTool:
             return ToolResult(tool=self.name, summary=f"No web results found for '{args.query}'.")
         lines: list[str] = []
         citations: list[Citation] = []
-        for i, h in enumerate(hits):
+        for i, h in enumerate(hits[:cap]):
             url = h.url.strip()
             domain = urlparse(url).netloc or h.url
             title = _clean(h.title)

@@ -11,7 +11,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Collection, Generator, Iterator, Sequence
 from contextlib import suppress
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from doktok_contracts.ports import ChatThreadRepository
 from doktok_contracts.schemas import (
@@ -29,6 +29,7 @@ from doktok_contracts.schemas import (
     RankedChunk,
     RetrieveResponse,
     SearchHit,
+    TenantContext,
     TraceStep,
     TurnMetrics,
 )
@@ -45,7 +46,7 @@ from doktok_core.aggregation.enumeration import (
     run_enumeration_llm,
 )
 from doktok_core.aggregation.format import format_aggregate_answer
-from doktok_core.aggregation.query_executor import execute_aggregate
+from doktok_core.aggregation.query_executor import JudgeCallBudget, execute_aggregate
 from doktok_core.aggregation.query_plan import (
     passes_aggregate_gate,
     plan_document_aggregate,
@@ -63,7 +64,9 @@ from doktok_core.chat.summary import compact_history as compact_history
 from doktok_core.chat.summary import prepare_context
 from doktok_core.chat.title import generate_thread_title
 from doktok_core.memory.service import parse_explicit_memory_request, schedule_turn_learning
+from doktok_core.security.roles import Role, role_at_least
 from doktok_core.tools import ToolGateway
+from doktok_core.tools.library import QueryDocumentsTool
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import iterate_in_threadpool
@@ -85,6 +88,7 @@ from doktok_api.dependencies import (
     get_record_repository,
     get_retriever,
     get_tool_registry,
+    resolve_caller_role,
 )
 from doktok_api.orchestration import gather_evidence
 
@@ -183,6 +187,9 @@ def _try_document_aggregate(
             candidate_cap=int(getattr(settings, "chat_aggregate_candidate_cap", 400)),
             judge_batch_size=int(getattr(settings, "chat_aggregate_judge_batch_size", 20)),
             judge_max_calls=int(getattr(settings, "chat_aggregate_judge_max_calls", 12)),
+            statement_timeout_ms=int(
+                getattr(settings, "chat_aggregate_statement_timeout_ms", 15000)
+            ),
             tenant_id=tenant_id,
         )
         return format_aggregate_answer(plan, result, answer_language)
@@ -386,6 +393,35 @@ def _schedule_learning(
     )
 
 
+class _ScopedSummaryThreads:
+    """Delegate get_summary/update_summary with caller scope for summary.prepare_context."""
+
+    def __init__(self, repo: ChatThreadRepository, user_id: str | None, is_admin: bool) -> None:
+        self._repo = repo
+        self._user_id = user_id
+        self._is_admin = is_admin
+
+    def get_summary(self, tenant_id: str, thread_id: str) -> tuple[str, int]:
+        return self._repo.get_summary(
+            tenant_id,
+            thread_id,
+            user_id=self._user_id,
+            is_admin=self._is_admin,
+        )
+
+    def update_summary(
+        self, tenant_id: str, thread_id: str, summary: str, summary_through: int
+    ) -> None:
+        self._repo.update_summary(
+            tenant_id,
+            thread_id,
+            summary,
+            summary_through,
+            user_id=self._user_id,
+            is_admin=self._is_admin,
+        )
+
+
 def _history_for_level(
     level: str,
     http_request: Request,
@@ -393,20 +429,26 @@ def _history_for_level(
     tenant_id: str,
     thread_id: str,
     history: list[ChatTurn],
+    *,
+    user_id: str | None = None,
+    is_admin: bool = False,
 ) -> list[ChatTurn]:
+    if not threads.thread_exists(tenant_id, thread_id, user_id=user_id, is_admin=is_admin):
+        raise HTTPException(status_code=404, detail="thread not found")
+    scoped_repo = cast("ChatThreadRepository", _ScopedSummaryThreads(threads, user_id, is_admin))
     if level == "quick":
         # Fold overflow into the rolling thread summary (fast understand model) instead of silently
         # dropping everything older than the last 8 messages (#997). Previously Quick only READ the
         # summary, so Quick-only threads forgot earlier turns after ~5 exchanges.
         return prepare_context(
-            threads,
+            scoped_repo,
             get_quick_model(http_request),
             tenant_id,
             thread_id,
             history,
             keep_recent=8,
         )
-    return prepare_context(threads, get_chat_model(http_request), tenant_id, thread_id, history)
+    return prepare_context(scoped_repo, get_chat_model(http_request), tenant_id, thread_id, history)
 
 
 def _deep_events(
@@ -536,10 +578,17 @@ def _agentic_events(
         if agentic_ran is not None:
             agentic_ran.append(True)
         pai_model, pai_settings = bundle
+        enable_web = bool(request.web_search) and not request.incognito
+        enable_memory = _memory_read_enabled(request) and not request.incognito
         registry = get_tool_registry(
-            http_request, enable_memory=_memory_read_enabled(request), enable_web=True
+            http_request, enable_memory=enable_memory, enable_web=enable_web
         )
         tools = [t for n in registry.names() if (t := registry.get(n)) is not None]
+        # One shared Tier-B judge budget per chat turn across every query_documents call (#1138).
+        turn_judge_budget = JudgeCallBudget(int(settings.chat_aggregate_judge_max_calls))
+        for tool in tools:
+            if isinstance(tool, QueryDocumentsTool):
+                tool.judge_budget = turn_judge_budget
         memories = list(recall_fn(question)) if recall_fn is not None else []
         yield from run_agentic_pai_stream(
             tenant_id,
@@ -566,29 +615,55 @@ def _agentic_events(
     yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn)
 
 
-def _load_thread(threads: Threads, tenant_id: str, thread_id: str, question: str) -> list[ChatTurn]:
-    """Validate the thread, load its history as turns, and persist the new user message.
+def _thread_scope(http_request: Request, tenant: TenantContext) -> tuple[str | None, bool]:
+    """None user_id = user-less token (tenant-wide); named users isolated to their own threads."""
+    user_id = tenant.user_id if tenant.user_id else None
+    is_admin = user_id is not None and role_at_least(
+        resolve_caller_role(http_request, tenant), Role.ADMIN
+    )
+    return user_id, is_admin
 
-    Raises 404 if the thread does not belong to the tenant. The returned history is the prior turns
-    (the just-appended user message is not included - that is this turn's ``question``).
+
+def _load_thread(
+    threads: Threads,
+    tenant_id: str,
+    thread_id: str,
+    question: str,
+    *,
+    user_id: str | None = None,
+    is_admin: bool = False,
+) -> list[ChatTurn]:
+    """Validate thread visibility, load its history and persist the new user message.
+
+    Raises 404 when the thread is not visible to the caller (never 403, avoiding existence leaks).
     """
-    if not threads.thread_exists(tenant_id, thread_id):
+    if not threads.thread_exists(tenant_id, thread_id, user_id=user_id, is_admin=is_admin):
         raise HTTPException(status_code=404, detail="thread not found")
     history = [
-        ChatTurn(role=m.role, content=m.content) for m in threads.get_messages(tenant_id, thread_id)
+        ChatTurn(role=m.role, content=m.content)
+        for m in threads.get_messages(tenant_id, thread_id, user_id=user_id, is_admin=is_admin)
     ]
-    threads.append_message(tenant_id, thread_id, "user", question)
+    threads.append_message(
+        tenant_id, thread_id, "user", question, user_id=user_id, is_admin=is_admin
+    )
     return history
 
 
 def _maybe_title_thread(
-    http_request: Request, threads: Threads, tenant_id: str, thread_id: str, question: str
+    http_request: Request,
+    threads: Threads,
+    tenant_id: str,
+    thread_id: str,
+    question: str,
+    *,
+    user_id: str | None = None,
+    is_admin: bool = False,
 ) -> None:
     """On the first turn, summarize the question into a short auto title (ADR-0022). Best-effort:
     on empty/failed generation the truncated-question seed stays. Never raises."""
     title = generate_thread_title(get_chat_model(http_request), question)
     if title:
-        threads.set_auto_title(tenant_id, thread_id, title)
+        threads.set_auto_title(tenant_id, thread_id, title, user_id=user_id, is_admin=is_admin)
 
 
 # ---- Thread management (M6.4 #248) ----
@@ -596,29 +671,40 @@ def _maybe_title_thread(
 
 @router.post("/threads", response_model=ChatThread)
 def create_thread(tenant: Tenant, threads: Threads) -> ChatThread:
-    return threads.create_thread(tenant.tenant_id)
+    return threads.create_thread(tenant.tenant_id, user_id=tenant.user_id or None)
 
 
 @router.get("/threads", response_model=list[ChatThread])
-def list_threads(tenant: Tenant, threads: Threads) -> list[ChatThread]:
-    return threads.list_threads(tenant.tenant_id)
+def list_threads(tenant: Tenant, threads: Threads, http_request: Request) -> list[ChatThread]:
+    user_id, is_admin = _thread_scope(http_request, tenant)
+    return threads.list_threads(tenant.tenant_id, user_id=user_id, is_admin=is_admin)
 
 
 @router.get("/threads/{thread_id}/messages", response_model=list[ChatMessage])
-def thread_messages(thread_id: str, tenant: Tenant, threads: Threads) -> list[ChatMessage]:
-    if not threads.thread_exists(tenant.tenant_id, thread_id):
+def thread_messages(
+    thread_id: str, tenant: Tenant, threads: Threads, http_request: Request
+) -> list[ChatMessage]:
+    user_id, is_admin = _thread_scope(http_request, tenant)
+    if not threads.thread_exists(tenant.tenant_id, thread_id, user_id=user_id, is_admin=is_admin):
         raise HTTPException(status_code=404, detail="thread not found")
-    return threads.get_messages(tenant.tenant_id, thread_id)
+    return threads.get_messages(tenant.tenant_id, thread_id, user_id=user_id, is_admin=is_admin)
 
 
 @router.patch("/threads/{thread_id}", response_model=ChatThread)
 def rename_thread(
-    thread_id: str, body: ChatThreadUpdate, tenant: Tenant, threads: Threads
+    thread_id: str,
+    body: ChatThreadUpdate,
+    tenant: Tenant,
+    threads: Threads,
+    http_request: Request,
 ) -> ChatThread:
     title = body.title.strip()
     if not title:
         raise HTTPException(status_code=422, detail="title must not be blank")
-    updated = threads.update_title(tenant.tenant_id, thread_id, title)
+    user_id, is_admin = _thread_scope(http_request, tenant)
+    updated = threads.update_title(
+        tenant.tenant_id, thread_id, title, user_id=user_id, is_admin=is_admin
+    )
     if updated is None:
         raise HTTPException(status_code=404, detail="thread not found")
     return updated
@@ -626,7 +712,12 @@ def rename_thread(
 
 @router.delete("/threads/{thread_id}", status_code=204)
 def delete_thread(thread_id: str, tenant: Tenant, threads: Threads, http_request: Request) -> None:
-    threads.delete_thread(tenant.tenant_id, thread_id)
+    user_id, is_admin = _thread_scope(http_request, tenant)
+    if not threads.thread_exists(tenant.tenant_id, thread_id, user_id=user_id, is_admin=is_admin):
+        if user_id is not None:
+            raise HTTPException(status_code=404, detail="thread not found")
+        return
+    threads.delete_thread(tenant.tenant_id, thread_id, user_id=user_id, is_admin=is_admin)
     # F-21 (#635): deleting a conversation erases user data - record who did it.
     record_activity(
         get_audit_repository(http_request),
@@ -644,7 +735,14 @@ def truncate_thread(
 ) -> None:
     """Delete a message and everything after it (truncate the conversation) - used when a question
     is deleted or edited. Idempotent: a missing message simply removes nothing."""
-    threads.delete_messages_from(tenant.tenant_id, thread_id, message_id)
+    user_id, is_admin = _thread_scope(http_request, tenant)
+    if not threads.thread_exists(tenant.tenant_id, thread_id, user_id=user_id, is_admin=is_admin):
+        if user_id is not None:
+            raise HTTPException(status_code=404, detail="thread not found")
+        return
+    threads.delete_messages_from(
+        tenant.tenant_id, thread_id, message_id, user_id=user_id, is_admin=is_admin
+    )
     record_activity(
         get_audit_repository(http_request),
         tenant.tenant_id,
@@ -674,15 +772,38 @@ def chat(
                 detail="target_user_message_id retries are supported on /chat/stream",
             )
         tenant_id = tenant.tenant_id
+        user_id, is_admin = _thread_scope(http_request, tenant)
         history = request.history
         if request.thread_id and not request.incognito:
-            history = _load_thread(threads, tenant_id, request.thread_id, question)
+            history = _load_thread(
+                threads,
+                tenant_id,
+                request.thread_id,
+                question,
+                user_id=user_id,
+                is_admin=is_admin,
+            )
             if not history:  # first turn: give the thread a short LLM title
-                _maybe_title_thread(http_request, threads, tenant_id, request.thread_id, question)
+                _maybe_title_thread(
+                    http_request,
+                    threads,
+                    tenant_id,
+                    request.thread_id,
+                    question,
+                    user_id=user_id,
+                    is_admin=is_admin,
+                )
         raw_history = list(history)
         if request.thread_id and not request.incognito:
             history = _history_for_level(
-                level, http_request, threads, tenant_id, request.thread_id, history
+                level,
+                http_request,
+                threads,
+                tenant_id,
+                request.thread_id,
+                history,
+                user_id=user_id,
+                is_admin=is_admin,
             )
 
         read_mem = _memory_read_enabled(request) and not request.incognito
@@ -717,7 +838,9 @@ def chat(
             feedback_notes.append(question)
             if request.thread_id and not request.incognito:
                 exclude_ids = _recent_assistant_doc_ids(
-                    threads.get_messages(tenant_id, request.thread_id)
+                    threads.get_messages(
+                        tenant_id, request.thread_id, user_id=user_id, is_admin=is_admin
+                    )
                 )
         if structured is not None:
             structured_steps = _structured_trace_steps(structured)
@@ -768,6 +891,8 @@ def chat(
                 steps=structured_steps,
                 memories=list(recalled),
                 agent_mode=effective_agent_mode,
+                user_id=user_id,
+                is_admin=is_admin,
             )
         return answer
     finally:
@@ -825,6 +950,7 @@ def chat_stream(
     try:
         question, level, force_agentic, manual_heavy = _resolve_question_and_mode(request)
         tenant_id = tenant.tenant_id
+        user_id, is_admin = _thread_scope(http_request, tenant)
         is_retry = request.target_user_message_id is not None
         target_assistant_id: str | None = None
         raw_history: list[ChatTurn]
@@ -837,9 +963,13 @@ def chat_stream(
                     status_code=400,
                     detail="target_user_message_id requires thread_id and non-incognito chat",
                 )
-            if not threads.thread_exists(tenant_id, request.thread_id):
+            if not threads.thread_exists(
+                tenant_id, request.thread_id, user_id=user_id, is_admin=is_admin
+            ):
                 raise HTTPException(status_code=404, detail="thread not found")
-            msgs = threads.get_messages(tenant_id, request.thread_id)
+            msgs = threads.get_messages(
+                tenant_id, request.thread_id, user_id=user_id, is_admin=is_admin
+            )
             idx = next(
                 (
                     i
@@ -862,15 +992,35 @@ def chat_stream(
             ][-6:]
             exclude_doc_ids = _recent_assistant_doc_ids(msgs)
             history = _history_for_level(
-                level, http_request, threads, tenant_id, request.thread_id, raw_history
+                level,
+                http_request,
+                threads,
+                tenant_id,
+                request.thread_id,
+                raw_history,
+                user_id=user_id,
+                is_admin=is_admin,
             )
         else:
             history = request.history
             if request.thread_id and not request.incognito:
-                history = _load_thread(threads, tenant_id, request.thread_id, question)
+                history = _load_thread(
+                    threads,
+                    tenant_id,
+                    request.thread_id,
+                    question,
+                    user_id=user_id,
+                    is_admin=is_admin,
+                )
                 if not history:  # first turn: give the thread a short LLM title
                     _maybe_title_thread(
-                        http_request, threads, tenant_id, request.thread_id, question
+                        http_request,
+                        threads,
+                        tenant_id,
+                        request.thread_id,
+                        question,
+                        user_id=user_id,
+                        is_admin=is_admin,
                     )
             raw_history = list(history)
             streak = rejection_streak(question, raw_history)
@@ -878,11 +1028,20 @@ def chat_stream(
                 feedback_notes = [question]
                 if request.thread_id and not request.incognito:
                     exclude_doc_ids = _recent_assistant_doc_ids(
-                        threads.get_messages(tenant_id, request.thread_id)
+                        threads.get_messages(
+                            tenant_id, request.thread_id, user_id=user_id, is_admin=is_admin
+                        )
                     )
             if request.thread_id and not request.incognito:
                 history = _history_for_level(
-                    level, http_request, threads, tenant_id, request.thread_id, history
+                    level,
+                    http_request,
+                    threads,
+                    tenant_id,
+                    request.thread_id,
+                    history,
+                    user_id=user_id,
+                    is_admin=is_admin,
                 )
 
         prior_has_assistant = any(t.role == "assistant" for t in raw_history)
@@ -1058,6 +1217,8 @@ def chat_stream(
                                     steps=steps,
                                     memories=list(captured_memories),
                                     agent_mode=effective_agent_mode,
+                                    user_id=user_id,
+                                    is_admin=is_admin,
                                 )
                                 if replaced is None:
                                     threads.append_message(
@@ -1072,6 +1233,8 @@ def chat_stream(
                                         steps=steps,
                                         memories=list(captured_memories),
                                         agent_mode=effective_agent_mode,
+                                        user_id=user_id,
+                                        is_admin=is_admin,
                                     )
                             else:
                                 threads.append_message(
@@ -1086,6 +1249,8 @@ def chat_stream(
                                     steps=steps,
                                     memories=list(captured_memories),
                                     agent_mode=effective_agent_mode,
+                                    user_id=user_id,
+                                    is_admin=is_admin,
                                 )
                         else:
                             threads.append_message(
@@ -1100,6 +1265,8 @@ def chat_stream(
                                 steps=steps,
                                 memories=list(captured_memories),
                                 agent_mode=effective_agent_mode,
+                                user_id=user_id,
+                                is_admin=is_admin,
                             )
                 yield _sse(
                     ChatEvent(

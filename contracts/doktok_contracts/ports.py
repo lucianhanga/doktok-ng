@@ -1520,11 +1520,32 @@ class RagAnswerer(Protocol):
 
 @runtime_checkable
 class ChatThreadRepository(Protocol):
-    """Server-side persistence of chat conversations (M6.4 #248). Tenant-scoped."""
+    """Server-side persistence of chat conversations (M6.4 #248).
 
-    def create_thread(self, tenant_id: str, title: str = "") -> ChatThread: ...
-    def list_threads(self, tenant_id: str, *, limit: int = 50) -> list[ChatThread]: ...
-    def get_messages(self, tenant_id: str, thread_id: str) -> list[ChatMessage]: ...
+    Scope parameters (#1139): ``user_id`` is the authenticated caller's non-empty user id (or None
+    for user-less operator tokens / unscoped internal calls, which retain tenant-wide access).
+    Named callers access threads they own; ``is_admin=True`` additionally allows legacy
+    ``user_id IS NULL`` threads. ``create_thread(user_id=...)`` sets the new thread's owner."""
+
+    def create_thread(
+        self, tenant_id: str, title: str = "", *, user_id: str | None = None
+    ) -> ChatThread: ...
+    def list_threads(
+        self,
+        tenant_id: str,
+        *,
+        limit: int = 50,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> list[ChatThread]: ...
+    def get_messages(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> list[ChatMessage]: ...
     def append_message(
         self,
         tenant_id: str,
@@ -1539,6 +1560,8 @@ class ChatThreadRepository(Protocol):
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> ChatMessage: ...
     def replace_message_with_version(
         self,
@@ -1554,39 +1577,93 @@ class ChatThreadRepository(Protocol):
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> ChatMessage | None:
         """Replace an assistant message with a new version, archiving its current answer in
         ``previous_answers`` (oldest to newest, at most the latest 9 kept). Returns None if the
         message is missing or not an assistant message in this thread."""
         ...
 
-    def thread_exists(self, tenant_id: str, thread_id: str) -> bool: ...
-    def delete_thread(self, tenant_id: str, thread_id: str) -> None: ...
-    def delete_messages_from(self, tenant_id: str, thread_id: str, message_id: str) -> int:
+    def thread_exists(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> bool: ...
+    def delete_thread(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> None: ...
+    def delete_messages_from(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        message_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> int:
         """Delete ``message_id`` and every message after it in the thread (chronological order).
         Used to truncate a conversation when a question is deleted or edited. Returns the count
         removed (0 if the message isn't in the caller's thread)."""
         ...
 
-    def update_title(self, tenant_id: str, thread_id: str, title: str) -> ChatThread | None:
+    def update_title(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        title: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> ChatThread | None:
         """Rename a thread (sets title_source='manual'). Returns the updated thread, or None when it
-        does not belong to the tenant."""
+        is not accessible to the caller."""
         ...
 
-    def set_auto_title(self, tenant_id: str, thread_id: str, title: str) -> None:
+    def set_auto_title(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        title: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> None:
         """Set an auto-generated title (keeps title_source='auto'), but only while the thread is
         still auto-titled - a manual rename is never overwritten. Best-effort; no-op on unknown
         thread or blank title."""
         ...
 
-    def get_summary(self, tenant_id: str, thread_id: str) -> tuple[str, int]:
+    def get_summary(
+        self,
+        tenant_id: str,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> tuple[str, int]:
         """The thread's rolling summary and its watermark (ADR-0022 Phase 3): ``(summary,
         summary_through)`` where ``summary_through`` is the number of leading messages already
-        folded in. ``("", 0)`` for an unknown thread or one with no summary yet."""
+        folded in. ``("", 0)`` for an inaccessible thread or one with no summary yet."""
         ...
 
     def update_summary(
-        self, tenant_id: str, thread_id: str, summary: str, summary_through: int
+        self,
+        tenant_id: str,
+        thread_id: str,
+        summary: str,
+        summary_through: int,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
     ) -> None:
         """Persist the recomputed rolling summary + watermark. Idempotent overwrite."""
         ...

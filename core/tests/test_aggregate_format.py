@@ -143,3 +143,98 @@ def test_tier_b_scope_labels_exact_math(lang: str) -> None:
     full_text = format_aggregate_text(plan, res, lang)
     assert "35" in full_text and "3" in full_text
     assert full_text != text
+
+
+@pytest.mark.parametrize(
+    ("lang", "order_word", "label"),
+    [
+        ("de", "Letztes", "Annahmen"),
+        ("en", "Latest", "Assumptions"),
+        ("ro", "Ultimul", "Presupuneri"),
+    ],
+)
+def test_tier_b_extremum_lead_header_items_and_coverage_notes(
+    lang: str, order_word: str, label: str
+) -> None:
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="extremum",
+        doc_type="Brief",
+        type_terms=["Brief"],
+        entity="Keilmann",
+        semantic_criteria="letter about Daniel",
+        order="desc",
+        limit=1,
+    )
+    res = AggregateResult(
+        plan=plan,
+        operation="extremum",
+        total_count=1,
+        returned_count=1,
+        items=[_item(1)],
+        has_more=False,
+        next_cursor=None,
+        scope_label="semantic",
+        is_tier_b=True,
+        candidates_total=25,
+        candidates_checked=25,
+        all_candidates_checked=True,
+        assumptions=["Kein passendes Dokument im angefragten Zeitraum gefunden."],
+    )
+    text = format_aggregate_text(plan, res, lang)
+    assert not text.startswith("Es wurden 1 passende Dokumente")
+    assert "across all 25" not in text and "unter allen 25" not in text
+    assert order_word in text
+    assert "1. Titel 1 (file-1.pdf, 2026-01-01) [1]" in text
+    assert "25" in text
+    assert label in text and "Kein passendes Dokument im angefragten Zeitraum" in text
+
+    from dataclasses import replace
+
+    partial = replace(
+        res,
+        candidates_total=35,
+        candidates_checked=20,
+        candidates_unverified=15,
+        all_candidates_checked=False,
+        rolled_back_steps=["narrowing"],
+    )
+    ptext = format_aggregate_text(plan, partial, lang)
+    assert all(n in ptext for n in ("20", "35", "15"))
+    assert order_word in ptext and "1. Titel 1" in ptext
+    assert label in ptext
+
+    empty = replace(res, items=[], returned_count=0, total_count=0)
+    etext = format_aggregate_text(plan, empty, lang)
+    assert "0" in etext and label in etext
+
+
+def test_tier_b_list_and_count_keep_count_style_header() -> None:
+    from typing import Literal
+
+    ops: tuple[Literal["count", "list"], ...] = ("count", "list")
+    for op in ops:
+        plan = AggregatePlan(
+            is_aggregate=True,
+            operation=op,
+            semantic_criteria="already paid",
+            limit=5,
+        )
+        res = AggregateResult(
+            plan=plan,
+            operation=op,
+            total_count=1,
+            returned_count=1,
+            items=[_item(1)],
+            has_more=False,
+            next_cursor=None,
+            scope_label="semantic",
+            is_tier_b=True,
+            candidates_total=4,
+            candidates_checked=4,
+            all_candidates_checked=True,
+        )
+        text = format_aggregate_text(plan, res, "en")
+        assert text.startswith(
+            "Found 1 matching documents across all 4 candidate documents (all verified)."
+        )

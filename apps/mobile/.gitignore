@@ -35,6 +35,8 @@ yarn-error.*
 
 # typescript
 *.tsbuildinfo
+.test-dist/
+.test-types/
 
 # generated native folders
 /ios

@@ -387,7 +387,7 @@ def test_document_aggregate_count_zero_not_relaxed(monkeypatch: pytest.MonkeyPat
         chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
     )
     monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: lambda s, p: [])
-    plan = _extremum_plan(operation="count")
+    plan = _extremum_plan(operation="count", entity=None)
     monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
     calls: list[Any] = []
 

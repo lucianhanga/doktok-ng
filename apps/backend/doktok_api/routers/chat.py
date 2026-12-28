@@ -203,6 +203,8 @@ def _try_document_aggregate(
             return res.operation == "group_count" or bool(res.items)
 
         result = execute_aggregate(plan, runner, **exec_kwargs)
+        if plan.operation == "count" and plan.entity and result.total_count <= 0:
+            return None
         if plan.operation != "count" and not _has_hits(result):
             if plan.date_from or plan.date_to:
                 plan = plan.model_copy(update={"date_from": None, "date_to": None})
@@ -428,10 +430,18 @@ def _schedule_learning(
 class _ScopedSummaryThreads:
     """Delegate get_summary/update_summary with caller scope for summary.prepare_context."""
 
-    def __init__(self, repo: ChatThreadRepository, user_id: str | None, is_admin: bool) -> None:
+    def __init__(
+        self,
+        repo: ChatThreadRepository,
+        user_id: str | None,
+        is_admin: bool,
+        *,
+        persist: bool = True,
+    ) -> None:
         self._repo = repo
         self._user_id = user_id
         self._is_admin = is_admin
+        self._persist = persist
 
     def get_summary(self, tenant_id: str, thread_id: str) -> tuple[str, int]:
         return self._repo.get_summary(
@@ -444,14 +454,15 @@ class _ScopedSummaryThreads:
     def update_summary(
         self, tenant_id: str, thread_id: str, summary: str, summary_through: int
     ) -> None:
-        self._repo.update_summary(
-            tenant_id,
-            thread_id,
-            summary,
-            summary_through,
-            user_id=self._user_id,
-            is_admin=self._is_admin,
-        )
+        if self._persist:
+            self._repo.update_summary(
+                tenant_id,
+                thread_id,
+                summary,
+                summary_through,
+                user_id=self._user_id,
+                is_admin=self._is_admin,
+            )
 
 
 def _history_for_level(
@@ -464,10 +475,14 @@ def _history_for_level(
     *,
     user_id: str | None = None,
     is_admin: bool = False,
+    persist_summary: bool = True,
 ) -> list[ChatTurn]:
     if not threads.thread_exists(tenant_id, thread_id, user_id=user_id, is_admin=is_admin):
         raise HTTPException(status_code=404, detail="thread not found")
-    scoped_repo = cast("ChatThreadRepository", _ScopedSummaryThreads(threads, user_id, is_admin))
+    scoped_repo = cast(
+        "ChatThreadRepository",
+        _ScopedSummaryThreads(threads, user_id, is_admin, persist=persist_summary),
+    )
     if level == "quick":
         # Fold overflow into the rolling thread summary (fast understand model) instead of silently
         # dropping everything older than the last 8 messages (#997). Previously Quick only READ the
@@ -1014,15 +1029,17 @@ def chat_stream(
                 raise HTTPException(status_code=404, detail="target user message not found")
             question = msgs[idx].content
             raw_history = [ChatTurn(role=m.role, content=m.content) for m in msgs[:idx]]
-            target_assistant_id = next(
-                (m.id for m in msgs[idx + 1 :] if m.role == "assistant"), None
+            target_assistant_id = (
+                msgs[idx + 1].id
+                if idx + 1 < len(msgs) and msgs[idx + 1].role == "assistant"
+                else None
             )
             feedback_notes = [
                 " ".join(m.content.split())[:300]
-                for m in msgs[idx + 1 :]
-                if m.role == "user" and m.content.strip()
+                for m in msgs[:idx]
+                if m.role == "user" and is_rejection_feedback(m.content)
             ][-6:]
-            exclude_doc_ids = _recent_assistant_doc_ids(msgs)
+            exclude_doc_ids = _recent_assistant_doc_ids(msgs[:idx])
             history = _history_for_level(
                 level,
                 http_request,
@@ -1032,6 +1049,7 @@ def chat_stream(
                 raw_history,
                 user_id=user_id,
                 is_admin=is_admin,
+                persist_summary=False,
             )
         else:
             history = request.history

@@ -25,6 +25,7 @@ from doktok_core.chat.pipeline_common import (
     build_ranking,
     citations_for_answer,
     drain_answer,
+    ensure_graph_provenance_hits,
     format_history_labeled,
     get_usage,
     merge_candidate_hits,
@@ -261,6 +262,9 @@ def run_deep_stream(
             )
         )
 
+    hits = ensure_graph_provenance_hits(hits, triples)
+    relevance = relevance_map(hits)
+    ranking = build_ranking(hits, merged_pool, relevance)
     overhead_tokens = u_usage.total_tokens if u_usage else 0
     if not hits and not triples:
         yield ChatEvent(type="token", delta=refusal_for_language(answer_language))

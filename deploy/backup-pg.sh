@@ -14,6 +14,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source deploy/lib.sh
 
+# Shared backup lock (#1229): skip cleanly (exit 0) on overlap; nested scripts inherit marker.
+if ! acquire_backup_lock; then
+    exit 0
+fi
+
 require pgbackrest
 : "${DOKTOK_PGDATA:?set DOKTOK_PGDATA (the Postgres data directory pgBackRest can read)}"
 : "${DOKTOK_PGBACKREST_CIPHER_PASS:?set DOKTOK_PGBACKREST_CIPHER_PASS (and store it off the box)}"

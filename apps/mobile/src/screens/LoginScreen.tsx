@@ -18,7 +18,7 @@ import { colors, spacing, typeScale } from "../theme";
 // Login screen (#771): tenant + email + password against /api/v1/auth/login, spartan like the
 // web login. Shows the backend URL so a wrong target is obvious on a physical device.
 export function LoginScreen() {
-  const { signIn, savedCredentials } = useAuth();
+  const { signIn, savedCredentials, sessionMessage } = useAuth();
   const [tenantId, setTenantId] = useState("dev");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -85,6 +85,12 @@ export function LoginScreen() {
         onSubmitEditing={submit}
       />
 
+      {sessionMessage && !error && (
+        <Text style={styles.sessionNotice} role="alert">
+          {sessionMessage}
+        </Text>
+      )}
+
       {error && (
         <Text style={styles.error} role="alert">
           {error}
@@ -128,6 +134,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   error: { color: colors.danger, marginBottom: spacing.md, textAlign: "center" },
+  sessionNotice: { color: colors.warning, marginBottom: spacing.md, textAlign: "center" },
   button: {
     backgroundColor: colors.accent,
     borderRadius: 8,

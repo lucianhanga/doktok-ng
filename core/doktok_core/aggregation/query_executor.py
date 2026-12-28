@@ -374,6 +374,30 @@ class _Where:
     exclude_terms: list[str]
     snippet_term: str
     person_doc_ids: list[str] | None
+    entity_unresolved: bool = False
+
+
+def _entity_text_fallback_clause(surface: str, params: list[Any]) -> str:
+    ors: list[str] = []
+    for pat in _like_any_patterns([surface]):
+        inner = pat.strip("%")
+        collapsed = f"%{ue_to_u_form(inner)}%"
+        ors.append(
+            "(doktok_fold(COALESCE(d.title, '')) LIKE %s "
+            "OR doktok_fold(d.original_filename) LIKE %s "
+            "OR doktok_fold(COALESCE(d.summary, '')) LIKE %s "
+            "OR replace(doktok_fold(COALESCE(d.title, '')), 'ue', 'u') LIKE %s "
+            "OR replace(doktok_fold(d.original_filename), 'ue', 'u') LIKE %s)"
+        )
+        params.extend([pat, pat, pat, collapsed, collapsed])
+    tsq = build_fts_tsquery([surface], max_groups=6)
+    if tsq:
+        ors.append(
+            "EXISTS (SELECT 1 FROM document_chunks c WHERE c.tenant_id = d.tenant_id "
+            "AND c.document_id = d.id AND c.tsv @@ to_tsquery('simple', %s))"
+        )
+        params.append(tsq)
+    return "(" + " OR ".join(ors) + ")" if ors else "FALSE"
 
 
 def _build_where(
@@ -419,10 +443,21 @@ def _build_where(
         params.extend(excl_params)
 
     person_ids: list[str] | None = None
+    entity_unresolved = False
     if plan.entity:
-        person_ids, _ = _person_doc_ids_for_tenant(tenant_id, plan, query_runner, extra_assumptions)
-        clauses.append("d.id = ANY(%s::text[])")
-        params.append(person_ids)
+        person_ids, used_surface = _person_doc_ids_for_tenant(
+            tenant_id, plan, query_runner, extra_assumptions
+        )
+        if person_ids:
+            clauses.append("d.id = ANY(%s::text[])")
+            params.append(person_ids)
+        else:
+            entity_unresolved = True
+            surface = used_surface or plan.entity
+            clauses.append(_entity_text_fallback_clause(surface, params))
+            extra_assumptions.append(
+                f"Entity '{surface}' not found in index entities; matched by text"
+            )
 
     time_col = "d.document_date" if plan.time_field == "document_date" else "d.created_at::date"
     if plan.date_from:
@@ -457,6 +492,7 @@ def _build_where(
         exclude_terms=excludes,
         snippet_term=fold_search_text(terms[0]) if terms else "",
         person_doc_ids=person_ids,
+        entity_unresolved=entity_unresolved,
     )
 
 
@@ -471,7 +507,9 @@ def _scope_label(w: _Where, plan: AggregatePlan) -> str:
     else:
         bits.append("all active documents")
     if w.person_doc_ids is not None:
-        bits.append("person/entity mention filter")
+        bits.append(
+            "entity text fallback" if w.entity_unresolved else "person/entity mention filter"
+        )
     if w.exclude_terms:
         bits.append("title exclusions applied")
     if plan.date_from or plan.date_to:
@@ -673,6 +711,8 @@ def _execute_aggregate_impl(
     if plan.cursor and decode_cursor(plan.cursor) is None:
         note_codes.append("invalid_cursor")
     w = _build_where(tenant_id, plan, query_runner, extra_assumptions)
+    if w.entity_unresolved:
+        note_codes.append("entity_not_resolved")
     scope_label = _scope_label(w, plan)
 
     count_row = query_runner(

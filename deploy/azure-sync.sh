@@ -26,7 +26,9 @@ dry_run="${1:-}"
 # fail_sync + the ERR trap come FIRST so every later failure (missing tools, missing repos, failed
 # legs) writes the failure sentinel - the DRP contract holds on every exit path.
 fail_sync() {
+    trap - ERR
     write_status offsite false "azure sync failed: $1"
+    log_event offsite failure false "azure sync failed: $1" || true
     err "azure sync FAILED: $1"
     exit 1
 }
@@ -58,10 +60,25 @@ else
 fi
 export RESTIC_PASSWORD="$DOKTOK_RESTIC_PASSWORD"
 
+# Local offsite lock: two overlapping azure-sync runs must never prune/unlock concurrently (#1229).
+OFFSITE_LOCK_FILE="${DOKTOK_OFFSITE_LOCK_FILE:-/run/doktok-azure-sync.lock}"
+if [ ! -w "$(dirname "$OFFSITE_LOCK_FILE")" ] 2>/dev/null; then
+    mkdir -p "$STATUS_DIR"
+    OFFSITE_LOCK_FILE="${STATUS_DIR}/.azure-sync.lock"
+fi
+if command -v flock >/dev/null 2>&1; then
+    exec 7>"$OFFSITE_LOCK_FILE"
+    if ! flock -n 7; then
+        warn "another offsite sync holds $OFFSITE_LOCK_FILE - skipping this cycle"
+        exit 0
+    fi
+fi
+
 # --- sync both legs (no-delete SAS; interruption-safe: content-addressed => rerun) -------------
 # NOTE on locks: restic 0.14 creates+removes a lock even with --no-lock (spike 2026-08-18). With
 # the no-delete sync SAS the removal fails (non-fatal, exit stays 0) and orphan locks pile up;
-# the prune step below sweeps them (unlock --remove-all) under the delete-capable SAS.
+# the prune step below sweeps ONLY stale locks (plain `restic unlock`, never remove-all which
+# would delete live locks of another client, #1229). A local flock prevents overlapping syncs.
 # NOTE on copy: `restic copy --from-repo` would spare re-reading the files tree, but its
 # cross-repo password auth failed consistently in the spike (restic 0.14) - direct backup keeps
 # every leg on single-repo auth. Revisit as an optimization at scale.
@@ -119,26 +136,34 @@ if [ "$dry_run" != "--dry-run" ]; then
     offsite_azure_env prune
     for prefix in files pg; do
         export RESTIC_REPOSITORY="azure:${DOKTOK_AZURE_CONTAINER}:/${prefix}"
-        # Sweep the sync steps' orphan locks first (sync SAS can't delete); safe because sync and
-        # prune are sequential within ONE run.
-        offsite_restic unlock --remove-all 2>/dev/null || true
-        offsite_restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 1 \
-            || warn "prune failed for $prefix (retry next run)"
+        # Remove ONLY stale locks under the delete-capable SAS (never remove-all: that wipes
+        # live locks of concurrent clients). Guarded locally by our offsite flock above.
+        offsite_restic unlock 2>/dev/null || warn "could not clear stale restic locks for $prefix"
+        if ! offsite_restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 1; then
+            fail_sync "prune failed for $prefix (offsite history may exceed retention)"
+        fi
     done
     offsite_azure_env sync
 fi
 
-# --- audit + sentinel (contract unchanged) -------------------------------------------------------
-files_sets="$(RESTIC_REPOSITORY="azure:${DOKTOK_AZURE_CONTAINER}:/files" offsite_snapshot_count)"
-pg_sets="$(RESTIC_REPOSITORY="azure:${DOKTOK_AZURE_CONTAINER}:/pg" offsite_snapshot_count)"
-detail="offsite snapshots pg=${pg_sets} files=${files_sets} (hourly restic; content current)"
+# --- audit + sentinel (#1229: honest ok=false on query failure, prune failure or low count) -------
 if [ "$dry_run" = "--dry-run" ]; then
     warn "dry-run - would backup the files tree + $pg_src, then prune 7d/4w/12m/1y"
-elif [ "${pg_sets:-0}" -lt "$min_sets" ] || [ "${files_sets:-0}" -lt "$min_sets" ]; then
-    write_status offsite true "WARN: fewer than ${min_sets} offsite snapshots - ${detail}"
-    warn "offsite history below the minimum (${min_sets}); it builds up over the next runs"
-else
-    write_status offsite true "$detail"
+    ok "offsite dry-run complete"
+    exit 0
 fi
-[ "$dry_run" = "--dry-run" ] || log_event offsite success true "$detail" '"item_count":'"${pg_sets}"
+if ! files_sets="$(RESTIC_REPOSITORY="azure:${DOKTOK_AZURE_CONTAINER}:/files" offsite_snapshot_count)"; then
+    fail_sync "offsite audit failed: restic snapshots failed for files repo (network/SAS/query error)"
+fi
+if ! pg_sets="$(RESTIC_REPOSITORY="azure:${DOKTOK_AZURE_CONTAINER}:/pg" offsite_snapshot_count)"; then
+    fail_sync "offsite audit failed: restic snapshots failed for pg repo (network/SAS/query error)"
+fi
+case "$files_sets" in ''|*[!0-9]*) fail_sync "offsite audit failed: non-numeric files snapshot count" ;; esac
+case "$pg_sets" in ''|*[!0-9]*) fail_sync "offsite audit failed: non-numeric pg snapshot count" ;; esac
+detail="offsite snapshots pg=${pg_sets} files=${files_sets} (hourly restic; content current)"
+if [ "$pg_sets" -lt "$min_sets" ] || [ "$files_sets" -lt "$min_sets" ]; then
+    fail_sync "fewer than ${min_sets} offsite snapshots - ${detail}"
+fi
+write_status offsite true "$detail"
+log_event offsite success true "$detail" '"item_count":'"${pg_sets}"
 ok "offsite sync complete ($detail)"

@@ -10,7 +10,7 @@ import { colors } from "../theme";
 export type DocumentsStackParamList = {
   DocumentsList: { category?: string } | undefined;
   DocumentDetail: { id: string };
-  PdfViewer: { id: string; variant: "original" | "normalized"; title?: string };
+  PdfViewer: { id: string; variant?: "original" | "normalized"; title?: string; version?: string | null };
 };
 
 const Stack = createNativeStackNavigator<DocumentsStackParamList>();
@@ -38,10 +38,12 @@ export function DocumentsStack() {
         {({ route, navigation }) => (
           <DocumentDetailScreen
             id={route.params.id}
-            onOpenPdf={(variant) =>
+            onBack={() => navigation.goBack()}
+            onOpenPdf={(variant, version) =>
               navigation.navigate("PdfViewer", {
                 id: route.params.id,
                 variant,
+                version,
                 title: undefined,
               })
             }
@@ -54,6 +56,7 @@ export function DocumentsStack() {
             id={route.params.id}
             variant={route.params.variant}
             title={route.params.title}
+            version={route.params.version}
           />
         )}
       </Stack.Screen>

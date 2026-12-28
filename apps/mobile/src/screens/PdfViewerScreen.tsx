@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import Pdf from "react-native-pdf";
-import * as FileSystem from "expo-file-system/legacy";
 
 import { documentFileUrl } from "../api/documentDetail";
 import { useAuth } from "../auth/AuthContext";
+import { ensureVerifiedPdf } from "../pdf/pdfCache";
+import { legacyPdfCacheFs } from "../pdf/nativePdfCache";
 import { colors, spacing, typeScale } from "../theme";
 
 // Inline PDF viewer (#773 follow-up): downloads the document file with the bearer token into the
@@ -14,14 +15,17 @@ export function PdfViewerScreen({
   id,
   variant = "original",
   title,
+  version,
 }: {
   id: string;
   variant?: "original" | "normalized";
   title?: string;
+  version?: string | null;
 }) {
   const { token } = useAuth();
   const [source, setSource] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [page, setPage] = useState<{ current: number; total: number } | null>(null);
   const [zoom, setZoom] = useState(1);
 
@@ -30,16 +34,18 @@ export function PdfViewerScreen({
 
   useEffect(() => {
     let alive = true;
+    setSource(null);
+    setError(null);
     if (!token) return;
-    const target = `${FileSystem.cacheDirectory}${id}-${variant}.pdf`;
     (async () => {
       try {
-        const info = await FileSystem.getInfoAsync(target);
-        if (!info.exists) {
-          await FileSystem.downloadAsync(documentFileUrl(id, variant), target, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-        }
+        const target = await ensureVerifiedPdf(legacyPdfCacheFs, {
+          id,
+          variant,
+          version,
+          url: documentFileUrl(id, variant),
+          token,
+        });
         if (alive) setSource(target);
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : "could not load the PDF");
@@ -48,12 +54,21 @@ export function PdfViewerScreen({
     return () => {
       alive = false;
     };
-  }, [id, variant, token]);
+  }, [id, variant, version, token, reloadKey]);
 
   if (error) {
     return (
       <View style={styles.center}>
-        <Text style={styles.error}>{error}</Text>
+        <Text style={styles.error} role="alert">
+          {error}
+        </Text>
+        <TouchableOpacity
+          style={styles.retryBtn}
+          onPress={() => setReloadKey((k) => k + 1)}
+          accessibilityRole="button"
+        >
+          <Text style={styles.retryText}>Retry</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -108,6 +123,16 @@ const styles = StyleSheet.create({
     padding: spacing.xl,
   },
   error: { color: colors.danger, textAlign: "center" },
+  retryBtn: {
+    marginTop: spacing.lg,
+    backgroundColor: colors.surfaceAlt,
+    borderColor: colors.accent,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
+  retryText: { ...typeScale.body, color: colors.accent },
   title: { paddingHorizontal: spacing.md, paddingTop: spacing.sm },
   pdf: { flex: 1, backgroundColor: colors.bg },
   zoomBar: {

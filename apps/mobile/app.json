@@ -30,10 +30,8 @@
     "plugins": [
       "expo-secure-store",
       "expo-sharing",
-      "react-native-document-scanner-plugin"
-    ],
-    "extra": {
-      "backendUrl": "http://127.0.0.1:8000"
-    }
+      "react-native-document-scanner-plugin",
+      "./plugins/withNetworkSecurityConfig.js"
+    ]
   }
 }

@@ -15,6 +15,11 @@ umask 077
 cd "$(dirname "$0")/.."
 source deploy/lib.sh
 
+# Shared backup lock (#1229): skip cleanly (exit 0) on overlap; nested scripts inherit marker.
+if ! acquire_backup_lock; then
+    exit 0
+fi
+
 trap 'err "logical pg_dump FAILED"; exit 1' ERR
 
 out="${PG_DIR}/logical"

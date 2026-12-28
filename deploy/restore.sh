@@ -179,6 +179,11 @@ fi
 
 warn "this restores Postgres (stop it first) and files_root. Ctrl-C within 5s to abort."
 sleep 5
+MAINT_FLAG="${STATUS_DIR}/maintenance.flag"
+mkdir -p "$STATUS_DIR"
+date -u +%Y-%m-%dT%H:%M:%SZ >"$MAINT_FLAG"
+chmod 0644 "$MAINT_FLAG"
+write_restore_state applying pg "pgBackRest restore in progress"
 ./deploy/restore-pg.sh "$pitr"
 ./deploy/restore-files.sh "$files_target"
 ok "restore complete - start the stack, then run: doktok-worker repair"

@@ -45,6 +45,7 @@ from doktok_contracts.schemas import (
     EntityTypeCount,
     EnumerationItem,
     ExtractedRecord,
+    FamilyFocusPerson,
     FeatureMetrics,
     FeatureStatus,
     IngestionJob,
@@ -2118,6 +2119,57 @@ class PostgresKnowledgeGraphRepository:
                 "SELECT pair_key FROM kg_family_dismissal WHERE tenant_id=%s", (tenant_id,)
             ).fetchall()
         return {row[0] for row in rows}
+
+    def list_family_focus(self, tenant_id: str) -> list[FamilyFocusPerson]:
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                "SELECT id, label, entity_id FROM kg_family_focus "
+                "WHERE tenant_id=%s ORDER BY lower(label)",
+                (tenant_id,),
+            ).fetchall()
+        return [FamilyFocusPerson(id=r[0], label=r[1], entity_id=r[2]) for r in rows]
+
+    def add_family_focus(
+        self,
+        tenant_id: str,
+        label: str,
+        *,
+        entity_id: str | None = None,
+        actor: str = "user",
+    ) -> FamilyFocusPerson:
+        clean = label.strip()
+        focus_id = uuid.uuid5(uuid.NAMESPACE_URL, f"family-focus:{tenant_id}:{clean.lower()}").hex
+        with self._db.connection() as conn, conn.transaction():
+            if entity_id is not None:
+                cur = conn.execute(
+                    "SELECT id, label, entity_id FROM kg_family_focus "
+                    "WHERE tenant_id=%s AND entity_id=%s LIMIT 1",
+                    (tenant_id, entity_id),
+                ).fetchone()
+                if cur is not None:
+                    return FamilyFocusPerson(id=cur[0], label=cur[1], entity_id=cur[2])
+            conn.execute(
+                "INSERT INTO kg_family_focus (tenant_id, id, label, entity_id, actor) "
+                "VALUES (%s, %s, %s, %s, %s) "
+                "ON CONFLICT (tenant_id, id) DO NOTHING",
+                (tenant_id, focus_id, clean, entity_id, actor),
+            )
+            cur = conn.execute(
+                "SELECT id, label, entity_id FROM kg_family_focus "
+                "WHERE tenant_id=%s AND lower(label)=lower(%s)",
+                (tenant_id, clean),
+            ).fetchone()
+        if cur is None:
+            raise RuntimeError("family focus row missing immediately after insert")
+        return FamilyFocusPerson(id=cur[0], label=cur[1], entity_id=cur[2])
+
+    def remove_family_focus(self, tenant_id: str, focus_id: str) -> bool:
+        with self._db.connection() as conn:
+            cur = conn.execute(
+                "DELETE FROM kg_family_focus WHERE tenant_id=%s AND id=%s",
+                (tenant_id, focus_id),
+            )
+        return cur.rowcount > 0
 
     def alias_map(self, tenant_id: str) -> dict[tuple[str, str], str]:
         with self._db.connection() as conn:

@@ -7286,6 +7286,106 @@ tr.row-selected {
   font-size: 0.82rem;
 }
 
+.kg-fam-focus-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.7rem;
+  margin-bottom: 0.85rem;
+}
+
+.kg-fam-focus-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.kg-fam-focus-help {
+  margin: 0.25rem 0 0.5rem;
+  line-height: 1.4;
+}
+
+.kg-fam-focus-chips {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.kg-fam-focus-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 0.15rem 0.3rem 0.15rem 0.5rem;
+  font-size: 0.8rem;
+  max-width: 100%;
+}
+
+.kg-fam-focus-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kg-fam-focus-chip > button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 0.15rem 0.25rem;
+}
+
+.kg-fam-focus-add-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.kg-fam-focus-add-row .kgd-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kg-fam-focus-suggest {
+  margin-top: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  background: var(--surface);
+}
+
+.kg-fam-focus-suggest-item {
+  text-align: left;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 0.3rem 0.4rem;
+  cursor: pointer;
+}
+
+.kg-fam-focus-suggest-item:hover {
+  background: var(--surface-2);
+}
+
+.kg-fam-focus-error {
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+}
+
 .kg-fam-hint-pill {
   padding: 0.05rem 0.4rem;
   border-radius: 999px;

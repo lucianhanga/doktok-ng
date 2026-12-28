@@ -19,6 +19,7 @@ from doktok_contracts.schemas import (
     DocumentRelationTriple,
     EntityType,
     EntityTypeCount,
+    FamilyFocusPerson,
     KgAdjudicationVerdict,
     KgEdge,
     KgEdgeProvenance,
@@ -61,6 +62,8 @@ class InMemoryKnowledgeGraphRepository:
         self._rejections: dict[str, set[str]] = {}
         # dismissed shared-surname pair keys (mirrors kg_family_dismissal, #609): tenant -> {key}
         self._family_dismissals: dict[str, set[str]] = {}
+        # family-hints focus list (mirrors kg_family_focus, #1148): tenant -> {id -> entry}
+        self._family_focus: dict[str, dict[str, FamilyFocusPerson]] = {}
         self._kg_epoch = 0
         # merge_log_id -> lineage snapshot (mirrors kg_merge_lineage table)
         self._merge_lineage: dict[str, dict[str, Any]] = {}
@@ -510,6 +513,34 @@ class InMemoryKnowledgeGraphRepository:
 
     def dismissed_family_pairs(self, tenant_id: str) -> set[str]:
         return set(self._family_dismissals.get(tenant_id, set()))
+
+    def list_family_focus(self, tenant_id: str) -> list[FamilyFocusPerson]:
+        rows = list(self._family_focus.get(tenant_id, {}).values())
+        rows.sort(key=lambda r: r.label.lower())
+        return [r.model_copy(deep=True) for r in rows]
+
+    def add_family_focus(
+        self,
+        tenant_id: str,
+        label: str,
+        *,
+        entity_id: str | None = None,
+        actor: str = "user",
+    ) -> FamilyFocusPerson:
+        clean = label.strip()
+        bucket = self._family_focus.setdefault(tenant_id, {})
+        for existing in bucket.values():
+            if existing.label.lower() == clean.lower() or (
+                entity_id is not None and existing.entity_id == entity_id
+            ):
+                return existing.model_copy(deep=True)
+        focus_id = uuid.uuid5(uuid.NAMESPACE_URL, f"family-focus:{tenant_id}:{clean.lower()}").hex
+        entry = FamilyFocusPerson(id=focus_id, label=clean, entity_id=entity_id)
+        bucket[focus_id] = entry
+        return entry.model_copy(deep=True)
+
+    def remove_family_focus(self, tenant_id: str, focus_id: str) -> bool:
+        return self._family_focus.get(tenant_id, {}).pop(focus_id, None) is not None
 
     def alias_map(self, tenant_id: str) -> dict[tuple[str, str], str]:
         return {

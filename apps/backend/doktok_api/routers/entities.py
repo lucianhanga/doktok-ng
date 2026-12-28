@@ -19,6 +19,7 @@ from doktok_contracts.schemas import (
     Document,
     EntitySummary,
     EntityType,
+    FamilyFocusPerson,
     KgEdge,
     KgEdgeProvenance,
     KgEntity,
@@ -33,6 +34,7 @@ from doktok_core.knowledge_graph.entity_resolution import (
     merge_adjudication_pair_key,
     retarget_to_cluster_root,
 )
+from doktok_core.knowledge_graph.family_focus import apply_focus_filter
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
 from doktok_core.knowledge_graph.resolve import canonical_entity_id
 from doktok_core.knowledge_graph.resolver import (
@@ -212,8 +214,101 @@ def list_family_suggestions(
 ) -> list[KgSurnameGroup]:
     """Canonical PERSON nodes that share a parsed surname (#532) - a WEAK "possible family" hint,
     not a fact. The UI must render it as distinct from evidence-backed edges; only an explicit
-    confirm asserts a relationship."""
-    return kg.list_shared_surname_groups(tenant.tenant_id, limit=limit)
+    confirm asserts a relationship.
+
+    When the user's focus person list (#1148) is non-empty, only hints touching at least one
+    focus person (by linked canonical id, spelling variants, or partial name) are returned.
+    """
+    tid = tenant.tenant_id
+    focus = kg.list_family_focus(tid)
+    if not focus:
+        return kg.list_shared_surname_groups(tid, limit=limit)
+    resolved: dict[str, list[str]] = {}
+    for entry in focus:
+        if entry.entity_id:
+            ent = kg.get_entity(tid, entry.entity_id)
+            if ent is not None:
+                resolved[entry.id] = [ent.id]
+    groups = kg.list_shared_surname_groups(tid, limit=500)
+    return apply_focus_filter(groups, focus, resolved)[:limit]
+
+
+class FamilyFocusBody(BaseModel):
+    label: Annotated[str, Field(min_length=1, max_length=120)]
+    entity_id: str | None = None
+
+
+@router.get("/family-focus", response_model=list[FamilyFocusPerson])
+def list_family_focus_entries(
+    tenant: Tenant,
+    kg: KgRepo,
+) -> list[FamilyFocusPerson]:
+    """The tenant's family-hints focus person list (#1148)."""
+    return kg.list_family_focus(tenant.tenant_id)
+
+
+@router.post(
+    "/family-focus",
+    response_model=FamilyFocusPerson,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_family_focus_entry(
+    body: FamilyFocusBody,
+    tenant: Tenant,
+    kg: KgRepo,
+    audit: Audit,
+) -> FamilyFocusPerson:
+    """Add a person (linked KG node or free-text name) to the focus list; idempotent by label."""
+    tid = tenant.tenant_id
+    clean = body.label.strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="label must not be blank")
+    entity_id = body.entity_id or None
+    if entity_id is not None:
+        node = kg.get_entity(tid, entity_id)
+        if node is None:
+            raise HTTPException(status_code=404, detail="entity not found")
+        if node.entity_type != EntityType.PERSON:
+            raise HTTPException(status_code=400, detail="focus entity must be PERSON")
+        entity_id = node.id
+    entry = kg.add_family_focus(tid, clean, entity_id=entity_id, actor=actor_identity(tenant))
+    record_activity(
+        audit,
+        tid,
+        AuditEventType.ENTITY_FAMILY_FOCUS_ADDED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        record_kind="entity",
+        record_id=entry.id,
+        description=f'Added "{entry.label}" to family focus list',
+        details={"focus_id": entry.id, "entity_id": entry.entity_id},
+    )
+    return entry
+
+
+@router.delete("/family-focus/{focus_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_family_focus_entry(
+    focus_id: str,
+    tenant: Tenant,
+    kg: KgRepo,
+    audit: Audit,
+) -> None:
+    """Remove an entry from the focus list (#1148)."""
+    tid = tenant.tenant_id
+    removed = kg.remove_family_focus(tid, focus_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="focus entry not found")
+    record_activity(
+        audit,
+        tid,
+        AuditEventType.ENTITY_FAMILY_FOCUS_REMOVED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        record_kind="entity",
+        record_id=focus_id,
+        description="Removed entry from family focus list",
+        details={"focus_id": focus_id},
+    )
 
 
 class ConfirmFamilyBody(BaseModel):

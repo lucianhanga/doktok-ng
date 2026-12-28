@@ -7,12 +7,17 @@ import { UniteEntitiesModal } from "./UniteEntitiesModal";
 import type { UniteCandidate, UniteCompletedInfo } from "./UniteEntitiesModal";
 
 import {
+  addFamilyFocus,
   confirmFamilyRelation,
   dismissFamilyPair,
   entityDisplayName,
+  fetchFamilyFocus,
   fetchFamilySuggestions,
+  fetchKgNodes,
+  removeFamilyFocus,
   renameEntity,
   splitEntity,
+  type FamilyFocusPerson,
   type KgEntity,
   type KgSurnameGroup,
 } from "./api";
@@ -45,8 +50,12 @@ function countUndecidedPairs(groups: KgSurnameGroup[]): number {
     const hidden = new Set(
       (g.hidden_pairs ?? []).filter(p => p.length === 2).map(p => familyPairKey(p[0], p[1])),
     );
+    const allowed = g.focus_pairs
+      ? new Set(g.focus_pairs.filter(p => p.length === 2).map(p => familyPairKey(p[0], p[1])))
+      : null;
     for (const [a, b] of familyPairs(g.members)) {
-      if (!hidden.has(familyPairKey(a.id, b.id))) count += 1;
+      const key = familyPairKey(a.id, b.id);
+      if (!hidden.has(key) && (!allowed || allowed.has(key))) count += 1;
     }
   }
   return count;
@@ -83,6 +92,11 @@ export function KgFamilyHintsPanel({
   const [undoVisible, setUndoVisible] = useState(false);
   const [undoBusy, setUndoBusy] = useState(false);
   const [undoSeq, setUndoSeq] = useState(0);
+  const [focusList, setFocusList] = useState<FamilyFocusPerson[]>([]);
+  const [focusInput, setFocusInput] = useState("");
+  const [focusSuggestions, setFocusSuggestions] = useState<KgEntity[]>([]);
+  const [focusBusy, setFocusBusy] = useState(false);
+  const [focusError, setFocusError] = useState<string | null>(null);
   const justConfirmedKeyRef = useRef<string | null>(null);
 
   const applyFreshGroups = useCallback((data: KgSurnameGroup[]) => {
@@ -106,8 +120,86 @@ export function KgFamilyHintsPanel({
         setFamilyError(err instanceof Error ? err.message : "Could not load family hints.");
         setFamilyLoading(false);
       });
+    fetchFamilyFocus(c.signal)
+      .then(rows => {
+        if (!c.signal.aborted) setFocusList(rows);
+      })
+      .catch(() => {
+        // Focus box stays usable; a failed load leaves list empty until user interacts.
+      });
     return () => c.abort();
   }, []);
+
+  useEffect(() => {
+    const q = focusInput.trim();
+    if (!q) {
+      setFocusSuggestions([]);
+      return;
+    }
+    const c = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetchKgNodes({ type: "PERSON", q, limit: 6 }, c.signal)
+        .then(rows => {
+          if (!c.signal.aborted) {
+            setFocusSuggestions(rows.filter(r => r.entity_type === "PERSON"));
+          }
+        })
+        .catch(() => {
+          if (!c.signal.aborted) setFocusSuggestions([]);
+        });
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      c.abort();
+    };
+  }, [focusInput]);
+
+  async function refreshFilteredHints(): Promise<void> {
+    const data = await fetchFamilySuggestions(100);
+    applyFreshGroups(data);
+  }
+
+  async function handleAddFocus(label: string, entityId?: string | null): Promise<void> {
+    const clean = label.trim();
+    if (!clean || focusBusy) return;
+    setFocusBusy(true);
+    setFocusError(null);
+    try {
+      const entry = await addFamilyFocus(clean, entityId ?? null);
+      setFocusList(prev =>
+        prev.some(p => p.id === entry.id)
+          ? prev
+          : [...prev, entry].sort((a, b) => a.label.localeCompare(b.label)),
+      );
+      setFocusInput("");
+      setFocusSuggestions([]);
+      await refreshFilteredHints();
+    } catch (err) {
+      setFocusError(err instanceof Error ? err.message : "Could not add focus person.");
+    } finally {
+      setFocusBusy(false);
+    }
+  }
+
+  async function handleRemoveFocus(entry: FamilyFocusPerson): Promise<void> {
+    if (focusBusy) return;
+    setFocusBusy(true);
+    setFocusError(null);
+    try {
+      await removeFamilyFocus(entry.id);
+      setFocusList(prev => prev.filter(p => p.id !== entry.id));
+      await refreshFilteredHints();
+    } catch (err) {
+      setFocusError(err instanceof Error ? err.message : "Could not remove focus person.");
+      try {
+        setFocusList(await fetchFamilyFocus());
+      } catch {
+        // Keep current chips on failed refresh.
+      }
+    } finally {
+      setFocusBusy(false);
+    }
+  }
 
   async function handleRescan(): Promise<void> {
     if (rescanning) return;
@@ -135,13 +227,22 @@ export function KgFamilyHintsPanel({
       }
     }
     return familyGroups
-      .map(group => ({
-        group,
-        pairs: familyPairs(group.members).filter(([a, b]) => {
-          const key = familyPairKey(a.id, b.id);
-          return !serverHidden.has(key) && !dismissedPairKeys.has(key);
-        }),
-      }))
+      .map(group => {
+        const allowed = group.focus_pairs
+          ? new Set(
+              group.focus_pairs
+                .filter(p => p.length === 2)
+                .map(p => familyPairKey(p[0], p[1])),
+            )
+          : null;
+        return {
+          group,
+          pairs: familyPairs(group.members).filter(([a, b]) => {
+            const key = familyPairKey(a.id, b.id);
+            return (!allowed || allowed.has(key)) && !serverHidden.has(key) && !dismissedPairKeys.has(key);
+          }),
+        };
+      })
       .filter(v => v.pairs.length > 0);
   }, [familyGroups, dismissedPairKeys]);
 
@@ -283,6 +384,11 @@ export function KgFamilyHintsPanel({
             </div>
             <div className="kgd-stat-line"><span className="muted">Surname groups with hints</span><strong>{summary.groups}</strong></div>
             <div className="kgd-stat-line"><span className="muted">People involved</span><strong>{summary.people}</strong></div>
+            {focusList.length > 0 && (
+              <p className="muted small" style={{ margin: "8px 0 0" }}>
+                Filtered to {focusList.length} focus {focusList.length === 1 ? "person" : "people"}.
+              </p>
+            )}
             <p className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, margin: "16px 0 10px" }}>
               Confirming or dismissing family hints is available in Advanced mode.
             </p>
@@ -300,8 +406,92 @@ export function KgFamilyHintsPanel({
     );
   }
 
+  const visibleFocusSuggestions = focusSuggestions.filter(
+    s =>
+      !focusList.some(
+        f =>
+          f.entity_id === s.id ||
+          f.label.trim().toLowerCase() === entityDisplayName(s).trim().toLowerCase(),
+      ),
+  );
+
   return (
     <div className="kg-fam-standalone">
+      <section className="kg-fam-focus-box" aria-label="Family focus people">
+        <div className="kg-fam-focus-head">
+          <h4 className="kgd-title">Focus people</h4>
+          <span className="muted small">{focusList.length} listed</span>
+        </div>
+        <p className="muted small kg-fam-focus-help">
+          Only show hints related to these people — close spellings and partial names match too.
+          Empty list shows all shared-surname hints.
+        </p>
+        {focusList.length > 0 && (
+          <ul className="kg-fam-focus-chips" aria-label="Focus people list">
+            {focusList.map(f => (
+              <li key={f.id} className="kg-fam-focus-chip">
+                <span title={f.entity_id ? "Linked knowledge-graph person" : "Name / partial-name pattern"}>
+                  {f.label}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${f.label} from focus list`}
+                  disabled={focusBusy}
+                  onClick={() => void handleRemoveFocus(f)}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="kg-fam-focus-add-row">
+          <input
+            type="text"
+            className="kgd-input"
+            value={focusInput}
+            aria-label="Add focus person"
+            placeholder="Name, partial name or surname…"
+            maxLength={120}
+            onChange={e => setFocusInput(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleAddFocus(focusInput);
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="kg-merge-btn"
+            disabled={focusBusy || !focusInput.trim()}
+            onClick={() => void handleAddFocus(focusInput)}
+          >
+            Add
+          </button>
+        </div>
+        {focusInput.trim() && visibleFocusSuggestions.length > 0 && (
+          <div className="kg-fam-focus-suggest" aria-label="Matching knowledge-graph people">
+            <div className="muted small">Pick from knowledge graph to track exact person:</div>
+            {visibleFocusSuggestions.map(e => (
+              <button
+                key={e.id}
+                type="button"
+                className="kg-fam-focus-suggest-item"
+                disabled={focusBusy}
+                onClick={() => void handleAddFocus(entityDisplayName(e), e.id)}
+              >
+                {entityDisplayName(e)}
+              </button>
+            ))}
+          </div>
+        )}
+        {focusError && (
+          <p role="alert" className="status-error kg-fam-focus-error">
+            {focusError}
+          </p>
+        )}
+      </section>
       <section className="kg-fam-section" aria-label="Possible family, shared surname">
         <div className="kg-fam-head-row">
           <h4 className="kg-detail-section-label kg-fam-heading">

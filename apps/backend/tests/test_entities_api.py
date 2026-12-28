@@ -203,6 +203,16 @@ class FakeKnowledgeGraphRepository:
     def dismissed_family_pairs(self, tenant_id: str) -> set[str]:
         return set()
 
+    def list_family_focus(self, tenant_id: str) -> list:
+        return []
+
+    def add_family_focus(
+        self, tenant_id: str, label: str, *, entity_id: str | None = None, actor: str = "user"
+    ) -> None: ...
+
+    def remove_family_focus(self, tenant_id: str, focus_id: str) -> bool:
+        return False
+
     def neighborhood(
         self,
         tenant_id: str,
@@ -721,3 +731,118 @@ def test_nodes_route_forwards_connected_only_flag() -> None:
     assert out == []
     assert captured["connected_only"] is True
     assert captured["limit"] == 10
+
+
+# --- family focus person list (#1148) ---------------------------------------------------------
+
+
+def test_family_focus_crud_and_audit() -> None:
+    client, _, audit = _family_setup()
+    assert client.get("/api/v1/entities/family-focus", headers=_auth()).json() == []
+
+    created = client.post(
+        "/api/v1/entities/family-focus",
+        json={"label": "Lucian Hanga"},
+        headers=_auth(),
+    )
+    assert created.status_code == 201, created.text
+    fid = created.json()["id"]
+    assert created.json()["label"] == "Lucian Hanga"
+
+    # Idempotent by case-insensitive label.
+    dup = client.post(
+        "/api/v1/entities/family-focus",
+        json={"label": "lucian hanga"},
+        headers=_auth(),
+    )
+    assert dup.status_code == 201 and dup.json()["id"] == fid
+    assert len(client.get("/api/v1/entities/family-focus", headers=_auth()).json()) == 1
+
+    # Linked KG person validates PERSON type and existence.
+    bad_type = client.post(
+        "/api/v1/entities/family-focus",
+        json={"label": "Acme", "entity_id": "o-acme"},
+        headers=_auth(),
+    )
+    assert bad_type.status_code == 400
+    missing = client.post(
+        "/api/v1/entities/family-focus",
+        json={"label": "Ghost", "entity_id": "nope"},
+        headers=_auth(),
+    )
+    assert missing.status_code == 404
+    linked = client.post(
+        "/api/v1/entities/family-focus",
+        json={"label": "Daniel", "entity_id": "p-daniel"},
+        headers=_auth(),
+    )
+    assert linked.status_code == 201 and linked.json()["entity_id"] == "p-daniel"
+
+    assert any(ev.event_type == "entity.family_focus_added" for ev in audit.events)
+    assert client.delete(f"/api/v1/entities/family-focus/{fid}", headers=_auth()).status_code == 204
+    assert client.delete(f"/api/v1/entities/family-focus/{fid}", headers=_auth()).status_code == 404
+    assert any(ev.event_type == "entity.family_focus_removed" for ev in audit.events)
+
+
+def test_family_focus_filters_suggestions_with_partial_and_misspelling() -> None:
+    client, kg, _ = _family_setup()
+    kg.upsert_entities(
+        [
+            KgEntity(
+                id="p-ana",
+                tenant_id="tenant-a",
+                entity_type=EntityType.PERSON,
+                normalized_value="Ana Hanga",
+                metadata={"family_name": "Hanga"},
+            )
+        ]
+    )
+    # Before focus list: Hanga group is returned unfiltered.
+    body = client.get("/api/v1/entities/family-suggestions", headers=_auth()).json()
+    assert len(body) == 1 and body[0]["focus_pairs"] is None
+
+    # Partial given name "Ana" matches only pairs involving Ana (p-lucian/p-daniel excluded pair).
+    r = client.post("/api/v1/entities/family-focus", json={"label": "Ana"}, headers=_auth())
+    assert r.status_code == 201
+    body = client.get("/api/v1/entities/family-suggestions", headers=_auth()).json()
+    assert len(body) == 1
+    pairs = {tuple(sorted(p)) for p in body[0]["focus_pairs"]}
+    assert pairs == {tuple(sorted(("p-ana", "p-lucian"))), tuple(sorted(("p-ana", "p-daniel")))}
+
+    # Replace with misspelled linked-name variant of Lucian: matches only Lucian's pairs.
+    for entry in client.get("/api/v1/entities/family-focus", headers=_auth()).json():
+        client.delete(f"/api/v1/entities/family-focus/{entry['id']}", headers=_auth())
+    client.post("/api/v1/entities/family-focus", json={"label": "Lucian C hanga"}, headers=_auth())
+    body = client.get("/api/v1/entities/family-suggestions", headers=_auth()).json()
+    pairs = {tuple(sorted(p)) for p in body[0]["focus_pairs"]}
+    assert pairs == {
+        tuple(sorted(("p-lucian", "p-daniel"))),
+        tuple(sorted(("p-ana", "p-lucian"))),
+    }
+
+
+def test_family_focus_entity_id_resolves_canonical_after_unite() -> None:
+    client, kg, _ = _family_setup()
+    # Link focus to p-daniel, then merge p-daniel INTO p-lucian (p-daniel becomes alias).
+    client.post(
+        "/api/v1/entities/family-focus",
+        json={"label": "Daniel Dennis Hanga", "entity_id": "p-daniel"},
+        headers=_auth(),
+    )
+    # Rename survivor so fuzzy name no longer matches focus label; canonical id match must hold.
+    kg.unite_entities("tenant-a", "p-lucian", ["p-daniel"], display_name="L. H. Survivor")
+    kg.upsert_entities(
+        [
+            KgEntity(
+                id="p-ion-hanga",
+                tenant_id="tenant-a",
+                entity_type=EntityType.PERSON,
+                normalized_value="Ion Hanga",
+                metadata={"family_name": "Hanga"},
+            )
+        ]
+    )
+    body = client.get("/api/v1/entities/family-suggestions", headers=_auth()).json()
+    assert len(body) == 1
+    pairs = {tuple(sorted(p)) for p in body[0]["focus_pairs"]}
+    assert pairs == {tuple(sorted(("p-lucian", "p-ion-hanga")))}

@@ -171,7 +171,8 @@ class ChunkEmbedFeature:
     """Re-chunk + re-embed a document into the chunk store (vector + FTS search)."""
 
     name = "chunk_embed"
-    version = 2  # bumped for the qwen3-embedding switch -> reconciler re-embeds the corpus
+    # v3 (#1240): embed title/summary context with each chunk -> reconciler gradually re-embeds.
+    version = 3
     dependencies = ("extract",)  # needs extracted content/artifacts
 
     def __init__(
@@ -227,6 +228,18 @@ class ChunkEmbedFeature:
                     )
                 )
 
+        title = (document.title or "").strip()
+        summary = (document.summary or "").strip()
+
+        def _embed_input(text: str) -> str:
+            stripped = text.lstrip()
+            lines: list[str] = []
+            if title and not stripped.startswith(title):
+                lines.append(f"Title: {title}")
+            if summary and summary not in stripped:
+                lines.append(f"Summary: {summary}")
+            return "\n".join(lines) + "\n\n" + text if lines else text
+
         embeddings: list[list[float]] = []
         usages: list[LlmUsage] = []
         batch_count = (len(chunks) + self._batch_size - 1) // self._batch_size
@@ -239,7 +252,7 @@ class ChunkEmbedFeature:
                 batch_count,
                 len(batch),
             )
-            embeddings.extend(self._embedder.embed([chunk.text for chunk in batch]))
+            embeddings.extend(self._embedder.embed([_embed_input(c.text) for c in batch]))
             try:
                 usage = _delegate_usage(self._embedder)
             except Exception:  # noqa: BLE001 - telemetry must not abort a successful embedding batch

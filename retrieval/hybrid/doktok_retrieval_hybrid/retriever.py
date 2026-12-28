@@ -83,19 +83,21 @@ def _filter_sql(filters: QueryFilters | None) -> tuple[str, tuple[object, ...]]:
 
 
 def _fts_rank_select(tsq: str, and_ts: str) -> tuple[str, list[object]]:
-    """Length-normalized cover-density rank (flag 34 = 32|2) + title weight + AND boost (#1086)."""
+    """Cover-density rank (flag 34 = 32|2) + strong title/summary + AND boost (#1086, #1240)."""
     expr = (
         "(ts_rank_cd(c.tsv, to_tsquery('simple', %s), 34) "
         "+ CASE WHEN d.title_tsv @@ to_tsquery('simple', %s) "
-        "THEN 0.5 + ts_rank_cd(d.title_tsv, to_tsquery('simple', %s), 34) * 4.0 ELSE 0 END"
+        "THEN 2.0 + ts_rank_cd(d.title_tsv, to_tsquery('simple', %s), 34) * 8.0 ELSE 0 END"
     )
     params: list[object] = [tsq, tsq, tsq]
     if and_ts:
         expr += (
-            " + CASE WHEN c.tsv @@ to_tsquery('simple', %s) "
+            " + CASE WHEN d.title_tsv @@ to_tsquery('simple', %s) "
+            "THEN 3.0 + ts_rank_cd(d.title_tsv, to_tsquery('simple', %s), 34) * 8.0 "
+            "WHEN c.tsv @@ to_tsquery('simple', %s) "
             "THEN ts_rank_cd(c.tsv, to_tsquery('simple', %s), 34) * 3.0 ELSE 0 END"
         )
-        params.extend([and_ts, and_ts])
+        params.extend([and_ts, and_ts, and_ts, and_ts])
     expr += ") AS rank"
     return expr, params
 
@@ -448,9 +450,10 @@ class HybridPostgresRetriever:
                     f"{_SELECT}, {select_sql} "
                     "FROM document_chunks c "
                     "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
-                    "WHERE c.tenant_id = %s AND c.tsv @@ to_tsquery('simple', %s)"
+                    "WHERE c.tenant_id = %s AND (c.tsv @@ to_tsquery('simple', %s) "
+                    "OR d.title_tsv @@ to_tsquery('simple', %s))"
                     f"{flt} ORDER BY rank DESC LIMIT %s",
-                    (*select_params, tenant_id, tsquery_str, *fparams, limit),
+                    (*select_params, tenant_id, tsquery_str, tsquery_str, *fparams, limit),
                 ).fetchall()
             text_rows = [dict(r) for r in rows]
             mention_rows = self._mention_chunk_rows(tenant_id, seed_weights, tsquery_str, filters)
@@ -500,9 +503,10 @@ class HybridPostgresRetriever:
                     f"{_SELECT}, {select_sql} "
                     "FROM document_chunks c "
                     "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
-                    "WHERE c.tenant_id = %s AND c.tsv @@ to_tsquery('simple', %s)"
+                    "WHERE c.tenant_id = %s AND (c.tsv @@ to_tsquery('simple', %s) "
+                    "OR d.title_tsv @@ to_tsquery('simple', %s))"
                     f"{flt} ORDER BY rank DESC LIMIT %s",
-                    (*select_params, tenant_id, tsq, *fparams, candidates),
+                    (*select_params, tenant_id, tsq, tsq, *fparams, candidates),
                 ).fetchall()
 
         mention_rows = self._mention_chunk_rows(tenant_id, seed_weights, tsq, filters)

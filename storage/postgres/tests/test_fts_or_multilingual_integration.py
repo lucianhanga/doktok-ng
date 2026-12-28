@@ -72,4 +72,6 @@ def test_fts_or_matches_umlautless_ocr_and_compounds(db: Database) -> None:
     ids = [h.chunk_id for h in hits]
     assert "urkunde-chunk-1" in ids, f"target chunk missing from fts_or_search hits: {ids}"
     assert ids[0] == "urkunde-chunk-1"
-    assert "other-chunk-1" not in ids
+    # #1240: WHERE also matches title_tsv, so a second chunk of the title-matching document can
+    # surface after the body match; chunks from unrelated documents must still not appear.
+    assert all(h.document_id == "doc-urkunde-fts" for h in hits)

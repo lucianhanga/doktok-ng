@@ -2,26 +2,15 @@
 
 Folds surface variants of the same real-world entity into one canonical node, e.g.
 ``'M-net' -> 'M-net Telekommunikations GmbH'`` or
-``'Finanzamt' / 'Finanzamt München' -> 'Finanzamt München für Körperschaften'``. This improves
-KAG/RAG retrieval: one node per real-world entity instead of fragmented aliases.
+``'Finanzamt' / 'Finanzamt München' -> 'Finanzamt München für Körperschaften'``.
 
-Signal (v1, NO embeddings): token-PREFIX containment within the SAME ``entity_type``. Node A folds
-into node C iff A's normalized token sequence is a contiguous PREFIX of C's tokens and C is the
-**unique longest** such superset. Two design points decide the edge cases:
-
-  * Multi-level chains collapse to the terminal. 'Finanzamt' has two supersets ('Finanzamt München'
-    and 'Finanzamt München für Körperschaften'); the unique LONGEST is the latter, so 'Finanzamt'
-    folds straight into it (and 'Finanzamt München' folds into it too) -> one canonical node.
-  * Divergence at the longest length is ambiguous -> SKIP. If A is a prefix of two or more supersets
-    that TIE at the maximum token length (e.g. 'Bank of America' and 'Bank of England'), there is no
-    unique longest, so A is left alone. (A superset that is strictly longer than the rest always
-    wins; this is why 'M-net' folds into 'M-net Telekommunikations GmbH' even though 'M-net
-    Internet' also starts with 'M-net' - 'M-net Internet' is shorter, and is itself NOT a prefix of
-    the GmbH node, so it stays a separate node.)
-
-Folds never cross ``entity_type``. A min-token / min-length guard stops trivial/generic prefixes
-from folding. The embedding tier (``resolve.FUZZY_RESOLUTION_ENABLED``) remains deferred as the
-future second signal; this containment tier is the conservative first signal.
+Safety contract (#1206):
+  - PERSON prefix folding is OFF by default and never folds single-token or short given-name
+    prefixes (no ``'Popescu'``/``'Ion'`` folded into a longer name).
+  - Only canonical root nodes participate (never an already-merged non-root node or target).
+  - Applying folds NEVER deletes ``kg_entities`` rows: folds go through reversible
+    ``merge_entities`` (lineage-backed, undoable via ``split_entity``), respect rejected merge
+    pairs and family dismissals, and only emit ``entity.auto_merged`` for folds actually applied.
 """
 
 from __future__ import annotations
@@ -29,37 +18,52 @@ from __future__ import annotations
 import logging
 
 from doktok_contracts.ports import AuditLogRepository, KnowledgeGraphRepository
-from doktok_contracts.schemas import AliasFold, AuditEventType, KgEntity
+from doktok_contracts.schemas import AliasFold, AuditEventType, EntityType, KgEntity
 
 from doktok_core.audit.logger import record_activity
-from doktok_core.knowledge_graph.entity_resolution import is_ordinal_token
+from doktok_core.knowledge_graph.entity_resolution import (
+    is_ordinal_token,
+    merge_adjudication_pair_key,
+)
+from doktok_core.knowledge_graph.person_match import PersonOcrCascade
+from doktok_core.knowledge_graph.predicates import family_pair_key
 
 logger = logging.getLogger("doktok.kag.alias")
 
-# Guards against folding trivial/generic prefixes. An alias must have at least this many characters
-# and tokens to be eligible; the genuine cases ('M-net' = 5 chars, 'Finanzamt' = 9 chars) clear it.
 MIN_ALIAS_CHARS = 3
 MIN_ALIAS_TOKENS = 1
 
 
 def alias_tokens(normalized_value: str) -> tuple[str, ...]:
-    """Tokenize a node's normalized value for prefix comparison: lowercased, whitespace-split.
-
-    Internal punctuation (e.g. the hyphen in 'M-net') is preserved so 'M-net' is a single token that
-    prefixes 'M-net Telekommunikations GmbH'.
-    """
+    """Lowercased whitespace tokens; internal punctuation (e.g. hyphen in 'M-net') is preserved."""
     return tuple(normalized_value.lower().split())
 
 
-def compute_alias_folds(entities: list[KgEntity]) -> list[AliasFold]:
-    """Pure: decide which nodes fold into which, by unique-longest token-prefix per type.
+def _is_root(entity: KgEntity) -> bool:
+    return entity.canonical_id is None or entity.canonical_id == entity.id
 
-    Deterministic and side-effect free, so it is trivially unit-testable and the same inputs give
-    the same folds. Returns one ``AliasFold`` per node that has a unique-longest same-type
-    superset; nodes that are ambiguous, generic, or have no superset are omitted (left as-is).
+
+def _person_prefix_allowed(alias: KgEntity, target: KgEntity, toks: tuple[str, ...]) -> bool:
+    alpha_non_initial = [t for t in toks if t.isalpha() and len(t) >= 3]
+    if len(alpha_non_initial) < 2:
+        return False
+    pair = PersonOcrCascade().score_pair(alias, target)
+    return pair is not None
+
+
+def compute_alias_folds(
+    entities: list[KgEntity], *, include_person: bool = False
+) -> list[AliasFold]:
+    """Pure: decide canonical-root-only unique-longest token-prefix folds per entity_type.
+
+    ``include_person`` defaults to False so PERSON names never prefix-fold in worker passes.
+    Already-merged non-root nodes are excluded as both aliases and targets.
     """
+    roots = [e for e in entities if _is_root(e)]
     by_type: dict[str, list[KgEntity]] = {}
-    for entity in entities:
+    for entity in roots:
+        if entity.entity_type == EntityType.PERSON and not include_person:
+            continue
         by_type.setdefault(entity.entity_type.value, []).append(entity)
 
     folds: list[AliasFold] = []
@@ -72,9 +76,6 @@ def compute_alias_folds(entities: list[KgEntity]) -> list[AliasFold]:
                 or len(alias.normalized_value.strip()) < MIN_ALIAS_CHARS
             ):
                 continue
-            # Supersets: same-type nodes whose tokens have A's tokens as a strict contiguous prefix.
-            # A superset whose first EXTRA token is an ordinal/numeral is a distinct entity, not a
-            # variant ("München" vs "München II", "Henry" vs "Henry VIII") - exclude it (#563).
             supersets = [
                 c
                 for c in nodes
@@ -90,6 +91,10 @@ def compute_alias_folds(entities: list[KgEntity]) -> list[AliasFold]:
             if len(longest) != 1:
                 continue  # ambiguous: two or more supersets tie at the longest length -> skip
             target = longest[0]
+            if etype == EntityType.PERSON.value and not _person_prefix_allowed(
+                alias, target, a_tok
+            ):
+                continue
             folds.append(
                 AliasFold(
                     alias_id=alias.id,
@@ -108,48 +113,73 @@ def resolve_tenant_aliases(
     audit: AuditLogRepository | None = None,
     actor: str = "kg-alias-worker",
     actor_kind: str = "worker",
+    include_person: bool = False,
 ) -> int:
-    """Run the alias-folding pass for one tenant; returns how many nodes were folded.
+    """Run one reversible alias-folding pass for a tenant; return count actually merged.
 
-    Cross-document and tenant-level (NOT a per-document feature): it reads every node, computes the
-    containment folds, and applies them transactionally via the repository (which serializes the
-    apply under a per-tenant advisory lock). Idempotent: a second run finds the folded nodes already
-    gone and is a no-op.
+    Never hard-deletes nodes: each eligible fold runs through ``merge_entities`` (reversible via
+    ``split_entity``). Rejected merge pairs, family-dismissed pairs and non-root endpoints are
+    skipped, and ``entity.auto_merged`` is emitted ONLY for folds that actually applied.
     """
     entities = kg_repo.list_entities(tenant_id)
-    folds = compute_alias_folds(entities)
+    folds = compute_alias_folds(entities, include_person=include_person)
     if not folds:
         return 0
-    merged = kg_repo.resolve_aliases(tenant_id, folds)
-    if merged:
-        logger.info("kag alias pass: folded %d entity alias(es) for tenant %s", merged, tenant_id)
-        if audit is not None:
-            by_id = {e.id: e for e in entities}
-            label_by_id = {eid: (e.display_name or e.normalized_value) for eid, e in by_id.items()}
-            for fold in folds:
-                target_name = label_by_id.get(fold.canonical_id, fold.canonical_id)
-                record_activity(
-                    audit,
-                    tenant_id,
-                    AuditEventType.ENTITY_AUTO_MERGED,
-                    actor=actor,
-                    actor_kind=actor_kind,
-                    record_kind="entity",
-                    record_id=fold.canonical_id,
-                    description=(
-                        f'Auto-folded prefix alias "{fold.alias_normalized}" '
-                        f'into "{target_name}" (unique token prefix)'
-                    ),
-                    details={
-                        "method": "alias_containment",
-                        "trigger": "worker_alias_pass",
-                        "canonical_id": fold.canonical_id,
-                        "canonical_label": target_name,
-                        "alias_ids": [fold.alias_id],
-                        "alias_labels": [fold.alias_normalized],
-                        "alias_type": fold.alias_type,
-                        "rule": "unique_longest_token_prefix",
-                        "reversible_via": "entity.split",
-                    },
-                )
-    return merged
+
+    by_id = {e.id: e for e in entities}
+    rejected_fn = getattr(kg_repo, "rejected_pair_keys", None)
+    rejected = set(rejected_fn(tenant_id)) if callable(rejected_fn) else set()
+    dismissed_fn = getattr(kg_repo, "dismissed_family_pairs", None)
+    family_dismissed = set(dismissed_fn(tenant_id)) if callable(dismissed_fn) else set()
+
+    applied: list[AliasFold] = []
+    for fold in folds:
+        a_ent = by_id.get(fold.alias_id)
+        c_ent = by_id.get(fold.canonical_id)
+        if a_ent is None or c_ent is None or not (_is_root(a_ent) and _is_root(c_ent)):
+            continue
+        pk = merge_adjudication_pair_key(a_ent.normalized_value, c_ent.normalized_value)
+        if pk in rejected or family_pair_key(a_ent.id, c_ent.id) in family_dismissed:
+            continue
+        if kg_repo.merge_entities(
+            tenant_id,
+            fold.canonical_id,
+            fold.alias_id,
+            method="alias_containment",
+            score=None,
+            actor=actor,
+        ):
+            applied.append(fold)
+
+    if not applied:
+        return 0
+    logger.info("kag alias pass: folded %d entity alias(es) for tenant %s", len(applied), tenant_id)
+    if audit is not None:
+        label_by_id = {e.id: (e.display_name or e.normalized_value) for e in entities}
+        for fold in applied:
+            target_name = label_by_id.get(fold.canonical_id, fold.canonical_id)
+            record_activity(
+                audit,
+                tenant_id,
+                AuditEventType.ENTITY_AUTO_MERGED,
+                actor=actor,
+                actor_kind=actor_kind,
+                record_kind="entity",
+                record_id=fold.canonical_id,
+                description=(
+                    f'Auto-folded prefix alias "{fold.alias_normalized}" '
+                    f'into "{target_name}" (unique token prefix)'
+                ),
+                details={
+                    "method": "alias_containment",
+                    "trigger": "worker_alias_pass",
+                    "canonical_id": fold.canonical_id,
+                    "canonical_label": target_name,
+                    "alias_ids": [fold.alias_id],
+                    "alias_labels": [fold.alias_normalized],
+                    "alias_type": fold.alias_type,
+                    "rule": "unique_longest_token_prefix",
+                    "reversible_via": "entity.split",
+                },
+            )
+    return len(applied)

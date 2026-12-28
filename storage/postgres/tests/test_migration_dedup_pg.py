@@ -16,14 +16,12 @@ from doktok_storage_postgres.db import MIGRATIONS_DIR
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-DSN = (
-    os.environ.get("DOKTOK_TEST_DATABASE_URL")
-    or os.environ.get("DOKTOK_DATABASE_URL")
-    or "postgresql://doktok:doktok@localhost:5433/doktok"
-)
+DSN = os.environ.get("DOKTOK_TEST_DATABASE_URL") or os.environ.get("DOKTOK_DATABASE_URL") or ""
 
 
 def _pg_or_skip() -> str:
+    if not DSN:
+        pytest.skip("DOKTOK_TEST_DATABASE_URL not set")
     try:
         with psycopg.connect(DSN, connect_timeout=2):
             pass

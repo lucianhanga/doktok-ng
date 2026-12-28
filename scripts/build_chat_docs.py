@@ -971,11 +971,11 @@ PIPELINES: dict[str, dict[str, Any]] = {
                 "summary": "Only after tools + judge pass does Agentic emit sources/ranking and stream the FINAL answer in 30-character chunks.",
                 "bullets": [
                     "Important streaming nuance: final answer is NOT streamed token-by-token while drafting — draft text went to step_progress. Final verified text is emitted once in 30-char slices so what you read matches what the judge approved.",
-                    "Sources are capped to 20 items and ordered cited-first (cited flag = final_grounded and cited in text); global citations preserved.",
+                    "Explicitly cited sources are always emitted first with cited=True and original global indices (never truncated by the cap, regardless of final_grounded); non-cited consulted citations fill remaining slots up to 20 with cited=False. done.grounded still reports final_grounded.",
                     "grounded requires: not refusal, verdict pass (when judge ran) or valid citation, supporting evidence, and verbatim numeric quote check (or valid citation fallback when judge unavailable).",
                     "Router then persists message and schedules background memory learning (same as Deep).",
                 ],
-                "env": ["sources cap: 20 displayed / 25 internal"],
+                "env": ["sources cap: 20 total target (all cited always kept, no pre-slice)"],
                 "sse": [
                     ("ranking", {"type": "ranking", "ranking": ["(RankedChunk items)"]}),
                     ("sources", {"type": "sources", "citations": [{"index": 1, "cited": True}]}),

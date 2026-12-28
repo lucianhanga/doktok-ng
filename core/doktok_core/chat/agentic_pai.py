@@ -60,7 +60,7 @@ from pydantic_ai.models import Model as PaiModel
 from pydantic_ai.settings import ModelSettings
 
 from doktok_core.agent.trace import step_event, step_progress_event, step_start_event, tool_step
-from doktok_core.chat.agentic import AgenticBudget, GlobalCitations
+from doktok_core.chat.agentic import AgenticBudget, GlobalCitations, build_agentic_sources
 from doktok_core.chat.pipeline_common import (
     REFUSAL,
     drain_answer,
@@ -655,16 +655,8 @@ async def _drive(
 
         _ = prompt_tokens, answer_tokens, reasoning_tokens
         # Emit final answer sequence ONCE in strict order.
-        all_cites = deps.gc.citations()[:25]
-        cited_set = {c.index for c in deps.gc.for_answer(final_text, fallback=False)}
-        ordered_cites = sorted(
-            all_cites,
-            key=lambda c: (0 if (final_grounded and c.index in cited_set) else 1, c.index),
-        )
-        sources_out = [
-            c.model_copy(update={"cited": bool(final_grounded and c.index in cited_set)})
-            for c in ordered_cites[:20]
-        ]
+        sources_out = build_agentic_sources(deps.gc, final_text)
+        cited_indices = {c.index for c in sources_out if c.cited}
         ranking_out = [
             RankedChunk(
                 chunk_id=c.chunk_id or f"{c.document_id}:{c.index}",
@@ -673,10 +665,10 @@ async def _drive(
                 page_start=c.page_start,
                 retrieval_score=1.0 / (1 + pos),
                 relevance=c.relevance,
-                selected=(pos < 12),
-                cited=bool(final_grounded and c.index in cited_set),
+                selected=(c.index in cited_indices or pos < 12),
+                cited=(c.index in cited_indices),
             )
-            for pos, c in enumerate(ordered_cites)
+            for pos, c in enumerate(sources_out)
         ]
         emit(ChatEvent(type="ranking", ranking=ranking_out))
         emit(ChatEvent(type="sources", citations=sources_out))

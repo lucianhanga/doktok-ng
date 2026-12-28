@@ -193,7 +193,8 @@ def test_global_citations_renumber_and_sources() -> None:
     )
     events = _run(reg, model, _Judge([]))
     sources = [e for e in events if e.type == "sources"][-1].citations
-    assert len(sources) == 1 and sources[0].index == 2 and sources[0].chunk_id == "cB"
+    assert sources[0].index == 2 and sources[0].chunk_id == "cB" and sources[0].cited is True
+    assert [c.index for c in sources[1:]] == [1] and sources[1].cited is False
     second_msgs = model.seen_messages[1]
     tool_texts = [m.content for m in second_msgs if m.role == "tool"]
     joined = "\n".join(tool_texts)
@@ -315,3 +316,33 @@ def test_revise_can_call_tools_for_more_evidence() -> None:
     assert model.stream_calls == 1
     sources = [e for e in events if e.type == "sources"][-1].citations
     assert any(c.index == 1 and c.document_id == "d2" for c in sources)
+
+
+def test_legacy_agentic_ungrounded_keeps_explicit_citations() -> None:
+    c1 = Citation(index=1, document_id="dA", chunk_id="cA", snippet="Alpha")
+    c2 = Citation(index=1, document_id="dB", chunk_id="cB", snippet="Beta")
+    reg = ToolRegistry(
+        [
+            _FnTool("search_a", lambda a: "[1] Alpha passage", [c1]),
+            _FnTool("search_b", lambda a: "[1] Beta passage", [c2]),
+        ]
+    )
+    model = _Model(
+        [
+            ToolCallTurn(
+                tool_calls=[
+                    LlmToolCall(id="1", name="search_a", arguments={}),
+                    LlmToolCall(id="2", name="search_b", arguments={}),
+                ]
+            ),
+            ToolCallTurn(text="Beta supports this [2]."),
+        ]
+    )
+    judge = _Judge([json.dumps({"verdict": "revise", "grounded": False, "issues": "weak"})])
+    events = _run(reg, model, judge, AgenticBudget(max_revisions=0, max_llm_calls=12))
+    done = [e for e in events if e.type == "done"][-1]
+    assert done.grounded is False
+    sources = [e for e in events if e.type == "sources"][-1].citations
+    assert sources and sources[0].index == 2 and sources[0].chunk_id == "cB"
+    assert sources[0].cited is True
+    assert all(c.cited is False for c in sources[1:])

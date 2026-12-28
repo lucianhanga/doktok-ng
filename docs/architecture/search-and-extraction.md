@@ -92,6 +92,7 @@ Postgres 17 provides three built-in capabilities that DokTok combines:
 | `document_chunks.tsv` | `to_tsvector('simple', doktok_fold(text) + dot-split copy)` | GIN (`idx_chunks_tsv`) |
 | `documents.title_tsv` | `to_tsvector('simple', doktok_fold(title + filename) + dot-split copy)` | GIN (`idx_documents_title_tsv`) |
 | Folded entity trigrams | `doktok_fold(normalized_value)` on `document_entities` and `kg_entities` | GIN `gin_trgm_ops` + btree `text_pattern_ops` |
+| Note FTS + compact (`document_notes`, migration `0068`) | `body_tsv` (`doktok_fold` + letter/digit-split copy) and `body_compact` (`[^a-z0-9]+` stripped) plus optional `embedding vector(1024)` | GIN `idx_document_notes_tsv` + `gin_trgm_ops` `idx_document_notes_compact_trgm` (exact cosine on notes) |
 
 Why `'simple'` config? The corpus mixes **German, English and Romanian** (ADR multilingual support).
 English stemming breaks German (`Rechnung` vs `Rechnungen`), so FTS stays language-neutral (`'simple'`)
@@ -261,6 +262,13 @@ Cross-lingual retrieval does **not** rely on a hardcoded synonym table for ranki
 4. **Reciprocal Rank Fusion (RRF, `k = 60`)**: vector, lexical and mention channels contribute
    `weight / (60 + rank)` (merged across multiple `multi_query_search` language variants equally
    weighted), returning `SearchHit`s with `vector_score` and `text_score` provenance.
+5. **Indexed user-note lanes (`#1155`)**: `fts_or_search` and `search` also query `document_notes`
+   (folded/alnum-split `body_tsv` plus compact `body_compact` for plate-like queries, and cosine
+   `< 0.40` on note embeddings in `search`). Note hits (`chunk_id="note:<id>"`, snippet prefixed
+   `Note: `, `page_start=None`) are deduplicated per document, run best-effort (a note SQL failure
+   never breaks base search), and prepend up to 3 documents **not already in base hits** so notes
+   surface otherwise-hidden documents without crowding out documents already found. New notes are
+   embedded best-effort on creation and always saved even when the embedding provider is unavailable.
 
 Deep RAG additionally reranks candidates with the configured cross-encoder reranker (local Qwen3
 reranker, or Cohere/LLM reranker when configured) and applies CRAG-lite retry on weak evidence.
@@ -271,9 +279,12 @@ reranker, or Cohere/LLM reranker when configured) and applies CRAG-lite retry on
 
 ### 3.1 Documents tab search & filters
 
-- **Search box / filter terms**: SQL predicate in `_build_doc_filters` uses folded `LIKE` on
-  `doktok_fold(d.title)`, `doktok_fold(d.original_filename)` and `doktok_fold(document_entities.normalized_value)`
-  — umlaut-insensitive title, filename and indexed-token search with wildcard escaping (`_like_contains`).
+- **Search box / filter terms**: SQL predicate in `_doc_filter_sql` uses folded `LIKE` on
+  `doktok_fold(d.title)`, `doktok_fold(d.original_filename)` and `doktok_fold(document_entities.normalized_value)`,
+  OR-matched against `document_notes` (`body_tsv`, folded body, or compact `body_compact`)
+  — umlaut-insensitive title, filename, note and indexed-token search with wildcard escaping (`_like_contains`).
+  Rotate and re-ingest run in place on the same `documents.id` via `ExtractStage` (`#1157`), so notes,
+  tags, favorites and manual KG links survive them.
 - **Entity token chips & "indexed entities" autocomplete**: `/api/v1/tokens` (`suggest_tokens`) and
   entity filters match folded values (`doktok_fold(...) = ANY(folded_tokens)`) so `FÜHRERSCHEIN`,
   `Führerschein` and `fuhrerschein` unify, and autocomplete bridges `Fuehrerschein`, typos and aliases.

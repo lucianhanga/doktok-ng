@@ -7,6 +7,7 @@ Fusion (RRF), and returns tenant-scoped hits joined with their document for disp
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections.abc import Sequence
@@ -436,23 +437,25 @@ class HybridPostgresRetriever:
             spell_variants=spell_map or None,
         )
         if not tsquery_str:
-            return []
-        and_ts = build_and_tsquery(phrases, spell_variants=spell_map or None)
-        select_sql, select_params = _fts_rank_select(tsquery_str, and_ts)
-        flt, fparams = _filter_sql(filters)
-        with self._db.connection() as conn:
-            cur = conn.cursor(row_factory=dict_row)
-            rows = cur.execute(
-                f"{_SELECT}, {select_sql} "
-                "FROM document_chunks c "
-                "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
-                "WHERE c.tenant_id = %s AND c.tsv @@ to_tsquery('simple', %s)"
-                f"{flt} ORDER BY rank DESC LIMIT %s",
-                (*select_params, tenant_id, tsquery_str, *fparams, limit),
-            ).fetchall()
-        text_rows = [dict(r) for r in rows]
-        mention_rows = self._mention_chunk_rows(tenant_id, seed_weights, tsquery_str, filters)
-        return _fuse_fts(text_rows, mention_rows, limit)
+            base_hits: list[SearchHit] = []
+        else:
+            and_ts = build_and_tsquery(phrases, spell_variants=spell_map or None)
+            select_sql, select_params = _fts_rank_select(tsquery_str, and_ts)
+            flt, fparams = _filter_sql(filters)
+            with self._db.connection() as conn:
+                cur = conn.cursor(row_factory=dict_row)
+                rows = cur.execute(
+                    f"{_SELECT}, {select_sql} "
+                    "FROM document_chunks c "
+                    "JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id "
+                    "WHERE c.tenant_id = %s AND c.tsv @@ to_tsquery('simple', %s)"
+                    f"{flt} ORDER BY rank DESC LIMIT %s",
+                    (*select_params, tenant_id, tsquery_str, *fparams, limit),
+                ).fetchall()
+            text_rows = [dict(r) for r in rows]
+            mention_rows = self._mention_chunk_rows(tenant_id, seed_weights, tsquery_str, filters)
+            base_hits = _fuse_fts(text_rows, mention_rows, limit)
+        return self._merge_notes(base_hits, tenant_id, bridge_text, None, limit, filters)
 
     def search(
         self,
@@ -503,7 +506,148 @@ class HybridPostgresRetriever:
                 ).fetchall()
 
         mention_rows = self._mention_chunk_rows(tenant_id, seed_weights, tsq, filters)
-        return _fuse(vector_rows, text_rows, limit, mention_rows=mention_rows)
+        base_hits = _fuse(vector_rows, text_rows, limit, mention_rows=mention_rows)
+        return self._merge_notes(base_hits, tenant_id, query, query_vec, limit, filters)
+
+    def _merge_notes(
+        self,
+        base_hits: list[SearchHit],
+        tenant_id: str,
+        query_text: str,
+        query_vec: str | None,
+        limit: int,
+        filters: QueryFilters | None,
+    ) -> list[SearchHit]:
+        if limit <= 0:
+            return []
+        try:
+            k = min(5, max(3, limit // 2))
+            lex_notes = self._note_fts_hits(tenant_id, query_text, k, filters)
+            vec_notes = (
+                self._note_vector_hits(tenant_id, query_vec, min(3, k), filters)
+                if query_vec is not None
+                else []
+            )
+            candidates: list[SearchHit] = []
+            seen_docs: set[str] = set()
+            for hit in [*lex_notes, *vec_notes]:
+                if hit.document_id not in seen_docs:
+                    seen_docs.add(hit.document_id)
+                    candidates.append(hit)
+        except Exception:  # noqa: BLE001 - note lane is additive; never break base search
+            logger.debug("note retrieval lane failed", exc_info=True)
+            return base_hits
+
+        base_doc_ids = {h.document_id for h in base_hits}
+        note_only: list[SearchHit] = []
+        added: set[str] = set()
+        for hit in candidates:
+            if hit.document_id in base_doc_ids or hit.document_id in added:
+                continue
+            added.add(hit.document_id)
+            note_only.append(hit)
+            if len(note_only) >= 3:
+                break
+        return [*note_only, *base_hits][:limit]
+
+    @staticmethod
+    def _note_hit(
+        row: dict[str, Any],
+        *,
+        score: float,
+        text_score: float | None,
+        vector_score: float | None = None,
+    ) -> SearchHit:
+        body = str(row["body"])
+        return SearchHit(
+            document_id=str(row["document_id"]),
+            chunk_id=f"note:{row['note_id']}",
+            original_filename=row["original_filename"],
+            title=row["title"],
+            page_start=None,
+            page_end=None,
+            snippet=_snippet("Note: " + body),
+            text=("User note on this document: " + body)[:1500],
+            score=round(max(score, 0.0001), 6),
+            text_score=text_score,
+            vector_score=vector_score,
+        )
+
+    def _note_fts_hits(
+        self,
+        tenant_id: str,
+        query_text: str,
+        k: int,
+        filters: QueryFilters | None,
+    ) -> list[SearchHit]:
+        text = query_text.strip()
+        if not text:
+            return []
+        tsq = build_fts_tsquery([text]) or ""
+        compact = re.sub(r"[^a-z0-9]+", "", fold_search_text(text))
+        conds: list[str] = []
+        cond_params: list[object] = []
+        if tsq:
+            conds.append("n.body_tsv @@ to_tsquery('simple', %s)")
+            cond_params.append(tsq)
+        if len(compact) >= 4:
+            conds.append("n.body_compact LIKE %s")
+            cond_params.append(f"%{compact}%")
+        if not conds:
+            return []
+        rank_expr = "ts_rank_cd(n.body_tsv, to_tsquery('simple', %s), 34)" if tsq else "0::float"
+        rank_params: list[object] = [tsq] if tsq else []
+        flt, fparams = _filter_sql(filters)
+        rows = []
+        with self._db.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            rows = cur.execute(
+                "SELECT * FROM (SELECT DISTINCT ON (n.document_id) "
+                "n.id AS note_id, n.document_id, n.body, d.original_filename, d.title, "
+                f"({rank_expr} + 0.05) AS score "
+                "FROM document_notes n "
+                "JOIN documents d ON d.id = n.document_id AND d.tenant_id = n.tenant_id "
+                f"WHERE n.tenant_id = %s AND ({' OR '.join(conds)}){flt} "
+                "ORDER BY n.document_id, score DESC, n.id) sub "
+                "ORDER BY score DESC, note_id LIMIT %s",
+                (*rank_params, tenant_id, *cond_params, *fparams, k),
+            ).fetchall()
+        return [
+            self._note_hit(dict(r), score=float(r["score"]), text_score=float(r["score"]))
+            for r in rows
+        ]
+
+    def _note_vector_hits(
+        self,
+        tenant_id: str,
+        query_vec: str,
+        k: int,
+        filters: QueryFilters | None,
+    ) -> list[SearchHit]:
+        flt, fparams = _filter_sql(filters)
+        with self._db.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            rows = cur.execute(
+                "SELECT * FROM (SELECT DISTINCT ON (n.document_id) "
+                "n.id AS note_id, n.document_id, n.body, d.original_filename, d.title, "
+                "(n.embedding <=> %s::vector) AS distance "
+                "FROM document_notes n "
+                "JOIN documents d ON d.id = n.document_id AND d.tenant_id = n.tenant_id "
+                "WHERE n.tenant_id = %s AND n.embedding IS NOT NULL "
+                f"AND (n.embedding <=> %s::vector) < 0.40{flt} "
+                "ORDER BY n.document_id, distance ASC) sub "
+                "ORDER BY distance ASC LIMIT %s",
+                (query_vec, tenant_id, query_vec, *fparams, k),
+            ).fetchall()
+        return [
+            self._note_hit(
+                dict(r),
+                score=1.0 - float(r["distance"]),
+                text_score=None,
+                vector_score=1.0 - float(r["distance"]),
+            )
+            for r in rows
+        ]
 
 
 def _fuse(

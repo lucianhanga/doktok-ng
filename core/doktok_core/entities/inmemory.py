@@ -26,7 +26,11 @@ class InMemoryEntityRepository:
         self.entities = [
             e
             for e in self.entities
-            if not (e.tenant_id == tenant_id and e.document_id == document_id)
+            if not (
+                e.tenant_id == tenant_id
+                and e.document_id == document_id
+                and e.metadata.get("origin") != "manual"
+            )
         ]
 
     def delete_for_document_types(
@@ -44,6 +48,8 @@ class InMemoryEntityRepository:
 
         def targeted(e: DocumentEntity) -> bool:
             if e.tenant_id != tenant_id or e.document_id != document_id:
+                return False
+            if e.metadata.get("origin") == "manual":
                 return False
             if e.entity_type.value not in types:
                 return False

@@ -121,6 +121,8 @@ class AuditEventType(StrEnum):
     ENTITY_FAMILY_DISMISSED = "entity.family_dismissed"  # #609: dismissed a shared-surname pair
     ENTITY_FAMILY_FOCUS_ADDED = "entity.family_focus_added"  # #1148: added a focus person
     ENTITY_FAMILY_FOCUS_REMOVED = "entity.family_focus_removed"  # #1148: removed a focus person
+    ENTITY_KG_LINK_ADDED = "entity.kg_link_added"
+    ENTITY_KG_LINK_REMOVED = "entity.kg_link_removed"
     # Tenant / user administration (#559). Security-sensitive: creating members, changing roles,
     # resetting passwords, and issuing/revoking API tokens are all audited with the admin as actor.
     TENANT_CREATED = "tenant.created"
@@ -150,6 +152,7 @@ class EntityType(StrEnum):
     ORG = "ORG"
     GPE = "GPE"
     LOCATION = "LOCATION"
+    VEHICLE = "VEHICLE"
     EMAIL = "EMAIL"
     URL = "URL"
     CUSTOM_TOKEN = "CUSTOM_TOKEN"
@@ -489,6 +492,21 @@ class DocumentNote(BaseModel):
     author_email: str
     body: str
     created_at: datetime
+
+
+class DocumentKgLink(BaseModel):
+    """A manual person-to-vehicle link (OWNS/USES) associated with a document (#1156)."""
+
+    id: str
+    document_id: str
+    person_id: str
+    person_label: str
+    vehicle_id: str
+    vehicle_label: str
+    plate: str
+    vin: str | None = None
+    predicate: str
+    predicate_label: str
 
 
 class Tag(BaseModel):

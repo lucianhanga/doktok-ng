@@ -10,14 +10,27 @@ import pytest
 from doktok_api.main import create_app
 from doktok_contracts.ports import (
     AuditLogRepository,
+    DocumentNoteRepository,
     DocumentRepository,
+    FeatureRepository,
     IngestionJobRepository,
     KnowledgeGraphRepository,
 )
-from doktok_contracts.schemas import Document, DocumentStatus, IngestionJob, JobStatus
+from doktok_contracts.schemas import (
+    Document,
+    DocumentNote,
+    DocumentStatus,
+    FeatureStatus,
+    IngestionJob,
+    JobStatus,
+)
 from doktok_core.audit.inmemory import InMemoryAuditLogRepository
 from doktok_core.config import Settings
-from doktok_core.documents.inmemory import InMemoryDocumentRepository
+from doktok_core.documents.inmemory import (
+    InMemoryDocumentNoteRepository,
+    InMemoryDocumentRepository,
+)
+from doktok_core.features.inmemory import InMemoryFeatureRepository
 from doktok_core.ingestion.inmemory import InMemoryIngestionJobRepository
 from doktok_core.knowledge_graph.inmemory import InMemoryKnowledgeGraphRepository
 from doktok_core.registry import build_registry
@@ -41,10 +54,14 @@ def _client(
     job_repo: InMemoryIngestionJobRepository,
     audit: InMemoryAuditLogRepository | None = None,
     kg: InMemoryKnowledgeGraphRepository | None = None,
+    features: InMemoryFeatureRepository | None = None,
+    notes: InMemoryDocumentNoteRepository | None = None,
 ) -> TestClient:
     registry = build_registry()
     registry.register(DocumentRepository, docs)  # type: ignore[type-abstract]
     registry.register(IngestionJobRepository, job_repo)  # type: ignore[type-abstract]
+    registry.register(FeatureRepository, features or InMemoryFeatureRepository())  # type: ignore[type-abstract]
+    registry.register(DocumentNoteRepository, notes or InMemoryDocumentNoteRepository())  # type: ignore[type-abstract]
     registry.register(
         AuditLogRepository,  # type: ignore[type-abstract]
         audit or InMemoryAuditLogRepository(),
@@ -68,7 +85,7 @@ def _failed_doc(storage_path: str, status: DocumentStatus = DocumentStatus.FAILE
     )
 
 
-def test_reingest_moves_file_and_clears_records(tmp_path: Path) -> None:
+def test_reingest_preserves_row_in_place_and_resets_ledger(tmp_path: Path) -> None:
     failed_dir = tmp_path / TENANT / "docs.failed" / "guid1"
     failed_dir.mkdir(parents=True)
     (failed_dir / "report.pdf").write_bytes(b"%PDF-1.4 fake")
@@ -86,41 +103,101 @@ def test_reingest_moves_file_and_clears_records(tmp_path: Path) -> None:
             status=JobStatus.FAILED,
         )
     )
+    features = InMemoryFeatureRepository()
+    features.seed_for_document(TENANT, "d1", [("extract", 1), ("chunk_embed", 1)])
+    for row in features.list_for_document(TENANT, "d1"):
+        features.mark_done(row.id, feature_version=row.feature_version)
 
-    resp = _client(tmp_path, docs, job_repo).post("/api/v1/documents/d1/reingest", headers=AUTH)
+    resp = _client(tmp_path, docs, job_repo, features=features).post(
+        "/api/v1/documents/d1/reingest", headers=AUTH
+    )
     assert resp.status_code == 200
-    assert resp.json()["filename"] == "report.pdf"
+    body = resp.json()
+    assert body["filename"] == "report.pdf" and body["document_id"] == "d1"
 
-    assert (tmp_path / TENANT / "ingest" / "report.pdf").is_file()  # moved to ingest
-    assert not failed_dir.exists()  # failed folder removed
-    assert docs.get(TENANT, "d1") is None  # document record cleared
-    assert job_repo.get(TENANT, "j1") is None  # the document's own failed job cleared
+    doc = docs.get(TENANT, "d1")
+    assert doc is not None and doc.status is DocumentStatus.PROCESSING
+    staged = Path(str(doc.metadata["staged_source"]))
+    assert staged.is_file() and staged.parent.parent.name == "in.process"
+    assert staged.parent.parent.parent == tmp_path / TENANT
+    assert doc.metadata.get("inplace_reextract") is True
+    assert job_repo.get(TENANT, "j1") is not None  # job rows never deleted
+    rows = features.list_for_document(TENANT, "d1")
+    assert rows and all(r.status is FeatureStatus.PENDING for r in rows)
 
 
-def test_reingest_active_document_purges_and_requeues(tmp_path: Path) -> None:
+def test_reingest_active_preserves_notes_tags_and_title(tmp_path: Path) -> None:
     active_dir = tmp_path / TENANT / "docs.active" / "guid1"
     active_dir.mkdir(parents=True)
     (active_dir / "report.pdf").write_bytes(b"%PDF-1.4 fake")
     docs = InMemoryDocumentRepository()
-    docs.add(_failed_doc(str(active_dir), status=DocumentStatus.ACTIVE))
-    job_repo = InMemoryIngestionJobRepository()
-    job_repo.add(
-        IngestionJob(
-            id="j1",
-            tenant_id=TENANT,
-            document_id="d1",
-            source_path="/x",
-            sha256="a" * 64,
-            status=JobStatus.ACTIVE,
+    docs.add(
+        _failed_doc(str(active_dir), status=DocumentStatus.ACTIVE).model_copy(
+            update={"title": "Custom title", "title_source": "manual"}
         )
     )
+    docs.tag_links["d1"] = {"tag-1"}
+    notes = InMemoryDocumentNoteRepository()
+    notes.add_note(
+        DocumentNote(
+            id="n1",
+            tenant_id=TENANT,
+            document_id="d1",
+            author_id="u1",
+            author_email="u@x.com",
+            body="keep me",
+            created_at=datetime.now(UTC),
+        )
+    )
+    job_repo = InMemoryIngestionJobRepository()
 
-    resp = _client(tmp_path, docs, job_repo).post("/api/v1/documents/d1/reingest", headers=AUTH)
+    resp = _client(tmp_path, docs, job_repo, notes=notes).post(
+        "/api/v1/documents/d1/reingest", headers=AUTH
+    )
     assert resp.status_code == 200  # active docs can be re-ingested now
-    assert (tmp_path / TENANT / "ingest" / "report.pdf").is_file()
-    assert not active_dir.exists()
-    assert docs.get(TENANT, "d1") is None
-    assert job_repo.get(TENANT, "j1") is None  # the document's own job is purged
+    doc = docs.get(TENANT, "d1")
+    assert doc is not None and doc.id == "d1" and doc.status is DocumentStatus.PROCESSING
+    assert doc.title == "Custom title" and doc.title_source == "manual"
+    assert docs.tag_links["d1"] == {"tag-1"}
+    assert notes.get_note(TENANT, "n1") is not None
+
+
+def test_reingest_and_rotate_409_when_feature_running(tmp_path: Path) -> None:
+    import fitz
+
+    active_dir = tmp_path / TENANT / "docs.active" / "guid1"
+    active_dir.mkdir(parents=True)
+    pdf = fitz.open()
+    pdf.new_page()
+    pdf_bytes = pdf.tobytes()
+    pdf.close()
+    (active_dir / "report.pdf").write_bytes(pdf_bytes)
+    docs = InMemoryDocumentRepository()
+    docs.add(
+        _failed_doc(str(active_dir), status=DocumentStatus.ACTIVE).model_copy(
+            update={"detected_mime": "application/pdf"}
+        )
+    )
+    features = InMemoryFeatureRepository()
+    features.seed_for_document(TENANT, "d1", [("extract", 1), ("chunk_embed", 1)])
+    extract_row = next(
+        r for r in features.list_for_document(TENANT, "d1") if r.feature == "extract"
+    )
+    claimed = features.claim_next(TENANT, now=datetime.now(UTC), reclaim_before=datetime.now(UTC))
+    assert claimed is not None and claimed.feature == "extract"
+    assert extract_row.id == claimed.id
+
+    client = _client(tmp_path, docs, InMemoryIngestionJobRepository(), features=features)
+    assert client.post("/api/v1/documents/d1/reingest", headers=AUTH).status_code == 409
+    assert client.post("/api/v1/documents/d1/rotate", headers=AUTH).status_code == 409
+    doc = docs.get(TENANT, "d1")
+    assert doc is not None and doc.status is DocumentStatus.ACTIVE
+
+
+def test_reingest_and_rotate_return_404_for_missing_doc(tmp_path: Path) -> None:
+    client = _client(tmp_path, InMemoryDocumentRepository(), InMemoryIngestionJobRepository())
+    assert client.post("/api/v1/documents/missing/reingest", headers=AUTH).status_code == 404
+    assert client.post("/api/v1/documents/missing/rotate", headers=AUTH).status_code == 404
 
 
 def test_delete_does_not_purge_another_documents_job(tmp_path: Path) -> None:
@@ -173,7 +250,7 @@ def test_delete_does_not_purge_another_documents_job(tmp_path: Path) -> None:
     assert docs.get(TENANT, "d2") is not None  # and so does the other document
 
 
-def test_reingest_enhanced_routes_to_the_enhanced_ingest_folder(tmp_path: Path) -> None:
+def test_reingest_enhanced_keeps_profile_and_stages_in_process(tmp_path: Path) -> None:
     active_dir = tmp_path / TENANT / "docs.active" / "guid1"
     active_dir.mkdir(parents=True)
     (active_dir / "report.pdf").write_bytes(b"%PDF-1.4 fake")
@@ -184,12 +261,14 @@ def test_reingest_enhanced_routes_to_the_enhanced_ingest_folder(tmp_path: Path) 
         "/api/v1/documents/d1/reingest?profile=enhanced", headers=AUTH
     )
     assert resp.status_code == 200 and resp.json()["profile"] == "enhanced"
-    # routed to the enhanced intake folder, not the standard one
-    assert (tmp_path / TENANT / "ingest.enhanced" / "report.pdf").is_file()
-    assert not (tmp_path / TENANT / "ingest" / "report.pdf").exists()
+    assert resp.json()["document_id"] == "d1"
+    doc = docs.get(TENANT, "d1")
+    assert doc is not None
+    staged = Path(str(doc.metadata["staged_source"]))
+    assert staged.is_file() and staged.parent.parent.name == "in.process"
 
 
-def test_rotate_document_requeues_a_rotated_pdf(tmp_path: Path) -> None:
+def test_rotate_document_preserves_id_and_stages_rotated_pdf(tmp_path: Path) -> None:
     import fitz
 
     active_dir = tmp_path / TENANT / "docs.active" / "guid1"
@@ -209,12 +288,28 @@ def test_rotate_document_requeues_a_rotated_pdf(tmp_path: Path) -> None:
         "/api/v1/documents/d1/rotate?degrees=90", headers=AUTH
     )
     assert resp.status_code == 200 and resp.json()["degrees"] == "90"
+    assert resp.json()["document_id"] == "d1" and resp.json()["status"] == "queued"
 
-    requeued = tmp_path / TENANT / "ingest" / "report.pdf"
-    assert requeued.is_file()
-    with fitz.open(stream=requeued.read_bytes(), filetype="pdf") as rotated:
-        assert rotated[0].rotation == 90  # the re-queued source renders upright for re-OCR
-    assert docs.get(TENANT, "d1") is None  # purged so the worker reprocesses it
+    updated = docs.get(TENANT, "d1")
+    assert updated is not None and updated.status is DocumentStatus.PROCESSING
+    staged = Path(str(updated.metadata["staged_source"]))
+    assert staged.is_file()
+    with fitz.open(stream=staged.read_bytes(), filetype="pdf") as rotated:
+        assert rotated[0].rotation == 90
+
+
+def test_rotate_invalid_degrees_still_422(tmp_path: Path) -> None:
+    active_dir = tmp_path / TENANT / "docs.active" / "guid1"
+    active_dir.mkdir(parents=True)
+    (active_dir / "report.pdf").write_bytes(b"%PDF-1.4 fake")
+    docs = InMemoryDocumentRepository()
+    docs.add(
+        _failed_doc(str(active_dir), status=DocumentStatus.ACTIVE).model_copy(
+            update={"detected_mime": "application/pdf"}
+        )
+    )
+    client = _client(tmp_path, docs, InMemoryIngestionJobRepository())
+    assert client.post("/api/v1/documents/d1/rotate?degrees=45", headers=AUTH).status_code == 422
 
 
 def test_rotate_requires_token(tmp_path: Path) -> None:
@@ -318,9 +413,12 @@ def test_reingest_failed_extract_interrupted_reads_staged_source(tmp_path: Path)
 
     resp = _client(files_root, docs, job_repo).post("/api/v1/documents/d1/reingest", headers=AUTH)
     assert resp.status_code == 200, resp.text
-    queued = files_root / TENANT / "ingest" / "0002763.pdf"
+    updated = docs.get(TENANT, "d1")
+    assert updated is not None and updated.status is DocumentStatus.PROCESSING
+    queued = Path(str(updated.metadata["staged_source"]))
+    assert queued.name == "0002763.pdf"
     assert queued.read_bytes() == b"%PDF-1.4 staged original bytes"
-    assert docs.get(TENANT, "d1") is None  # failed row purged for fresh intake
+    assert "error_code" not in updated.metadata
 
 
 def test_reingest_staged_source_outside_files_root_refused(tmp_path: Path) -> None:

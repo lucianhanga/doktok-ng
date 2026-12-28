@@ -205,6 +205,18 @@ decomposition via `POST /{entity_id}/decompose`, and family confirms — #10) us
 provenance sentinel (there is no FK from provenance to `documents`), so a human-asserted edge is
 still evidence-backed with `evidence_count` ≥ 1.
 
+Manual document vehicle links (`#1156`, `POST /api/v1/documents/{id}/kg-links`, curated `OWNS`/`USES`
+from `PERSON` to `VEHICLE`) are deliberately separate from the LLM predicate vocabulary in
+`predicates.py`. They persist `VEHICLE` nodes + plate alias variants (`source='manual'`,
+`confidence=1.0`) in `kg_entity_aliases`, edge `metadata={"source": "manual", "manual_origin": "doc_link"}`
+and `kg_edge_provenance` rows citing the **real `document_id`** so `DefaultGraphRetriever` cites that
+document. Each link also writes manual `document_entities` rows (`metadata.origin='manual'`) and
+`kg_entity_mentions` rows. Re-ingestion/reprocess replacements (`delete_for_document`,
+`delete_for_document_types`, `replace_mentions_for_document`, `replace_edges_for_document`) preserve
+`origin='manual'` mentions, provenance and manual edges; explicit document delete (`purge_document`)
+removes links attached to the deleted document, and `DELETE .../kg-links/{link_id}` removes only that
+document's link evidence (deleting the shared edge row only once no provenance remains).
+
 ### 10. "Possible family (shared surname)" is a HINT, never a fact (#532, #608, #609)
 
 Two `PERSON` nodes sharing a parsed `family_name` are surfaced as a *possible family* group

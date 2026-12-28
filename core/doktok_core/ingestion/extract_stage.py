@@ -122,16 +122,25 @@ class ExtractStage:
             language=language,
         )
         metadata: dict[str, object] = {
-            "extraction_method": result.extraction_method,
-            "page_count": result.page_count,
-            "ocr_confidence": result.ocr_confidence,
-            "language": language,
-            "original": artifacts.original,
-            "system_document": artifacts.system_document,
+            k: v
+            for k, v in document.metadata.items()
+            if k not in ("staged_source", "error_code", "error_message", "inplace_reextract")
         }
+        metadata.update(
+            {
+                "extraction_method": result.extraction_method,
+                "page_count": result.page_count,
+                "ocr_confidence": result.ocr_confidence,
+                "language": language,
+                "original": artifacts.original,
+                "system_document": artifacts.system_document,
+            }
+        )
         # The source mime when an office doc was converted to PDF (#313); absent otherwise.
         if result.normalized_from_mime:
             metadata["normalized_from"] = result.normalized_from_mime
+        elif "normalized_from" in metadata:
+            del metadata["normalized_from"]
         if isinstance(document.metadata.get("size_bytes"), int):
             metadata["size_bytes"] = document.metadata["size_bytes"]
         try:
@@ -142,7 +151,15 @@ class ExtractStage:
             # Another worker activated this content first: drop our uncommitted artifacts (the
             # staged source copy is still in in.process and the winner already holds its own bytes).
             shutil.rmtree(artifacts.storage_path, ignore_errors=True)
-            self._documents.delete(tenant_id, document_id)
+            if document.metadata.get("inplace_reextract") is True:
+                self._documents.fail(
+                    tenant_id,
+                    document_id,
+                    error_code="duplicate_active_sha",
+                    error_message="Re-extracted content matches another active document",
+                )
+            else:
+                self._documents.delete(tenant_id, document_id)
             _cleanup_staged_workdir(layout, Path(str(source)), keep_source=False)
             return
         if not activated:

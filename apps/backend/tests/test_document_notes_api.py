@@ -172,3 +172,33 @@ def test_delete_author_ok_other_editor_forbidden_admin_ok(tmp_path: Path) -> Non
 def test_delete_missing_note_is_404(tmp_path: Path) -> None:
     client, _, _ = _client(tmp_path)
     assert client.delete("/api/v1/documents/doc-1/notes/nope", headers=ADMIN).status_code == 404
+
+
+def test_add_note_embeds_best_effort_and_falls_back_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from doktok_api.routers import documents as docs_router
+
+    client, notes, _ = _client(tmp_path)
+
+    class FakeEmbedder:
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            return [[0.25] * 1024 for _ in texts]
+
+    monkeypatch.setattr(docs_router, "get_embedding_provider", lambda _req: FakeEmbedder())
+    ok = client.post(
+        "/api/v1/documents/doc-1/notes", json={"body": "plate M DH2008E"}, headers=EDITOR
+    )
+    assert ok.status_code == 201
+    assert notes._note_embeddings[ok.json()["id"]] == [0.25] * 1024
+
+    class BrokenEmbedder:
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            raise RuntimeError("ollama down")
+
+    monkeypatch.setattr(docs_router, "get_embedding_provider", lambda _req: BrokenEmbedder())
+    fallback = client.post(
+        "/api/v1/documents/doc-1/notes", json={"body": "fts still works"}, headers=EDITOR
+    )
+    assert fallback.status_code == 201
+    assert notes._note_embeddings[fallback.json()["id"]] is None

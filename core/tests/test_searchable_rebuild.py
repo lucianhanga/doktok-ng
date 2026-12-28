@@ -250,8 +250,9 @@ def test_rebuild_repairs_wrong_page_text_overlay_even_without_size_savings(tmp_p
 
 
 def test_old_page_gray_thumb_handles_alpha_pixmap_error_via_pil_fallback(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+
     import fitz
     from doktok_modalities_files import searchable_rebuild as sr
     from PIL import Image
@@ -271,7 +272,7 @@ def test_old_page_gray_thumb_handles_alpha_pixmap_error_via_pil_fallback(
     doc = fitz.open(str(pdf_path))
     real_pixmap = fitz.Pixmap
 
-    def fake_pixmap(*args, **kwargs):
+    def fake_pixmap(*args: Any, **kwargs: Any) -> Any:
         if len(args) == 2 and args[1] == 0:
             raise ValueError("cannot drop alpha for 'NULL' colorspace")
         return real_pixmap(*args, **kwargs)

@@ -45,7 +45,6 @@ import { AuthImg } from "./AuthImg";
 import { downloadFile, openInNewTab } from "./authMedia";
 import { isDocumentStarred, subscribeBucketPrefs, toggleDocumentFavorite } from "./chatBucketPrefs";
 import { DocumentKgLinksPanel } from "./DocumentKgLinksPanel";
-import { DocumentPreviewModal } from "./DocumentPreviewModal";
 import { DocumentPreviewModal, hasNormalizedPdf } from "./DocumentPreviewModal";
 import { useBackLayer } from "./backLayers";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";

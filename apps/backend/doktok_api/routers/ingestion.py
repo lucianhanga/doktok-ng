@@ -99,7 +99,9 @@ def _publish_unique(ingest: Path, name: str, tmp: Path) -> Path:
     """
     p = Path(name)
     for attempt in range(10):
-        target = ingest / name if attempt == 0 else ingest / f"{p.stem}-{uuid.uuid4().hex[:8]}{p.suffix}"
+        target = (
+            ingest / name if attempt == 0 else ingest / f"{p.stem}-{uuid.uuid4().hex[:8]}{p.suffix}"
+        )
         try:
             os.link(tmp, target)
         except FileExistsError:

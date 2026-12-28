@@ -568,7 +568,7 @@ class PostgresDocumentRepository:
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             row = cur.execute(
-                f"UPDATE documents SET "
+                "UPDATE documents SET "
                 "document_date=CASE WHEN %s THEN COALESCE(auto_document_date, document_date) "
                 "WHEN %s THEN %s ELSE document_date END, "
                 "document_date_source=CASE WHEN %s THEN 'auto' "

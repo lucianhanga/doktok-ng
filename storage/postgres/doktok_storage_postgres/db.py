@@ -33,18 +33,28 @@ class Database:
             kwargs={"autocommit": True},
         )
 
+    def _configure_session(self, conn: Connection) -> None:
+        """Hook run on checkout before any timeout transaction block opens (session defaults)."""
+
+    def _reset_session(self, conn: Connection) -> None:
+        """Hook run before returning the connection to the pool to undo session defaults."""
+
     @contextmanager
     def connection(self) -> Iterator[Connection]:
         with self._pool.connection() as conn:
-            timeout_ms = current_statement_timeout_ms()
-            if timeout_ms is not None and timeout_ms > 0:
-                with conn.transaction():
-                    conn.execute(
-                        "SELECT set_config('statement_timeout', %s, true)", (str(timeout_ms),)
-                    )
+            self._configure_session(conn)
+            try:
+                timeout_ms = current_statement_timeout_ms()
+                if timeout_ms is not None and timeout_ms > 0:
+                    with conn.transaction():
+                        conn.execute(
+                            "SELECT set_config('statement_timeout', %s, true)", (str(timeout_ms),)
+                        )
+                        yield conn
+                else:
                     yield conn
-            else:
-                yield conn
+            finally:
+                self._reset_session(conn)
 
     def close(self) -> None:
         self._pool.close()

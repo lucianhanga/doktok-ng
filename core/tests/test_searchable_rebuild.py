@@ -171,3 +171,79 @@ def test_rebuild_skips_recent_and_already_small(tmp_path: Path) -> None:
     skipped = rebuild_document(doc_dir, apply=True, skip_recent_seconds=0, min_savings_ratio=0.0)
     assert skipped.status == "skipped_already_small"
     assert target.read_bytes() == before
+
+
+def test_rebuild_repairs_wrong_page_text_overlay_even_without_size_savings(tmp_path: Path) -> None:
+    import fitz
+    from doktok_contracts.media import SearchablePageSpec
+    from doktok_modalities_files.render import SearchablePdfBuilder
+
+    doc_dir = tmp_path / "dev" / "docs.active" / "doc-bug"
+    (doc_dir / "normalized").mkdir(parents=True)
+    _, images = _make_scan_source(tmp_path)
+    (doc_dir / "original.pdf").write_bytes((tmp_path / "original.pdf").read_bytes())
+
+    texts = ["First unique alpha line", "Second unique bravo line"]
+    entries = []
+    specs_good = []
+    for i, im in enumerate(images):
+        entries.append(
+            {
+                "page_number": i + 1,
+                "text": texts[i],
+                "width_px": im.width,
+                "height_px": im.height,
+                "lines": [{"text": texts[i], "bbox": [100, 200 + i * 50, 800, 250 + i * 50]}],
+            }
+        )
+        specs_good.append(
+            SearchablePageSpec(
+                page_index=i,
+                text=texts[i],
+                lines=[],
+                rotation=0,
+                width_px=im.width,
+                height_px=im.height,
+            )
+        )
+
+    # Simulate the stale-variable bug: every page got page 2's lines/boxes.
+    from doktok_contracts.media import OcrTextLine
+
+    bad_specs = [
+        SearchablePageSpec(
+            page_index=i,
+            text=texts[1],
+            lines=[OcrTextLine(texts[1], 100, 250, 800, 300)],
+            rotation=0,
+            width_px=images[1].width,
+            height_px=images[1].height,
+        )
+        for i in range(2)
+    ]
+    bad_bytes = SearchablePdfBuilder().build_from_pdf(str(tmp_path / "original.pdf"), bad_specs)
+    target = doc_dir / "normalized" / "searchable.pdf"
+    target.write_bytes(bad_bytes)
+    (doc_dir / "content.json").write_text(
+        json.dumps({"page_count": 2, "pages": entries}), encoding="utf-8"
+    )
+
+    # Old size-compression mode would skip this (size barely changes, not smaller by ratio).
+    comp = rebuild_document(doc_dir, apply=False, skip_recent_seconds=0)
+    assert comp.status == "skipped_already_small"
+
+    dry = rebuild_document(doc_dir, apply=False, skip_recent_seconds=0, repair_text=True)
+    assert dry.status == "dry_run_ok", f"{dry.status}: {dry.detail}"
+    assert dry.mismatched_pages == 1
+
+    res = rebuild_document(doc_dir, apply=True, skip_recent_seconds=0, repair_text=True)
+    assert res.status == "rebuilt", f"{res.status}: {res.detail}"
+    with fitz.open(str(target)) as out:
+        assert out.page_count == 2
+        p0 = " ".join(out[0].get_text().split())
+        p1 = " ".join(out[1].get_text().split())
+        assert texts[0] in p0 and texts[1] not in p0
+        assert texts[1] in p1 and texts[0] not in p1
+
+    again = rebuild_document(doc_dir, apply=False, skip_recent_seconds=0, repair_text=True)
+    assert again.status == "skipped_text_ok"

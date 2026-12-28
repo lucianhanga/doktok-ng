@@ -46,6 +46,7 @@ import { downloadFile, openInNewTab } from "./authMedia";
 import { isDocumentStarred, subscribeBucketPrefs, toggleDocumentFavorite } from "./chatBucketPrefs";
 import { DocumentKgLinksPanel } from "./DocumentKgLinksPanel";
 import { DocumentPreviewModal } from "./DocumentPreviewModal";
+import { DocumentPreviewModal, hasNormalizedPdf } from "./DocumentPreviewModal";
 import { useBackLayer } from "./backLayers";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";
 import type { UiMode } from "./mode";
@@ -1533,23 +1534,43 @@ export function DocumentDetail({
               Preview
             </button>
             <a
-              href={documentFileUrl(id)}
+              href={documentFileUrl(id, {
+                ...(hasNormalizedPdf(doc) && doc.detected_mime === "application/pdf"
+                  ? { variant: "normalized" as const }
+                  : {}),
+              })}
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => {
                 e.preventDefault();
-                openInNewTab(documentFileUrl(id));
+                openInNewTab(
+                  documentFileUrl(id, {
+                    ...(hasNormalizedPdf(doc) && doc.detected_mime === "application/pdf"
+                      ? { variant: "normalized" as const }
+                      : {}),
+                  }),
+                );
               }}
             >
               Open ↗
             </a>
             <a
-              href={documentFileUrl(id, { disposition: "attachment" })}
+              href={documentFileUrl(id, {
+                ...(hasNormalizedPdf(doc) && doc.detected_mime === "application/pdf"
+                  ? { variant: "normalized" as const }
+                  : {}),
+                disposition: "attachment",
+              })}
               download={doc.original_filename}
               onClick={(e) => {
                 e.preventDefault();
                 downloadFile(
-                  documentFileUrl(id, { disposition: "attachment" }),
+                  documentFileUrl(id, {
+                    ...(hasNormalizedPdf(doc) && doc.detected_mime === "application/pdf"
+                      ? { variant: "normalized" as const }
+                      : {}),
+                    disposition: "attachment",
+                  }),
                   doc.original_filename,
                 );
               }}

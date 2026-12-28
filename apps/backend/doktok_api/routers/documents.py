@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import logging
 import shutil
 import uuid
 from collections import Counter
@@ -37,6 +39,7 @@ from doktok_contracts.schemas import (
     DocumentExtraction,
     DocumentFeature,
     DocumentIdSelection,
+    DocumentKgLink,
     DocumentLayout,
     DocumentListPage,
     DocumentListStats,
@@ -47,6 +50,7 @@ from doktok_contracts.schemas import (
     DocumentStatus,
     EntityType,
     EntityTypeCount,
+    FeatureStatus,
     LayoutLine,
     LayoutPage,
     ListAnchor,
@@ -64,6 +68,7 @@ from doktok_core.documents.artifacts import (
 )
 from doktok_core.features.catalog import FEATURE_CATALOG, FEATURE_GROUPS_BY_ID
 from doktok_core.features.telemetry import build_processing_summary, build_processing_telemetry
+from doktok_core.knowledge_graph.manual_links import MANUAL_DOC_PREDICATES
 from doktok_core.security.roles import Role
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
@@ -76,6 +81,7 @@ from doktok_api.dependencies import (
     get_chunk_repository,
     get_document_note_repository,
     get_document_repository,
+    get_embedding_provider,
     get_entity_repository,
     get_feature_repository,
     get_job_repository,
@@ -85,6 +91,8 @@ from doktok_api.dependencies import (
     get_tenant_registry,
     resolve_caller_role,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
 
@@ -749,49 +757,58 @@ def _read_original(document: Document, files_root: Path) -> bytes:
     )
 
 
-def _purge_and_requeue(
+def _ensure_no_running_features(
+    features: FeatureRepository, tenant_id: str, document_id: str
+) -> None:
+    if any(
+        row.status is FeatureStatus.RUNNING
+        for row in features.list_for_document(tenant_id, document_id)
+    ):
+        raise HTTPException(
+            status_code=409, detail="document processing is in progress; retry shortly"
+        )
+
+
+def _stage_inplace_reextract(
     document: Document,
     data: bytes,
     files_root: Path,
-    tenant_id: str,
     repo: DocumentRepository,
-    jobs: IngestionJobRepository,
-    ingest_subdir: str = "ingest",
-) -> str:
-    """Purge a document's rows + files, then drop ``data`` into an ingest folder to reprocess.
-
-    ``ingest_subdir`` selects the intake folder - "ingest" (standard) or "ingest.enhanced" (the
-    worker's Enhanced re-OCR services watch the latter)."""
-    base = _document_dir(document, files_root)
-    staged = _staged_source_path(document, files_root) if base is None else None
-    # Fail-safe ordering (#978): write the replacement ingest file atomically FIRST (dot-prefixed
-    # temp name so the worker ignores it mid-write), and only then purge old DB rows/staged files.
-    # If writing fails, the original document row and staged/canonical file remain untouched.
-    ingest_dir = Path(files_root) / tenant_id / ingest_subdir
-    ingest_dir.mkdir(parents=True, exist_ok=True)
+    features: FeatureRepository,
+) -> None:
+    tenant_id = document.tenant_id
+    workdir = files_root / tenant_id / "in.process" / uuid.uuid4().hex
+    workdir.mkdir(parents=True, exist_ok=False)
     safe_name = Path(document.original_filename).name or "document"
-    target = ingest_dir / safe_name
-    if target.exists():
-        target = ingest_dir / f"{document.id[:8]}_{safe_name}"
-    tmp = ingest_dir / f".{target.name}.{uuid.uuid4().hex}.tmp"
+    target = workdir / safe_name
+    tmp = workdir / f".{safe_name}.{uuid.uuid4().hex}.tmp"
     try:
         tmp.write_bytes(data)
         tmp.replace(target)
+        prepared = repo.prepare_reextract(
+            tenant_id,
+            document.id,
+            sha256=hashlib.sha256(data).hexdigest(),
+            detected_mime=document.detected_mime,
+            staged_source=str(target.resolve()),
+            size_bytes=len(data),
+        )
+    except Exception:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
     finally:
         tmp.unlink(missing_ok=True)
+    if not prepared:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise HTTPException(status_code=404, detail="document not found")
 
-    jobs.delete_for_document(tenant_id, document.id)
-    repo.delete(tenant_id, document.id)  # FK-cascades chunks/entities/features/links/records
-    if base is not None:
-        shutil.rmtree(base, ignore_errors=True)
-    elif staged is not None and staged.is_file():
-        # Source bytes are safely in target now; drop the old staged copy so nothing strands.
-        try:
-            staged.unlink(missing_ok=True)
-            staged.parent.rmdir()
-        except OSError:
-            pass
-    return target.name
+    features.seed_for_document(
+        tenant_id,
+        document.id,
+        [("extract", 1), *[(spec.name, spec.version) for spec in FEATURE_CATALOG]],
+    )
+    for row in features.list_for_document(tenant_id, document.id):
+        features.reset(tenant_id, document.id, row.feature)
 
 
 @router.post("/{document_id}/reingest")
@@ -800,33 +817,38 @@ def reingest_document(
     request: Request,
     tenant: Tenant,
     repo: Repo,
-    jobs: Jobs,
+    features: Features,
     audit: Audit,
     profile: Annotated[Literal["standard", "enhanced"], Query()] = "standard",
 ) -> dict[str, str]:
-    """Re-ingest (re-OCR) a document: read its original, purge its rows/files, and drop it back in
-    the ingest folder. ``profile=enhanced`` routes it to the slower, higher-quality OCR pass
-    (heavier models + 300 DPI + orientation/unwarp), via the worker's ingest.enhanced/ folder."""
+    """Re-ingest (re-extract) a document in place (#1157).
+
+    Preserves ``document.id``, notes, tags, and links, stages the original into ``in.process``
+    and resets the feature ledger for ExtractStage."""
     document = repo.get(tenant.tenant_id, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="document not found")
+    _ensure_no_running_features(features, tenant.tenant_id, document_id)
     files_root = Path(request.app.state.settings.files_root)
     data = _read_original(document, files_root)
-    subdir = "ingest.enhanced" if profile == "enhanced" else "ingest"
-    # Record before the purge so the snapshot reads the still-present document row. The purge drops
-    # the old document_id; the requeue creates a fresh one with its own trail under the same name.
+    _stage_inplace_reextract(document, data, files_root, repo, features)
     record_activity(
         audit,
         tenant.tenant_id,
         AuditEventType.DOCUMENT_REINGESTED,
         actor=actor_identity(tenant),
         actor_kind="user",
-        document_id=document_id,
+        document_id=document.id,
+        doc_filename=document.original_filename,
         description=f"Re-ingested by user ({profile} profile)",
         details={"profile": profile},
     )
-    safe_name = _purge_and_requeue(document, data, files_root, tenant.tenant_id, repo, jobs, subdir)
-    return {"status": "queued", "filename": safe_name, "profile": profile}
+    return {
+        "status": "queued",
+        "filename": document.original_filename,
+        "profile": profile,
+        "document_id": document.id,
+    }
 
 
 @router.post("/{document_id}/rotate")
@@ -835,12 +857,11 @@ def rotate_document(
     request: Request,
     tenant: Tenant,
     repo: Repo,
-    jobs: Jobs,
+    features: Features,
     audit: Audit,
     degrees: Annotated[int, Query()] = 90,
 ) -> dict[str, str]:
-    """Rotate the whole document clockwise (90/180/270) and re-ingest it upright. PDFs get a
-    lossless /Rotate bump; images are re-encoded. The worker then re-OCRs the upright pages."""
+    """Rotate clockwise (90/180/270) in place (#1157), keeping ``document.id`` for ExtractStage."""
     from doktok_modalities_files import rotate_source
 
     if degrees not in (90, 180, 270):
@@ -848,24 +869,31 @@ def rotate_document(
     document = repo.get(tenant.tenant_id, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="document not found")
+    _ensure_no_running_features(features, tenant.tenant_id, document_id)
     files_root = Path(request.app.state.settings.files_root)
     data = _read_original(document, files_root)
     try:
         rotated = rotate_source(data, document.detected_mime, degrees)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _stage_inplace_reextract(document, rotated, files_root, repo, features)
     record_activity(
         audit,
         tenant.tenant_id,
         AuditEventType.DOCUMENT_ROTATED,
         actor=actor_identity(tenant),
         actor_kind="user",
-        document_id=document_id,
+        document_id=document.id,
+        doc_filename=document.original_filename,
         description=f"Rotated {degrees} clockwise and re-ingested",
         details={"degrees": degrees},
     )
-    safe_name = _purge_and_requeue(document, rotated, files_root, tenant.tenant_id, repo, jobs)
-    return {"status": "queued", "filename": safe_name, "degrees": str(degrees)}
+    return {
+        "status": "queued",
+        "filename": document.original_filename,
+        "degrees": str(degrees),
+        "document_id": document.id,
+    }
 
 
 class TitleUpdate(BaseModel):
@@ -963,8 +991,18 @@ def add_document_note(
     body = payload.body.strip()
     if not body:
         raise HTTPException(status_code=422, detail="note body must not be empty or whitespace")
-    registry = get_tenant_registry(request)
-    user = registry.get_user(tenant.tenant_id, tenant.user_id) if tenant.user_id else None
+    user = (
+        get_tenant_registry(request).get_user(tenant.tenant_id, tenant.user_id)
+        if tenant.user_id
+        else None
+    )
+    vec: list[float] | None = None
+    try:
+        vec = list(get_embedding_provider(request).embed([body])[0])
+    except Exception:  # noqa: BLE001 - notes must still save when embeddings are unavailable
+        logger.warning(
+            "note embedding unavailable; indexing note with FTS/trigram only", exc_info=True
+        )
     note = DocumentNote(
         id=uuid.uuid4().hex,
         tenant_id=tenant.tenant_id,
@@ -974,7 +1012,7 @@ def add_document_note(
         body=body,
         created_at=datetime.now(UTC),
     )
-    notes.add_note(note)
+    notes.add_note(note, embedding=vec)
     record_activity(
         audit,
         tenant.tenant_id,
@@ -1015,6 +1053,147 @@ def delete_document_note(
         document_id=document_id,
         description=f"Note by {note.author_email} deleted by {actor_identity(tenant)}",
         details={"note_id": note_id, "note_author": note.author_email, "body": note.body},
+    )
+    return Response(status_code=204)
+
+
+# --- Manual vehicle-to-person KG links (#1156): curated OWNS/USES on PERSON -> VEHICLE. ---
+
+
+class KgLinkCreate(BaseModel):
+    person_id: str | None = None
+    person_label: str | None = None
+    vehicle_id: str | None = None
+    plate: str | None = None
+    vehicle_label: str | None = None
+    vin: str | None = None
+    predicate: str = "OWNS"
+
+
+@router.get("/{document_id}/kg-links", response_model=list[DocumentKgLink])
+def list_document_kg_links(
+    document_id: str, tenant: Tenant, repo: Repo, kg: Kg
+) -> list[DocumentKgLink]:
+    document = repo.get(tenant.tenant_id, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    return kg.list_manual_doc_links(tenant.tenant_id, document_id)
+
+
+@router.post("/{document_id}/kg-links", response_model=DocumentKgLink, status_code=201)
+def create_document_kg_link(
+    document_id: str,
+    payload: KgLinkCreate,
+    tenant: Tenant,
+    repo: Repo,
+    kg: Kg,
+    audit: Audit,
+) -> DocumentKgLink:
+    document = repo.get(tenant.tenant_id, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="document not found")
+
+    pred = (payload.predicate or "").strip().upper()
+    if pred not in MANUAL_DOC_PREDICATES:
+        raise HTTPException(status_code=400, detail="predicate must be OWNS or USES")
+
+    plate = (payload.plate or "").strip()
+    if plate and not (2 <= len(plate) <= 20):
+        raise HTTPException(status_code=400, detail="plate must be 2-20 characters")
+    vin = (payload.vin or "").strip()
+    if len(vin) > 32:
+        raise HTTPException(status_code=400, detail="vin must be at most 32 characters")
+    vehicle_label = (payload.vehicle_label or "").strip() or None
+    person_label = (payload.person_label or "").strip() or None
+
+    person_id = (payload.person_id or "").strip() or None
+    if person_id is not None:
+        pnode = kg.get_entity(tenant.tenant_id, person_id)
+        if pnode is None:
+            raise HTTPException(status_code=404, detail="person entity not found")
+        if pnode.entity_type is not EntityType.PERSON:
+            raise HTTPException(status_code=400, detail="person_id must reference a PERSON entity")
+        person_id = pnode.id
+    elif not person_label:
+        raise HTTPException(status_code=400, detail="either person_id or person_label is required")
+
+    vehicle_id = (payload.vehicle_id or "").strip() or None
+    if vehicle_id is not None:
+        vnode = kg.get_entity(tenant.tenant_id, vehicle_id)
+        if vnode is None:
+            raise HTTPException(status_code=404, detail="vehicle entity not found")
+        if vnode.entity_type is not EntityType.VEHICLE:
+            raise HTTPException(
+                status_code=400, detail="vehicle_id must reference a VEHICLE entity"
+            )
+        vehicle_id = vnode.id
+    elif not plate:
+        raise HTTPException(status_code=400, detail="plate is required when vehicle_id is omitted")
+
+    try:
+        link = kg.create_manual_doc_link(
+            tenant.tenant_id,
+            document_id,
+            person_id=person_id,
+            person_label=person_label if person_id is None else None,
+            vehicle_id=vehicle_id,
+            plate=plate or None,
+            vehicle_label=vehicle_label,
+            vin=vin or None,
+            predicate=pred,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    record_activity(
+        audit,
+        tenant.tenant_id,
+        AuditEventType.ENTITY_KG_LINK_ADDED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        record_kind="entity",
+        record_id=link.id,
+        document_id=document_id,
+        doc_filename=document.original_filename,
+        description=f"Manual link: {link.person_label} {link.predicate_label} {link.vehicle_label}",
+        details={
+            "link_id": link.id,
+            "person_id": link.person_id,
+            "vehicle_id": link.vehicle_id,
+            "predicate": link.predicate,
+        },
+    )
+    return link
+
+
+@router.delete("/{document_id}/kg-links/{link_id}", status_code=204)
+def delete_document_kg_link(
+    document_id: str,
+    link_id: str,
+    tenant: Tenant,
+    repo: Repo,
+    kg: Kg,
+    audit: Audit,
+) -> Response:
+    document = repo.get(tenant.tenant_id, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    if not kg.delete_manual_doc_link(tenant.tenant_id, document_id, link_id):
+        raise HTTPException(status_code=404, detail="manual kg link not found")
+    record_activity(
+        audit,
+        tenant.tenant_id,
+        AuditEventType.ENTITY_KG_LINK_REMOVED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        record_kind="entity",
+        record_id=link_id,
+        document_id=document_id,
+        doc_filename=document.original_filename,
+        description=f"Manual KG link removed ({link_id})",
+        details={"link_id": link_id},
     )
     return Response(status_code=204)
 
@@ -1193,25 +1372,40 @@ def delete_document(
 
 
 def _resolve_file(document: Document, variant: str) -> tuple[Path, str]:
-    """Resolve a document's on-disk file + media type for the variant (with a traversal guard)."""
+    """Resolve a document's on-disk file + media type for the variant (with a traversal guard).
+
+    ``variant="normalized"`` serves the canonical searchable PDF and falls back to the original
+    bytes only when that artifact is absent, rather than 404ing (#1160).
+    """
     base = Path(document.storage_path or "")
+    base_resolved = base.resolve()
+
+    def _safe_existing(rel: str) -> Path | None:
+        path = (base / str(rel)).resolve()
+        if path != base_resolved and base_resolved not in path.parents:
+            raise HTTPException(status_code=404, detail="file not found")
+        return path if path.is_file() else None
+
+    orig_rel = str(document.metadata.get("original") or document.original_filename)
     if variant == "normalized":
-        rel = document.metadata.get("system_document")
-        if not rel:
-            raise HTTPException(status_code=404, detail="normalized file not available")
-        path = base / str(rel)
-        media_type = "application/pdf" if path.suffix == ".pdf" else (document.detected_mime or "")
-    else:
-        # active docs store the canonical name in metadata; failed/duplicate keep the original name.
-        rel = document.metadata.get("original") or document.original_filename
-        path = base / str(rel)
-        media_type = document.detected_mime or ""
-    resolved, base_resolved = path.resolve(), base.resolve()
-    if resolved != base_resolved and base_resolved not in resolved.parents:
+        norm_rel = document.metadata.get("system_document")
+        if norm_rel:
+            norm_path = _safe_existing(str(norm_rel))
+            if norm_path is not None:
+                media_type = (
+                    "application/pdf"
+                    if norm_path.suffix.lower() == ".pdf"
+                    else (document.detected_mime or "")
+                )
+                return norm_path, media_type or "application/octet-stream"
+
+    orig_path = _safe_existing(orig_rel)
+    if orig_path is None:
         raise HTTPException(status_code=404, detail="file not found")
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="file not found")
-    return path, media_type or "application/octet-stream"
+    orig_media = (
+        "application/pdf" if orig_path.suffix.lower() == ".pdf" else (document.detected_mime or "")
+    )
+    return orig_path, orig_media or "application/octet-stream"
 
 
 @router.get("/{document_id}/file")
@@ -1227,10 +1421,13 @@ def get_document_file(
     if document is None or not document.storage_path:
         raise HTTPException(status_code=404, detail="document not found")
     path, media_type = _resolve_file(document, variant)
+    download_name = document.original_filename
+    if path.suffix.lower() == ".pdf" and not download_name.lower().endswith(".pdf"):
+        download_name = f"{Path(download_name).stem}.pdf"
     return FileResponse(
         path,
         media_type=media_type,
-        filename=document.original_filename,
+        filename=download_name,
         content_disposition_type=disposition,
         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"},
     )

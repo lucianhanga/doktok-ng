@@ -14,6 +14,7 @@ from typing import Any
 
 from doktok_contracts.schemas import (
     AliasFold,
+    DocumentKgLink,
     DocumentRelationEntity,
     DocumentRelations,
     DocumentRelationTriple,
@@ -34,10 +35,17 @@ from doktok_core.knowledge_graph.entity_resolution import (
     is_canonical,
     trigram_similarity,
 )
+from doktok_core.knowledge_graph.manual_links import (
+    MANUAL_DOC_PREDICATES,
+    normalize_plate_display,
+    plate_alias_keys,
+    plate_alias_pairs,
+    plate_compact,
+)
 from doktok_core.knowledge_graph.person_match import propose_all_merges
 from doktok_core.knowledge_graph.person_name import choose_auto_person_display
 from doktok_core.knowledge_graph.predicates import canonical_edge_id, family_pair_key
-from doktok_core.knowledge_graph.resolve import entity_resolution_key
+from doktok_core.knowledge_graph.resolve import canonical_entity_id, entity_resolution_key
 from doktok_core.search_fold import fold_search_text
 
 
@@ -67,6 +75,9 @@ class InMemoryKnowledgeGraphRepository:
         self._kg_epoch = 0
         # merge_log_id -> lineage snapshot (mirrors kg_merge_lineage table)
         self._merge_lineage: dict[str, dict[str, Any]] = {}
+        self._manual_mention_ids: set[str] = set()
+        # (tenant_id, document_id, edge_id) -> DocumentKgLink
+        self._manual_links: dict[tuple[str, str, str], DocumentKgLink] = {}
 
     def _touch_kg(self) -> None:
         self._kg_epoch += 1
@@ -119,7 +130,11 @@ class InMemoryKnowledgeGraphRepository:
         self._mentions = {
             mid: m
             for mid, m in self._mentions.items()
-            if not (m.tenant_id == tenant_id and m.document_id == document_id)
+            if not (
+                m.tenant_id == tenant_id
+                and m.document_id == document_id
+                and mid not in self._manual_mention_ids
+            )
         }
         for m in mentions:
             self._mentions[m.mention_id] = m.model_copy(deep=True)
@@ -208,6 +223,8 @@ class InMemoryKnowledgeGraphRepository:
         )
 
     def purge_document(self, tenant_id: str, document_id: str) -> int:
+        for link in self.list_manual_doc_links(tenant_id, document_id):
+            self.delete_manual_doc_link(tenant_id, document_id, link.id)
         # Clear the document's edge provenance + prune now-evidenceless edges (reuse the edge path).
         self.replace_edges_for_document(tenant_id, document_id, [], [])
         return self.prune_orphan_entities(tenant_id)
@@ -258,16 +275,27 @@ class InMemoryKnowledgeGraphRepository:
         # Edges that currently draw provenance from this document - they may lose evidence below and
         # must be recomputed + pruned even if absent from the new edges/provenance (parity with the
         # Postgres repo; otherwise an orphaned edge keeps a stale evidence_count).
+        manual_edge_ids = {
+            eid
+            for eid, e in self._edges.items()
+            if e.tenant_id == tenant_id and e.metadata.get("source") == "manual"
+        }
         prior_edge_ids = {
             p.edge_id
             for p in self._provenance.values()
-            if p.tenant_id == tenant_id and p.document_id == document_id
+            if p.tenant_id == tenant_id
+            and p.document_id == document_id
+            and p.edge_id not in manual_edge_ids
         }
-        # Step 1: remove old provenance for this document
+        # Step 1: remove old provenance for this document (manual link provenance survives)
         self._provenance = {
             pid: p
             for pid, p in self._provenance.items()
-            if not (p.tenant_id == tenant_id and p.document_id == document_id)
+            if not (
+                p.tenant_id == tenant_id
+                and p.document_id == document_id
+                and p.edge_id not in manual_edge_ids
+            )
         }
         # Step 2: upsert edge rows (DO NOTHING on conflict - keep first-seen identity fields)
         for edge in edges:
@@ -283,8 +311,12 @@ class InMemoryKnowledgeGraphRepository:
             if eid in self._edges:
                 stored = self._edges[eid]
                 self._edges[eid] = stored.model_copy(update={"evidence_count": count})
-        # Step 5: prune edges with zero evidence_count
-        self._edges = {eid: e for eid, e in self._edges.items() if e.evidence_count > 0}
+        # Step 5: prune edges with zero evidence_count (manual edges never pruned here)
+        self._edges = {
+            eid: e
+            for eid, e in self._edges.items()
+            if e.evidence_count > 0 or e.metadata.get("source") == "manual"
+        }
 
     def add_edges(self, edges: list[KgEdge], provenance: list[KgEdgeProvenance]) -> None:
         self_loop_ids = {e.id for e in edges if e.src_entity_id == e.dst_entity_id}
@@ -298,6 +330,262 @@ class InMemoryKnowledgeGraphRepository:
             if eid in self._edges:
                 count = sum(1 for p in self._provenance.values() if p.edge_id == eid)
                 self._edges[eid] = self._edges[eid].model_copy(update={"evidence_count": count})
+
+    def create_manual_doc_link(
+        self,
+        tenant_id: str,
+        document_id: str,
+        *,
+        person_id: str | None = None,
+        person_label: str | None = None,
+        vehicle_id: str | None = None,
+        plate: str | None = None,
+        vehicle_label: str | None = None,
+        vin: str | None = None,
+        predicate: str = "OWNS",
+    ) -> DocumentKgLink:
+        self._touch_kg()
+        pred = (predicate or "").strip().upper()
+        if pred not in MANUAL_DOC_PREDICATES:
+            raise ValueError(f"unsupported manual predicate: {predicate}")
+        person_label_clean = (person_label or "").strip() or None
+        vehicle_label_clean = (vehicle_label or "").strip() or None
+        plate_raw = (plate or "").strip()
+        if plate_raw and not (2 <= len(plate_raw) <= 20):
+            raise ValueError("plate must be 2-20 characters")
+        plate_clean = normalize_plate_display(plate_raw) if plate_raw else ""
+        vin_clean = (vin or "").strip() or None
+        if vin_clean is not None and len(vin_clean) > 32:
+            raise ValueError("vin must be at most 32 characters")
+        person_id_clean = (person_id or "").strip() or None
+        vehicle_id_clean = (vehicle_id or "").strip() or None
+        if person_id_clean is None and not person_label_clean:
+            raise ValueError("person_id or person_label is required")
+        if vehicle_id_clean is None and not plate_clean:
+            raise ValueError("plate is required when vehicle_id is omitted")
+
+        if person_id_clean is not None:
+            pnode = self.get_entity(tenant_id, person_id_clean)
+            if pnode is None:
+                raise LookupError("person entity not found")
+            if pnode.entity_type != EntityType.PERSON:
+                raise ValueError("person_id is not a PERSON entity")
+        else:
+            assert person_label_clean is not None
+            pid = canonical_entity_id(tenant_id, "PERSON", person_label_clean)
+            existing_p = self.get_entity(tenant_id, pid)
+            if existing_p is not None:
+                pnode = existing_p
+            else:
+                self.upsert_entities(
+                    [
+                        KgEntity(
+                            id=pid,
+                            tenant_id=tenant_id,
+                            entity_type=EntityType.PERSON,
+                            normalized_value=fold_search_text(person_label_clean),
+                            display_name=person_label_clean,
+                            metadata={"origin": "manual", "display_name_auto": False},
+                        )
+                    ]
+                )
+                got = self.get_entity(tenant_id, pid)
+                assert got is not None
+                pnode = got
+
+        if vehicle_id_clean is not None:
+            vnode = self.get_entity(tenant_id, vehicle_id_clean)
+            if vnode is None:
+                raise LookupError("vehicle entity not found")
+            if vnode.entity_type != EntityType.VEHICLE:
+                raise ValueError("vehicle_id is not a VEHICLE entity")
+            if plate_clean:
+                vmeta = dict(vnode.metadata)
+                vmeta.update(
+                    {
+                        "license_plate": plate_clean,
+                        "plate_compact": plate_compact(plate_clean),
+                        "origin": "manual",
+                    }
+                )
+                if vin_clean is not None:
+                    vmeta["vin"] = vin_clean
+                vdisp = (
+                    f"{vehicle_label_clean} · {plate_clean}"
+                    if vehicle_label_clean is not None
+                    else vnode.display_name
+                )
+                self._store_manual_vehicle(vnode, vmeta, vdisp)
+                self._store_plate_aliases(tenant_id, vnode.id, plate_clean)
+                refreshed = self.get_entity(tenant_id, vnode.id)
+                assert refreshed is not None
+                vnode = refreshed
+        else:
+            compact = plate_compact(plate_clean)
+            alias_targets = {
+                self._aliases[(tenant_id, "VEHICLE", k)]
+                for k in plate_alias_keys(plate_clean)
+                if (tenant_id, "VEHICLE", k) in self._aliases
+            }
+            vnode = next(
+                (
+                    e
+                    for e in self.list_entities(tenant_id)
+                    if e.entity_type == EntityType.VEHICLE
+                    and (e.metadata.get("plate_compact") == compact or e.id in alias_targets)
+                ),
+                None,
+            )
+            if vnode is None:
+                vid = canonical_entity_id(tenant_id, "VEHICLE", plate_clean)
+                vnode = KgEntity(
+                    id=vid,
+                    tenant_id=tenant_id,
+                    entity_type=EntityType.VEHICLE,
+                    normalized_value=fold_search_text(plate_clean),
+                    display_name=(
+                        f"{vehicle_label_clean} · {plate_clean}"
+                        if vehicle_label_clean is not None
+                        else plate_clean
+                    ),
+                    metadata={
+                        "license_plate": plate_clean,
+                        "plate_compact": compact,
+                        "origin": "manual",
+                        "display_name_auto": False,
+                        **({"vin": vin_clean} if vin_clean is not None else {}),
+                    },
+                )
+                self._store_manual_vehicle(vnode, vnode.metadata, vnode.display_name)
+            elif vin_clean is not None and not vnode.metadata.get("vin"):
+                vmeta = {**vnode.metadata, "vin": vin_clean}
+                self._store_manual_vehicle(vnode, vmeta, vnode.display_name)
+            self._store_plate_aliases(tenant_id, vnode.id, plate_clean)
+            refreshed = self.get_entity(tenant_id, vnode.id)
+            assert refreshed is not None
+            vnode = refreshed
+
+        edge_id = canonical_edge_id(tenant_id, pnode.id, pred, vnode.id)
+        edge = self._edges.get(edge_id)
+        edge_meta = {
+            **(edge.metadata if edge is not None else {}),
+            "source": "manual",
+            "manual_origin": "doc_link",
+            "linked_document_id": document_id,
+        }
+        self._edges[edge_id] = KgEdge(
+            id=edge_id,
+            tenant_id=tenant_id,
+            src_entity_id=pnode.id,
+            predicate=pred,
+            dst_entity_id=vnode.id,
+            evidence_count=edge.evidence_count if edge is not None else 0,
+            metadata=edge_meta,
+        )
+        prov_id = uuid.uuid5(uuid.NAMESPACE_URL, f"manual-prov:{edge_id}:{document_id}").hex
+        vehicle_plate_label = str(vnode.metadata.get("license_plate") or plate_clean or "")
+        person_surface = str(pnode.display_name or person_label_clean or pnode.normalized_value)
+        evidence = (
+            f"manual link: {person_surface} {pred.lower()} "
+            f"{vnode.display_name or vehicle_plate_label} (plate {vehicle_plate_label})"
+        )
+        self._provenance[prov_id] = KgEdgeProvenance(
+            id=prov_id,
+            tenant_id=tenant_id,
+            edge_id=edge_id,
+            document_id=document_id,
+            chunk_id=None,
+            evidence=evidence,
+        )
+        for node, etype in (
+            (pnode, EntityType.PERSON),
+            (vnode, EntityType.VEHICLE),
+        ):
+            mention_id = uuid.uuid5(
+                uuid.NAMESPACE_URL, f"manual-de:{edge_id}:{document_id}:{node.id}"
+            ).hex
+            self._manual_mention_ids.add(mention_id)
+            self._mentions[mention_id] = KgEntityMention(
+                mention_id=mention_id,
+                tenant_id=tenant_id,
+                canonical_entity_id=node.id,
+                document_id=document_id,
+                chunk_id=None,
+                entity_type=etype,
+                normalized_value=node.normalized_value,
+            )
+        link = DocumentKgLink(
+            id=edge_id,
+            document_id=document_id,
+            person_id=pnode.id,
+            person_label=person_surface,
+            vehicle_id=vnode.id,
+            vehicle_label=str(vnode.display_name or vnode.normalized_value),
+            plate=vehicle_plate_label or str(vnode.display_name or vnode.normalized_value),
+            vin=str(vnode.metadata["vin"]) if vnode.metadata.get("vin") else None,
+            predicate=pred,
+            predicate_label=MANUAL_DOC_PREDICATES[pred],
+        )
+        self._manual_links[(tenant_id, document_id, edge_id)] = link
+        self._recompute_edge_evidence(edge_id)
+        return link.model_copy(deep=True)
+
+    def _store_manual_vehicle(
+        self, base: KgEntity, metadata: dict[str, Any], display_name: str | None
+    ) -> None:
+        self._entities[base.id] = base.model_copy(
+            update={"metadata": metadata, "display_name": display_name}, deep=True
+        )
+        self._touch_kg()
+
+    def _store_plate_aliases(self, tenant_id: str, vehicle_id: str, plate: str) -> None:
+        for alias_key, _surface in plate_alias_pairs(plate):
+            self._aliases[(tenant_id, "VEHICLE", alias_key)] = vehicle_id
+
+    def _recompute_edge_evidence(self, edge_id: str) -> None:
+        edge = self._edges.get(edge_id)
+        if edge is not None:
+            count = sum(1 for p in self._provenance.values() if p.edge_id == edge_id)
+            self._edges[edge_id] = edge.model_copy(update={"evidence_count": count})
+
+    def list_manual_doc_links(self, tenant_id: str, document_id: str) -> list[DocumentKgLink]:
+        return sorted(
+            (
+                link.model_copy(deep=True)
+                for (tid, did, _eid), link in self._manual_links.items()
+                if tid == tenant_id and did == document_id
+            ),
+            key=lambda link: link.id,
+        )
+
+    def delete_manual_doc_link(self, tenant_id: str, document_id: str, link_id: str) -> bool:
+        self._touch_kg()
+        key = (tenant_id, document_id, link_id)
+        link = self._manual_links.get(key)
+        if link is None:
+            return False
+        edge = self._edges.get(link_id)
+        if edge is None or edge.metadata.get("source") != "manual":
+            self._manual_links.pop(key, None)
+            return True
+        prov_id = uuid.uuid5(uuid.NAMESPACE_URL, f"manual-prov:{link_id}:{document_id}").hex
+        self._provenance.pop(prov_id, None)
+        dead_mentions = [
+            mid
+            for mid in self._manual_mention_ids
+            if mid in self._mentions
+            and self._mentions[mid].document_id == document_id
+            and self._mentions[mid].canonical_entity_id in (link.person_id, link.vehicle_id)
+        ]
+        for mid in dead_mentions:
+            self._mentions.pop(mid, None)
+            self._manual_mention_ids.discard(mid)
+        self._manual_links.pop(key, None)
+        if not any(p.edge_id == link_id for p in self._provenance.values()):
+            self._edges.pop(link_id, None)
+        else:
+            self._recompute_edge_evidence(link_id)
+        return True
 
     def edges_for_entity(self, tenant_id: str, entity_id: str) -> list[KgEdge]:
         return [

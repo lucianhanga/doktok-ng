@@ -67,13 +67,40 @@ def test_attachment_disposition(tmp_path: Path) -> None:
     assert resp.headers["content-disposition"].startswith("attachment")
 
 
-def test_normalized_variant_missing_is_404(tmp_path: Path) -> None:
+def test_normalized_variant_missing_falls_back_to_original(tmp_path: Path) -> None:
     (tmp_path / "original.txt").write_text("x", encoding="utf-8")
-    # metadata has no system_document -> normalized not available
+    # metadata has no system_document -> graceful fallback to original bytes (#1160), never 404.
     resp = _client(str(tmp_path)).get(
         "/api/v1/documents/d1/file?variant=normalized", headers=_auth()
     )
-    assert resp.status_code == 404
+    assert resp.status_code == 200
+    assert resp.text == "x"
+
+
+def test_normalized_missing_file_on_disk_falls_back_and_pdf_extension_renamed(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "original.jpg").write_bytes(b"scan-bytes")
+    (tmp_path / "normalized").mkdir()
+    (tmp_path / "normalized" / "searchable.pdf").write_bytes(b"%PDF-searchable")
+    doc_dir = tmp_path
+    c = _client(
+        str(doc_dir),
+        metadata={"original": "original.jpg", "system_document": "normalized/searchable.pdf"},
+    )
+    # Patch original filename/detected_mime to a .jpg scan via metadata-driven original path:
+    ok = c.get(
+        "/api/v1/documents/d1/file?variant=normalized&disposition=attachment", headers=_auth()
+    )
+    assert ok.status_code == 200
+    assert ok.content == b"%PDF-searchable"
+    assert ok.headers["content-type"].startswith("application/pdf")
+
+    # Now remove normalized file on disk -> falls back to original.jpg bytes with image mime:
+    (tmp_path / "normalized" / "searchable.pdf").unlink()
+    fb = c.get("/api/v1/documents/d1/file?variant=normalized", headers=_auth())
+    assert fb.status_code == 200
+    assert fb.content == b"scan-bytes"
 
 
 def test_unknown_document_is_404(tmp_path: Path) -> None:

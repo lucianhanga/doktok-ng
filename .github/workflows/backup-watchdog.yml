@@ -43,4 +43,15 @@ jobs:
               echo "$leg fresh: ${age}s"
             fi
           done
+          # pgbackrest base backup health is tracked separately from WAL age.
+          base_ok="$(echo "$m" | awk '$1=="doktok_backup_pg_base_backup_ok"{print int($2)}')"
+          if [ -z "$base_ok" ]; then
+            echo "::error::no metric for pg_base_backup_ok"; fail=1
+          elif [ "$base_ok" -ne 1 ]; then
+            echo "::error::pg base backup unhealthy (doktok_backup_pg_base_backup_ok=$base_ok)"; fail=1
+          fi
+          base_age="$(echo "$m" | awk '$1=="doktok_backup_pg_base_backup_age_seconds"{print int($2)}')"
+          if [ -n "$base_age" ] && [ "$base_age" -gt 10800 ]; then
+            echo "::error::pg base backup STALE: ${base_age}s (max 10800s)"; fail=1
+          fi
           exit "$fail"

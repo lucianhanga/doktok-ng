@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     # (>5 group docs & >70% survivor share), every change audited in Activity.
     kg_auto_merge: bool = True
     kg_auto_merge_interval_seconds: float = 60.0
+    # Worker token-prefix alias folding (DOKTOK_KG_ALIAS_FOLD): disabled by default (#1206).
+    # Even when enabled, folds are non-PERSON only and run reversibly via merge_entities.
+    kg_alias_fold: bool = False
     chat_deep_retrieve_k: int = 30
     chat_deep_cr_min_score: float = 0.25
     chat_agentic_max_tool_rounds: int = 4

@@ -333,6 +333,68 @@ def _score_person_pair(
     return None
 
 
+def _pair_token_context(
+    a: KgEntity, b: KgEntity
+) -> tuple[CleanPersonName, CleanPersonName, frozenset[str], frozenset[str], PersonVocab]:
+    cleans = [clean_person_name(a.normalized_value), clean_person_name(b.normalized_value)]
+    vocab = build_person_vocab(cleans, [a, b])
+    ta = frozenset(_expand_tokens(set(cleans[0].sort_key.split()), vocab.freq)[0])
+    tb = frozenset(_expand_tokens(set(cleans[1].sort_key.split()), vocab.freq)[0])
+    return cleans[0], cleans[1], ta, tb, vocab
+
+
+def _is_digit_ocr_confusable(x: str, y: str) -> bool:
+    """Same-length token pair differing ONLY by digit/letter OCR confusions (1/l, 1/i, 0/o)."""
+    if x == y or len(x) != len(y):
+        return False
+    confusable_sets = (frozenset({"l", "1"}), frozenset({"i", "1"}), frozenset({"o", "0"}))
+    for cx, cy in zip(x.casefold(), y.casefold(), strict=True):
+        if cx != cy and not any({cx, cy} <= grp for grp in confusable_sets):
+            return False
+    return True
+
+
+def _family_tokens(clean: CleanPersonName) -> set[str]:
+    return {t for t in (clean.family_name or "").casefold().replace("-", " ").split() if t}
+
+
+def qualifies_for_tier_a_auto_unite(a: KgEntity, b: KgEntity, method: str, score: float) -> bool:
+    """Pure: may this suggestion be auto-united deterministically (Tier A), or go to review?
+
+    Keeps ``score_pair`` review recall intact while keeping auto-unite high-precision (#1206):
+      - ``token_set`` (score 1.0): exact expanded clean token sets -> safe.
+      - ``token_subset`` (0.85): proper subset on the smaller side with NO short initial tokens
+        (``len(tok) <= 2``); unambiguous-target guard is enforced by the planner.
+      - ``ocr_typo`` at score 0.82 ONLY (the unequal-cardinality 0.78 branch is review-only):
+        either a pure digit/letter OCR-confusable substitution (``corne1ia``/``cornelia``) or a
+        surname-position token difference (``Cotirlea``/``Cortirlea``). Given-name-position
+        edit-distance-1 differences (``alexandru``/``alexandra`` etc.) go to review instead.
+    """
+    _ca, _cb, ta, tb, _vocab = _pair_token_context(a, b)
+    if method == METHOD_TOKEN_SET:
+        return score >= 0.99 and ta == tb
+    if method == METHOD_TOKEN_SUBSET:
+        smaller, larger = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+        if len(smaller) < 2 or not smaller < larger:
+            return False
+        return not any(len(t) <= 2 for t in smaller)
+    if method == METHOD_OCR_TYPO:
+        if score < 0.80:
+            return False
+        rest_a, rest_b = ta - tb, tb - ta
+        if len(rest_a) != 1 or len(rest_b) != 1:
+            return False
+        x = next(iter(rest_a))
+        y = next(iter(rest_b))
+        if min(len(x), len(y)) < 4:
+            return False
+        if _is_digit_ocr_confusable(x, y):
+            return True
+        fam_a, fam_b = _family_tokens(_ca), _family_tokens(_cb)
+        return (x in fam_a and y in fam_b) or (y in fam_a and x in fam_b)
+    return False
+
+
 class PersonOcrCascade:
     """Blocked PERSON candidate generator over canonical KgEntity nodes (#969)."""
 
@@ -346,13 +408,9 @@ class PersonOcrCascade:
             or a.id == b.id
         ):
             return None
-        cleans = [clean_person_name(a.normalized_value), clean_person_name(b.normalized_value)]
-        vocab = build_person_vocab(cleans, [a, b])
-        ta = frozenset(_expand_tokens(set(cleans[0].sort_key.split()), vocab.freq)[0])
-        tb = frozenset(_expand_tokens(set(cleans[1].sort_key.split()), vocab.freq)[0])
-        # Rerun vocab with expanded tokens so concatenated pair still exposes given/surname counts.
+        ca, cb, ta, tb, vocab = _pair_token_context(a, b)
         return _score_person_pair(
-            ta, tb, cleans[0], cleans[1], a.normalized_value, b.normalized_value, vocab, threshold
+            ta, tb, ca, cb, a.normalized_value, b.normalized_value, vocab, threshold
         )
 
     def propose(

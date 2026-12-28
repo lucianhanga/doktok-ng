@@ -760,7 +760,6 @@ export function OverviewPanel({
   const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [, setLoading] = useState(false);
-  const pendingLoads = useRef(0);
   const [stats, setStats] = useState<Stats | null>(initialSnapshot?.stats ?? null);
   const [statsUpdatedAt, setStatsUpdatedAt] = useState<number | null>(initialSnapshot?.updatedAt ?? null);
   const [statsRefreshing, setStatsRefreshing] = useState(true);
@@ -828,25 +827,25 @@ export function OverviewPanel({
 
   const load = useCallback(() => {
     loadStats();
-    nextLoadId.current += 1;
-    const requestId = nextLoadId.current;
-    pendingLoads.current += 1;
+    const requestId = ++nextLoadId.current;
     setLoading(true);
-    Promise.all([
+    Promise.allSettled([
       fetchActivity(),
       fetchCategories(),
       fetchIngestionJobs(),
       fetchInflightDocuments(),
-    ])
-      .then(([a, c, j, d]) => {
-        setRefreshId(requestId);
-        setRecent(a.slice(0, 8));
-        setCategories(c);
-        setJobs(j);
+    ]).then(([a, c, j, d]) => {
+      if (requestId !== nextLoadId.current) return;
+      setRefreshId((cur) => Math.max(cur, requestId));
+      if (a.status === "fulfilled") setRecent(a.value.slice(0, 8));
+      if (c.status === "fulfilled") setCategories(c.value);
+      if (j.status === "fulfilled") setJobs(j.value);
+      if (d.status === "fulfilled") {
+        const nextDocs = d.value;
         const prevDocs = inflightRef.current;
-        inflightRef.current = d;
-        setInflightDocs(d);
-        const byId = new Map(d.map((x) => [x.document_id, x]));
+        inflightRef.current = nextDocs;
+        setInflightDocs(nextDocs);
+        const byId = new Map(nextDocs.map((x) => [x.document_id, x]));
         const now = Date.now();
         setDeparted((prev) => {
           const next = new Map(prev);
@@ -861,17 +860,11 @@ export function OverviewPanel({
           }
           return next;
         });
-        setError(null);
-      })
-      .catch((err: unknown) =>
-        setError(err instanceof Error ? err.message : "unknown error"),
-      )
-      .finally(() => {
-        pendingLoads.current = Math.max(0, pendingLoads.current - 1);
-        if (pendingLoads.current === 0) {
-          setLoading(false);
-        }
-      });
+      }
+      const failed = [a, c, j, d].find((r) => r.status === "rejected");
+      setError(failed ? (failed.reason instanceof Error ? failed.reason.message : "unknown error") : null);
+      setLoading(false);
+    });
   }, [loadStats]);
   const upload = useDocumentUpload({ onUploaded: handleUploaded });
 

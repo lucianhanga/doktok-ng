@@ -1248,3 +1248,104 @@ test("Overview Simple Option A: Chat & Favorites tiles call handlers, Search/His
   expect(container.querySelector(".ov-refresh-mini")).toBeNull();
   expect(container.querySelector(".ov-meta-row")).toBeNull();
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test("overlapping loads apply only the latest response and keep partial results on leg failure", async () => {
+  stubFakeXhr();
+  type Leg = "audit" | "categories" | "jobs" | "inflight";
+  const pending: Record<Leg, Array<ReturnType<typeof deferred<Response>>>> = {
+    audit: [],
+    categories: [],
+    jobs: [],
+    inflight: [],
+  };
+  const legFor = (url: string): Leg | null => {
+    if (url.includes("/api/v1/audit")) return "audit";
+    if (url.includes("/api/v1/categories")) return "categories";
+    if (url.includes("/api/v1/ingestion/jobs")) return "jobs";
+    if (url.includes("/api/v1/features/inflight")) return "inflight";
+    return null;
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/stats")) {
+        return Promise.resolve(new Response(JSON.stringify(EMPTY_STATS), { status: 200 }));
+      }
+      const leg = legFor(url);
+      if (!leg) return Promise.resolve(new Response("[]", { status: 200 }));
+      const d = deferred<Response>();
+      pending[leg].push(d);
+      return d.promise;
+    }),
+  );
+
+  const job = (id: string, name: string) => ({
+    id,
+    source_path: `/i/${name}`,
+    status: "processing",
+    document_id: null,
+    started_at: null,
+  });
+  const ev = (id: string, filename: string) => ({
+    id,
+    event_type: "document.activated",
+    actor: "worker",
+    document_id: `doc-${id}`,
+    job_id: null,
+    timestamp: "2026-06-10T00:00:00Z",
+    metadata: {},
+    doc_filename: filename,
+  });
+
+  render(<OverviewPanel mode="advanced" />);
+  await waitFor(() => expect(pending.jobs).toHaveLength(1));
+
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(pending.jobs).toHaveLength(2));
+
+  // Newer load (round index 1) resolves first.
+  await act(async () => {
+    pending.jobs[1].resolve(new Response(JSON.stringify([job("j2", "fresh.pdf")]), { status: 200 }));
+    pending.audit[1].resolve(new Response(JSON.stringify([ev("e2", "fresh-event.pdf")]), { status: 200 }));
+    pending.categories[1].resolve(new Response(JSON.stringify([{ name: "FreshCat", document_count: 2 }]), { status: 200 }));
+    pending.inflight[1].resolve(new Response("[]", { status: 200 }));
+  });
+  await waitFor(() => expect(screen.getByText("fresh.pdf")).toBeInTheDocument());
+  expect(screen.getByText("fresh-event.pdf")).toBeInTheDocument();
+
+  // Older load (round index 0) resolves after -> must be ignored completely.
+  await act(async () => {
+    pending.jobs[0].resolve(new Response(JSON.stringify([job("j1", "stale.pdf")]), { status: 200 }));
+    pending.audit[0].resolve(new Response(JSON.stringify([ev("e1", "stale-event.pdf")]), { status: 200 }));
+    pending.categories[0].resolve(new Response(JSON.stringify([]), { status: 200 }));
+    pending.inflight[0].resolve(new Response("[]", { status: 200 }));
+  });
+  expect(screen.queryByText("stale.pdf")).toBeNull();
+  expect(screen.queryByText("stale-event.pdf")).toBeNull();
+  expect(screen.getByText("fresh.pdf")).toBeInTheDocument();
+  expect(screen.getByText("fresh-event.pdf")).toBeInTheDocument();
+
+  // Round 3: jobs leg rejects -> prior jobs stay visible while other legs update.
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(pending.jobs).toHaveLength(3));
+  await act(async () => {
+    pending.jobs[2].reject(new Error("jobs boom"));
+    pending.audit[2].resolve(new Response(JSON.stringify([ev("e3", "third-event.pdf")]), { status: 200 }));
+    pending.categories[2].resolve(new Response(JSON.stringify([]), { status: 200 }));
+    pending.inflight[2].resolve(new Response("[]", { status: 200 }));
+  });
+  await waitFor(() => expect(screen.getByText("third-event.pdf")).toBeInTheDocument());
+  expect(screen.getByText("fresh.pdf")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("jobs boom");
+});

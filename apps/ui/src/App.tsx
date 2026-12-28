@@ -149,12 +149,35 @@ export default function App() {
   // Simple/advanced UI detail level (#848): persisted, simple is the default.
   const [uiMode, setUiMode] = useState<UiMode>(loadUiMode);
   const [openDoc, setOpenDoc] = useState<string | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const savedListScrollRef = useRef(0);
   // Hardware/system Back closes an open document detail before changing tabs or leaving the app (#1120).
   const closeOpenDocLayer = useBackLayer(openDoc !== null, () => setOpenDoc(null), "doc-detail");
   const [docsFilterLink, setDocsFilterLink] = useState<{
     preset: import("./documentsState").DocumentsFilterPreset;
     nonce: number;
   } | null>(null);
+  const docsFilterKey = docsFilterLink?.nonce ?? 0;
+  const prevNavRef = useRef({ view, docsFilterKey, openDoc });
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    const prev = prevNavRef.current;
+    prevNavRef.current = { view, docsFilterKey, openDoc };
+    const unchanged = prev.view === view && prev.docsFilterKey === docsFilterKey && prev.openDoc === openDoc;
+    if (unchanged) return;
+    let target = 0;
+    if (prev.openDoc === null && openDoc !== null) {
+      savedListScrollRef.current = main.scrollTop;
+    } else if (prev.openDoc !== null && openDoc === null && prev.view === view) {
+      target = savedListScrollRef.current;
+    }
+    main.scrollTop = target;
+    const raf = requestAnimationFrame(() => {
+      main.scrollTop = target;
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [view, docsFilterKey, openDoc]);
   // Unread badge on the Chat tab: set when a backgrounded answer finishes off-tab, cleared on visit.
   const [chatUnread, setChatUnread] = useState(false);
   // Incremented by the Simple Overview Chat tile so the kept-mounted ChatPanel starts a new thread.
@@ -290,7 +313,7 @@ export default function App() {
         {onOverview && <OverviewHeaderBurndown busy={overviewStatsBusy} />}
       </header>
 
-      <main className="app-main">
+      <main className="app-main" ref={mainRef}>
         <div className="app-inner">
           {openDoc && (
             <DocumentDetail

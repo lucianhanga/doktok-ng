@@ -776,3 +776,68 @@ test("hardware Back closes an open DocumentDetail in-app without leaving its tab
   expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText("d2.pdf")).toBeVisible();
 });
+
+test("app-main resets scroll on preset drill-down, saves on open doc and restores on Back", async () => {
+  localStorage.clear();
+  localStorage.setItem("doktok-ui-mode", '"advanced"');
+  localStorage.setItem("doktok.docs.ui", JSON.stringify({ version: 2, view: "list" }));
+  window.history.replaceState(null, "", "#/documents");
+  const docs = Array.from({ length: 20 }, (_, index) => ({
+    id: `d${index}`,
+    original_filename: `d${index}.pdf`,
+    detected_mime: "application/pdf",
+    title: null,
+    status: "active",
+    created_at: "2026-06-10T00:00:00Z",
+    metadata: {},
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/documents/d0/detail") {
+        return new Response(JSON.stringify({
+          document: docs[0],
+          features: [],
+          categories: [],
+          entities: { total: 0, by_type: [], top: [] },
+          content: { length: 0, excerpt: "" },
+          recent_activity: [],
+        }), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/documents?")) {
+        return new Response(JSON.stringify({ items: docs, total: docs.length, next_cursor: null }), { status: 200 });
+      }
+      if (url.includes("/health")) return new Response(JSON.stringify(HEALTH), { status: 200 });
+      if (url.includes("/api/v1/stats")) {
+        return new Response(JSON.stringify({ documents: 0, jobs: {}, entities: 0 }), { status: 200 });
+      }
+      return new Response("[]", { status: 200 });
+    }),
+  );
+
+  const { container } = render(<App />);
+  await screen.findByRole("button", { name: "d0.pdf" });
+  const main = container.querySelector("main.app-main") as HTMLElement;
+  expect(main).not.toBeNull();
+
+  main.scrollTop = 480;
+  fireEvent.click(screen.getByRole("button", { name: "d0.pdf" }));
+  await screen.findByRole("heading", { name: /d0\.pdf/ });
+  await waitFor(() => expect(main.scrollTop).toBe(0));
+
+  main.scrollTop = 150;
+  fireEvent.click(await screen.findByRole("button", { name: /Back to documents/ }));
+  await waitFor(() => expect(screen.queryByRole("heading", { name: /d0\.pdf/ })).toBeNull());
+  await waitFor(() => expect(main.scrollTop).toBe(480));
+
+  main.scrollTop = 720;
+  fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+  await waitFor(() => expect(window.location.hash).toBe("#/overview"));
+  await waitFor(() => expect(main.scrollTop).toBe(0));
+
+  main.scrollTop = 640;
+  fireEvent.click(await screen.findByRole("button", { name: /Failed: \d+/ }));
+  await waitFor(() => expect(window.location.hash).toBe("#/documents"));
+  await waitFor(() => expect(main.scrollTop).toBe(0));
+});

@@ -51,7 +51,9 @@ def test_alias_pass_folds_and_repoints_mentions() -> None:
 
     canonical = canonical_entity_id(tenant, "ORG", MNET_FULL)
     assert kg.get_entity(tenant, canonical) is not None
-    assert kg.get_entity(tenant, canonical_entity_id(tenant, "ORG", MNET)) is None  # alias gone
+    # Alias node row is KEPT (never hard-deleted) with canonical_id pointing at canonical (#1206).
+    folded = kg.get_entity(tenant, canonical_entity_id(tenant, "ORG", MNET))
+    assert folded is not None and folded.id == canonical
     # Both documents' mentions now resolve to the single canonical node.
     assert {m.document_id for m in kg.mentions_for_entity(tenant, canonical)} == {"d1", "d2"}
 

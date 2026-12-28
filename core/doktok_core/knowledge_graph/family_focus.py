@@ -130,8 +130,10 @@ def focus_matches_entity(
     """Match a focus entry to a candidate node by linked identity or by name variants."""
     if entity.entity_type != EntityType.PERSON:
         return False
-    if entry.entity_id and (entity.id == entry.entity_id or entity.id in resolved_ids):
-        return True
+    if entry.entity_id:
+        # A linked focus entry matches ONLY its linked identity (or resolved canonical id) —
+        # never fall back to fuzzy label matching against a different node (#1206).
+        return entity.id == entry.entity_id or entity.id in resolved_ids
     return name_matches_focus(entry.label, [entity.display_name or "", entity.normalized_value])
 
 

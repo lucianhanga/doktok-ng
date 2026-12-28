@@ -18,6 +18,7 @@ Survivorship & safety design (MDM / entity-resolution best practices):
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from doktok_contracts.ports import (
 from doktok_contracts.schemas import AuditEventType, EntityType, KgEntity, KgMergeSuggestion
 
 from doktok_core.audit.logger import record_activity
+from doktok_core.entities.ner import normalize_entity_name
 from doktok_core.knowledge_graph.adjudication import adjudicate_suggestions
 from doktok_core.knowledge_graph.entity_resolution import (
     METHOD_TOKEN_SET,
@@ -38,12 +40,18 @@ from doktok_core.knowledge_graph.entity_resolution import (
     merge_adjudication_pair_key,
 )
 from doktok_core.knowledge_graph.hygiene import plan_org_duplicate_folds
-from doktok_core.knowledge_graph.person_match import METHOD_OCR_TYPO, PersonOcrCascade
+from doktok_core.knowledge_graph.person_match import (
+    METHOD_OCR_TYPO,
+    PersonOcrCascade,
+    qualifies_for_tier_a_auto_unite,
+)
 from doktok_core.knowledge_graph.person_name import (
     best_person_display_label,
     clean_person_name,
     entity_display_label,
 )
+
+logger = logging.getLogger("doktok.kag.resolver")
 
 TIER_B_MIN_CONFIDENCE = 0.90
 
@@ -154,23 +162,38 @@ def plan_person_merges(
     by_id = {e.id: e for e in nodes}
     sugs = PersonOcrCascade().propose(nodes, threshold=0.6, limit=25000)
 
-    uf = _UF()
-    for n in nodes:
-        uf.find(n.id)
-
     tier_a_sugs: list[KgMergeSuggestion] = []
     subset_edges: list[KgMergeSuggestion] = []
     review_pool: list[KgMergeSuggestion] = []
     ntok = {n.id: len(clean_person_name(n.normalized_value).sort_key.split()) for n in nodes}
 
+    safe_cache: dict[tuple[str, str, str, float], bool] = {}
+
+    def tier_a_safe(s: KgMergeSuggestion) -> bool:
+        key = (s.canonical_id, s.alias_id, s.method, s.score)
+        if key not in safe_cache:
+            a_ent, b_ent = by_id.get(s.canonical_id), by_id.get(s.alias_id)
+            safe_cache[key] = (
+                a_ent is not None
+                and b_ent is not None
+                and qualifies_for_tier_a_auto_unite(a_ent, b_ent, s.method, s.score)
+            )
+        return safe_cache[key]
+
     for s in sugs:
+        if s.alias_id not in by_id or s.canonical_id not in by_id:
+            continue
         pk = merge_adjudication_pair_key(s.canonical_value, s.alias_value)
         if pk in rejected_keys:
             continue
-        if s.method == METHOD_TOKEN_SET or (s.method == METHOD_OCR_TYPO and s.score >= 0.78):
-            tier_a_sugs.append(s)
-        elif s.method == METHOD_TOKEN_SUBSET:
-            subset_edges.append(s)
+        if s.method in (METHOD_TOKEN_SET, METHOD_OCR_TYPO, METHOD_TOKEN_SUBSET):
+            if tier_a_safe(s):
+                if s.method == METHOD_TOKEN_SUBSET:
+                    subset_edges.append(s)
+                else:
+                    tier_a_sugs.append(s)
+            else:
+                review_pool.append(s)
         else:
             review_pool.append(s)
 
@@ -179,11 +202,8 @@ def plan_person_merges(
     small_of: dict[int, tuple[str, str]] = {}
     for idx, s in enumerate(subset_edges):
         a_id, b_id = s.canonical_id, s.alias_id
-        if a_id not in by_id or b_id not in by_id:
-            continue
         smaller_id, larger_id = (a_id, b_id) if ntok[a_id] < ntok[b_id] else (b_id, a_id)
         if ntok[a_id] == ntok[b_id]:
-            # Equal token count cannot be a proper subset (defensive).
             review_pool.append(s)
             continue
         small_of[idx] = (smaller_id, larger_id)
@@ -195,9 +215,6 @@ def plan_person_merges(
             continue
         smaller_id, larger_id = target
         siblings = small_targets.get(smaller_id, {larger_id})
-        # Unambiguous when every subset target is a compatible variant of the same person (e.g.
-        # 'viviana cornelia cotirlea' and its noisy 'vornolia' twin). If two targets conflict with
-        # each other (two distinct middle names / identities), human/LLM review is required.
         compatible = all(
             other == larger_id or cas.score_pair(by_id[larger_id], by_id[other]) is not None
             for other in siblings
@@ -207,31 +224,63 @@ def plan_person_merges(
         else:
             review_pool.append(s)
 
-    node_best_tier_a: dict[str, tuple[float, str]] = {}
+    # Candidate UF edges sorted deterministically: Tier A first, then accepted Tier B; score desc.
+    candidate_edges: list[tuple[int, float, str, str, str]] = []
     for s in tier_a_sugs:
-        if s.alias_id not in by_id or s.canonical_id not in by_id:
-            continue
-        uf.union(s.alias_id, s.canonical_id)
-        for nid in (s.alias_id, s.canonical_id):
-            prev = node_best_tier_a.get(nid)
-            if prev is None or s.score > prev[0]:
-                node_best_tier_a[nid] = (s.score, s.method)
-
+        candidate_edges.append((0, -s.score, s.canonical_id, s.alias_id, s.method))
     tier_b_touched: set[str] = set()
-    node_tier_b_method: dict[str, tuple[float, str]] = {}
     for s in accepted_tier_b:
         if s.alias_id not in by_id or s.canonical_id not in by_id:
             continue
         pk = merge_adjudication_pair_key(s.canonical_value, s.alias_value)
         if pk in rejected_keys:
             continue
-        uf.union(s.alias_id, s.canonical_id)
+        lbl = f"{s.method}_llm"
+        candidate_edges.append((1, -s.score, s.canonical_id, s.alias_id, lbl))
         tier_b_touched.update((s.alias_id, s.canonical_id))
-        for nid in (s.alias_id, s.canonical_id):
-            prev = node_tier_b_method.get(nid)
-            lbl = f"{s.method}_llm"
-            if prev is None or s.score > prev[0]:
-                node_tier_b_method[nid] = (s.score, lbl)
+    candidate_edges.sort(key=lambda e: (e[0], e[1], e[2], e[3]))
+
+    # Map rejected pair keys (normalized name pairs) to node-id adjacency for O(1) lookups.
+    norm_to_ids: dict[str, list[str]] = {}
+    for n in nodes:
+        norm_to_ids.setdefault(normalize_entity_name(n.normalized_value), []).append(n.id)
+    rejected_neighbors: dict[str, set[str]] = {}
+    for rk in rejected_keys:
+        if "\x1f" not in rk:
+            continue
+        lo, hi = rk.split("\x1f", 1)
+        for u in norm_to_ids.get(lo, ()):
+            for v in norm_to_ids.get(hi, ()):
+                if u != v:
+                    rejected_neighbors.setdefault(u, set()).add(v)
+                    rejected_neighbors.setdefault(v, set()).add(u)
+
+    uf = _UF()
+    comp_members: dict[str, set[str]] = {}
+    for n in nodes:
+        uf.find(n.id)
+        comp_members[n.id] = {n.id}
+
+    pair_edge_info: dict[tuple[str, str], tuple[float, str]] = {}
+    tree_adj: dict[str, list[tuple[str, float, str]]] = {}
+    for _rank, neg_score, c_id, a_id, method_label in candidate_edges:
+        pk_pair = (min(c_id, a_id), max(c_id, a_id))
+        if pk_pair not in pair_edge_info:
+            pair_edge_info[pk_pair] = (-neg_score, method_label)
+        ru, rv = uf.find(c_id), uf.find(a_id)
+        if ru == rv:
+            continue
+        set_u, set_v = comp_members[ru], comp_members[rv]
+        # Never let a transitive bridge union two components that contain a rejected pair.
+        if any(nb in set_v for x in set_u for nb in rejected_neighbors.get(x, ())):
+            continue
+        uf.union(c_id, a_id)
+        new_root = uf.find(c_id)
+        comp_members.pop(ru, None)
+        comp_members.pop(rv, None)
+        comp_members[new_root] = set_u | set_v
+        tree_adj.setdefault(c_id, []).append((a_id, -neg_score, method_label))
+        tree_adj.setdefault(a_id, []).append((c_id, -neg_score, method_label))
 
     components: dict[str, list[str]] = {}
     for nid in uf.parent:
@@ -248,13 +297,30 @@ def plan_person_merges(
         members = [by_id[mid] for mid in members_ids]
         root = pick_canonical_person(members, support)
         root_labels[root.id] = _display_label(root)
+
+        # BFS over the spanning tree actually used for unions to label bridged members truthfully.
+        path_edge: dict[str, tuple[float, str]] = {}
+        queue = [root.id]
+        seen_bfs = {root.id}
+        while queue:
+            cur = queue.pop(0)
+            for nb, sc, meth in tree_adj.get(cur, ()):
+                if nb not in seen_bfs:
+                    seen_bfs.add(nb)
+                    path_edge[nb] = (sc, meth)
+                    queue.append(nb)
+
         aliases = [m for m in members if m.id != root.id]
         actions_for_cluster: list[PlanMerge] = []
         for alias_n in sorted(aliases, key=lambda m: m.id):
-            if alias_n.id in node_best_tier_a:
-                score, method = node_best_tier_a[alias_n.id]
+            root_pk = merge_adjudication_pair_key(root.normalized_value, alias_n.normalized_value)
+            if root_pk in rejected_keys:
+                continue
+            pk_pair = (min(root.id, alias_n.id), max(root.id, alias_n.id))
+            if pk_pair in pair_edge_info:
+                score, method = pair_edge_info[pk_pair]
             else:
-                score, method = node_tier_b_method.get(alias_n.id, (0.0, "adjudicated"))
+                score, method = path_edge.get(alias_n.id, (0.0, "adjudicated"))
             item = PlanMerge(
                 canonical_id=root.id,
                 alias_id=alias_n.id,
@@ -265,6 +331,8 @@ def plan_person_merges(
             actions_for_cluster.append(item)
         for mid in members_ids:
             final_roots[mid] = root.id
+        if not actions_for_cluster:
+            continue
         methods = tuple(sorted({a.method for a in actions_for_cluster}))
         has_tier_b = bool(set(members_ids) & tier_b_touched)
         clusters.append(
@@ -321,15 +389,20 @@ def cluster_group_docs(cl: ResolutionCluster) -> int:
     return cl.canonical_docs + sum(cl.alias_docs)
 
 
+_AUTO_UNITE_SAFE_METHODS = frozenset({"token_set", "token_subset", "ocr_typo"})
+
+
 def qualifies_for_auto_unite(
     cl: ResolutionCluster,
     *,
     min_docs_exclusive: int = AUTO_UNITE_MIN_TOTAL_DOCS_EXCLUSIVE,
     min_share_exclusive: float = AUTO_UNITE_MIN_SURVIVOR_SHARE_EXCLUSIVE,
 ) -> bool:
-    """Group docs > min_docs_exclusive and suggested survivor share > min_share_exclusive."""
+    """Group docs > min_docs_exclusive, survivor share > min_share_exclusive, Tier A methods."""
     total_docs = cluster_group_docs(cl)
     if total_docs <= min_docs_exclusive or total_docs <= 0 or not cl.alias_ids:
+        return False
+    if not cl.methods or any(m not in _AUTO_UNITE_SAFE_METHODS for m in cl.methods):
         return False
     return (cl.canonical_docs / total_docs) > min_share_exclusive
 
@@ -338,6 +411,7 @@ def qualifies_for_auto_unite(
 class AutoUniteSummary:
     merged_groups: int
     merged_aliases: int
+    failed_groups: int = 0
 
 
 def _fold_auto_unite_cluster(
@@ -393,75 +467,144 @@ def run_auto_unite_pass(
     clusters can run their own).
     """
     initial = run_person_resolution(kg, tenant_id, apply=False)
-    candidates = [
-        cl
-        for cl in initial.clusters
-        if qualifies_for_auto_unite(
-            cl,
-            min_docs_exclusive=min_docs_exclusive,
-            min_share_exclusive=min_survivor_share_exclusive,
-        )
-    ][:max_groups_per_run]
+
+    def sort_key(cl: ResolutionCluster) -> tuple[float, int, str]:
+        total = cluster_group_docs(cl)
+        share = cl.canonical_docs / total if total else 0.0
+        return (-share, -total, cl.canonical_id)
+
+    candidates = sorted(
+        (
+            cl
+            for cl in initial.clusters
+            if qualifies_for_auto_unite(
+                cl,
+                min_docs_exclusive=min_docs_exclusive,
+                min_share_exclusive=min_survivor_share_exclusive,
+            )
+        ),
+        key=sort_key,
+    )[:max_groups_per_run]
+
+    entities = list(kg.list_entities(tenant_id))
+    by_id = {e.id: e for e in entities}
+    rejected_fn = getattr(kg, "rejected_pair_keys", None)
+    rejected = set(rejected_fn(tenant_id)) if callable(rejected_fn) else set()
+    cas = PersonOcrCascade()
 
     if on_progress is not None:
         on_progress(0, len(candidates))
     auto_groups = 0
     auto_aliases = 0
+    failed_groups = 0
     for index, cl in enumerate(candidates):
-        total_docs = cluster_group_docs(cl)
-        share = cl.canonical_docs / total_docs if total_docs else 0.0
-        member_entities = kg.get_entities(tenant_id, [cl.canonical_id, *cl.alias_ids])
-        best_label = (
-            best_person_display_label([entity_display_label(e) for e in member_entities])
-            or cl.canonical_label
-        )
-        merged = _fold_auto_unite_cluster(
-            kg, tenant_id, cl.canonical_id, list(cl.alias_ids), actor, best_label or None
-        )
-        if merged <= 0:
+        try:
+            can_ent = by_id.get(cl.canonical_id)
+            if can_ent is None:
+                continue
+            # Defense-in-depth: re-verify every alias has a direct Tier-A-safe pair with the
+            # survivor, is not rejected with the survivor (or other cluster members), and is root.
+            safe_alias_ids: list[str] = []
+            for aid in cl.alias_ids:
+                alias_ent = by_id.get(aid)
+                if alias_ent is None or (alias_ent.canonical_id not in (None, alias_ent.id)):
+                    continue
+                pk = merge_adjudication_pair_key(
+                    can_ent.normalized_value, alias_ent.normalized_value
+                )
+                if pk in rejected:
+                    continue
+                decision = cas.score_pair(can_ent, alias_ent)
+                if decision is None or not qualifies_for_tier_a_auto_unite(
+                    can_ent, alias_ent, decision[0], decision[1]
+                ):
+                    continue
+                safe_alias_ids.append(aid)
+
+            if not safe_alias_ids:
+                continue
+            member_ids = [can_ent.id, *safe_alias_ids]
+            if any(
+                merge_adjudication_pair_key(by_id[x].normalized_value, by_id[y].normalized_value)
+                in rejected
+                for i, x in enumerate(member_ids)
+                for y in member_ids[i + 1 :]
+            ):
+                continue
+
+            total_docs = cluster_group_docs(cl)
+            share = cl.canonical_docs / total_docs if total_docs else 0.0
+            previous_display_name = can_ent.display_name
+            member_entities = kg.get_entities(tenant_id, [cl.canonical_id, *safe_alias_ids])
+            best_label = (
+                best_person_display_label([entity_display_label(e) for e in member_entities])
+                or cl.canonical_label
+            )
+            merged = _fold_auto_unite_cluster(
+                kg, tenant_id, cl.canonical_id, safe_alias_ids, actor, best_label or None
+            )
+            if merged <= 0:
+                continue
+            canonical_ids_after = {e.id for e in kg.list_entities(tenant_id)}
+            applied_alias_ids = [
+                aid for aid in safe_alias_ids if aid not in canonical_ids_after
+            ] or safe_alias_ids
+            applied_labels = tuple(
+                by_id[aid].display_name or by_id[aid].normalized_value for aid in applied_alias_ids
+            )
+            auto_groups += 1
+            auto_aliases += merged
+            result = kg.get_entity(tenant_id, cl.canonical_id)
+            result_label = (
+                (result.display_name or result.normalized_value) if result else cl.canonical_label
+            )
+            if audit is not None:
+                record_activity(
+                    audit,
+                    tenant_id,
+                    AuditEventType.ENTITY_AUTO_MERGED,
+                    actor=actor,
+                    actor_kind=actor_kind,
+                    record_kind="entity",
+                    record_id=result.id if result else cl.canonical_id,
+                    description=(
+                        f'Auto-united {merged} variants into "{result_label}" '
+                        f"({total_docs} docs > {min_docs_exclusive}; "
+                        f"{share * 100:.1f}% survivor > "
+                        f"{round(min_survivor_share_exclusive * 100)}%)"
+                    ),
+                    details={
+                        "method": "auto_unite",
+                        "display_name": result_label,
+                        "previous_display_name": previous_display_name,
+                        "display_name_auto": True,
+                        "trigger": trigger,
+                        "canonical_id": result.id if result else cl.canonical_id,
+                        "canonical_label": result_label,
+                        "alias_ids": applied_alias_ids,
+                        "alias_labels": list(applied_labels),
+                        "total_docs": total_docs,
+                        "canonical_docs": cl.canonical_docs,
+                        "survivor_share": round(share, 4),
+                        "min_docs_exclusive": min_docs_exclusive,
+                        "min_survivor_share_exclusive": min_survivor_share_exclusive,
+                        "merged_count": merged,
+                        "reversible_via": "entity.split",
+                    },
+                )
+        except Exception:  # noqa: BLE001 - one failing group must never abort remaining groups
+            failed_groups += 1
+            logger.exception(
+                "auto-unite group failed for tenant %s canonical %s; continuing",
+                tenant_id,
+                cl.canonical_id,
+            )
+        finally:
             if on_progress is not None:
                 on_progress(index + 1, len(candidates))
-            continue
-        auto_groups += 1
-        auto_aliases += merged
-        result = kg.get_entity(tenant_id, cl.canonical_id)
-        result_label = (
-            (result.display_name or result.normalized_value) if result else cl.canonical_label
-        )
-        if audit is not None:
-            record_activity(
-                audit,
-                tenant_id,
-                AuditEventType.ENTITY_AUTO_MERGED,
-                actor=actor,
-                actor_kind=actor_kind,
-                record_kind="entity",
-                record_id=result.id if result else cl.canonical_id,
-                description=(
-                    f'Auto-united {merged} variants into "{result_label}" '
-                    f"({total_docs} docs > {min_docs_exclusive}; "
-                    f"{share * 100:.1f}% survivor > {round(min_survivor_share_exclusive * 100)}%)"
-                ),
-                details={
-                    "method": "auto_unite",
-                    "display_name": result_label,
-                    "trigger": trigger,
-                    "canonical_id": result.id if result else cl.canonical_id,
-                    "canonical_label": result_label,
-                    "alias_ids": list(cl.alias_ids),
-                    "alias_labels": list(cl.alias_labels),
-                    "total_docs": total_docs,
-                    "canonical_docs": cl.canonical_docs,
-                    "survivor_share": round(share, 4),
-                    "min_docs_exclusive": min_docs_exclusive,
-                    "min_survivor_share_exclusive": min_survivor_share_exclusive,
-                    "merged_count": merged,
-                    "reversible_via": "entity.split",
-                },
-            )
-        if on_progress is not None:
-            on_progress(index + 1, len(candidates))
-    return AutoUniteSummary(merged_groups=auto_groups, merged_aliases=auto_aliases)
+    return AutoUniteSummary(
+        merged_groups=auto_groups, merged_aliases=auto_aliases, failed_groups=failed_groups
+    )
 
 
 def _support_for(kg: KnowledgeGraphRepository, tenant_id: str) -> dict[str, tuple[int, int]]:
@@ -569,6 +712,13 @@ def run_person_resolution(
                         ]
                     )
             for item in plan.actions:
+                can_n, alias_n = by_id.get(item.canonical_id), by_id.get(item.alias_id)
+                if can_n is not None and alias_n is not None:
+                    pk = merge_adjudication_pair_key(
+                        can_n.normalized_value, alias_n.normalized_value
+                    )
+                    if pk in rejected:
+                        continue
                 ok = kg.merge_entities(
                     tenant_id,
                     item.canonical_id,

@@ -1035,9 +1035,9 @@ def merge_entity(
 ) -> KgEntity:
     """Fold ``body.alias_id`` into ``canonical_id``.
 
-    Returns 400 when the two ids are identical; 404 when either node is unknown for the tenant.
-    The merge is idempotent: re-merging an already-merged pair re-asserts state and returns the
-    canonical node. One ``entity.merged`` audit event is written per call.
+    Returns 400 when the two ids are identical; 404 when either node is unknown for the tenant;
+    409 when the merge is refused (e.g. cross entity_type). Re-merging a pair that already shares
+    the same canonical root is a 200 no-op and does NOT write a duplicate ``entity.merged`` audit.
     """
     if canonical_id == body.alias_id:
         raise HTTPException(
@@ -1052,7 +1052,7 @@ def merge_entity(
     alias = kg.get_entity(tenant.tenant_id, body.alias_id)
     if alias is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="alias entity not found")
-    kg.merge_entities(
+    ok = kg.merge_entities(
         tenant.tenant_id,
         canonical_id,
         body.alias_id,
@@ -1060,6 +1060,13 @@ def merge_entity(
         score=body.score,
         actor=actor_identity(tenant),
     )
+    if not ok:
+        if alias.id == canonical.id:
+            return canonical
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="merge was not applied (incompatible entity types or conflicting merge)",
+        )
     record_activity(
         audit,
         tenant.tenant_id,

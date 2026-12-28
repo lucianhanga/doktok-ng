@@ -247,3 +247,98 @@ def test_rebuild_repairs_wrong_page_text_overlay_even_without_size_savings(tmp_p
 
     again = rebuild_document(doc_dir, apply=False, skip_recent_seconds=0, repair_text=True)
     assert again.status == "skipped_text_ok"
+
+
+def test_old_page_gray_thumb_handles_alpha_pixmap_error_via_pil_fallback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import fitz
+    from doktok_modalities_files import searchable_rebuild as sr
+    from PIL import Image
+
+    doc_dir = tmp_path / "doc-alpha"
+    doc_dir.mkdir()
+    im = Image.new("RGBA", (200, 300), (200, 120, 50, 255))
+    png = tmp_path / "rgba.png"
+    im.save(png, format="PNG")
+    pdf = fitz.open()
+    page = pdf.new_page(width=200, height=300)
+    page.insert_image(page.rect, filename=str(png))
+    pdf_path = tmp_path / "doc.pdf"
+    pdf.save(str(pdf_path))
+    pdf.close()
+
+    doc = fitz.open(str(pdf_path))
+    real_pixmap = fitz.Pixmap
+
+    def fake_pixmap(*args, **kwargs):
+        if len(args) == 2 and args[1] == 0:
+            raise ValueError("cannot drop alpha for 'NULL' colorspace")
+        return real_pixmap(*args, **kwargs)
+
+    monkeypatch.setattr(fitz, "Pixmap", fake_pixmap)
+    got = sr._old_page_gray_thumb(doc, 0)
+    assert got is not None
+    thumb, aspect = got
+    assert thumb.size == sr.THUMB_SIZE
+    assert aspect == pytest.approx(200 / 300, abs=0.01)
+    doc.close()
+
+
+def test_repair_text_skips_legacy_old_char_ratio_but_still_checks_per_page_match(
+    tmp_path: Path,
+) -> None:
+    import fitz
+    from doktok_modalities_files import searchable_rebuild as sr
+
+    doc_dir = tmp_path / "dev" / "docs.active" / "doc-inflated"
+    (doc_dir / "normalized").mkdir(parents=True)
+    _, images = _make_scan_source(tmp_path)
+    (doc_dir / "original.pdf").write_bytes((tmp_path / "original.pdf").read_bytes())
+
+    # Build old searchable with inflated filler text and wrong page text:
+    out = fitz.open()
+    for im in images:
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=80)
+        np = out.new_page(width=im.width, height=im.height)
+        np.insert_image(np.rect, stream=buf.getvalue())
+        for k in range(25):
+            np.insert_text(
+                (20, 40 + k * 20),
+                "WRONGPAGE FILLER TEXT LONG LINE REPEATED",
+                fontsize=10,
+                render_mode=3,
+            )
+    target = doc_dir / "normalized" / "searchable.pdf"
+    out.save(str(target))
+    out.close()
+
+    entry_lines = []
+    for i, im in enumerate(images):
+        txt = f"Correct page {i} clean line"
+        entry_lines.append(
+            {
+                "page_number": i + 1,
+                "text": txt,
+                "width_px": im.width,
+                "height_px": im.height,
+                "lines": [{"text": txt, "bbox": [50, 200 + i * 100, 700, 240 + i * 100]}],
+            }
+        )
+    (doc_dir / "content.json").write_text(
+        json.dumps({"page_count": 2, "pages": entry_lines}), encoding="utf-8"
+    )
+
+    # Old ratio gate would reject (new text much shorter than inflated filler):
+    with fitz.open(str(target)) as old_doc:
+        ok_old, _, reason_old = sr.verify_candidate(old_doc, target.read_bytes(), len(old_doc))
+        assert ok_old  # same file passes ratio vs itself
+
+    res = rebuild_document(doc_dir, apply=True, skip_recent_seconds=0, repair_text=True)
+    assert res.status == "rebuilt", f"{res.status}: {res.detail}"
+    with fitz.open(str(target)) as out_doc:
+        for i in range(2):
+            t = " ".join(out_doc[i].get_text().split())
+            assert f"Correct page {i} clean line" in t
+            assert "WRONGPAGE" not in t

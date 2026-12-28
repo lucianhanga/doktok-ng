@@ -519,8 +519,12 @@ def validate_staged_upload(
         result.member_count = member_count
         result.total_bytes = total_bytes
     except (UnsafeArchiveError, tarfile.TarError, OSError) as exc:
+        # AES-CBC without MAC: a wrong passphrase has a ~1/256 chance of passing PKCS#7 padding,
+        # in which case openssl exits 0 and extraction fails on garbage bytes instead.
         detail = str(exc) if isinstance(exc, UnsafeArchiveError) else "archive is not a valid .tgz"
-        result.errors.append(detail)
+        result.errors.append(
+            f"could not decrypt or read archive (wrong passphrase or corrupt file): {detail}"
+        )
         if isinstance(exc, ManifestIntegrityError):
             m = exc.manifest
             result.app_version = m.app_version
@@ -542,7 +546,9 @@ def validate_staged_upload(
     try:
         manifest = _read_manifest(extracted)
     except ValueError as exc:
-        result.errors.append(str(exc))
+        result.errors.append(
+            f"could not decrypt/verify archive manifest (wrong passphrase or corrupt file): {exc}"
+        )
         _cleanup_extracted(sdir, plaintext)
         _write_validation(export_dir, staged_id, result)
         return result

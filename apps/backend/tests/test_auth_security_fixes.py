@@ -335,7 +335,7 @@ def test_concurrent_logins_never_exceed_memory_safe_cap(monkeypatch: pytest.Monk
 
     assert peak <= 2, f"peak concurrent scrypt verifications was {peak}, expected <= 2"
     assert set(codes) <= {200, 401, 429}
-    assert 401 in codes  # some verifications ran under the cap; overflow got 429, never hung
+    assert 200 in codes  # some verifications ran under the cap; overflow got 429, never hung
     # A sequential login after the burst runs without contention and succeeds.
     seq = client.post(
         "/api/v1/auth/login",

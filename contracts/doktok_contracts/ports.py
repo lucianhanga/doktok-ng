@@ -650,7 +650,7 @@ class ProjectionRequestRepository(Protocol):
         ...
 
     def claim_next(self) -> ProjectionRequest | None:
-        """Claim the oldest pending request across tenants (marks it running); None if none."""
+        """Claim the oldest pending request (or a stale running lease), marking it running."""
         ...
 
     def complete(self, request_id: str) -> None:
@@ -1348,12 +1348,10 @@ class KnowledgeGraphRepository(Protocol):
         ...
 
     def resolve_aliases(self, tenant_id: str, folds: list[AliasFold]) -> int:
-        """Apply alias folds transactionally under a per-tenant advisory lock; return the count.
+        """Apply alias folds reversibly under a per-tenant advisory lock; return merged count.
 
-        For each fold: record the alias mapping, re-point the alias node's mentions and edges
-        (merging any now-duplicate edge by moving its provenance and recomputing the count),
-        re-point any alias rows that targeted the folded node, then delete the folded node.
-        Idempotent: folds whose node is already gone are no-ops.
+        Routes each fold through lineage-backed ``merge_entities`` (the alias node is KEPT with
+        ``canonical_id`` set, never hard-deleted) and returns how many merges were applied.
         """
         ...
 
@@ -1389,8 +1387,8 @@ class KnowledgeGraphRepository(Protocol):
     ) -> bool:
         """Fold ``alias_id`` into ``canonical_id`` reversibly; True when a merge was applied.
 
-        Unlike ``resolve_aliases`` (which deletes the folded node), the alias node is KEPT with
-        ``canonical_id`` set, so ``split_entity`` can undo the merge. Re-points the alias's
+        The alias node is KEPT with ``canonical_id`` set, so ``split_entity`` can undo the merge.
+        Re-points the alias's
         mentions and edges onto the canonical (merging duplicate edges by moving provenance and
         recomputing evidence counts), records the alias's surface form in ``kg_entity_aliases``
         (so re-ingestion resolves straight to the canonical), flattens chains (nodes pointing at

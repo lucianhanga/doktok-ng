@@ -146,23 +146,23 @@ class PostgresLongTermMemoryStore:
         vector: list[float] | None = None,
         payload: dict[str, Any] | None = None,
     ) -> None:
+        # Always re-assert the row's owner scope_user_id inside the stored payload: callers often
+        # pass metadata payloads without user_id (or with a stale one), and _owned_hit reads
+        # payload['user_id'] (mirrors vector_insert and the InMemory store).
         with self._db.connection() as conn:
-            if vector is not None and payload is not None:
-                conn.execute(
-                    "UPDATE mem0_memories SET embedding=%s::vector, payload=%s "
-                    "WHERE id=%s AND tenant_id=%s",
-                    (to_vector_literal(vector), Json(payload), vector_id, tenant_id),
-                )
-            elif vector is not None:
-                conn.execute(
-                    "UPDATE mem0_memories SET embedding=%s::vector WHERE id=%s AND tenant_id=%s",
-                    (to_vector_literal(vector), vector_id, tenant_id),
-                )
-            elif payload is not None:
-                conn.execute(
-                    "UPDATE mem0_memories SET payload=%s WHERE id=%s AND tenant_id=%s",
-                    (Json(payload), vector_id, tenant_id),
-                )
+            conn.execute(
+                "UPDATE mem0_memories SET "
+                "embedding=COALESCE(%s::vector, embedding), "
+                "payload=jsonb_set(COALESCE(%s::jsonb, payload), '{user_id}', "
+                "to_jsonb(scope_user_id)) "
+                "WHERE id=%s AND tenant_id=%s",
+                (
+                    to_vector_literal(vector) if vector is not None else None,
+                    Json(payload) if payload is not None else None,
+                    vector_id,
+                    tenant_id,
+                ),
+            )
 
     def vector_delete(self, tenant_id: str, vector_id: str) -> None:
         with self._db.connection() as conn:
@@ -356,10 +356,10 @@ class PostgresLongTermMemoryStore:
         with self._db.connection() as conn:
             rows = conn.execute(
                 "SELECT role, content, name, created_at FROM ("
-                "  SELECT role, content, name, created_at, id FROM mem0_session_messages "
+                "  SELECT role, content, name, created_at, seq FROM mem0_session_messages "
                 "  WHERE tenant_id=%s AND session_scope=%s "
-                "  ORDER BY created_at DESC, id DESC LIMIT %s"
-                ") sub ORDER BY created_at ASC, id ASC",
+                "  ORDER BY seq DESC LIMIT %s"
+                ") sub ORDER BY seq ASC",
                 (tenant_id, session_scope, max(1, limit)),
             ).fetchall()
         return [

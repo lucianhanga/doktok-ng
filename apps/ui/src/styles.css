@@ -3944,6 +3944,16 @@ tr.row-selected {
   background: var(--accent, #4aa3ff);
   border-radius: 50%;
 }
+.chat-thread-failed {
+  flex: none;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--danger, #dc2626);
+}
+.chat-b-turn--failed .chat-turn-error {
+  margin: 0.4rem 0;
+  font-weight: 500;
+}
 .chat-thread-meta {
   flex-shrink: 0;
   font-size: 0.75rem;

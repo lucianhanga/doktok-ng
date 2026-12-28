@@ -50,13 +50,13 @@ class FakeRec implements SpeechRecognitionInstanceLike {
 
 function makeSession(overrides: Partial<ConstructorParameters<typeof VoiceDictationSession>[0]> = {}) {
   FakeRec.instances = [];
-  const events = { starts: 0, ends: [] as string[], updates: [] as string[], errors: [] as string[] };
+  const events = { starts: 0, ends: [] as string[], reasons: [] as string[], updates: [] as string[], errors: [] as string[] };
   const session = new VoiceDictationSession(
     { tag: "de-DE", restartDelayMs: 100, ctor: FakeRec, ...overrides },
     {
       onStart: () => { events.starts++; },
       onUpdate: (text) => { events.updates.push(text); },
-      onEnd: (text) => { events.ends.push(text); },
+      onEnd: (text, reason) => { events.ends.push(text); events.reasons.push(reason); },
       onError: (m) => { events.errors.push(m); },
     },
   );
@@ -110,7 +110,10 @@ describe("VoiceDictationSession", () => {
     expect(events.updates.at(-1)).toBe("Wann ist die Versicherung fällig? Und in welcher Höhe?");
 
     session.stop();
+    expect(events.ends).toEqual([]); // onEnd waits for recognition `end`
+    r1.onend?.();
     expect(events.ends).toEqual(["Wann ist die Versicherung fällig? Und in welcher Höhe?"]);
+    expect(events.reasons).toEqual(["stop"]);
     expect(events.ends).toHaveLength(1);
     vi.advanceTimersByTime(500);
     expect(FakeRec.instances).toHaveLength(2); // no restart after manual stop
@@ -162,10 +165,11 @@ describe("VoiceDictationSession silenceAutoStopMs", () => {
 
     vi.advanceTimersByTime(1);
     expect(rec.stopped).toBe(1);
-    expect(events.ends).toEqual(["Guten Tag"]);
     expect(session.isActive).toBe(false);
-
     rec.onend?.();
+    expect(events.ends).toEqual(["Guten Tag"]);
+    expect(events.reasons).toEqual(["natural"]);
+
     vi.advanceTimersByTime(3000);
     expect(events.ends).toEqual(["Guten Tag"]);
     expect(FakeRec.instances).toHaveLength(1);
@@ -178,8 +182,10 @@ describe("VoiceDictationSession silenceAutoStopMs", () => {
     const rec = FakeRec.instances[0];
     rec.onresult?.(resultsList([result("Wann ist", true), result("der Termin", false)]));
     vi.advanceTimersByTime(1000);
-    expect(events.ends).toEqual(["Wann ist der Termin"]);
     expect(rec.stopped).toBe(1);
+    rec.onend?.();
+    expect(events.ends).toEqual(["Wann ist der Termin"]);
+    expect(events.reasons).toEqual(["natural"]);
   });
 
   it("does not fire onEnd while new transcript activity keeps arriving", () => {
@@ -197,6 +203,7 @@ describe("VoiceDictationSession silenceAutoStopMs", () => {
     expect(rec.stopped).toBe(0);
 
     vi.advanceTimersByTime(200);
+    rec.onend?.();
     expect(events.ends).toEqual(["Eins zwei drei"]);
   });
 
@@ -214,6 +221,7 @@ describe("VoiceDictationSession silenceAutoStopMs", () => {
     vi.advanceTimersByTime(199);
     expect(events.ends).toEqual([]);
     vi.advanceTimersByTime(1);
+    rec.onend?.();
     expect(events.ends).toEqual(["Guten Tag"]);
     expect(rec.stopped).toBe(1);
   });
@@ -245,6 +253,7 @@ describe("VoiceDictationSession silenceAutoStopMs", () => {
       if (mode === "abort") session.abort();
       else if (mode === "stop") session.stop();
       else session.dispose();
+      if (mode === "stop") rec.onend?.();
       const snapshot = [...events.ends];
       vi.advanceTimersByTime(5000);
       expect(events.ends).toEqual(snapshot);
@@ -280,6 +289,115 @@ describe("VoiceDictationSession silenceAutoStopMs", () => {
     vi.advanceTimersByTime(120);
     expect(FakeRec.instances).toHaveLength(2);
     expect(events.ends).toEqual([]);
+  });
+});
+
+describe("VoiceDictationSession end reasons (#1196)", () => {
+  it("abort and dispose emit onEnd once with reason abort and ignore later events", () => {
+    for (const mode of ["abort", "dispose"] as const) {
+      const { session, events } = makeSession();
+      session.start();
+      const rec = FakeRec.instances.at(-1)!;
+      rec.onresult?.(resultsList([result("Partial speech", true)]));
+      if (mode === "abort") session.abort();
+      else session.dispose();
+      expect(events.ends).toEqual(["Partial speech"]);
+      expect(events.reasons).toEqual(["abort"]);
+      rec.onresult?.(resultsList([result("Late words", true)]));
+      rec.onend?.();
+      session.abort();
+      expect(events.ends).toEqual(["Partial speech"]);
+      expect(events.reasons).toEqual(["abort"]);
+    }
+  });
+
+  it("manual stop defaults to reason stop while explicit natural stop reports natural", () => {
+    const manual = makeSession();
+    manual.session.start();
+    manual.session.start();
+    const mrec = FakeRec.instances.at(-1)!;
+    manual.session.stop();
+    mrec.onend?.();
+    expect(manual.events.reasons).toEqual(["stop"]);
+
+    const silenced = makeSession();
+    silenced.session.start();
+    const srec = FakeRec.instances.at(-1)!;
+    silenced.session.stop("natural");
+    srec.onend?.();
+    expect(silenced.events.reasons).toEqual(["natural"]);
+  });
+});
+
+describe("VoiceDictationSession trailing finals & stop fallback (#1197)", () => {
+  it("accepts trailing final onresult between stop() and onend and emits full text once with stop reason", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession();
+    session.start();
+    const rec = FakeRec.instances[0];
+    rec.onresult?.(resultsList([result("Erster Teil", true)]));
+    session.stop("stop");
+    expect(events.ends).toEqual([]);
+    // Chrome delivers trailing finalization after stop() but before end.
+    rec.onresult?.(resultsList([result("Erster Teil und letzte Worte", true)]));
+    expect(events.updates.at(-1)).toBe("Erster Teil und letzte Worte");
+    rec.onend?.();
+    expect(events.ends).toEqual(["Erster Teil und letzte Worte"]);
+    expect(events.reasons).toEqual(["stop"]);
+
+    // Anything after onend is ignored; fallback timer never double-emits.
+    rec.onresult?.(resultsList([result("Too late", true)]));
+    rec.onend?.();
+    vi.advanceTimersByTime(5000);
+    expect(events.ends).toEqual(["Erster Teil und letzte Worte"]);
+  });
+
+  it("silence auto-stop passes natural reason when trailing final arrives after stop", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession({ silenceAutoStopMs: 1000 });
+    session.start();
+    const rec = FakeRec.instances[0];
+    rec.onresult?.(resultsList([result("Vor dem Stopp", true)]));
+    vi.advanceTimersByTime(1000);
+    expect(rec.stopped).toBe(1);
+    rec.onresult?.(resultsList([result("Vor dem Stopp fertig", true)]));
+    rec.onend?.();
+    expect(events.ends).toEqual(["Vor dem Stopp fertig"]);
+    expect(events.reasons).toEqual(["natural"]);
+  });
+
+  it("safety fallback timer emits onEnd after 1200ms if onend never arrives, exactly once", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession();
+    session.start();
+    const rec = FakeRec.instances[0];
+    rec.onresult?.(resultsList([result("Ohne Ende", true)]));
+    session.stop("stop");
+    vi.advanceTimersByTime(1199);
+    expect(events.ends).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(events.ends).toEqual(["Ohne Ende"]);
+    expect(events.reasons).toEqual(["stop"]);
+    rec.onend?.();
+    vi.advanceTimersByTime(5000);
+    expect(events.ends).toHaveLength(1);
+  });
+
+  it("abort during stopping cancels fallback timer, emits abort once and ignores trailing results", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession();
+    session.start();
+    const rec = FakeRec.instances[0];
+    rec.onresult?.(resultsList([result("Anfang", true)]));
+    session.stop("stop");
+    session.abort();
+    expect(events.ends).toEqual(["Anfang"]);
+    expect(events.reasons).toEqual(["abort"]);
+    rec.onresult?.(resultsList([result("Anfang spaet", true)]));
+    rec.onend?.();
+    vi.advanceTimersByTime(5000);
+    expect(events.ends).toEqual(["Anfang"]);
+    expect(events.reasons).toEqual(["abort"]);
   });
 });
 

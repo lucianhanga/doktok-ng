@@ -13,12 +13,16 @@ does not disclose whether an email exists.
 
 from __future__ import annotations
 
+import logging
+import threading
+import time
+from collections import deque
 from datetime import UTC, datetime
 from typing import Annotated
 
 from doktok_contracts.ports import AuditLogRepository, TenantRegistry
 from doktok_contracts.schemas import AuditEventType, User
-from doktok_core.audit.logger import record_activity
+from doktok_core.audit.logger import record_activity, sanitize_audit_text
 from doktok_core.security.auth import hash_token
 from doktok_core.security.passwords import (
     MAX_PASSWORD_LENGTH,
@@ -47,7 +51,67 @@ Audit = Annotated[AuditLogRepository, Depends(get_audit_repository)]
 # oracle). Computed once at import.
 _DECOY_HASH = hash_password("decoy-password-never-matches")
 
+logger = logging.getLogger("doktok.auth")
+
 _INVALID_CREDENTIALS = "invalid email or password"
+
+# #1212: fixed tenant key for audit rows of unauthenticated failed logins where no user row
+# matched. Normal tenant audit queries filter by tenant_id and never see these rows.
+_SYSTEM_AUDIT_TENANT = "system"
+_FAILED_AUDIT_IP_LIMIT = 6  # failed-login audit DB rows per source IP per minute
+_ANON_AUDIT_GLOBAL_LIMIT = 60  # anonymous failed-login audit DB rows globally per minute
+_AUDIT_WINDOW_SECONDS = 60.0
+_AUDIT_IP_MAP_MAX_KEYS = 10_000
+
+
+class _FailedLoginAuditThrottle:
+    """Bounded monotonic-clock token buckets capping failed-login audit DB writes (#1212)."""
+
+    def __init__(
+        self,
+        *,
+        ip_limit: int = _FAILED_AUDIT_IP_LIMIT,
+        global_limit: int = _ANON_AUDIT_GLOBAL_LIMIT,
+    ) -> None:
+        self._ip_limit = ip_limit
+        self._global_limit = global_limit
+        self._by_ip: dict[str, deque[float]] = {}
+        self._global: deque[float] = deque()
+        self._lock = threading.Lock()
+
+    def allow(self, ip: str, *, anonymous: bool) -> bool:
+        now = time.monotonic()
+        cutoff = now - _AUDIT_WINDOW_SECONDS
+        with self._lock:
+            while self._global and self._global[0] < cutoff:
+                self._global.popleft()
+            bucket = self._by_ip.get(ip)
+            if bucket is None:
+                if len(self._by_ip) >= _AUDIT_IP_MAP_MAX_KEYS:
+                    self._evict_stale_locked(cutoff)
+                bucket = deque()
+                self._by_ip[ip] = bucket
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+
+            if len(bucket) >= self._ip_limit:
+                return False
+            if anonymous and len(self._global) >= self._global_limit:
+                return False
+            bucket.append(now)
+            self._by_ip[ip] = bucket
+            if anonymous:
+                self._global.append(now)
+            return True
+
+    def _evict_stale_locked(self, cutoff: float) -> None:
+        for key, ts in list(self._by_ip.items()):
+            while ts and ts[0] < cutoff:
+                ts.popleft()
+            if not ts:
+                del self._by_ip[key]
+        while len(self._by_ip) >= _AUDIT_IP_MAP_MAX_KEYS:
+            self._by_ip.pop(next(iter(self._by_ip)))
 
 
 class LoginRequest(BaseModel):
@@ -141,21 +205,69 @@ def _throttle_login(request: Request, tenant_id: str, email: str) -> None:
 def _audit_login(
     audit: AuditLogRepository,
     request: Request,
-    tenant_id: str,
     email: str,
     *,
     ok: bool,
-    user_id: str | None = None,
+    user: User | None,
+    requested_tenant: str = "",
 ) -> None:
-    normalized = email.strip().lower()
+    """Record a login outcome without trusting any unverified caller-supplied identity (#1212).
+
+    - Success: tenant and actor come from the verified ``user`` row.
+    - Failure with a matched user: recorded in ``user.tenant_id`` with ``actor=user.id``.
+    - Failure with NO matched user: never touches the caller's ``tenant_id``; recorded under the
+      fixed ``"system"`` tenant key with ``actor="anonymous"`` and throttled per IP + globally.
+    """
+    ip = sanitize_audit_text(_client_ip(request), 64)  # never the password
+    if ok and user is not None:
+        record_activity(
+            audit,
+            sanitize_audit_text(user.tenant_id, 64) or _SYSTEM_AUDIT_TENANT,
+            AuditEventType.AUTH_LOGIN_SUCCEEDED,
+            actor=sanitize_audit_text(user.id, 64) or "user",
+            actor_kind="user",
+            description="Login succeeded",
+            details={"email": sanitize_audit_text(user.email, 120), "ip": ip},
+        )
+        return
+
+    throttle = getattr(request.app.state, "failed_login_audit_throttle", None)
+    if throttle is None:
+        throttle = _FailedLoginAuditThrottle()
+        request.app.state.failed_login_audit_throttle = throttle
+    if not throttle.allow(ip, anonymous=user is None):
+        return
+
+    if user is not None:
+        safe_uid = sanitize_audit_text(user.id, 64) or "user"
+        details: dict[str, object] = {
+            "attempted_email": sanitize_audit_text(email, 120),
+            "attempted_tenant": sanitize_audit_text(requested_tenant, 64),
+            "ip": ip,
+        }
+        record_activity(
+            audit,
+            sanitize_audit_text(user.tenant_id, 64) or _SYSTEM_AUDIT_TENANT,
+            AuditEventType.AUTH_LOGIN_FAILED,
+            actor=safe_uid,
+            actor_kind="user",
+            description="Login failed",
+            details=details,
+        )
+        return
+
     record_activity(
         audit,
-        tenant_id,
-        AuditEventType.AUTH_LOGIN_SUCCEEDED if ok else AuditEventType.AUTH_LOGIN_FAILED,
-        actor=user_id or normalized,
-        actor_kind="user",
-        description=f'Login {"succeeded" if ok else "failed"} for "{normalized}"',
-        details={"email": normalized, "ip": _client_ip(request)},  # never the password
+        _SYSTEM_AUDIT_TENANT,
+        AuditEventType.AUTH_LOGIN_FAILED,
+        actor="anonymous",
+        actor_kind="system",
+        description="Login failed",
+        details={
+            "attempted_email": sanitize_audit_text(email, 120),
+            "attempted_tenant": sanitize_audit_text(requested_tenant, 64),
+            "ip": ip,
+        },
     )
 
 
@@ -195,7 +307,16 @@ def login(request: Request, body: LoginRequest, registry: Registry, audit: Audit
     finally:
         semaphore.release()
     if user is None or not password_ok or user.status != "active":
-        _audit_login(audit, request, body.tenant_id, body.email, ok=False)
+        # Only attribute to a tenant when the account actually matched; an inactive/locked user's
+        # wrong password is still verified against THAT user's row in user.tenant_id (#1212).
+        _audit_login(
+            audit,
+            request,
+            body.email,
+            ok=False,
+            user=user if user is not None else None,
+            requested_tenant=body.tenant_id,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=_INVALID_CREDENTIALS,
@@ -210,7 +331,7 @@ def login(request: Request, body: LoginRequest, registry: Registry, audit: Audit
         ttl_seconds=ttl,
         token_version=session_token_version(registry, user.tenant_id, user.id),
     )
-    _audit_login(audit, request, body.tenant_id, body.email, ok=True, user_id=user.id)
+    _audit_login(audit, request, body.email, ok=True, user=user)
     return LoginResponse(access_token=token, expires_in=ttl, user=_public_user(user))
 
 

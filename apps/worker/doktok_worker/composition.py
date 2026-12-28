@@ -509,9 +509,9 @@ def build_services(
             orient_vote=True,  # reliable 4-way 90/180/270 orientation (slower, ~4x per page)
             enable_mkldnn=settings.ocr_enable_mkldnn,
         )
-    # Live-reload OCR parallelism from Settings (M7.6): the worker calls this between ingest scans
-    # (no OCR in flight) to resize the PaddleOCR pool without a restart. Paddle-only; the Ollama OCR
-    # path has no predictor pool to resize.
+    # Live-reload OCR parallelism from Settings (M7.6): the worker calls this between ingest scans.
+    # Pool swap + drain are non-blocking and safe while staged OCR is active; extract lane WIP
+    # limits and per-doc ocr_concurrency remain fixed at the startup value until process restart.
     ocr_reload: Callable[[], None] | None = None
     if isinstance(ocr_extractor, PaddleOcr | RapidOcr):
         resizable = ocr_extractor
@@ -881,12 +881,12 @@ def build_services(
     def ai_reload() -> None:
         resolver.clear()
 
-    # KAG alias folding: a tenant-level, cross-document maintenance pass run by the worker after the
-    # per-document features drain. It folds entity surface variants into one canonical node and is
-    # idempotent, so re-running is a no-op once the graph is stable. Scheduled auto-merge lives
-    # in the backend scheduler (#1064) so /resolution/status can report live progress.
+    # KAG alias folding: tenant-level maintenance pass, gated by kg_alias_fold (default OFF, #1206).
+    # When enabled, non-PERSON folds apply reversibly via merge_entities (no hard deletes).
 
     def post_reconcile() -> None:
+        if not settings.kg_alias_fold:
+            return
         for tenant_id in watched_tenants:
             try:
                 resolve_tenant_aliases(

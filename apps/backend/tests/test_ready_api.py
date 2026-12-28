@@ -131,3 +131,29 @@ def test_ready_responses_are_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     second = client.get("/ready?deep=1", headers=AUTH)
     assert second.status_code == 200
     assert len(urls) == probed  # the second call was served from the cache
+
+
+def test_deep_cache_never_served_to_unauthenticated_callers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #1213: warm the deep cache (both healthy 200 and failing 503) and verify unauthenticated
+    # deep requests always get 401 rather than the cached payload, while shallow stays public.
+    client, _ = _client(tmp_path, monkeypatch, db_ok=True)
+    warm_ok = client.get("/ready?deep=true", headers=AUTH)
+    assert warm_ok.status_code == 200
+    for q in ("deep=1", "deep=true"):
+        unauth = client.get(f"/ready?{q}")
+        assert unauth.status_code == 401
+    assert client.get("/ready").status_code == 200
+
+    # Force a fresh app with failing DB so the cached deep payload is a 503 with internals detail.
+    fail_client, _ = _client(tmp_path, monkeypatch, db_ok=False)
+    warm_503 = fail_client.get("/ready?deep=true", headers=AUTH)
+    assert warm_503.status_code == 503
+    # Raw DB exception text (with internal address) must not appear in deep details either.
+    assert "10.9.8.7" not in warm_503.text and "59999" not in warm_503.text
+    assert "fake-db" not in warm_503.text
+    for q in ("deep=1", "deep=true"):
+        unauth = fail_client.get(f"/ready?{q}")
+        assert unauth.status_code == 401
+        assert unauth.content != warm_503.content

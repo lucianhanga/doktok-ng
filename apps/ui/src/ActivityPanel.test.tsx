@@ -133,51 +133,66 @@ test("remembers filters across remount and Reset restores defaults", async () =>
 
 test("Load more past 500 keeps every request limit<=500 across poll cycles and keeps table populated (#1224)", async () => {
   vi.useFakeTimers();
-  const dataset = Array.from({ length: 650 }, (_, i) =>
-    ev({
-      id: `ev-${i}`,
-      event_type: "feature.completed",
-      description: `Event ${i}`,
-      timestamp: `2026-06-10T00:00:${String(i % 60).padStart(2, "0")}Z`,
-    }),
-  );
-  const requests: { limit: number; offset: number }[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      const u = new URL(String(input), "http://localhost");
-      const limit = Number(u.searchParams.get("limit") ?? "100");
-      const offset = Number(u.searchParams.get("offset") ?? "0");
-      requests.push({ limit, offset });
-      return new Response(JSON.stringify(dataset.slice(offset, offset + limit)), { status: 200 });
-    }),
-  );
-
-  const { container } = render(<ActivityPanel />);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(0);
-  });
-  expect(screen.getByText("Showing 100")).toBeInTheDocument();
-
-  for (let loaded = 200; loaded <= 600; loaded += 100) {
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Load 100 more" }));
-      await vi.advanceTimersByTimeAsync(0);
+  const flushMicrotasks = () =>
+    act(async () => {
+      for (let i = 0; i < 12; i++) await Promise.resolve();
     });
-    expect(screen.getByText(`Showing ${loaded}`)).toBeInTheDocument();
+  try {
+    // Keep only 1 row visible through DataTable so this test does not spend seconds rendering
+    // thousands of DOM cells; loaded-window size is asserted via "of N loaded" in the footer.
+    const dataset = Array.from({ length: 650 }, (_, i) =>
+      ev({
+        id: `ev-${i}`,
+        event_type: "feature.completed",
+        description: i === 0 ? "UniqueNeedle row" : `Other event ${i}`,
+        severity: i === 0 ? "error" : "info",
+        timestamp: `2026-06-10T00:00:${String(i % 60).padStart(2, "0")}Z`,
+      }),
+    );
+    const requests: { limit: number; offset: number }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = new URL(String(input), "http://localhost");
+        const limit = Number(u.searchParams.get("limit") ?? "100");
+        const offset = Number(u.searchParams.get("offset") ?? "0");
+        requests.push({ limit, offset });
+        return new Response(JSON.stringify(dataset.slice(offset, offset + limit)), { status: 200 });
+      }),
+    );
+
+    const { container } = render(<ActivityPanel />);
+    await flushMicrotasks();
+    fireEvent.change(screen.getByLabelText("Severity"), {
+      target: { value: "error" },
+    });
+    expect(screen.getByText("Showing 1 of 100 loaded")).toBeInTheDocument();
+
+    for (let loaded = 200; loaded <= 600; loaded += 100) {
+      fireEvent.click(screen.getByRole("button", { name: "Load 100 more" }));
+      await flushMicrotasks();
+      expect(screen.getByText(`Showing 1 of ${loaded} loaded`)).toBeInTheDocument();
+    }
+
+    // 5s live poll tick (fake timers only, zero wall-clock wait): chunks window into <=500 rows.
+    const beforePoll = requests.length;
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    await flushMicrotasks();
+
+    const pollReqs = requests.slice(beforePoll);
+    expect(pollReqs.map((r) => [r.limit, r.offset])).toEqual([
+      [500, 0],
+      [100, 500],
+    ]);
+    expect(requests.every((r) => r.limit <= 500 && r.limit >= 1)).toBe(true);
+    expect(screen.queryByText(/Could not load activity/i)).not.toBeInTheDocument();
+    expect(screen.getByText("Showing 1 of 600 loaded")).toBeInTheDocument();
+    expect(container.querySelector("table")).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
   }
-
-  // 5s live poll after loading 600 rows: must chunk into limit<=500 requests and not 422/wipe.
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(5000);
-  });
-
-  expect(requests.every((r) => r.limit <= 500 && r.limit >= 1)).toBe(true);
-  expect(requests.some((r) => r.limit === 500 && r.offset === 0)).toBe(true);
-  expect(requests.some((r) => r.offset === 500)).toBe(true);
-  expect(screen.queryByText(/Could not load activity/i)).not.toBeInTheDocument();
-  expect(screen.getByText("Showing 600")).toBeInTheDocument();
-  expect(container.querySelector("table")).not.toBeNull();
 });
 
 test("loadMore failure keeps table visible with inline Retry-more and recovers (#1224)", async () => {

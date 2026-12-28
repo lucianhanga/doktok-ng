@@ -113,6 +113,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   delete (window as unknown as Record<string, unknown>).SpeechRecognition;
   delete (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
   vi.unstubAllGlobals();
@@ -248,6 +249,47 @@ describe("ChatPanel Write/Speak composer (Epic #848 Variant 1)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     expect(FakeChromeSpeech.instances[0].processLocally).toBe(true);
+  });
+
+  it("auto-sends dictated question after 2s speech pause without manual stop", async () => {
+    vi.useFakeTimers();
+    render(<ChatPanel />);
+    enterSpeak();
+    fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
+    expect(screen.getByRole("status").textContent).toContain("sends on pause");
+    const rec = FakeChromeSpeech.instances[0];
+
+    act(() => rec.emit([{ t: "Wann ist der nächste Termin?", final: true }]));
+    act(() => { vi.advanceTimersByTime(1500); });
+    expect(streamBodies).toHaveLength(0);
+    expect(rec.stopped).toBe(0);
+
+    act(() => { vi.advanceTimersByTime(600); });
+    expect(rec.stopped).toBe(1);
+    await act(async () => {
+      vi.advanceTimersByTime(20);
+    });
+    await vi.waitFor(() => expect(streamBodies).toHaveLength(1));
+    expect(JSON.parse(streamBodies[0]).question).toBe("Wann ist der nächste Termin?");
+  });
+
+  it("silence pause fills composer instead of sending when Auto-send is off", async () => {
+    vi.useFakeTimers();
+    render(<ChatPanel />);
+    enterSpeak();
+    fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
+    fireEvent.click(screen.getByLabelText("Auto-send after dictation"));
+    fireEvent.click(screen.getByRole("button", { name: "Composer options" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
+    act(() => FakeChromeSpeech.instances[0].emit([{ t: "Wo ist mein Pass?", final: true }]));
+    act(() => { vi.advanceTimersByTime(2100); });
+    await act(async () => {
+      vi.advanceTimersByTime(20);
+    });
+
+    expect(streamBodies).toHaveLength(0);
+    expect((screen.getByLabelText("Question") as HTMLTextAreaElement).value).toBe("Wo ist mein Pass?");
   });
 
   it("shows error banner on microphone permission denial", async () => {

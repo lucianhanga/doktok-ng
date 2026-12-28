@@ -144,6 +144,145 @@ describe("VoiceDictationSession", () => {
   });
 });
 
+describe("VoiceDictationSession silenceAutoStopMs", () => {
+  it("stops once with final text after quiet period and not before while updates arrive", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession({ silenceAutoStopMs: 1000 });
+    session.start();
+    const rec = FakeRec.instances[0];
+    rec.onstart?.();
+
+    rec.onresult?.(resultsList([result("Guten", false)]));
+    vi.advanceTimersByTime(700);
+    expect(events.ends).toEqual([]);
+    rec.onresult?.(resultsList([result("Guten Tag", true)]));
+    vi.advanceTimersByTime(999);
+    expect(events.ends).toEqual([]);
+    expect(rec.stopped).toBe(0);
+
+    vi.advanceTimersByTime(1);
+    expect(rec.stopped).toBe(1);
+    expect(events.ends).toEqual(["Guten Tag"]);
+    expect(session.isActive).toBe(false);
+
+    rec.onend?.();
+    vi.advanceTimersByTime(3000);
+    expect(events.ends).toEqual(["Guten Tag"]);
+    expect(FakeRec.instances).toHaveLength(1);
+  });
+
+  it("includes current interim text in onEnd when silence expires", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession({ silenceAutoStopMs: 1000 });
+    session.start();
+    const rec = FakeRec.instances[0];
+    rec.onresult?.(resultsList([result("Wann ist", true), result("der Termin", false)]));
+    vi.advanceTimersByTime(1000);
+    expect(events.ends).toEqual(["Wann ist der Termin"]);
+    expect(rec.stopped).toBe(1);
+  });
+
+  it("does not fire onEnd while new transcript activity keeps arriving", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession({ silenceAutoStopMs: 1000 });
+    session.start();
+    const rec = FakeRec.instances[0];
+    rec.onresult?.(resultsList([result("Eins", false)]));
+    vi.advanceTimersByTime(800);
+    rec.onresult?.(resultsList([result("Eins zwei", false)]));
+    vi.advanceTimersByTime(800);
+    rec.onresult?.(resultsList([result("Eins zwei drei", true)]));
+    vi.advanceTimersByTime(800);
+    expect(events.ends).toEqual([]);
+    expect(rec.stopped).toBe(0);
+
+    vi.advanceTimersByTime(200);
+    expect(events.ends).toEqual(["Eins zwei drei"]);
+  });
+
+  it("still expires on identical repeated heartbeat onresult events", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession({ silenceAutoStopMs: 1000 });
+    session.start();
+    const rec = FakeRec.instances[0];
+    const payload = resultsList([result("Guten Tag", true)]);
+    rec.onresult?.(payload);
+    vi.advanceTimersByTime(400);
+    rec.onresult?.(payload);
+    vi.advanceTimersByTime(400);
+    rec.onresult?.(payload);
+    vi.advanceTimersByTime(199);
+    expect(events.ends).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(events.ends).toEqual(["Guten Tag"]);
+    expect(rec.stopped).toBe(1);
+  });
+
+  it("does not stop or emit onEnd when silence expires with empty transcript", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession({ silenceAutoStopMs: 1000 });
+    session.start();
+    const rec = FakeRec.instances[0];
+    vi.advanceTimersByTime(5000);
+    expect(rec.stopped).toBe(0);
+    expect(events.ends).toEqual([]);
+    expect(session.isActive).toBe(true);
+
+    rec.onend?.();
+    vi.advanceTimersByTime(120);
+    expect(FakeRec.instances.length).toBe(2);
+    expect(events.ends).toEqual([]);
+  });
+
+  it("cancels pending silence timer on abort, stop and dispose", () => {
+    vi.useFakeTimers();
+    for (const mode of ["abort", "stop", "dispose"] as const) {
+      const { session, events } = makeSession({ silenceAutoStopMs: 1000 });
+      session.start();
+      const rec = FakeRec.instances.at(-1)!;
+      rec.onresult?.(resultsList([result("Hallo", true)]));
+      vi.advanceTimersByTime(500);
+      if (mode === "abort") session.abort();
+      else if (mode === "stop") session.stop();
+      else session.dispose();
+      const snapshot = [...events.ends];
+      vi.advanceTimersByTime(5000);
+      expect(events.ends).toEqual(snapshot);
+      expect(events.ends).toEqual(["Hallo"]);
+    }
+  });
+
+  it("clears silence timer on fatal error", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession({ silenceAutoStopMs: 1000 });
+    session.start();
+    const rec = FakeRec.instances[0];
+    rec.onresult?.(resultsList([result("Hallo", true)]));
+    rec.onerror?.({ error: "not-allowed" });
+    rec.onend?.();
+    vi.advanceTimersByTime(5000);
+    expect(rec.stopped).toBe(0);
+    expect(events.ends).toEqual(["Hallo"]);
+  });
+
+  it("preserves continuous auto-restart behavior when silenceAutoStopMs is not set", () => {
+    vi.useFakeTimers();
+    const { session, events } = makeSession();
+    session.start();
+    const rec = FakeRec.instances[0];
+    rec.onresult?.(resultsList([result("Weiter sprechen", true)]));
+    vi.advanceTimersByTime(5000);
+    expect(events.ends).toEqual([]);
+    expect(rec.stopped).toBe(0);
+    expect(session.isActive).toBe(true);
+
+    rec.onend?.();
+    vi.advanceTimersByTime(120);
+    expect(FakeRec.instances).toHaveLength(2);
+    expect(events.ends).toEqual([]);
+  });
+});
+
 describe("on-device helpers & error messages", () => {
   it("maps available/downloadable/install states via static methods", async () => {
     const calls: string[] = [];

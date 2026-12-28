@@ -1237,6 +1237,9 @@ export function ChatPanel({
   const [voiceInterim, setVoiceInterim] = useState("");
   const [lastVoiceAnswer, setLastVoiceAnswer] = useState("");
   const [lastVoiceLang, setLastVoiceLang] = useState<VoiceLangCode | null>(null);
+  const [narrating, setNarrating] = useState(false);
+  const narratingRef = useRef(false);
+  narratingRef.current = narrating;
   const [ttsNotice, setTtsNotice] = useState<string | null>(null);
   const ttsNoticeTimerRef = useRef<number | null>(null);
   const [preferOnDevice, setPreferOnDevice] = useState<boolean>(() =>
@@ -1549,14 +1552,51 @@ export function ChatPanel({
     }, 8000);
   }
 
-  function replayLastVoiceAnswer() {
-    if (!lastVoiceAnswer) return;
-    const lang = lastVoiceLang ?? voiceLang;
-    clearTtsNotice();
-    speakAnswerAloud(lastVoiceAnswer, lang, undefined, undefined, {
-      onUnavailable: () => showTtsNotice(lang),
-    });
+  function maybeLoopVoice() {
+    if (handsFreeRef.current && liveRef.current.size === 0) {
+      window.setTimeout(() => startVoiceIdleRef.current?.(), 350);
+    }
   }
+
+  function startNarration(text: string, lang: VoiceLangCode, fromAuto: boolean) {
+    clearTtsNotice();
+    if (!text.trim()) {
+      setNarrating(false);
+      return;
+    }
+    setLastVoiceAnswer(text);
+    setLastVoiceLang(lang);
+    const started = speakAnswerAloud(
+      text,
+      lang,
+      () => {
+        narratingRef.current = false;
+        setNarrating(false);
+        if (fromAuto) maybeLoopVoice();
+      },
+      undefined,
+      { onUnavailable: () => showTtsNotice(lang) },
+    );
+    narratingRef.current = started;
+    setNarrating(started);
+  }
+
+  function stopNarration() {
+    stopSpeaking();
+    narratingRef.current = false;
+    setNarrating(false);
+    clearTtsNotice();
+  }
+
+  let lastExchangeAnswer = "";
+  for (let i = exchanges.length - 1; i >= 0; i--) {
+    const text = exchanges[i]?.answer.answer ?? "";
+    if (text.trim()) {
+      lastExchangeAnswer = text;
+      break;
+    }
+  }
+  const lastNarratableAnswer = lastExchangeAnswer || lastVoiceAnswer;
 
   function completeStream(key: string, grounded: boolean, agentMode: string | null = null) {
     controllersRef.current.delete(key);
@@ -1586,18 +1626,10 @@ export function ChatPanel({
       const langForTts = acc.voiceTtsLang;
       setLastVoiceAnswer(answerForTts);
       setLastVoiceLang(langForTts);
-      const maybeLoop = () => {
-        if (handsFreeRef.current && liveRef.current.size === 0) {
-          window.setTimeout(() => startVoiceIdleRef.current?.(), 350);
-        }
-      };
       if (ttsEnabledRef.current) {
-        clearTtsNotice();
-        speakAnswerAloud(answerForTts, langForTts, maybeLoop, undefined, {
-          onUnavailable: () => showTtsNotice(langForTts),
-        });
+        startNarration(answerForTts, langForTts, true);
       } else if (handsFreeRef.current) {
-        window.setTimeout(maybeLoop, 500);
+        window.setTimeout(maybeLoopVoice, 500);
       }
     }
   }
@@ -1640,6 +1672,9 @@ export function ChatPanel({
             : undefined),
     };
     clearTtsNotice();
+    stopSpeaking();
+    narratingRef.current = false;
+    setNarrating(false);
     setLastVoiceAnswer("");
     setLastVoiceLang(null);
     setStreaming(init); // instant feedback in the current view
@@ -1754,6 +1789,8 @@ export function ChatPanel({
     }
     // Barge-in: starting to speak stops any ongoing spoken answer.
     stopSpeaking();
+    narratingRef.current = false;
+    setNarrating(false);
     voiceFatalRef.current = false;
     setVoiceLiveText("");
     setVoiceInterim("");
@@ -1770,7 +1807,14 @@ export function ChatPanel({
     const langAtStart = typeof langCode === "string" ? langCode : voiceLang;
     const tag = tagForCode(langAtStart);
     const session = new VoiceDictationSession(
-      { tag, preferOnDevice, continuous: true, autoRestart: true, ctor: Ctor },
+      {
+        tag,
+        preferOnDevice,
+        continuous: true,
+        autoRestart: true,
+        silenceAutoStopMs: 2000,
+        ctor: Ctor,
+      },
       {
         onStart: () => setListening(true),
         onUpdate: (fullText, interimText) => {
@@ -1886,6 +1930,8 @@ export function ChatPanel({
 
   function reset() {
     stopSpeaking();
+    narratingRef.current = false;
+    setNarrating(false);
     voiceSessionRef.current?.abort();
     voiceSessionRef.current = null;
     setListening(false);
@@ -2074,6 +2120,8 @@ export function ChatPanel({
 
   function resume(id: string) {
     stopSpeaking();
+    narratingRef.current = false;
+    setNarrating(false);
     setErrorMsg(null);
     setRail({ mode: "none" }); // a turnIndex from the previous thread must not leak across
     const liveForId = liveRef.current.get(id) ?? null; // re-attach if it is still streaming
@@ -2531,7 +2579,11 @@ export function ChatPanel({
                       onChange={(e) => {
                         setTtsEnabled(e.target.checked);
                         saveJSON(VOICE_TTS_KEY, e.target.checked);
-                        if (!e.target.checked) stopSpeaking();
+                        if (!e.target.checked) {
+                          stopSpeaking();
+                          narratingRef.current = false;
+                          setNarrating(false);
+                        }
                       }}
                     />
                     <span className="muted">Read answers aloud</span>
@@ -2790,7 +2842,7 @@ export function ChatPanel({
                   <div className="chat-speak-center">
                     <div className="voice-stage-status chat-speak-status" role="status" aria-live="polite">
                       {listening
-                        ? `Listening · ${labelForLangCode(voiceLang)}`
+                        ? `Listening · ${labelForLangCode(voiceLang)} · sends on pause`
                         : streaming !== null
                           ? streaming.answer.trim()
                             ? "Answering…"
@@ -2813,17 +2865,38 @@ export function ChatPanel({
                         </em>
                       )}
                     </div>
-                    {lastVoiceAnswer && streaming === null ? (
+                    {lastNarratableAnswer && streaming === null ? (
                       <div>
-                        <button
-                          type="button"
-                          className="chat-options-btn"
-                          aria-label="Listen again"
-                          title="Antwort erneut vorlesen (Listen again)"
-                          onClick={replayLastVoiceAnswer}
-                        >
-                          🔊
-                        </button>
+                        {narrating ? (
+                          <button
+                            type="button"
+                            className="chat-options-btn"
+                            aria-label="Stop narration"
+                            title="Narration stoppen (Stop)"
+                            onClick={stopNarration}
+                          >
+                            <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+                              <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+                            </svg>{" "}
+                            Stop
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="chat-options-btn"
+                            aria-label="Narrate again"
+                            title="Antwort (erneut) vorlesen"
+                            onClick={() =>
+                              startNarration(
+                                lastNarratableAnswer,
+                                lastVoiceLang ?? voiceLang,
+                                false,
+                              )
+                            }
+                          >
+                            🔊 Narrate again
+                          </button>
+                        )}
                       </div>
                     ) : null}
                     <div className="chat-ask-controls-row chat-speak-controls-row">

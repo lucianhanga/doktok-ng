@@ -20,9 +20,22 @@ English and Romanian documents (older OCR text may omit umlauts, e.g. "Einburger
 ALSO to fix spelling mistakes and resolve ambiguous references before searching. Reply with ONLY
 a JSON object (no prose):
 {{"query": string, "search_queries": [string], "terms_en": [string], "terms_de": [string],
-  "terms_ro": [string], "entities": [string], "category": string|null,
+  "terms_ro": [string], "entities": [string], "exclude_entities": [string],
+  "intent_kind": "fact_qa"|"document_lookup"|"count_or_enumeration"|"multi_hop",
+  "doc_type": string|null, "country_or_issuer": string|null, "recency": string|null,
+  "category": string|null,
   "date_from": "YYYY-MM-DD"|null, "date_to": "YYYY-MM-DD"|null}}
 Rules:
+- intent_kind: "document_lookup" when locating a specific person's document/kind (e.g. passport),
+  "count_or_enumeration" for counting/listing/all-items requests, "multi_hop" ONLY for genuinely
+  multi-part questions requiring several independent lookups/reasoning steps, else "fact_qa".
+- exclude_entities: people explicitly negated ("not Magdalena", "nu Magdalena", "nicht Magdalena").
+  Put negated people ONLY in exclude_entities and NEVER in `entities`, `search_queries`, or
+  `terms_*` — positive search terms must contain ONLY the target person, never the negated name.
+- doc_type: canonical document kind when asked for a specific document kind (e.g. "passport",
+  "id_card", "driving_license"), otherwise null. country_or_issuer: explicit country/issuer
+  qualifier (e.g. "Romanian", "German") or null. recency: explicit ordering hint (e.g. "last",
+  "latest", "oldest") or null.
 - query: standalone natural-language question in the user's language. Fix misspelled words
   (e.g. "bekame" -> "became") AND fix obvious misspellings of proper names using world knowledge
   and conversation context (e.g. "Vivana Cotirleaa" -> "Viviana Cotirlea", "Munchen" -> "München").
@@ -204,6 +217,11 @@ class SearchPlan:
     search_phrases: list[str] = field(default_factory=list)
     entities: list[str] = field(default_factory=list)
     filters: QueryFilters | None = None
+    intent_kind: str = "fact_qa"
+    exclude_entities: list[str] = field(default_factory=list)
+    doc_type: str | None = None
+    country_or_issuer: str | None = None
+    recency: str | None = None
 
     def retrieval_queries(self, max_queries: int = 6) -> list[str]:
         out: list[str] = []
@@ -228,7 +246,13 @@ def parse_search_plan(raw: str, question: str, *, keep_standalone: bool = False)
         key: _clean_list(data.get(key), max_items=4, max_words=8)
         for key in ("terms_en", "terms_de", "terms_ro")
     }
-    entities = _clean_list(data.get("entities"), max_items=8, max_words=8)
+    exclude_entities = _clean_list(data.get("exclude_entities"), max_items=8, max_words=8)
+    exclude_folds = [fold_search_text(e) for e in exclude_entities]
+    entities = [
+        e
+        for e in _clean_list(data.get("entities"), max_items=8, max_words=8)
+        if not any(fold_search_text(e) in ef or ef in fold_search_text(e) for ef in exclude_folds)
+    ]
     search_queries = _clean_list(data.get("search_queries"), max_items=6, max_words=20)
     if not search_queries:
         for key in ("terms_de", "terms_en", "terms_ro"):
@@ -265,7 +289,30 @@ def parse_search_plan(raw: str, question: str, *, keep_standalone: bool = False)
         if (category or df or dt)
         else None
     )
-    return SearchPlan(standalone, search_queries, phrases, entities, filters)
+    raw_intent = data.get("intent_kind")
+    intent_kind = (
+        raw_intent
+        if isinstance(raw_intent, str)
+        and raw_intent in ("fact_qa", "document_lookup", "count_or_enumeration", "multi_hop")
+        else "fact_qa"
+    )
+
+    def _opt_str(key: str) -> str | None:
+        val = data.get(key)
+        return val.strip() if isinstance(val, str) and val.strip() else None
+
+    return SearchPlan(
+        standalone,
+        search_queries,
+        phrases,
+        entities,
+        filters,
+        intent_kind=intent_kind,
+        exclude_entities=exclude_entities,
+        doc_type=_opt_str("doc_type"),
+        country_or_issuer=_opt_str("country_or_issuer"),
+        recency=_opt_str("recency"),
+    )
 
 
 def _lex_expr(word: str, extra_variants: Sequence[str] = ()) -> str:

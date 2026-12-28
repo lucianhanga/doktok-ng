@@ -55,8 +55,8 @@ class _AutoFakeRetriever:
                 document_id="d1",
                 chunk_id="c1",
                 original_filename="cert.pdf",
-                snippet="14. Mai 2018",
-                text="14. Mai 2018",
+                snippet="Viviana Cotirlea Einbürgerung 14. Mai 2018",
+                text="Viviana Cotirlea Einbürgerung 14. Mai 2018",
                 score=0.9,
             )
         ]

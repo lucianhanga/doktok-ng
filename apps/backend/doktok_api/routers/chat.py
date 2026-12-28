@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Generator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Generator, Iterator, Sequence
 from contextlib import suppress
-from typing import Annotated
+from typing import Annotated, Any
 
 from doktok_contracts.ports import ChatThreadRepository
 from doktok_contracts.schemas import (
@@ -55,6 +55,7 @@ from doktok_core.chat.agentic import AgenticBudget
 from doktok_core.chat.agentic_pai import run_agentic_pai_stream
 from doktok_core.chat.auto_cascade import run_auto_cascade_stream
 from doktok_core.chat.deep import run_deep_stream
+from doktok_core.chat.escalation import is_rejection_feedback, rejection_streak
 from doktok_core.chat.language import detect_question_language, resolve_answer_language
 from doktok_core.chat.pipeline_common import drain_answer
 from doktok_core.chat.quick import run_quick_stream
@@ -228,6 +229,57 @@ def normalize_chat_mode(agent_mode: str) -> str:
     return "deep"
 
 
+def _resolve_question_and_mode(request: ChatRequest) -> tuple[str, str, bool, bool]:
+    """Return ``(question, level, force_agentic, manual_heavy_budget)`` (#1151)."""
+    question = request.question
+    bang = False
+    lstripped = question.lstrip()
+    if lstripped.startswith("!"):
+        remainder = lstripped[1:].strip()
+        if not remainder:
+            raise HTTPException(status_code=400, detail="Question after '!' must not be empty.")
+        question = remainder
+        bang = True
+    force_agentic = request.force_agentic or bang
+    level = "agentic" if force_agentic else normalize_chat_mode(request.agent_mode)
+    manual_heavy = force_agentic or request.target_user_message_id is not None
+    return question, level, force_agentic, manual_heavy
+
+
+def _manual_agentic_budget(settings: Any) -> AgenticBudget:
+    return AgenticBudget(
+        max_tool_rounds=max(int(settings.chat_agentic_max_tool_rounds), 6),
+        max_llm_calls=max(int(settings.chat_agentic_max_llm_calls), 18),
+        max_wall_seconds=max(float(settings.chat_agentic_max_wall_seconds), 150.0),
+    )
+
+
+def _agentic_feedback_context(
+    feedback_notes: Sequence[str], exclude_document_ids: Collection[str]
+) -> str:
+    lines = [f"- {' '.join(n.split())[:300]}" for n in feedback_notes if str(n).strip()][:6]
+    out: list[str] = []
+    if lines:
+        out.append("User corrections on earlier answers (address these, do not repeat mistakes):")
+        out.extend(lines)
+    if exclude_document_ids:
+        ids = ", ".join(sorted(set(exclude_document_ids))[:36])
+        out.append(f"Do NOT cite or reuse excluded/rejected documents (document ids: {ids}).")
+    return "\n".join(out)
+
+
+def _recent_assistant_doc_ids(msgs: Sequence[ChatMessage], max_ids: int = 36) -> list[str]:
+    assistant = [m for m in msgs if m.role == "assistant"][-3:]
+    ids: list[str] = []
+    for m in reversed(assistant):
+        for c in m.citations:
+            if c.document_id and c.document_id not in ids:
+                ids.append(c.document_id)
+                if len(ids) >= max_ids:
+                    return ids
+    return ids
+
+
 def _auto_answer_language(request: ChatRequest, question: str) -> str:
     """Answer language for auto-cascade: voice hint wins, else detect typed text (#1083)."""
     if request.query_language is not None:
@@ -393,8 +445,14 @@ def _level_events(
     question: str,
     history: list[ChatTurn],
     recall_fn: Callable[[str], Sequence[str]] | None,
+    *,
+    agentic_budget: AgenticBudget | None = None,
+    exclude_document_ids: Collection[str] = (),
+    feedback_notes: Sequence[str] = (),
+    agentic_ran: list[bool] | None = None,
 ) -> Iterator[ChatEvent]:
     settings = http_request.app.state.settings
+    agentic_context = _agentic_feedback_context(feedback_notes, exclude_document_ids)
     if level == "quick":
         quick_model = get_quick_model(http_request)
         yield from run_quick_stream(
@@ -430,12 +488,32 @@ def _level_events(
             cr_min_score=settings.chat_deep_cr_min_score,
             answer_language=_auto_answer_language(request, question),
             agent_runner=lambda: _agentic_events(
-                request, http_request, tenant_id, question, history, recall_fn
+                request,
+                http_request,
+                tenant_id,
+                question,
+                history,
+                recall_fn,
+                budget=agentic_budget,
+                extra_context=agentic_context,
+                agentic_ran=agentic_ran,
             ),
+            exclude_document_ids=exclude_document_ids,
+            feedback_notes=feedback_notes,
         )
         return
     if level == "agentic":
-        yield from _agentic_events(request, http_request, tenant_id, question, history, recall_fn)
+        yield from _agentic_events(
+            request,
+            http_request,
+            tenant_id,
+            question,
+            history,
+            recall_fn,
+            budget=agentic_budget,
+            extra_context=agentic_context,
+            agentic_ran=agentic_ran,
+        )
         return
     yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn)
 
@@ -447,10 +525,16 @@ def _agentic_events(
     question: str,
     history: list[ChatTurn],
     recall_fn: Callable[[str], Sequence[str]] | None,
+    *,
+    budget: AgenticBudget | None = None,
+    extra_context: str = "",
+    agentic_ran: list[bool] | None = None,
 ) -> Iterator[ChatEvent]:
     settings = http_request.app.state.settings
     bundle = get_agentic_model_bundle(http_request)
     if bundle is not None:
+        if agentic_ran is not None:
+            agentic_ran.append(True)
         pai_model, pai_settings = bundle
         registry = get_tool_registry(
             http_request, enable_memory=_memory_read_enabled(request), enable_web=True
@@ -469,12 +553,14 @@ def _agentic_events(
             history=history,
             reasoning=request.reasoning,
             context_limit=settings.chat_num_ctx,
-            budget=AgenticBudget(
+            budget=budget
+            or AgenticBudget(
                 max_tool_rounds=settings.chat_agentic_max_tool_rounds,
                 max_llm_calls=settings.chat_agentic_max_llm_calls,
                 max_wall_seconds=settings.chat_agentic_max_wall_seconds,
             ),
             answer_language=resolve_answer_language(question, request.query_language),
+            extra_context=extra_context,
         )
         return
     yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn)
@@ -581,14 +667,20 @@ def chat(
 ) -> RagAnswer:
     _acquire_chat_slot(http_request)  # F-14: 429 instead of queueing behind zombie generations
     try:
-        question = request.question
+        question, level, force_agentic, manual_heavy = _resolve_question_and_mode(request)
+        if request.target_user_message_id is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="target_user_message_id retries are supported on /chat/stream",
+            )
         tenant_id = tenant.tenant_id
-        level = normalize_chat_mode(request.agent_mode)
         history = request.history
         if request.thread_id and not request.incognito:
             history = _load_thread(threads, tenant_id, request.thread_id, question)
             if not history:  # first turn: give the thread a short LLM title
                 _maybe_title_thread(http_request, threads, tenant_id, request.thread_id, question)
+        raw_history = list(history)
+        if request.thread_id and not request.incognito:
             history = _history_for_level(
                 level, http_request, threads, tenant_id, request.thread_id, history
             )
@@ -605,8 +697,28 @@ def chat(
         )
         recalled: list[MemorySource] = []
         answer_language = _auto_answer_language(request, question)
-        structured = _try_structured(question, http_request, tenant_id, history, answer_language)
+        streak = rejection_streak(question, raw_history)
+        has_prior_assistant = any(t.role == "assistant" for t in raw_history)
+        bypass_structured = (
+            level == "agentic" and (force_agentic or "agent_mode" in request.model_fields_set)
+        ) or (has_prior_assistant and is_rejection_feedback(question))
+        structured = (
+            None
+            if bypass_structured
+            else _try_structured(question, http_request, tenant_id, history, answer_language)
+        )
         structured_steps: list[TraceStep] | None = None
+        agentic_ran: list[bool] = []
+        settings = http_request.app.state.settings
+        agentic_budget = _manual_agentic_budget(settings) if manual_heavy else None
+        exclude_ids: list[str] = []
+        feedback_notes: list[str] = []
+        if streak >= 1:
+            feedback_notes.append(question)
+            if request.thread_id and not request.incognito:
+                exclude_ids = _recent_assistant_doc_ids(
+                    threads.get_messages(tenant_id, request.thread_id)
+                )
         if structured is not None:
             structured_steps = _structured_trace_steps(structured)
             answer = structured.model_copy(
@@ -615,7 +727,19 @@ def chat(
         else:
             recall_fn = _recall_fn_for(http_request, tenant_id, tenant.user_id, read_mem, recalled)
             answer = drain_answer(
-                _level_events(level, request, http_request, tenant_id, question, history, recall_fn)
+                _level_events(
+                    level,
+                    request,
+                    http_request,
+                    tenant_id,
+                    question,
+                    history,
+                    recall_fn,
+                    agentic_budget=agentic_budget,
+                    exclude_document_ids=exclude_ids,
+                    feedback_notes=feedback_notes,
+                    agentic_ran=agentic_ran,
+                )
             )
             answer = answer.model_copy(
                 update={"memories": list(recalled), "saved_memories": saved_sources}
@@ -629,6 +753,9 @@ def chat(
                 answer.answer,
                 request.thread_id,
             )
+        effective_agent_mode = (
+            "structured" if structured is not None else ("agentic" if agentic_ran else level)
+        )
         if request.thread_id and not request.incognito:
             threads.append_message(
                 tenant_id,
@@ -640,6 +767,7 @@ def chat(
                 metrics=answer.metrics,
                 steps=structured_steps,
                 memories=list(recalled),
+                agent_mode=effective_agent_mode,
             )
         return answer
     finally:
@@ -695,33 +823,103 @@ def chat_stream(
     persists assistant turns once with completed steps only."""
     _acquire_chat_slot(http_request)
     try:
-        question = request.question
+        question, level, force_agentic, manual_heavy = _resolve_question_and_mode(request)
         tenant_id = tenant.tenant_id
-        level = normalize_chat_mode(request.agent_mode)
-        history = request.history
-        if request.thread_id and not request.incognito:
-            history = _load_thread(threads, tenant_id, request.thread_id, question)
-            if not history:  # first turn: give the thread a short LLM title
-                _maybe_title_thread(http_request, threads, tenant_id, request.thread_id, question)
-            history = _history_for_level(
-                level, http_request, threads, tenant_id, request.thread_id, history
+        is_retry = request.target_user_message_id is not None
+        target_assistant_id: str | None = None
+        raw_history: list[ChatTurn]
+        feedback_notes: list[str] = []
+        exclude_doc_ids: list[str] = []
+
+        if is_retry:
+            if not request.thread_id or request.incognito:
+                raise HTTPException(
+                    status_code=400,
+                    detail="target_user_message_id requires thread_id and non-incognito chat",
+                )
+            if not threads.thread_exists(tenant_id, request.thread_id):
+                raise HTTPException(status_code=404, detail="thread not found")
+            msgs = threads.get_messages(tenant_id, request.thread_id)
+            idx = next(
+                (
+                    i
+                    for i, m in enumerate(msgs)
+                    if m.id == request.target_user_message_id and m.role == "user"
+                ),
+                None,
             )
+            if idx is None:
+                raise HTTPException(status_code=404, detail="target user message not found")
+            question = msgs[idx].content
+            raw_history = [ChatTurn(role=m.role, content=m.content) for m in msgs[:idx]]
+            target_assistant_id = next(
+                (m.id for m in msgs[idx + 1 :] if m.role == "assistant"), None
+            )
+            feedback_notes = [
+                " ".join(m.content.split())[:300]
+                for m in msgs[idx + 1 :]
+                if m.role == "user" and m.content.strip()
+            ][-6:]
+            exclude_doc_ids = _recent_assistant_doc_ids(msgs)
+            history = _history_for_level(
+                level, http_request, threads, tenant_id, request.thread_id, raw_history
+            )
+        else:
+            history = request.history
+            if request.thread_id and not request.incognito:
+                history = _load_thread(threads, tenant_id, request.thread_id, question)
+                if not history:  # first turn: give the thread a short LLM title
+                    _maybe_title_thread(
+                        http_request, threads, tenant_id, request.thread_id, question
+                    )
+            raw_history = list(history)
+            streak = rejection_streak(question, raw_history)
+            if streak >= 1:
+                feedback_notes = [question]
+                if request.thread_id and not request.incognito:
+                    exclude_doc_ids = _recent_assistant_doc_ids(
+                        threads.get_messages(tenant_id, request.thread_id)
+                    )
+            if request.thread_id and not request.incognito:
+                history = _history_for_level(
+                    level, http_request, threads, tenant_id, request.thread_id, history
+                )
+
+        prior_has_assistant = any(t.role == "assistant" for t in raw_history)
+        streak = rejection_streak(question, raw_history)
+        bypass_structured = (
+            (level == "agentic" and (force_agentic or "agent_mode" in request.model_fields_set))
+            or is_retry
+            or (prior_has_assistant and is_rejection_feedback(question))
+        )
         read_mem = _memory_read_enabled(request) and not request.incognito
         write_mem = _memory_write_enabled(request) and not request.incognito
-        explicit_text, saved_sources = _save_explicit_command(
-            http_request,
-            tenant_id,
-            tenant.user_id,
-            question,
-            request.thread_id,
-            incognito=request.incognito,
-        )
+        explicit_text: str | None = None
+        saved_sources: list[MemorySource] = []
+        if not is_retry:
+            explicit_text, saved_sources = _save_explicit_command(
+                http_request,
+                tenant_id,
+                tenant.user_id,
+                question,
+                request.thread_id,
+                incognito=request.incognito,
+            )
         captured_memories: list[MemorySource] = []
         recall_fn = _recall_fn_for(
             http_request, tenant_id, tenant.user_id, read_mem, captured_memories
         )
         answer_language = _auto_answer_language(request, question)
-        structured = _try_structured(question, http_request, tenant_id, history, answer_language)
+        structured = (
+            None
+            if bypass_structured
+            else _try_structured(question, http_request, tenant_id, history, answer_language)
+        )
+        settings = http_request.app.state.settings
+        agentic_budget = _manual_agentic_budget(settings) if manual_heavy else None
+        meta_agent_mode = (
+            "structured" if structured is not None else (level if level != "auto" else None)
+        )
 
         def events() -> Generator[str, None, None]:
             try:
@@ -732,8 +930,11 @@ def chat_stream(
                 steps: list[TraceStep] = []
                 metrics: TurnMetrics | None = None
                 memory_event_sent = False
+                grounded = False
+                failed = False
+                agentic_ran: list[bool] = []
                 if structured is not None:
-                    yield _sse(ChatEvent(type="meta"))
+                    yield _sse(ChatEvent(type="meta", agent_mode=meta_agent_mode))
                     memory_event_sent = True
                     yield _sse(
                         ChatEvent(
@@ -747,19 +948,33 @@ def chat_stream(
                         yield _sse(ChatEvent(type="step", trace_step=st, delta=st.label))
                     yield _sse(ChatEvent(type="token", delta=structured.answer))
                     yield _sse(ChatEvent(type="sources", citations=structured.citations))
-                    yield _sse(ChatEvent(type="done", grounded=structured.grounded))
                     parts.append(structured.answer)
                     citations = structured.citations
+                    grounded = structured.grounded
                 else:
                     try:
                         for event in _level_events(
-                            level, request, http_request, tenant_id, question, history, recall_fn
+                            level,
+                            request,
+                            http_request,
+                            tenant_id,
+                            question,
+                            history,
+                            recall_fn,
+                            agentic_budget=agentic_budget,
+                            exclude_document_ids=exclude_doc_ids,
+                            feedback_notes=feedback_notes,
+                            agentic_ran=agentic_ran,
                         ):
+                            if event.type == "done":
+                                grounded = event.grounded
+                                continue
+                            if event.type == "error":
+                                failed = True
                             if not memory_event_sent and event.type in (
                                 "token",
                                 "reasoning",
                                 "sources",
-                                "done",
                             ):
                                 memory_event_sent = True
                                 yield _sse(
@@ -783,10 +998,17 @@ def chat_stream(
                                 steps.append(
                                     event.trace_step or TraceStep(kind="step", label=event.delta)
                                 )
+                            if (
+                                event.type == "meta"
+                                and event.agent_mode is None
+                                and meta_agent_mode is not None
+                            ):
+                                event = event.model_copy(update={"agent_mode": meta_agent_mode})
                             # step_start/step_progress stream live only; each step is
                             # persisted once on its `step` completion.
                             yield _sse(event)
                     except Exception:  # noqa: BLE001 - mid-stream failure must close SSE cleanly
+                        failed = True
                         logger.warning("chat stream pipeline failed mid-turn", exc_info=True)
                         yield _sse(
                             ChatEvent(
@@ -794,9 +1016,13 @@ def chat_stream(
                                 message="The answer could not be completed (provider error).",
                             )
                         )
-                        yield _sse(ChatEvent(type="done", grounded=False))
+
+                effective_agent_mode = (
+                    "structured"
+                    if structured is not None
+                    else ("agentic" if agentic_ran else level)
+                )
                 if not memory_event_sent:
-                    memory_event_sent = True
                     yield _sse(
                         ChatEvent(
                             type="memory",
@@ -805,28 +1031,83 @@ def chat_stream(
                         )
                     )
                 answer_text = "".join(parts).strip()
-                if write_mem and not request.incognito and explicit_text is None and answer_text:
-                    _schedule_learning(
-                        http_request,
-                        tenant_id,
-                        tenant.user_id,
-                        question,
-                        answer_text,
-                        request.thread_id,
+                # Persist BEFORE emitting final done so a disconnect right after done never loses
+                # a completed answer; failed/aborted/empty retries never clobber the prior answer.
+                if not failed and answer_text:
+                    if write_mem and not request.incognito and explicit_text is None:
+                        _schedule_learning(
+                            http_request,
+                            tenant_id,
+                            tenant.user_id,
+                            question,
+                            answer_text,
+                            request.thread_id,
+                        )
+                    if request.thread_id and not request.incognito:
+                        if is_retry:
+                            if target_assistant_id is not None:
+                                replaced = threads.replace_message_with_version(
+                                    tenant_id,
+                                    request.thread_id,
+                                    target_assistant_id,
+                                    content=answer_text,
+                                    reasoning="".join(reason_parts).strip(),
+                                    citations=citations,
+                                    ranking=ranking,
+                                    metrics=metrics,
+                                    steps=steps,
+                                    memories=list(captured_memories),
+                                    agent_mode=effective_agent_mode,
+                                )
+                                if replaced is None:
+                                    threads.append_message(
+                                        tenant_id,
+                                        request.thread_id,
+                                        "assistant",
+                                        answer_text,
+                                        reasoning="".join(reason_parts).strip(),
+                                        citations=citations,
+                                        ranking=ranking,
+                                        metrics=metrics,
+                                        steps=steps,
+                                        memories=list(captured_memories),
+                                        agent_mode=effective_agent_mode,
+                                    )
+                            else:
+                                threads.append_message(
+                                    tenant_id,
+                                    request.thread_id,
+                                    "assistant",
+                                    answer_text,
+                                    reasoning="".join(reason_parts).strip(),
+                                    citations=citations,
+                                    ranking=ranking,
+                                    metrics=metrics,
+                                    steps=steps,
+                                    memories=list(captured_memories),
+                                    agent_mode=effective_agent_mode,
+                                )
+                        else:
+                            threads.append_message(
+                                tenant_id,
+                                request.thread_id,
+                                "assistant",
+                                answer_text,
+                                reasoning="".join(reason_parts).strip(),
+                                citations=citations,
+                                ranking=ranking,
+                                metrics=metrics,
+                                steps=steps,
+                                memories=list(captured_memories),
+                                agent_mode=effective_agent_mode,
+                            )
+                yield _sse(
+                    ChatEvent(
+                        type="done",
+                        grounded=grounded if (not failed and answer_text) else False,
+                        agent_mode=effective_agent_mode,
                     )
-                if request.thread_id and not request.incognito and answer_text:
-                    threads.append_message(
-                        tenant_id,
-                        request.thread_id,
-                        "assistant",
-                        answer_text,
-                        reasoning="".join(reason_parts).strip(),
-                        citations=citations,
-                        ranking=ranking,
-                        metrics=metrics,
-                        steps=steps,
-                        memories=list(captured_memories),
-                    )
+                )
             finally:
                 http_request.app.state.chat_semaphore.release()
 

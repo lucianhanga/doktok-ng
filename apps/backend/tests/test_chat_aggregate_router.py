@@ -88,8 +88,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return client
 
 
-@pytest.mark.parametrize("mode", ["auto", "quick", "deep", "agentic"])
-def test_structured_aggregate_all_chat_levels_non_stream_localized(
+@pytest.mark.parametrize("mode", ["auto", "quick", "deep"])
+def test_structured_aggregate_non_agentic_chat_levels_non_stream_localized(
     client: TestClient, mode: str
 ) -> None:
     resp = client.post(
@@ -210,3 +210,25 @@ def test_false_positives_fall_through_to_level_pipeline(
     )
     assert resp.status_code == 200 and resp.json()["answer"] == "Normal pipeline answer"
     assert called == ["level"] and model.prompts == []
+
+
+def test_explicit_agentic_skips_structured_aggregate(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    from doktok_contracts.schemas import ChatEvent
+
+    def fake_level(*a: Any, **k: Any) -> Iterator[ChatEvent]:
+        yield ChatEvent(type="token", delta="Agentic deep answer")
+        yield ChatEvent(type="done", grounded=True)
+
+    monkeypatch.setattr(chat_mod, "_level_events", fake_level)
+    model: _PlannerModel = client.model  # type: ignore[attr-defined]
+    model.prompts.clear()
+    r = client.post(
+        "/api/v1/chat",
+        json={"question": "Wie viele Reisepässe sind registriert?", "agent_mode": "agentic"},
+        headers=AUTH,
+    )
+    assert r.status_code == 200 and r.json()["answer"] == "Agentic deep answer"
+    assert model.prompts == []

@@ -186,3 +186,34 @@ def test_aggregate_settings_defaults() -> None:
     assert s.chat_aggregate_judge_max_calls == 12
     data: dict[str, Any] = json.loads('{"is_aggregate": true, "operation": "list"}')
     assert AggregatePlan.model_validate(data).operation == "list"
+
+
+def test_extremum_passport_planner_populates_semantic_criteria_and_country_excludes() -> None:
+    model = _RecordingModel(
+        json.dumps(
+            {
+                "is_aggregate": True,
+                "operation": "extremum",
+                "doc_type": "passport",
+                "type_terms": ["passport", "Reisepass", "pasaport"],
+                "entity": "Viviana Cotirlea",
+                "semantic_criteria": None,
+            }
+        )
+    )
+    plan = plan_document_aggregate("find me the last romanian passport of viviana cotirlea", model)
+    assert plan is not None and plan.semantic_criteria is not None
+    assert "Romanian passport" in plan.semantic_criteria
+    assert "not" in plan.semantic_criteria and "arrival card" in plan.semantic_criteria
+    assert any(
+        "german passport" in e.lower() or "deutscher" in e.lower() for e in plan.exclude_terms
+    )
+
+
+def test_extremum_generic_document_does_not_force_semantic_criteria() -> None:
+    model = _RecordingModel(
+        '{"is_aggregate": true, "operation": "extremum", "doc_type": "document", '
+        '"type_terms": [], "semantic_criteria": null}'
+    )
+    plan = plan_document_aggregate("last document uploaded", model)
+    assert plan is not None and plan.semantic_criteria is None

@@ -112,7 +112,7 @@ def _hits() -> list[SearchHit]:
         _hit(
             "a",
             "Einbürgerungsurkunde.pdf",
-            "erwirbt die deutsche Staatsangehörigkeit am 14. Mai 2018",
+            "Viviana Cotirlea erwirbt die deutsche Staatsangehörigkeit am 14. Mai 2018",
         ),
         _hit("b", "Antrag.pdf", "Antrag vom 12.01.2017 gestellt", 0.7),
     ]
@@ -209,7 +209,7 @@ def test_deep_rag_stage_auto_continuation_then_answers() -> None:
     assert "14. Mai 2018" in (s6.detail or "")
 
 
-def test_full_agentic_escalation_wraps_inner_events_once() -> None:
+def test_full_agentic_escalation_wraps_inner_events_and_forwards_steps() -> None:
     ans = _AnswerModel(
         "[[MEMORY_ANSWER:no]]",
         ["Draft one weak.\n[[SUFFICIENT:no]]", "Draft two still weak.\n[[SUFFICIENT:no]]"],
@@ -235,7 +235,8 @@ def test_full_agentic_escalation_wraps_inner_events_once() -> None:
     events = _run(ans, agent_runner=_agent)
     labels = _completed_labels(events)
     assert labels[-1] == "Agentic investigation (tools · web · judge)"
-    assert len(labels) == 7
+    assert "Counting documents" in labels
+    assert len(labels) == 8
     assert _final_tokens(events).count("Agentic verified answer: 14 May 2018.") == 1
     assert len([e for e in events if e.type == "done"]) == 1
     sources = [e for e in events if e.type == "sources"]

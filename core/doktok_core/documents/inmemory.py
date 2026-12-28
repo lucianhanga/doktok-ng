@@ -134,13 +134,29 @@ class InMemoryDocumentRepository:
         location: str | None,
         document_date_source: str,
         location_source: str,
-    ) -> None:
+        update_date: bool = True,
+        update_location: bool = True,
+        reset_date: bool = False,
+        reset_location: bool = False,
+    ) -> Document | None:
         doc = self._docs.get(document_id)
-        if doc is not None and doc.tenant_id == tenant_id:
+        if doc is None or doc.tenant_id != tenant_id:
+            return None
+        if reset_date:
+            doc.document_date = (
+                doc.auto_document_date if doc.auto_document_date is not None else doc.document_date
+            )
+            doc.document_date_source = "auto"
+        elif update_date:
             doc.document_date = document_date
-            doc.location = location
             doc.document_date_source = document_date_source
+        if reset_location:
+            doc.location = doc.auto_location if doc.auto_location is not None else doc.location
+            doc.location_source = "auto"
+        elif update_location:
+            doc.location = location
             doc.location_source = location_source
+        return doc.model_copy(deep=True)
 
     def set_title(self, tenant_id: str, document_id: str, title: str) -> None:
         doc = self._docs.get(document_id)

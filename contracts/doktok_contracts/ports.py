@@ -236,8 +236,17 @@ class DocumentRepository(Protocol):
         location: str | None,
         document_date_source: str,
         location_source: str,
-    ) -> None:
-        """Atomically apply user-edited date/location values and their sources (#1095)."""
+        update_date: bool = True,
+        update_location: bool = True,
+        reset_date: bool = False,
+        reset_location: bool = False,
+    ) -> Document | None:
+        """Atomically apply user-edited date/location values and their sources (#1095).
+
+        Only fields with ``update_*`` or ``reset_*`` set are written, in a single statement;
+        a reset restores the row's latest ``auto_*`` value (falling back to the current value)
+        and sets ``*_source='auto'``. Returns the updated row, or None if not found (#1222).
+        """
         ...
 
     def set_title(self, tenant_id: str, document_id: str, title: str) -> None:

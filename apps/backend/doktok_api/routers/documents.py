@@ -1175,54 +1175,51 @@ def update_document_metadata(
             status_code=422, detail="document_date cannot be combined with reset_document_date"
         )
 
-    new_date = document.document_date
-    new_location = document.location
-    date_source = document.document_date_source
-    location_source = document.location_source
+    set_date = "document_date" in fields and not update.reset_document_date
+    set_location = "location" in fields and not update.reset_location
     touched: list[str] = []
     reset: list[str] = []
-    changes: dict[str, dict[str, object]] = {}
-
-    if update.reset_document_date or "document_date" in fields:
+    if update.reset_document_date or set_date:
         touched.append("document_date")
         if update.reset_document_date:
             reset.append("document_date")
-            date_source = "auto"
-            if document.auto_document_date is not None:
-                new_date = document.auto_document_date
-        else:
-            date_source = "manual"
-            new_date = update.document_date
-        if new_date != document.document_date or date_source != document.document_date_source:
-            changes["document_date"] = {
-                "old": document.document_date.isoformat() if document.document_date else None,
-                "new": new_date.isoformat() if new_date else None,
-            }
-
-    if update.reset_location or "location" in fields:
+    if update.reset_location or set_location:
         touched.append("location")
         if update.reset_location:
             reset.append("location")
-            location_source = "auto"
-            if document.auto_location is not None:
-                new_location = document.auto_location
-        else:
-            location_source = "manual"
-            new_location = (update.location or "").strip() or None
-        if new_location != document.location or location_source != document.location_source:
-            changes["location"] = {"old": document.location, "new": new_location}
 
     if not touched:
         return document
 
-    repo.set_metadata_overrides(
+    updated = repo.set_metadata_overrides(
         tenant.tenant_id,
         document_id,
-        document_date=new_date,
-        location=new_location,
-        document_date_source=date_source,
-        location_source=location_source,
+        document_date=(update.document_date if set_date else None),
+        location=((update.location or "").strip() or None) if set_location else None,
+        document_date_source="manual",
+        location_source="manual",
+        update_date=set_date,
+        update_location=set_location,
+        reset_date=update.reset_document_date,
+        reset_location=update.reset_location,
     )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="document not found")
+
+    changes: dict[str, dict[str, object]] = {}
+    if "document_date" in touched and (
+        updated.document_date != document.document_date
+        or updated.document_date_source != document.document_date_source
+    ):
+        changes["document_date"] = {
+            "old": document.document_date.isoformat() if document.document_date else None,
+            "new": updated.document_date.isoformat() if updated.document_date else None,
+        }
+    if "location" in touched and (
+        updated.location != document.location or updated.location_source != document.location_source
+    ):
+        changes["location"] = {"old": document.location, "new": updated.location}
+
     record_activity(
         audit,
         tenant.tenant_id,
@@ -1233,8 +1230,6 @@ def update_document_metadata(
         description=f"Metadata updated: {', '.join(touched)}",
         details={"fields": touched, "changes": changes, "reset": reset},
     )
-    updated = repo.get(tenant.tenant_id, document_id)
-    assert updated is not None
     return updated
 
 

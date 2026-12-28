@@ -560,20 +560,42 @@ class PostgresDocumentRepository:
         location: str | None,
         document_date_source: str,
         location_source: str,
-    ) -> None:
+        update_date: bool = True,
+        update_location: bool = True,
+        reset_date: bool = False,
+        reset_location: bool = False,
+    ) -> Document | None:
         with self._db.connection() as conn:
-            conn.execute(
-                "UPDATE documents SET document_date=%s, location=%s, "
-                "document_date_source=%s, location_source=%s WHERE id=%s AND tenant_id=%s",
+            cur = conn.cursor(row_factory=dict_row)
+            row = cur.execute(
+                f"UPDATE documents SET "
+                "document_date=CASE WHEN %s THEN COALESCE(auto_document_date, document_date) "
+                "WHEN %s THEN %s ELSE document_date END, "
+                "document_date_source=CASE WHEN %s THEN 'auto' "
+                "WHEN %s THEN %s ELSE document_date_source END, "
+                "location=CASE WHEN %s THEN COALESCE(auto_location, location) "
+                "WHEN %s THEN %s ELSE location END, "
+                "location_source=CASE WHEN %s THEN 'auto' "
+                "WHEN %s THEN %s ELSE location_source END "
+                f"WHERE id=%s AND tenant_id=%s RETURNING {_DOC_COLUMNS}",
                 (
+                    reset_date,
+                    update_date,
                     document_date,
-                    location,
+                    reset_date,
+                    update_date,
                     document_date_source,
+                    reset_location,
+                    update_location,
+                    location,
+                    reset_location,
+                    update_location,
                     location_source,
                     document_id,
                     tenant_id,
                 ),
-            )
+            ).fetchone()
+        return _row_to_document(row) if row is not None else None
 
     def set_title(self, tenant_id: str, document_id: str, title: str) -> None:
         with self._db.connection() as conn:

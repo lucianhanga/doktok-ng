@@ -1101,6 +1101,107 @@ def reset_document_title(document_id: str, tenant: Tenant, repo: Repo, audit: Au
     return updated
 
 
+class MetadataUpdate(BaseModel):
+    """Edit or reset Location / Document Date (#1095).
+
+    Omitted fields are left untouched; ``"location": null`` explicitly sets a manual None.
+    A blank location string is trimmed and stored as a manual None. Combining ``reset_*`` with
+    an explicitly supplied value for the same field is rejected with 422.
+    """
+
+    location: str | None = Field(default=None, max_length=200)
+    document_date: date | None = None
+    reset_location: bool = False
+    reset_document_date: bool = False
+
+
+@router.patch("/{document_id}/metadata", response_model=Document)
+def update_document_metadata(
+    document_id: str, update: MetadataUpdate, tenant: Tenant, repo: Repo, audit: Audit
+) -> Document:
+    """Set or reset Location and Document Date (#1095).
+
+    Manual values get ``*_source='manual'`` so reprocessing (``set_metadata``) never overwrites
+    them. Reset hands the field back to ``'auto'`` and restores the latest extracted ``auto_*``
+    value (falling back to the current value when no shadow value is available). Audited.
+    """
+    document = repo.get(tenant.tenant_id, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="document not found")
+
+    fields = update.model_fields_set
+    if update.reset_location and "location" in fields:
+        raise HTTPException(
+            status_code=422, detail="location cannot be combined with reset_location"
+        )
+    if update.reset_document_date and "document_date" in fields:
+        raise HTTPException(
+            status_code=422, detail="document_date cannot be combined with reset_document_date"
+        )
+
+    new_date = document.document_date
+    new_location = document.location
+    date_source = document.document_date_source
+    location_source = document.location_source
+    touched: list[str] = []
+    reset: list[str] = []
+    changes: dict[str, dict[str, object]] = {}
+
+    if update.reset_document_date or "document_date" in fields:
+        touched.append("document_date")
+        if update.reset_document_date:
+            reset.append("document_date")
+            date_source = "auto"
+            if document.auto_document_date is not None:
+                new_date = document.auto_document_date
+        else:
+            date_source = "manual"
+            new_date = update.document_date
+        if new_date != document.document_date or date_source != document.document_date_source:
+            changes["document_date"] = {
+                "old": document.document_date.isoformat() if document.document_date else None,
+                "new": new_date.isoformat() if new_date else None,
+            }
+
+    if update.reset_location or "location" in fields:
+        touched.append("location")
+        if update.reset_location:
+            reset.append("location")
+            location_source = "auto"
+            if document.auto_location is not None:
+                new_location = document.auto_location
+        else:
+            location_source = "manual"
+            new_location = (update.location or "").strip() or None
+        if new_location != document.location or location_source != document.location_source:
+            changes["location"] = {"old": document.location, "new": new_location}
+
+    if not touched:
+        return document
+
+    repo.set_metadata_overrides(
+        tenant.tenant_id,
+        document_id,
+        document_date=new_date,
+        location=new_location,
+        document_date_source=date_source,
+        location_source=location_source,
+    )
+    record_activity(
+        audit,
+        tenant.tenant_id,
+        AuditEventType.DOCUMENT_METADATA_UPDATED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        document_id=document_id,
+        description=f"Metadata updated: {', '.join(touched)}",
+        details={"fields": touched, "changes": changes, "reset": reset},
+    )
+    updated = repo.get(tenant.tenant_id, document_id)
+    assert updated is not None
+    return updated
+
+
 # --- Document notes (#736): immutable, timestamped entries; deletions are audit-logged. ---
 
 

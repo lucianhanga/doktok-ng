@@ -222,9 +222,22 @@ class DocumentRepository(Protocol):
         location: str | None,
         summary: str | None,
     ) -> None:
-        """Persist enrichment fields (M6.2). Idempotent overwrite - EXCEPT the title: when the
-        document's title_source is 'manual' (a user rename, #537), the title is left untouched
-        while the other fields still update."""
+        """Persist enrichment fields (M6.2). Idempotent overwrite - EXCEPT manual overrides: when
+        title_source / document_date_source / location_source is 'manual' (a user edit, #537/#1095),
+        that field is left untouched while summary and auto_* shadows still update."""
+        ...
+
+    def set_metadata_overrides(
+        self,
+        tenant_id: str,
+        document_id: str,
+        *,
+        document_date: date | None,
+        location: str | None,
+        document_date_source: str,
+        location_source: str,
+    ) -> None:
+        """Atomically apply user-edited date/location values and their sources (#1095)."""
         ...
 
     def set_title(self, tenant_id: str, document_id: str, title: str) -> None:

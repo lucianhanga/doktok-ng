@@ -124,7 +124,8 @@ def from_vector_literal(raw: str | None) -> list[float]:
 _DOC_COLUMNS = (
     "id, tenant_id, current_version_id, sha256, original_filename, detected_mime, "
     "title, title_source, status, storage_path, created_at, activated_at, duplicate_of, metadata, "
-    "ingested_at, document_date, location, summary, unidentifiable"
+    "ingested_at, document_date, location, summary, unidentifiable, "
+    "document_date_source, location_source, auto_document_date, auto_location"
 )
 _DOC_COLUMNS_D = ", ".join(f"d.{c}" for c in _DOC_COLUMNS.split(", "))
 
@@ -148,6 +149,10 @@ def _row_to_document(row: dict[str, Any]) -> Document:
         ingested_at=row["ingested_at"],
         document_date=row["document_date"],
         location=row["location"],
+        document_date_source=row["document_date_source"],
+        location_source=row["location_source"],
+        auto_document_date=row["auto_document_date"],
+        auto_location=row["auto_location"],
         summary=row["summary"],
         unidentifiable=row["unidentifiable"],
     )
@@ -470,6 +475,10 @@ class PostgresDocumentRepository:
                         document.location,
                         document.summary,
                         document.unidentifiable,
+                        document.document_date_source,
+                        document.location_source,
+                        document.auto_document_date,
+                        document.auto_location,
                     ),
                 )
         except pg_errors.UniqueViolation as exc:
@@ -521,12 +530,49 @@ class PostgresDocumentRepository:
     ) -> None:
         with self._db.connection() as conn:
             conn.execute(
-                # The title is only overwritten on the 'auto' path: a 'manual' (user-renamed,
-                # #537) title survives every metadata re-run; other fields always update.
+                # Manual fields (#537 title, #1095 date/location) survive metadata re-runs; the
+                # auto_* shadow columns always record the latest extraction for reset-to-auto.
                 "UPDATE documents SET "
                 "title=CASE WHEN title_source = 'manual' THEN title ELSE COALESCE(%s, title) END, "
-                "document_date=%s, location=%s, summary=%s WHERE id=%s AND tenant_id=%s",
-                (title, document_date, location, summary, document_id, tenant_id),
+                "document_date=CASE WHEN document_date_source = 'manual' "
+                "THEN document_date ELSE %s END, "
+                "location=CASE WHEN location_source = 'manual' THEN location ELSE %s END, "
+                "summary=%s, auto_document_date=%s, auto_location=%s "
+                "WHERE id=%s AND tenant_id=%s",
+                (
+                    title,
+                    document_date,
+                    location,
+                    summary,
+                    document_date,
+                    location,
+                    document_id,
+                    tenant_id,
+                ),
+            )
+
+    def set_metadata_overrides(
+        self,
+        tenant_id: str,
+        document_id: str,
+        *,
+        document_date: date | None,
+        location: str | None,
+        document_date_source: str,
+        location_source: str,
+    ) -> None:
+        with self._db.connection() as conn:
+            conn.execute(
+                "UPDATE documents SET document_date=%s, location=%s, "
+                "document_date_source=%s, location_source=%s WHERE id=%s AND tenant_id=%s",
+                (
+                    document_date,
+                    location,
+                    document_date_source,
+                    location_source,
+                    document_id,
+                    tenant_id,
+                ),
             )
 
     def set_title(self, tenant_id: str, document_id: str, title: str) -> None:

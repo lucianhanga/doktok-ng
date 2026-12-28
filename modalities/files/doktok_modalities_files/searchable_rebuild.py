@@ -18,6 +18,7 @@ image MAD similarity) and swapped atomically with ``os.replace`` in the same dir
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import tempfile
@@ -134,12 +135,25 @@ def _old_page_gray_thumb(doc: Any, page_index: int) -> tuple[Any, float] | None:
     if not imgs:
         return None
     best = max(imgs, key=lambda im: (im[2] or 0) * (im[3] or 0))
-    pix = fitz.Pixmap(doc, best[0])
-    if pix.alpha:
-        pix = fitz.Pixmap(pix, 0)
-    if pix.colorspace is None or pix.colorspace.n != 3:
-        pix = fitz.Pixmap(fitz.csRGB, pix)
-    im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
+    try:
+        pix = fitz.Pixmap(doc, best[0])
+        if pix.colorspace is None:
+            raise ValueError("null colorspace image")
+        if pix.colorspace.n != 3:
+            pix = fitz.Pixmap(fitz.csRGB, pix)
+        if pix.alpha:
+            pix = fitz.Pixmap(pix, 0)
+        im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
+    except Exception:
+        # Stencil / SMask images can have a NULL colorspace where fitz.Pixmap(pix, 0) raises
+        # ValueError ('cannot drop alpha for NULL colorspace'); decode via PIL instead (#1163).
+        try:
+            extracted = doc.extract_image(best[0]).get("image")
+            if not isinstance(extracted, (bytes, bytearray)):
+                return None
+            im = Image.open(io.BytesIO(bytes(extracted))).convert("L")
+        except Exception:
+            return None
     aspect = im.width / max(1, im.height)
     return im.resize(THUMB_SIZE, Image.Resampling.BILINEAR), aspect
 
@@ -284,8 +298,19 @@ def _pil_to_jpeg(image_bytes: bytes, quality: int = 88) -> tuple[bytes, int, int
         return buf.getvalue(), w, h
 
 
-def verify_candidate(old_doc: Any, new_bytes: bytes, page_count: int) -> tuple[bool, float, str]:
-    """Verify candidate bytes: page count, text-layer retention, and visual image similarity."""
+def verify_candidate(
+    old_doc: Any,
+    new_bytes: bytes,
+    page_count: int,
+    *,
+    check_old_text_ratio: bool = True,
+) -> tuple[bool, float, str]:
+    """Verify candidate bytes: page count, text-layer retention, and visual image similarity.
+
+    ``check_old_text_ratio=False`` (repair_text mode) skips comparing against the old overlay's
+    char count because corrupt overlays often contain inflated/duplicated wrong-page text; the
+    caller still verifies per-page match to ``content.json``.
+    """
     import fitz
 
     data = new_bytes
@@ -298,7 +323,7 @@ def verify_candidate(old_doc: Any, new_bytes: bytes, page_count: int) -> tuple[b
             return False, 0.0, f"page count mismatch ({len(new_doc)} != {page_count})"
         old_text_chars = sum(len(old_doc[i].get_text().strip()) for i in range(min(page_count, 10)))
         new_text_chars = sum(len(new_doc[i].get_text().strip()) for i in range(min(page_count, 10)))
-        if old_text_chars >= 100 and new_text_chars < 0.6 * old_text_chars:
+        if check_old_text_ratio and old_text_chars >= 100 and new_text_chars < 0.6 * old_text_chars:
             return False, 0.0, f"text layer lost ({new_text_chars} < 0.6*{old_text_chars})"
 
         check_indices = sorted({0, page_count // 2, page_count - 1})
@@ -383,7 +408,12 @@ def rebuild_document(
                 method=method,
                 mismatched_pages=len(mismatch),
             )
-        ok, mad, reason = verify_candidate(old_doc, new_bytes, len(old_doc))
+        ok, mad, reason = verify_candidate(
+            old_doc,
+            new_bytes,
+            len(old_doc),
+            check_old_text_ratio=not (repair_text or needs_text_repair),
+        )
         if ok and (needs_text_repair or repair_text):
             import fitz
 

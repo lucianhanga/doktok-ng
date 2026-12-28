@@ -45,7 +45,7 @@ fi
 PSQL=(docker exec "$DB" psql -U doktok -d doktok -v ON_ERROR_STOP=1 -tA -v "tenant=$TENANT")
 
 say() { printf '%s\n' "$*"; }
-worker_sh() { docker exec -i "$WORKER" sh -s -- "$@"; }
+worker_sh() { docker exec -i "$WORKER" bash -s -- "$@"; }
 
 # Read-only probes run even in dry-run, but ALWAYS via `sh -s --` positional argv (never sh -c).
 # Heredocs live in function bodies (never lexically inside $(...), which breaks bash 3.2 parsers on

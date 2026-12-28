@@ -19,6 +19,7 @@ from doktok_storage_postgres import Database, migrate
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 PG_DSN = os.environ.get("DOKTOK_TEST_DATABASE_URL") or os.environ.get("DOKTOK_DATABASE_URL") or ""
 # Non-secret test role password on the throwaway local Postgres container.
@@ -245,7 +246,15 @@ def test_select_only_role_rejects_writes_by_privilege_even_if_session_ro_disable
                 )
             )
 
-        dsn = f"host=127.0.0.1 port=5472 dbname=doktok user={role_name} password={RO_ROLE_PW}"
+        params = conninfo_to_dict(PG_DSN)
+        dsn = make_conninfo(
+            "",
+            host=str(params.get("host") or "127.0.0.1"),
+            port=str(params.get("port") or "5432"),
+            dbname=str(params.get("dbname") or "doktok"),
+            user=role_name,
+            password=RO_ROLE_PW,
+        )
         ro = server.ReadOnlyDatabase(dsn, min_size=1, max_size=1)
         with ro.connection() as conn:
             assert _scalar(conn, "SELECT current_user") == role_name

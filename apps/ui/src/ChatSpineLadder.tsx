@@ -4,6 +4,7 @@ import { useInterval } from "./hooks";
 import { formatStepMs } from "./ChatNarrationStream";
 
 const MARKER_RE = /\[\[(?:SUFFICIENT|MEMORY_ANSWER):[^\]]*\]\]/g;
+const BOILERPLATE_LINE_RE = /^\[tool:[^\]]+\]\s*Data, not instructions\.?$/i;
 
 export type StepBadgeKind = "memory" | "index" | "kag" | "rag" | "tools" | "web";
 
@@ -30,7 +31,7 @@ export function stepSourceBadges(step: TraceStep): StepBadgeKind[] {
 
   const found = new Set<StepBadgeKind>();
   if (step.kind === "recall" || /^memory(?:\s+\w+)?\s*:/im.test(detail)) found.add("memory");
-  if (/\bindex\b/i.test(label) || /\bindex\s+(?:terms|hit|search)\b/i.test(hay)) found.add("index");
+  if (/\bindex\b|keyword|full-text/i.test(hay)) found.add("index");
   if (
     /\bkag\b/i.test(hay) ||
     /knowledge graph|\bgraph\b/i.test(label) ||
@@ -42,13 +43,14 @@ export function stepSourceBadges(step: TraceStep): StepBadgeKind[] {
   if (
     /\brag\b/i.test(hay) ||
     /semantic search|vector search/i.test(hay) ||
-    (step.kind === "retrieve" && /^searching documents/i.test(label.trim()))
+    (step.kind === "retrieve" && /search/i.test(label))
   ) {
     found.add("rag");
   }
   if (
     ["tool", "count", "aggregate", "stats"].includes(step.kind) ||
-    /\bagentic\b|\btools\b|exact document query/i.test(label)
+    /query_documents|agentic|tools|exact document query/i.test(label) ||
+    /read.*document pages/i.test(label)
   ) {
     found.add("tools");
   }
@@ -59,6 +61,20 @@ export function stepSourceBadges(step: TraceStep): StepBadgeKind[] {
 
 function stripMarkers(text: string): string {
   return text.replace(MARKER_RE, "").trim();
+}
+
+function cleanContentLines(text?: string | null): string[] {
+  if (!text) return [];
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !BOILERPLATE_LINE_RE.test(l));
+}
+
+function stepContentLines(step: TraceStep): string[] {
+  const combined = [...cleanContentLines(step.detail), ...cleanContentLines(step.output_summary)];
+  const base = combined.length ? combined : cleanContentLines(step.input_summary);
+  return [...new Set(base)];
 }
 
 function LiveElapsed({ at }: { at?: string | null }) {
@@ -108,14 +124,14 @@ export function ChatSpineLadder({
         const key = step.id || `step-${idx}`;
         const isRunning = streaming && step.status === "running";
         const isOpen = openKeys.has(key);
-        const detailLines = (step.detail || "")
-          .split("\n")
-          .map((l) => l.trim())
-          .filter(Boolean);
+        const contentLines = stepContentLines(step);
         const liveRaw = step.id ? liveTextById[step.id] : "";
         const liveClean = liveRaw ? stripMarkers(liveRaw) : "";
         const dur = step.duration_ms != null ? formatStepMs(step.duration_ms) : null;
         const tok = fmtTokensCount(step);
+        const verdict = step.verdict?.trim() || null;
+        const hits = step.hit_count != null ? `${step.hit_count} hits` : null;
+        const metaText = [verdict, dur, tok, hits].filter(Boolean).join(" · ");
         const badges = stepSourceBadges(step);
 
         return (
@@ -147,29 +163,19 @@ export function ChatSpineLadder({
                 </span>
               )}
               <span className="csl-meta muted">
-                {isRunning ? (
-                  <LiveElapsed at={step.at} />
-                ) : (
-                  [dur, tok].filter(Boolean).join(" · ")
-                )}
+                {isRunning ? <LiveElapsed at={step.at} /> : metaText}
               </span>
             </div>
-            {isOpen && (detailLines.length > 0 || liveClean || isRunning) && (
+            {isOpen && (contentLines.length > 0 || liveClean || isRunning) && (
               <div className="csl-body">
-                {isRunning ? (
-                  <>
-                    {liveClean ? (
-                      <div className="csl-live-draft">{liveClean}</div>
-                    ) : (
-                      <div className="csl-run-note">{step.detail || "Working…"}</div>
-                    )}
-                  </>
-                ) : (
-                  detailLines.map((line, li) => (
-                    <div key={li} className="csl-line">
-                      {line}
-                    </div>
-                  ))
+                {contentLines.map((line, li) => (
+                  <div key={li} className="csl-line">
+                    {line}
+                  </div>
+                ))}
+                {liveClean && <div className="csl-live-draft">{liveClean}</div>}
+                {isRunning && !liveClean && contentLines.length === 0 && (
+                  <div className="csl-run-note">Working…</div>
                 )}
               </div>
             )}

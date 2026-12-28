@@ -87,7 +87,7 @@ export function DocumentBucket({
   const key = bucketKeyForDocs(allDocIds);
   const srcRows = aggregateSourceRows(citations, answer || "");
   const citedSet = new Set(srcRows.filter((r) => r.cited).map((r) => r.document_id));
-  const relevantIds = defaultKeepDocIds(srcRows);
+  const relevantIds = srcRows.filter((r) => r.cited).map((r) => r.document_id);
   const cleanName = cleanBucketTitle(question || title);
   const defaultDesc = () =>
     plainAnswerForDescription(answer || "") || bestSnippet(rows[0]?.document_id ?? "") || "";
@@ -97,7 +97,9 @@ export function DocumentBucket({
   const [zoomId, setZoomId] = useState<string | null>(null);
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
 
-  const [tab, setTab] = useState<"relevant" | "all">("relevant");
+  const [tab, setTab] = useState<"relevant" | "all">(() =>
+    srcRows.some((r) => r.cited) ? "relevant" : "all",
+  );
   const [selected, setSelected] = useState<Set<string>>(() => {
     const fav = getFavoriteBucketByKey(key);
     return new Set(fav ? fav.docIds : defaultKeepDocIds(srcRows));
@@ -295,6 +297,22 @@ export function DocumentBucket({
 
   const relevantIdSet = new Set(relevantIds);
   const relevantRows = rows.filter((r) => relevantIdSet.has(r.document_id));
+  const idxBadgeFor = (docId: string) => {
+    const inds = Array.from(
+      new Set(
+        citations
+          .filter((c) => c.document_id === docId && typeof c.index === "number" && c.index > 0)
+          .map((c) => c.index),
+      ),
+    ).sort((a, b) => a - b);
+    if (inds.length === 0) return null;
+    const label = `[${inds.slice(0, 2).join(", ")}]`;
+    return (
+      <span className="src-idx-badge" title={`Citation marker ${inds.map((n) => `[${n}]`).join(" ")}`}>
+        {label}
+      </span>
+    );
+  };
 
   function renderRelevantCards(subset: typeof rows) {
     return subset.map((r) => {
@@ -328,8 +346,12 @@ export function DocumentBucket({
             {r.displayTitle}
           </div>
           <div className="cdb-meta muted">
+            {idxBadgeFor(r.document_id)}
             {r.pageStart != null ? `p.${r.pageStart}` : "doc"}
             {pct != null ? ` · ${pct}% match` : ""}
+          </div>
+          <div className="cdb-card-foot">
+            <span className="cdb-relevant-tag">Relevant</span>
           </div>
         </div>
       );
@@ -349,6 +371,7 @@ export function DocumentBucket({
           <span>{r.displayTitle}</span>
         </span>
         <span className="cdb-meta muted">
+          {idxBadgeFor(r.document_id)}
           {savedFav?.docIds.includes(r.document_id) ? "★ " : ""}
           {r.pageStart != null ? `p.${r.pageStart}` : ""}
           {r.bestRelevance != null ? ` ${Math.round(r.bestRelevance * 100)}%` : ""}
@@ -386,7 +409,12 @@ export function DocumentBucket({
               </span>
               <span className="cdb-name" title={r.displayTitle}>{r.displayTitle}</span>
               <span className="cdb-meta muted">
-                {citedSet.has(r.document_id) ? "Relevant" : "Retrieved"}
+                {idxBadgeFor(r.document_id)}
+                {citedSet.has(r.document_id) ? (
+                  <span className="cdb-relevant-tag">Relevant</span>
+                ) : (
+                  <span className="cdb-retrieved-tag">Retrieved</span>
+                )}
               </span>
               <input
                 type="checkbox"
@@ -417,7 +445,12 @@ export function DocumentBucket({
                 onChange={() => toggleSelect(r.document_id)}
               />
               <span className="cdb-check-name" title={r.displayTitle}>{r.displayTitle}</span>
-              {citedSet.has(r.document_id) && <span className="cdb-relevant-tag">Relevant</span>}
+              {idxBadgeFor(r.document_id)}
+              {citedSet.has(r.document_id) ? (
+                <span className="cdb-relevant-tag">Relevant</span>
+              ) : (
+                <span className="cdb-retrieved-tag muted">Retrieved</span>
+              )}
             </label>
           );
         })}
@@ -536,7 +569,11 @@ export function DocumentBucket({
 
       {tab === "relevant" ? (
         <div role="tabpanel" id={relevantPanelId} aria-labelledby={`${relevantPanelId}-tab`}>
-          {mode === "big" ? (
+          {relevantRows.length === 0 ? (
+            <p className="cdb-empty-relevant muted">
+              No explicitly cited documents in this answer — see All sources
+            </p>
+          ) : mode === "big" ? (
             <div className="cdb-grid">{renderRelevantCards(relevantRows)}</div>
           ) : (
             <div className="cdb-list" role="list" aria-label="Relevant documents">

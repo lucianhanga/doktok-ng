@@ -143,18 +143,6 @@ function fmtRelTime(ts: number): string {
   return `${Math.round(h / 24)}d ago`;
 }
 
-interface ExchangeVersion {
-  answer: RagAnswer;
-  reasoning?: string;
-  steps?: TraceStep[];
-  segments?: NarrationSegment[];
-  stepLiveText?: Record<string, string>;
-  ranking?: RankedChunk[];
-  metrics?: TurnMetrics | null;
-  startedAt?: number;
-  agentMode?: string | null;
-}
-
 interface Exchange {
   question: string;
   answer: RagAnswer;
@@ -167,8 +155,9 @@ interface Exchange {
   stopped?: boolean; // the user pressed Stop (or Esc) mid-stream
   startedAt?: number; // epoch-ms when the question was submitted (for relative timestamps)
   agentMode?: string | null;
-  versions?: ExchangeVersion[]; // oldest -> newest, set once a turn has multiple versions
-  activeVersion?: number;
+  superseded?: boolean; // historical previous_answers snapshot; edit/delete disabled
+  userTurnIndex?: number; // 0-based ordinal of the backing user message in the thread
+  keyId?: string;
 }
 
 /** The in-progress turn while tokens stream in. */
@@ -189,7 +178,6 @@ interface Streaming {
   stopped: boolean;
   startedAt: number; // epoch-ms when the question was submitted
   voiceTtsLang?: VoiceLangCode;
-  retryTurnIndex?: number; // when set, stream overlays this existing turn instead of appending
   agentMode?: string | null;
   failed?: boolean;
 }
@@ -215,53 +203,35 @@ interface TurnView {
   startedAt?: number; // epoch-ms when the question was submitted
 }
 
-function legacyVersionOf(ex: Exchange): ExchangeVersion {
-  return {
-    answer: ex.answer,
-    reasoning: ex.reasoning,
-    steps: ex.steps,
-    segments: ex.segments,
-    stepLiveText: ex.stepLiveText,
-    ranking: ex.ranking,
-    metrics: ex.metrics,
-    startedAt: ex.startedAt,
-    agentMode: ex.agentMode ?? null,
-  };
-}
-
-function currentVersionOf(ex: Exchange): ExchangeVersion {
-  if (ex.versions && ex.versions.length > 0) {
-    const idx = Math.max(0, Math.min(ex.activeVersion ?? ex.versions.length - 1, ex.versions.length - 1));
-    return ex.versions[idx];
-  }
-  return legacyVersionOf(ex);
-}
-
 function exchangeHasAgentic(ex: Exchange): boolean {
-  if (ex.agentMode === "agentic") return true;
-  return (ex.versions ?? []).some((v) => v.agentMode === "agentic");
+  return ex.agentMode === "agentic";
 }
 
 function exchangesFromMessages(messages: ChatMessage[]): Exchange[] {
   const restored: Exchange[] = [];
+  let userTurnIndex = -1;
   for (let i = 0; i < messages.length; i++) {
     if (messages[i].role !== "user") continue;
+    userTurnIndex += 1;
+    const userMsg = messages[i];
     const reply = messages[i + 1]?.role === "assistant" ? messages[i + 1] : null;
     if (!reply && i === messages.length - 1) continue;
-    const cur: ExchangeVersion = {
-      answer: {
-        answer: reply?.content ?? "",
-        citations: reply?.citations ?? [],
-        grounded: true,
-        memories: reply?.memories ?? [],
+    const makeExchange = (
+      v: {
+        content: string;
+        citations?: Citation[];
+        reasoning?: string;
+        steps?: TraceStep[];
+        ranking?: RankedChunk[];
+        metrics?: TurnMetrics | null;
+        memories?: MemorySource[];
+        agent_mode?: string | null;
+        created_at?: string | null;
       },
-      reasoning: reply?.reasoning || undefined,
-      steps: reply?.steps ?? [],
-      ranking: reply?.ranking ?? [],
-      metrics: reply?.metrics ?? null,
-      agentMode: reply?.agent_mode ?? null,
-    };
-    const prior: ExchangeVersion[] = (reply?.previous_answers ?? []).map((v) => ({
+      suffix: string,
+      superseded: boolean,
+    ): Exchange => ({
+      question: userMsg.content,
       answer: {
         answer: v.content,
         citations: v.citations ?? [],
@@ -273,19 +243,31 @@ function exchangesFromMessages(messages: ChatMessage[]): Exchange[] {
       ranking: v.ranking ?? [],
       metrics: v.metrics ?? null,
       agentMode: v.agent_mode ?? null,
-    }));
-    const versions = prior.length ? [...prior, cur] : undefined;
-    restored.push({
-      question: messages[i].content,
-      reasoning: cur.reasoning,
-      steps: cur.steps,
-      ranking: cur.ranking,
-      metrics: cur.metrics,
-      agentMode: cur.agentMode ?? null,
-      startedAt: Date.parse(messages[i].created_at) || undefined,
-      answer: cur.answer,
-      ...(versions ? { versions, activeVersion: versions.length - 1 } : {}),
+      startedAt: Date.parse(v.created_at || userMsg.created_at) || undefined,
+      userTurnIndex,
+      superseded,
+      keyId: `${userMsg.id || userTurnIndex}-${suffix}`,
     });
+    (reply?.previous_answers ?? []).forEach((v, vi) => {
+      restored.push(makeExchange(v, `prev-${vi}`, true));
+    });
+    restored.push(
+      makeExchange(
+        {
+          content: reply?.content ?? "",
+          citations: reply?.citations,
+          reasoning: reply?.reasoning,
+          steps: reply?.steps,
+          ranking: reply?.ranking,
+          metrics: reply?.metrics,
+          memories: reply?.memories,
+          agent_mode: reply?.agent_mode,
+          created_at: reply?.created_at,
+        },
+        "current",
+        false,
+      ),
+    );
     if (reply) i++;
   }
   return restored;
@@ -506,6 +488,21 @@ function InlineSourcesS1({
     cs.sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0));
     return cs[0]?.snippet ?? "";
   };
+  const idxBadge = (docId: string) => {
+    const inds = Array.from(
+      new Set(
+        citations
+          .filter((c) => c.document_id === docId && typeof c.index === "number" && c.index > 0)
+          .map((c) => c.index),
+      ),
+    ).sort((a, b) => a - b);
+    if (!inds.length) return null;
+    return (
+      <span className="src-idx-badge" title={`Citation marker ${inds.map((n) => `[${n}]`).join(" ")}`}>
+        {`[${inds.slice(0, 2).join(", ")}]`}
+      </span>
+    );
+  };
   return (
     <div className="chat-s1-sources">
       <button
@@ -540,6 +537,7 @@ function InlineSourcesS1({
                   {r.pageStart != null && <span className="chat-s1-page muted">p.{r.pageStart}</span>}
                 </div>
                 <div className="chat-s1-meta muted">
+                  {idxBadge(r.document_id)}
                   {metaBase}
                   {r.passageCount > 1 ? ` · ${r.passageCount} passages` : ""}
                   {hasCitedFlags
@@ -598,7 +596,7 @@ function InlineSourcesS1({
   );
 }
 
-function AnswerBlock({
+export function AnswerBlock({
   turn,
   onOpenDocument,
   onEdit,
@@ -611,9 +609,6 @@ function AnswerBlock({
   showDeepDive = false,
   deepDiveDisabled = false,
   onDeepDive,
-  versionCount = 1,
-  versionIndex,
-  onVersionChange,
 }: {
   turn: TurnView;
   onOpenDocument?: (id: string) => void;
@@ -627,9 +622,6 @@ function AnswerBlock({
   showDeepDive?: boolean;
   deepDiveDisabled?: boolean;
   onDeepDive?: () => void;
-  versionCount?: number;
-  versionIndex?: number;
-  onVersionChange?: (index: number) => void;
 }) {
   const [questionExpanded, setQuestionExpanded] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -867,43 +859,18 @@ function AnswerBlock({
           {mode === "advanced" && !turn.streaming && (
             <InlineContextDisclosure metrics={turn.metrics} />
           )}
-          {!turn.streaming && ((showDeepDive && onDeepDive) || (versionCount ?? 1) > 1) && (
+          {!turn.streaming && showDeepDive && onDeepDive && (
             <div className="chat-inv-footer">
-              {showDeepDive && onDeepDive && (
-                <button
-                  type="button"
-                  className="chat-inv-btn"
-                  disabled={deepDiveDisabled}
-                  aria-label="Deep dive"
-                  title="Deep dive: run Agentic (tools + judge) on this question — shortcut ⌘/Ctrl+Shift+Enter"
-                  onClick={onDeepDive}
-                >
-                  Deep dive
-                </button>
-              )}
-              {(versionCount ?? 1) > 1 && versionIndex != null && (
-                <span className="chat-ver-pager" role="group" aria-label="Answer versions">
-                  <button
-                    type="button"
-                    disabled={versionIndex <= 0}
-                    aria-label="Previous answer version"
-                    title="Previous answer version"
-                    onClick={() => onVersionChange?.(versionIndex - 1)}
-                  >
-                    ‹
-                  </button>
-                  <span>{versionIndex + 1}/{versionCount}</span>
-                  <button
-                    type="button"
-                    disabled={versionIndex >= (versionCount ?? 1) - 1}
-                    aria-label="Next answer version"
-                    title="Next answer version"
-                    onClick={() => onVersionChange?.(versionIndex + 1)}
-                  >
-                    ›
-                  </button>
-                </span>
-              )}
+              <button
+                type="button"
+                className="chat-inv-btn"
+                disabled={deepDiveDisabled}
+                aria-label="Deep dive"
+                title="Deep dive: run Agentic (tools + judge) on this question — shortcut ⌘/Ctrl+Shift+Enter"
+                onClick={onDeepDive}
+              >
+                Deep dive
+              </button>
             </div>
           )}
         </div>
@@ -1457,76 +1424,39 @@ export function ChatPanel({
     if (!answerText.trim() && (!s.stopped || (s.steps.length === 0 && !s.reasoning.trim()))) {
       return;
     }
-    setExchanges((prev) => [
-      ...prev,
-      {
-        question: s.question,
-        reasoning: s.reasoning || undefined,
-        steps: s.steps.map((st) =>
-          st.status === "running" ? { ...st, status: s.stopped ? "failed" : "done" } : st,
-        ),
-        segments: s.segments,
-        stepLiveText: s.stepLiveText,
-        ranking: s.ranking,
-        metrics: s.metrics,
-        stopped: s.stopped,
-        startedAt: s.startedAt,
-        agentMode,
-        answer: {
-          answer: answerText,
-          citations: s.citations,
-          grounded,
-          memories: s.memories,
-          saved_memories: s.savedMemories,
-          rewritten_query: s.rewrittenQuery,
-          filters: s.filters,
-        },
-      },
-    ]);
-  }
-
-  function commitRetryExchange(s: Streaming, grounded: boolean, agentMode: string | null) {
-    const draftText = Object.values(s.stepLiveText ?? {}).join("\n\n").trim();
-    const answerText = s.answer.trim() ? s.answer : s.stopped ? draftText : s.answer;
-    if (s.stopped || s.failed || !answerText.trim()) return;
-    const newVer: ExchangeVersion = {
-      answer: {
-        answer: answerText,
-        citations: s.citations,
-        grounded,
-        memories: s.memories,
-        saved_memories: s.savedMemories,
-        rewritten_query: s.rewrittenQuery,
-        filters: s.filters,
-      },
-      reasoning: s.reasoning || undefined,
-      steps: s.steps.map((st) => (st.status === "running" ? { ...st, status: "done" } : st)),
-      segments: s.segments,
-      stepLiveText: s.stepLiveText,
-      ranking: s.ranking,
-      metrics: s.metrics,
-      agentMode,
-    };
-    setExchanges((prev) =>
-      prev.map((ex, idx) => {
-        if (idx !== s.retryTurnIndex) return ex;
-        const priorVersions = ex.versions && ex.versions.length ? ex.versions : [legacyVersionOf(ex)];
-        const versions = [...priorVersions, newVer];
-        return {
-          ...ex,
-          answer: newVer.answer,
-          reasoning: newVer.reasoning,
-          steps: newVer.steps,
-          segments: newVer.segments,
-          stepLiveText: newVer.stepLiveText,
-          ranking: newVer.ranking,
-          metrics: newVer.metrics,
+    setExchanges((prev) => {
+      const nextUserTurnIndex =
+        prev.reduce((max, ex) => Math.max(max, ex.userTurnIndex ?? -1), -1) + 1;
+      return [
+        ...prev,
+        {
+          question: s.question,
+          reasoning: s.reasoning || undefined,
+          steps: s.steps.map((st) =>
+            st.status === "running" ? { ...st, status: s.stopped ? "failed" : "done" } : st,
+          ),
+          segments: s.segments,
+          stepLiveText: s.stepLiveText,
+          ranking: s.ranking,
+          metrics: s.metrics,
+          stopped: s.stopped,
+          startedAt: s.startedAt,
           agentMode,
-          versions,
-          activeVersion: versions.length - 1,
-        };
-      }),
-    );
+          userTurnIndex: nextUserTurnIndex,
+          superseded: false,
+          keyId: `live-${s.startedAt}-${nextUserTurnIndex}`,
+          answer: {
+            answer: answerText,
+            citations: s.citations,
+            grounded,
+            memories: s.memories,
+            saved_memories: s.savedMemories,
+            rewritten_query: s.rewrittenQuery,
+            filters: s.filters,
+          },
+        },
+      ];
+    });
   }
 
   function clearTtsNotice() {
@@ -1605,8 +1535,7 @@ export function ChatPanel({
     setFlag(setStreamingThreads, key, false);
     refreshThreads(); // title seeded from the first message; updated_at bumped
     if (key === currentKey()) {
-      if (acc && acc.retryTurnIndex != null) commitRetryExchange(acc, grounded, agentMode);
-      else if (acc) appendExchange(acc, grounded, agentMode);
+      if (acc) appendExchange(acc, grounded, agentMode);
       setStreaming(null);
     } else if (acc?.answer.trim()) {
       setFlag(setUnreadThreads, key, true); // finished in the background -> unread badge
@@ -1958,28 +1887,6 @@ export function ChatPanel({
     }
   }, [newConversationNonce]);
 
-  function selectVersionAt(turnIndex: number, nextIndex: number) {
-    setExchanges((prev) =>
-      prev.map((ex, idx) => {
-        if (idx !== turnIndex || !ex.versions || !ex.versions.length) return ex;
-        const clamped = Math.max(0, Math.min(ex.versions.length - 1, nextIndex));
-        const v = ex.versions[clamped];
-        return {
-          ...ex,
-          activeVersion: clamped,
-          answer: v.answer,
-          reasoning: v.reasoning,
-          steps: v.steps,
-          segments: v.segments,
-          stepLiveText: v.stepLiveText,
-          ranking: v.ranking,
-          metrics: v.metrics,
-          agentMode: v.agentMode ?? null,
-        };
-      }),
-    );
-  }
-
   async function runDeepDive(turnIndex: number) {
     if (streaming) return;
     const ex = exchanges[turnIndex];
@@ -1988,22 +1895,17 @@ export function ChatPanel({
     const q = ex.question;
     const tid = threadRef.current;
     const key = tid ?? LOCAL_KEY;
-    let targetUserMessageId: string | undefined;
-    if (tid && !incognito) {
-      try {
-        const msgs = await getThreadMessages(tid);
-        if (threadRef.current !== tid || streaming) return;
-        targetUserMessageId = msgs.filter((m) => m.role === "user")[turnIndex]?.id;
-      } catch {
-        targetUserMessageId = undefined;
-      }
-    }
     const priorHistory: ChatTurn[] = tid
       ? []
-      : exchanges.slice(0, turnIndex).flatMap((item) => [
+      : exchanges.flatMap((item) => [
           { role: "user" as const, content: item.question },
           { role: "assistant" as const, content: item.answer.answer },
         ]);
+    const ttsLang = isVoiceLangCode(draftVoiceLang)
+      ? draftVoiceLang
+      : isVoiceLangCode(voiceLang)
+        ? voiceLang
+        : undefined;
     const init: Streaming = {
       question: q,
       answer: "",
@@ -2020,8 +1922,12 @@ export function ChatPanel({
       metrics: null,
       stopped: false,
       startedAt: Date.now(),
-      retryTurnIndex: turnIndex,
+      voiceTtsLang: ttsLang,
     };
+    clearTtsNotice();
+    stopSpeaking();
+    narratingRef.current = false;
+    setNarrating(false);
     setStreaming(init);
     liveRef.current.set(key, init);
     setFlag(setStreamingThreads, key, true);
@@ -2074,7 +1980,7 @@ export function ChatPanel({
           memory_write: memoryWrite && !incognito,
           incognito,
         },
-        { forceAgentic: true, ...(targetUserMessageId ? { targetUserMessageId } : {}) },
+        { forceAgentic: true },
       );
       completeStream(key, grounded, doneAgentMode ?? "agentic");
     } catch (err) {
@@ -2091,20 +1997,32 @@ export function ChatPanel({
   }
 
   // Delete a turn (and everything after it) from the UI + the persisted thread. Maps the turn index
-  // to its user message by reloading the thread, so it works after resume without tracking ids.
+  // to its backing user message ordinal so flattened previous_answers snapshots never shift targets.
   async function truncateFrom(turnIndex: number) {
     setRail({ mode: "none" });
+    const uIdx = exchanges[turnIndex]?.userTurnIndex;
+    const serverUserOrdinal = uIdx ?? turnIndex;
+    const sliceIdx =
+      uIdx != null
+        ? Math.max(0, exchanges.findIndex((e) => e.userTurnIndex === uIdx))
+        : turnIndex;
     const tid = threadRef.current;
     if (tid) {
       try {
         const msgs = await getThreadMessages(tid);
-        const target = msgs.filter((m) => m.role === "user")[turnIndex];
+        const target = msgs.filter((m) => m.role === "user")[serverUserOrdinal];
         if (target) await deleteMessagesFrom(tid, target.id);
       } catch {
         // best-effort: still trim the UI even if the server call fails
       }
     }
-    setExchanges((prev) => prev.slice(0, turnIndex));
+    setExchanges((prev) => prev.slice(0, sliceIdx));
+  }
+
+  function remainingUserTurns(fromIndex: number): number {
+    const uIdx = exchanges[fromIndex]?.userTurnIndex;
+    if (uIdx == null) return exchanges.length - fromIndex;
+    return new Set(exchanges.slice(fromIndex).map((e) => e.userTurnIndex ?? uIdx)).size;
   }
 
   function deleteQuestion(turnIndex: number) {
@@ -2178,28 +2096,25 @@ export function ChatPanel({
     }
   };
 
-  const completedTurns: TurnView[] = exchanges.map((ex) => {
-    const v = currentVersionOf(ex);
-    return {
-      question: ex.question,
-      reasoning: v.reasoning ?? "",
-      steps: v.steps ?? [],
-      segments: v.segments,
-      stepLiveText: v.stepLiveText,
-      answer: v.answer.answer,
-      citations: v.answer.citations,
-      memories: v.answer.memories ?? [],
-      savedMemories: v.answer.saved_memories ?? [],
-      rewrittenQuery: v.answer.rewritten_query ?? null,
-      filters: v.answer.filters ?? null,
-      grounded: v.answer.grounded,
-      streaming: false,
-      ranking: v.ranking ?? [],
-      metrics: v.metrics ?? null,
-      stopped: ex.stopped ?? false,
-      startedAt: v.startedAt ?? ex.startedAt,
-    };
-  });
+  const completedTurns: TurnView[] = exchanges.map((ex) => ({
+    question: ex.question,
+    reasoning: ex.reasoning ?? "",
+    steps: ex.steps ?? [],
+    segments: ex.segments,
+    stepLiveText: ex.stepLiveText,
+    answer: ex.answer.answer,
+    citations: ex.answer.citations,
+    memories: ex.answer.memories ?? [],
+    savedMemories: ex.answer.saved_memories ?? [],
+    rewrittenQuery: ex.answer.rewritten_query ?? null,
+    filters: ex.answer.filters ?? null,
+    grounded: ex.answer.grounded,
+    streaming: false,
+    ranking: ex.ranking ?? [],
+    metrics: ex.metrics ?? null,
+    stopped: ex.stopped ?? false,
+    startedAt: ex.startedAt,
+  }));
   let turns: TurnView[] = completedTurns;
   if (streaming) {
     const sView: TurnView = {
@@ -2221,17 +2136,7 @@ export function ChatPanel({
       stopped: false,
       startedAt: streaming.startedAt,
     };
-    if (
-      streaming.retryTurnIndex != null &&
-      streaming.retryTurnIndex >= 0 &&
-      streaming.retryTurnIndex < completedTurns.length
-    ) {
-      turns = completedTurns.map((tv, idx) =>
-        idx === streaming.retryTurnIndex ? { ...sView, question: tv.question } : tv,
-      );
-    } else {
-      turns = [...completedTurns, sView];
-    }
+    turns = [...completedTurns, sView];
   }
 
   // Scroll to bottom when a new exchange completes (e.g., after question submission + answer).
@@ -2425,23 +2330,23 @@ export function ChatPanel({
               </li>
             )}
             {turns.map((turn, i) => (
-              <li key={`${threadId ?? "local"}-${i}-${turn.startedAt ?? 0}`} className="chat-exchange">
+              <li
+                key={`${threadId ?? "local"}-${exchanges[i]?.keyId ?? i}-${turn.startedAt ?? 0}`}
+                className="chat-exchange"
+              >
                 <AnswerBlock
                   turn={turn}
                   onOpenDocument={openInRail}
-                  canModify={streaming === null}
+                  canModify={streaming === null && !exchanges[i]?.superseded}
                   onEdit={() => editQuestion(i)}
                   onDelete={() => deleteQuestion(i)}
                   onCopyQuestion={() => setQuestion(turn.question)}
                   showReasoning={showReasoning}
-                  turnsToRemove={exchanges.length - i}
+                  turnsToRemove={remainingUserTurns(i)}
                   mode={mode}
                   showDeepDive={!turn.streaming && exchanges[i] ? !exchangeHasAgentic(exchanges[i]) : false}
                   deepDiveDisabled={streaming !== null}
                   onDeepDive={() => void runDeepDive(i)}
-                  versionCount={streaming?.retryTurnIndex === i ? 0 : exchanges[i]?.versions?.length ?? 1}
-                  versionIndex={exchanges[i]?.activeVersion ?? Math.max(0, (exchanges[i]?.versions?.length ?? 1) - 1)}
-                  onVersionChange={(next) => selectVersionAt(i, next)}
                 />
               </li>
             ))}

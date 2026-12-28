@@ -20,10 +20,11 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from doktok_contracts.errors import DuplicateActiveDocumentError, RenderLimitExceededError
@@ -85,6 +86,9 @@ DETECTOR_NAME = "libmagic"
 # A file whose job keeps dying mid-pipeline is presumed to crash the worker (e.g. OOM during
 # rasterization, audit v2 D-01). Re-queue at most this many times, then quarantine instead.
 MAX_STALE_RECOVERIES = 2
+
+# .upload-*.part files younger than this may still belong to an in-flight multipart write.
+PART_RETENTION_SECONDS = 3600.0
 
 _ACTIVATION_SUMMARY = {
     "text": "Parsed plain text",
@@ -305,22 +309,135 @@ def recover_stale_jobs(services: IngestionServices, *, older_than: datetime) -> 
     """
     recovered: list[IngestionJob] = []
     for job in services.job_repo.list_in_flight(services.tenant_id, before=older_than):
-        if _requeue_stale_job(services, job):
+        if _requeue_stale_job(services, job, older_than=older_than):
             recovered.append(job)
+    # Bounded retention sweep on the same housekeeping tick: stale .upload-*.part leftovers and
+    # orphaned in.process workdirs (never touching active jobs or referenced staged_source files).
+    try:
+        reap_stale_upload_parts(services.layout.ingest)
+        sweep_orphaned_workdirs(services, older_than=older_than)
+    except Exception:  # noqa: BLE001 - housekeeping leftovers never block job recovery
+        logger.exception(
+            "failed to sweep upload/ingestion leftovers (tenant=%s)", services.tenant_id
+        )
     return recovered
 
 
-def _requeue_stale_job(services: IngestionServices, job: IngestionJob) -> bool:
+def reap_stale_upload_parts(
+    ingest_dir: Path,
+    *,
+    older_than_seconds: float = PART_RETENTION_SECONDS,
+    now: float | None = None,
+) -> int:
+    """Unlink abandoned ``.upload-*.part`` files older than the retention window.
+
+    Files younger than the window are left alone so an upload currently streaming never loses its
+    temp file. Returns how many files were removed.
+    """
+    if not ingest_dir.is_dir():
+        return 0
+    cutoff = (time.time() if now is None else now) - older_than_seconds
+    removed = 0
+    for part in ingest_dir.glob(".upload-*.part"):
+        try:
+            if part.is_file() and part.stat().st_mtime < cutoff:
+                part.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _job_lease_fresh(job: IngestionJob, older_than: datetime) -> bool:
+    """True when the job started or renewed a heartbeat at/after the staleness cutoff."""
+    cutoff = _as_utc(older_than)
+    if job.started_at is not None and _as_utc(job.started_at) >= cutoff:
+        return True
+    for key in ("heartbeat_at", "lease_renewed_at"):
+        raw = job.metadata.get(key)
+        ts: datetime | None = None
+        if isinstance(raw, datetime):
+            ts = raw
+        elif isinstance(raw, str):
+            with suppress(ValueError):
+                ts = datetime.fromisoformat(raw)
+        if ts is not None and _as_utc(ts) >= cutoff:
+            return True
+    return False
+
+
+def _processing_staged_paths(services: IngestionServices) -> set[Path]:
+    """Resolved ``staged_source`` paths of every ``processing`` document for this tenant."""
+    protected: set[Path] = set()
+    far_future = datetime.now(UTC) + timedelta(days=3650)
+    try:
+        docs = services.document_repo.list_processing(services.tenant_id, older_than=far_future)
+    except TypeError:
+        docs = services.document_repo.list_processing(
+            services.tenant_id, older_than=datetime.now() + timedelta(days=3650)
+        )
+    for doc in docs:
+        staged = doc.metadata.get("staged_source")
+        if isinstance(staged, str) and staged:
+            protected.add(Path(staged).resolve())
+    return protected
+
+
+def _path_in_workdir(path: Path, workdir: Path) -> bool:
+    return path == workdir or workdir in path.parents
+
+
+def _safe_rmtree_workdir(
+    services: IngestionServices, workdir: Path, *, protected: set[Path] | None = None
+) -> bool:
+    """Remove a workdir ONLY when it is directly under ``in.process`` and no processing document's
+    ``staged_source`` points at it or anything inside it. Returns True if removed."""
+    in_proc_root = services.layout.in_process.resolve()
+    resolved_workdir = workdir.resolve()
+    if resolved_workdir.parent != in_proc_root or resolved_workdir == in_proc_root:
+        return False
+    if not resolved_workdir.exists():
+        return False
+    refs = _processing_staged_paths(services) if protected is None else protected
+    if any(_path_in_workdir(p, resolved_workdir) for p in refs):
+        logger.warning(
+            "refusing to remove workdir %s: referenced by a processing staged_source",
+            resolved_workdir,
+        )
+        return False
+    shutil.rmtree(resolved_workdir, ignore_errors=True)
+    return not resolved_workdir.exists()
+
+
+def _requeue_stale_job(
+    services: IngestionServices, job: IngestionJob, *, older_than: datetime | None = None
+) -> bool:
     """Move a stale job's stranded source file back to ingest and tombstone the job. Best-effort.
 
     The stale job row is kept as a FAILED tombstone (``worker_crash_recovered``) keyed by content
     hash, so a file that keeps killing the worker accumulates strikes; past MAX_STALE_RECOVERIES
     it is quarantined instead of re-queued (audit v2 D-01 crash tripwire).
     """
-    original_name = Path(job.metadata.get("original_ingest_path", job.source_path)).name
-    src = Path(job.source_path)
-    prior_status = job.status.value  # captured before the tombstone overwrite below
+    terminal = {JobStatus.ACTIVE, JobStatus.FAILED, JobStatus.QUARANTINED, JobStatus.DUPLICATE}
     try:
+        # Re-read the job row: list_in_flight is only a candidate snapshot. Another worker may have
+        # finished or refreshed it, or bumped started_at / a lease heartbeat since the scan.
+        current = services.job_repo.get(services.tenant_id, job.id)
+        if current is None or current.status in terminal or current.status != job.status:
+            return False
+        if older_than is not None and _job_lease_fresh(current, older_than):
+            logger.warning(
+                "skipping stale-job reclaim for job %s: lease/start refreshed after cutoff", job.id
+            )
+            return False
+        job = current
+        original_name = Path(job.metadata.get("original_ingest_path", job.source_path)).name
+        src = Path(job.source_path)
+        workdir = services.layout.job_workdir(job.id)
         # Crash inside the staged-intake handoff (document + ledger created, job row never
         # updated to ACTIVE): the job looks abandoned but a processing document already owns
         # its source file. Re-queuing would strand that document on a deleted path - complete
@@ -334,17 +451,29 @@ def _requeue_stale_job(services: IngestionServices, job: IngestionJob) -> bool:
             job.finished_at = datetime.now(UTC)
             services.job_repo.update(job)
             logger.warning(
-                "stale job %s (was %s, tenant=%s) had already handed off to document %s; "
+                "stale job %s (tenant=%s) had already handed off to document %s; "
                 "completing the intake handoff instead of re-queuing",
                 job.id,
-                prior_status,
                 services.tenant_id,
                 handed_off_to,
             )
             return True
+        protected = _processing_staged_paths(services)
+        resolved_workdir = workdir.resolve()
+        # Never move or delete anything inside a workdir that holds a staged_source a processing
+        # document still needs (even when the path string differs from job.source_path).
+        if any(_path_in_workdir(p, resolved_workdir) for p in protected):
+            logger.warning(
+                "skipping stale-job reclaim for job %s: workdir holds a processing staged_source",
+                job.id,
+            )
+            return False
+        prior_status = job.status.value
         strikes = _crash_strikes(services, job, src)
         if strikes >= MAX_STALE_RECOVERIES:
-            return _quarantine_crash_loop(services, job, src, original_name, strikes)
+            return _quarantine_crash_loop(
+                services, job, src, original_name, strikes, protected=protected
+            )
         if src.is_file():
             ingest = services.layout.ingest
             ingest.mkdir(parents=True, exist_ok=True)
@@ -357,9 +486,9 @@ def _requeue_stale_job(services: IngestionServices, job: IngestionJob) -> bool:
         job.error_message = "abandoned mid-pipeline (worker died); file re-queued for a fresh job"
         job.finished_at = datetime.now(UTC)
         services.job_repo.update(job)
-        workdir = services.layout.job_workdir(job.id)
         if workdir.exists():
-            shutil.rmtree(workdir, ignore_errors=True)
+            # Re-check references right before deletion (a new processing row may have appeared).
+            _safe_rmtree_workdir(services, workdir)
         logger.warning(
             "recovered stale job %s (was %s, tenant=%s) -> re-queued %s (strike %d/%d)",
             job.id,
@@ -390,7 +519,13 @@ def _crash_strikes(services: IngestionServices, job: IngestionJob, src: Path) ->
 
 
 def _quarantine_crash_loop(
-    services: IngestionServices, job: IngestionJob, src: Path, original_name: str, strikes: int
+    services: IngestionServices,
+    job: IngestionJob,
+    src: Path,
+    original_name: str,
+    strikes: int,
+    *,
+    protected: set[Path] | None = None,
 ) -> bool:
     """Terminal quarantine for a file that has crashed the worker once too often."""
     job.status = JobStatus.QUARANTINED
@@ -410,7 +545,7 @@ def _quarantine_crash_loop(
     services.job_repo.update(job)
     workdir = services.layout.job_workdir(job.id)
     if workdir.exists():
-        shutil.rmtree(workdir, ignore_errors=True)
+        _safe_rmtree_workdir(services, workdir, protected=protected)
     _audit(
         services,
         AuditEventType.DOCUMENT_QUARANTINED,
@@ -426,6 +561,73 @@ def _quarantine_crash_loop(
         strikes + 1,
     )
     return True
+
+
+def sweep_orphaned_workdirs(services: IngestionServices, *, older_than: datetime) -> int:
+    """Remove abandoned ``in.process`` workdirs with bounded retention and lease/status fencing.
+
+    A workdir is removed only when ALL hold:
+    - it is a direct child of ``in.process`` (not the root itself), non-hidden, and both the
+      directory and its direct entries are older than ``older_than`` (mtime);
+    - no non-terminal ingestion job row owns it (active/in-flight lease protection);
+    - no ``processing`` document's ``metadata.staged_source`` points inside it;
+    - no document referenced by a terminal job's ``document_id`` still has ``staged_source`` in it
+      (failed docs re-ingest from their surviving staged source).
+    Returns how many workdirs were removed.
+    """
+    in_proc = services.layout.in_process
+    if not in_proc.is_dir():
+        return 0
+    cutoff_ts = _as_utc(older_than).timestamp()
+    terminal = {JobStatus.ACTIVE, JobStatus.FAILED, JobStatus.QUARANTINED, JobStatus.DUPLICATE}
+    protected = _processing_staged_paths(services)
+    try:
+        failed_docs, _total, _cursor = services.document_repo.list_documents(
+            services.tenant_id, status=DocumentStatus.FAILED, limit=10_000
+        )
+        for doc in failed_docs:
+            staged = doc.metadata.get("staged_source")
+            if isinstance(staged, str) and staged:
+                protected.add(Path(staged).resolve())
+    except Exception:  # noqa: BLE001 - best-effort protection on top of the per-job checks
+        logger.debug("could not list failed staged_source paths (tenant=%s)", services.tenant_id)
+    removed = 0
+    for workdir in in_proc.iterdir():
+        try:
+            if not workdir.is_dir() or workdir.is_symlink() or workdir.name.startswith("."):
+                continue
+            resolved = workdir.resolve()
+            if resolved.parent != in_proc.resolve():
+                continue
+            entries = list(workdir.iterdir())
+            mtimes = [workdir.stat().st_mtime] + [p.stat().st_mtime for p in entries]
+            if max(mtimes) >= cutoff_ts:
+                continue  # recent filesystem activity -> still live
+            job = services.job_repo.get(services.tenant_id, workdir.name)
+            if job is not None:
+                if job.status not in terminal:
+                    continue  # non-terminal job still owns this workdir
+                if job.document_id:
+                    owner_doc = services.document_repo.get(services.tenant_id, job.document_id)
+                    staged = (
+                        owner_doc.metadata.get("staged_source") if owner_doc is not None else None
+                    )
+                    if isinstance(staged, str) and staged:
+                        protected.add(Path(staged).resolve())
+            if any(_path_in_workdir(p, resolved) for p in protected):
+                continue
+            shutil.rmtree(workdir)
+            removed += 1
+        except OSError:
+            continue
+    # Loose .tmp files directly in in.process left by interrupted staging writes.
+    for tmp in in_proc.glob("*.tmp"):
+        try:
+            if tmp.is_file() and not tmp.is_symlink() and tmp.stat().st_mtime < cutoff_ts:
+                tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return removed
 
 
 def process_file(services: IngestionServices, source_path: str) -> IngestionJob:

@@ -183,6 +183,9 @@ class InMemoryFeatureRepository:
                 row.status = FeatureStatus.FAILED
                 row.last_error = "attempts exhausted: never ran to completion (likely crashed/OOM)"
                 row.next_attempt_at = None
+                self._mark_upstream_dependents_failed(
+                    row.tenant_id, row.document_id, row.feature, dependencies
+                )
 
         def running_count(feature: str) -> int:
             return sum(
@@ -236,7 +239,7 @@ class InMemoryFeatureRepository:
             if wanted and row.feature not in wanted:
                 continue
             due = (
-                row.status is FeatureStatus.PENDING
+                (row.status is FeatureStatus.PENDING and row.attempts < row.max_attempts)
                 or (
                     row.status is FeatureStatus.FAILED
                     and row.attempts < row.max_attempts
@@ -257,16 +260,27 @@ class InMemoryFeatureRepository:
         return None
 
     def mark_done(
-        self, feature_id: str, *, feature_version: int, metrics: FeatureMetrics | None = None
-    ) -> None:
+        self,
+        feature_id: str,
+        *,
+        feature_version: int,
+        metrics: FeatureMetrics | None = None,
+        expected_attempts: int | None = None,
+    ) -> bool:
         for row in self.rows:
             if row.id == feature_id:
+                if expected_attempts is not None and not (
+                    row.status is FeatureStatus.RUNNING and row.attempts == expected_attempts
+                ):
+                    return False
                 row.status = FeatureStatus.DONE
                 row.feature_version = feature_version
                 row.last_error = None
                 row.completed_at = datetime.now()
                 if metrics is not None:
                     row.metrics = metrics
+                return True
+        return False
 
     def feature_counts_for_documents(
         self, tenant_id: str, document_ids: list[str]
@@ -291,9 +305,15 @@ class InMemoryFeatureRepository:
         error: str,
         next_attempt_at: datetime,
         terminal: bool = False,
-    ) -> None:
+        expected_attempts: int | None = None,
+        dependencies: Sequence[tuple[str, str]] = (),
+    ) -> bool:
         for row in self.rows:
             if row.id == feature_id:
+                if expected_attempts is not None and not (
+                    row.status is FeatureStatus.RUNNING and row.attempts == expected_attempts
+                ):
+                    return False
                 row.status = FeatureStatus.FAILED
                 row.last_error = error
                 if terminal:
@@ -303,6 +323,58 @@ class InMemoryFeatureRepository:
                     row.next_attempt_at = None
                 else:
                     row.next_attempt_at = next_attempt_at
+                row.updated_at = datetime.now()
+                if row.attempts >= row.max_attempts and dependencies:
+                    self._mark_upstream_dependents_failed(
+                        row.tenant_id, row.document_id, row.feature, dependencies
+                    )
+                return True
+        return False
+
+    def heartbeat(
+        self, feature_id: str, *, expected_attempts: int, at: datetime | None = None
+    ) -> bool:
+        for row in self.rows:
+            if row.id == feature_id:
+                if not (row.status is FeatureStatus.RUNNING and row.attempts == expected_attempts):
+                    return False
+                stamp = at if at is not None else datetime.now()
+                row.last_attempt_at = stamp
+                row.updated_at = stamp
+                return True
+        return False
+
+    def _mark_upstream_dependents_failed(
+        self,
+        tenant_id: str,
+        document_id: str,
+        root_feature: str,
+        dependencies: Sequence[tuple[str, str]],
+    ) -> None:
+        if not dependencies:
+            return
+        descendants = {root_feature}
+        frontier = [root_feature]
+        while frontier:
+            current = frontier.pop()
+            for feat, prereq in dependencies:
+                if prereq == current and feat not in descendants:
+                    descendants.add(feat)
+                    frontier.append(feat)
+        descendants.discard(root_feature)
+        reason = f"upstream_failed:{root_feature}: prerequisite {root_feature} failed terminally"
+        for row in self.rows:
+            if (
+                row.tenant_id == tenant_id
+                and row.document_id == document_id
+                and row.feature in descendants
+                and row.status in (FeatureStatus.PENDING, FeatureStatus.RUNNING)
+            ):
+                row.status = FeatureStatus.FAILED
+                row.attempts = row.max_attempts
+                row.next_attempt_at = None
+                row.last_error = reason
+                row.updated_at = datetime.now()
 
     def list_for_document(self, tenant_id: str, document_id: str) -> list[DocumentFeature]:
         return [
@@ -378,10 +450,15 @@ class InMemoryFeatureRepository:
             return status in (DocumentStatus.PROCESSING.value, DocumentStatus.ACTIVE.value)
         return True
 
-    def requeue_running(self, tenant_id: str) -> int:
+    def requeue_running(self, tenant_id: str, *, reclaim_before: datetime) -> int:
         n = 0
         for row in self.rows:
-            if row.tenant_id == tenant_id and row.status is FeatureStatus.RUNNING:
+            if (
+                row.tenant_id == tenant_id
+                and row.status is FeatureStatus.RUNNING
+                and row.attempts < row.max_attempts
+                and (row.last_attempt_at is None or row.last_attempt_at < reclaim_before)
+            ):
                 row.status = FeatureStatus.PENDING
                 row.last_attempt_at = None
                 n += 1

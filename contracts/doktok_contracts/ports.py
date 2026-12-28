@@ -1798,10 +1798,19 @@ class FeatureRepository(Protocol):
         ...
 
     def mark_done(
-        self, feature_id: str, *, feature_version: int, metrics: FeatureMetrics | None = None
-    ) -> None:
+        self,
+        feature_id: str,
+        *,
+        feature_version: int,
+        metrics: FeatureMetrics | None = None,
+        expected_attempts: int | None = None,
+    ) -> bool:
         """Mark a feature row done. When ``metrics`` is given (the reconciler measured this run),
-        persist it onto the row's ``metrics`` jsonb; when None, leave the column unchanged."""
+        persist it onto the row's ``metrics`` jsonb; when None, leave the column unchanged.
+        When ``expected_attempts`` is given the update is fenced on
+        ``status='running' AND attempts=expected_attempts`` so a superseded attempt cannot
+        overwrite newer state; returns True when the row was updated, False when fenced out
+        (or not found)."""
         ...
 
     def mark_failed(
@@ -1811,9 +1820,24 @@ class FeatureRepository(Protocol):
         error: str,
         next_attempt_at: datetime,
         terminal: bool = False,
-    ) -> None:
+        expected_attempts: int | None = None,
+        dependencies: Sequence[tuple[str, str]] = (),
+    ) -> bool:
         """Mark a claimed feature attempt failed. When ``terminal`` is True (e.g. no processor
-        registered), exhaust retry attempts so the row is never re-claimed."""
+        registered), exhaust retry attempts so the row is never re-claimed. When
+        ``expected_attempts`` is given, fence on ``status='running' AND attempts=expected_attempts``
+        and return False without side effects for stale completions. When the row becomes
+        terminally failed (``attempts >= max_attempts`` or ``terminal``), transitive dependents
+        derived from ``dependencies`` are also marked failed with an ``upstream_failed:<feature>``
+        reason so they never starve as ``pending``."""
+        ...
+
+    def heartbeat(
+        self, feature_id: str, *, expected_attempts: int, at: datetime | None = None
+    ) -> bool:
+        """Renew the lease on a running feature row (``last_attempt_at`` and ``updated_at``).
+        Only updates while the row is still ``running`` with ``attempts == expected_attempts``;
+        returns False once the claim was reset or reclaimed (lease lost)."""
         ...
 
     def feature_counts_for_documents(
@@ -1845,10 +1869,10 @@ class FeatureRepository(Protocol):
         ``requeue_running`` / lease reclaim instead."""
         ...
 
-    def requeue_running(self, tenant_id: str) -> int:
-        """Reset any ``running`` feature rows back to ``pending`` (returns the count). Called at
-        worker startup: with no worker draining yet, a ``running`` row can only be an orphan left by
-        a previously killed worker, so recover it immediately instead of waiting out the lease."""
+    def requeue_running(self, tenant_id: str, *, reclaim_before: datetime) -> int:
+        """Reset lease-expired ``running`` rows (``last_attempt_at < reclaim_before`` and
+        ``attempts < max_attempts``) back to ``pending`` (returns the count). Safe with live
+        sibling workers: rows holding a fresh lease are never touched."""
         ...
 
 

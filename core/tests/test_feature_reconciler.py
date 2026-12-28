@@ -67,20 +67,37 @@ class _Stage:
             raise RuntimeError("boom")
 
 
-def test_dependent_stage_is_blocked_until_its_prerequisite_succeeds() -> None:
+def test_dependent_stage_fails_upstream_failed_once_prerequisite_exhausts() -> None:
+    # While the upstream is still retrying (attempts < max_attempts), dependents stay pending;
+    # once upstream exhausts max_attempts (#1220), dependents become visibly failed with
+    # upstream_failed:<feature> instead of starving as perpetual pending.
     repo = InMemoryFeatureRepository(active={"t1": ["d1"]})
     child = _Stage("child", dependencies=("root",))
-    root = _Stage("root", fail_times=99)  # never reaches 'done'
+    root = _Stage("root", fail_times=1)
     rec = FeatureReconciler(
-        repo, [child, root], ["t1"], backoff_base_seconds=0.0, clock=_advancing_clock()
+        repo, [child, root], ["t1"], backoff_base_seconds=3600.0, clock=lambda: BASE
     )
-    for _ in range(6):
-        rec.reconcile()
+    rec.reconcile()
+    mid = {r.feature: r.status for r in repo.list_for_document("t1", "d1")}
+    assert mid["root"] is FeatureStatus.FAILED and mid["child"] is FeatureStatus.PENDING
 
+    rec_exhaust = FeatureReconciler(
+        repo,
+        [child, _Stage("root", fail_times=99)],
+        ["t1"],
+        backoff_base_seconds=0.0,
+        clock=_advancing_clock(),
+    )
+    for _ in range(5):
+        rec_exhaust.reconcile()
+
+    rows = {r.feature: r for r in repo.list_for_document("t1", "d1")}
     assert child.calls == []  # child never ran - its prerequisite never succeeded
-    rows = {r.feature: r.status for r in repo.list_for_document("t1", "d1")}
-    assert rows["root"] is FeatureStatus.FAILED
-    assert rows["child"] is FeatureStatus.PENDING  # still waiting on its input
+    assert rows["root"].status is FeatureStatus.FAILED
+    assert rows["root"].attempts == rows["root"].max_attempts
+    assert rows["child"].status is FeatureStatus.FAILED
+    assert rows["child"].last_error is not None
+    assert "upstream_failed:root" in rows["child"].last_error
 
 
 def test_dependent_stage_runs_once_its_prerequisite_is_done() -> None:
@@ -123,19 +140,24 @@ def test_ensure_for_active_self_heals_a_missing_extract_marker() -> None:
     assert len(extracts) == 1
 
 
-def test_recover_running_requeues_orphaned_rows() -> None:
-    # A prior worker claimed the row and was killed mid-run, leaving it 'running' under its lease.
+def test_recover_running_requeues_only_expired_orphaned_rows() -> None:
+    # A prior worker claimed the row and was killed mid-run; startup with a fresh lease must NOT
+    # touch it, whereas an expired lease (older than lease_seconds) is requeued immediately (#1220).
     repo = InMemoryFeatureRepository(active={"t1": ["d1"]})
     repo.ensure_for_active("t1", [("demo", 1)])
     claimed = repo.claim_next("t1", now=BASE, reclaim_before=BASE - timedelta(hours=1))
     assert claimed is not None and claimed.status is FeatureStatus.RUNNING
 
     rec = FeatureReconciler(repo, [FakeProcessor()], ["t1"], clock=lambda: BASE)
-    assert rec.recover_running() == 1  # startup recovery, no waiting out the lease
+    assert rec.recover_running() == 0  # fresh lease could belong to a live worker
+    assert repo.list_for_document("t1", "d1")[0].status is FeatureStatus.RUNNING
+
+    later = BASE + timedelta(seconds=1801)
+    rec_later = FeatureReconciler(repo, [FakeProcessor()], ["t1"], clock=lambda: later)
+    assert rec_later.recover_running() == 1  # expired lease recovered without waiting longer
     assert repo.list_for_document("t1", "d1")[0].status is FeatureStatus.PENDING
 
-    # The very next pass now drains it instead of stalling for the full lease window.
-    assert rec.reconcile() == 1
+    assert rec_later.reconcile() == 1
     assert repo.list_for_document("t1", "d1")[0].status is FeatureStatus.DONE
 
 
@@ -273,12 +295,28 @@ def test_concurrent_drain_processes_every_row_exactly_once() -> None:
             with lock:
                 return next(cursor, None)
 
-        def mark_done(self, feature_id, *, feature_version, metrics=None):  # type: ignore[no-untyped-def]
+        def mark_done(
+            self,
+            feature_id: str,
+            *,
+            feature_version: int,
+            metrics: object = None,
+            expected_attempts: int | None = None,
+        ) -> bool:
             with lock:
                 done.append(feature_id)
+            return True
 
-        def mark_failed(self, feature_id, *, error, next_attempt_at):  # type: ignore[no-untyped-def]
-            ...
+        def mark_failed(
+            self,
+            feature_id: str,
+            *,
+            error: str,
+            next_attempt_at: object,
+            expected_attempts: int | None = None,
+            dependencies: object = (),
+        ) -> bool:
+            return True
 
     proc = FakeProcessor()
     processed = FeatureReconciler(

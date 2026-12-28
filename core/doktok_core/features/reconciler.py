@@ -10,8 +10,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 from doktok_contracts.media import LlmUsage
@@ -58,6 +59,7 @@ class FeatureReconciler:
         lane_groups: Mapping[str, str] | None = None,
         lane_group_limits: Mapping[str, int] | None = None,
         poll_interval_seconds: float = 1.0,
+        heartbeat_interval_seconds: float = 60.0,
         clock: Callable[[], datetime] = _utcnow,
         audit_log: AuditLogRepository | None = None,
         document_repo: DocumentRepository | None = None,
@@ -81,6 +83,7 @@ class FeatureReconciler:
         self._lane_group_limits = lane_group_limits or {}
         self._clock = clock
         self._poll_interval_seconds = poll_interval_seconds
+        self._heartbeat_interval = heartbeat_interval_seconds
         self._active_lock = threading.Lock()
         self._active_count = 0
 
@@ -103,12 +106,54 @@ class FeatureReconciler:
         return processed
 
     def recover_running(self) -> int:
-        """Requeue feature rows left ``running`` by a previously killed worker (returns the count).
+        """Requeue only lease-expired ``running`` feature rows (returns the count).
 
-        Run once at startup: with no worker draining yet, any ``running`` row is an orphan, so this
-        recovers it immediately rather than waiting out the per-row lease.
+        Safe with overlapping rolling restarts or multiple workers sharing the DB (#1220): rows
+        holding a fresh lease belong to live workers and are left untouched, and rows that already
+        exhausted ``max_attempts`` are never resurrected. Recovery beyond startup is handled by
+        lease-expiry reclaim in ``claim_next``.
         """
-        return sum(self._repo.requeue_running(tenant_id) for tenant_id in self._tenant_ids)
+        reclaim_before = self._clock() - timedelta(seconds=self._lease_seconds)
+        return sum(
+            self._repo.requeue_running(tenant_id, reclaim_before=reclaim_before)
+            for tenant_id in self._tenant_ids
+        )
+
+    @contextmanager
+    def _lease_heartbeat(self, row: DocumentFeature) -> Iterator[threading.Event]:
+        """Renew ``row``'s lease in a daemon thread while ``process`` runs (#1220).
+
+        Yields an Event set when a heartbeat observes the claim is no longer ours (reset or
+        reclaimed after lease loss), so the caller can discard its stale result."""
+        lost = threading.Event()
+        stop = threading.Event()
+        beat_fn = getattr(self._repo, "heartbeat", None)
+        if self._heartbeat_interval <= 0 or not callable(beat_fn):
+            yield lost
+            return
+
+        def beat() -> None:
+            while not stop.wait(self._heartbeat_interval):
+                try:
+                    ok = beat_fn(row.id, expected_attempts=row.attempts, at=self._clock())
+                except Exception:  # noqa: BLE001 - transient heartbeat failure: retry next tick
+                    logger.warning("lease heartbeat error for feature row %s", row.id)
+                    continue
+                if not ok:
+                    lost.set()
+                    return
+
+        thread = threading.Thread(
+            target=beat,
+            name=f"lease-hb-{row.feature}-{row.id[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        try:
+            yield lost
+        finally:
+            stop.set()
+            thread.join(timeout=5.0)
 
     def _claim(
         self, tenant_id: str, only_features: Sequence[str] | None = None
@@ -138,14 +183,35 @@ class FeatureReconciler:
             return self._fail_no_processor(tenant_id, row)
         try:
             t0 = time.monotonic()
-            processor.process(tenant_id, row.document_id)
+            with self._lease_heartbeat(row) as lease_lost:
+                processor.process(tenant_id, row.document_id)
+            if lease_lost.is_set():
+                logger.warning(
+                    "feature %s lease lost during run for document %s; discarding result",
+                    row.feature,
+                    row.document_id,
+                )
+                return False
             # Stage failed the document itself and returned normally (e.g. ExtractStage terminal
             # failure): don't mark the feature done or emit FEATURE_COMPLETED (#911 review).
             if not self._doc_open(tenant_id, row.document_id):
                 return False
             duration_ms = round((time.monotonic() - t0) * 1000)
             metrics = self._metrics(processor, duration_ms)
-            self._repo.mark_done(row.id, feature_version=processor.version, metrics=metrics)
+            applied = self._repo.mark_done(
+                row.id,
+                feature_version=processor.version,
+                metrics=metrics,
+                expected_attempts=row.attempts,
+            )
+            if applied is False:
+                logger.warning(
+                    "ignoring stale mark_done for feature %s (row %s, attempt %d): superseded",
+                    row.feature,
+                    row.id,
+                    row.attempts,
+                )
+                return False
             details: dict[str, object] = {
                 "feature": row.feature,
                 "version": processor.version,
@@ -170,11 +236,21 @@ class FeatureReconciler:
             if not self._doc_open(tenant_id, row.document_id):
                 return False
             backoff = self._backoff_base * (2 ** max(0, row.attempts - 1))
-            self._repo.mark_failed(
+            applied = self._repo.mark_failed(
                 row.id,
                 error=str(exc),
                 next_attempt_at=self._clock() + timedelta(seconds=backoff),
+                expected_attempts=row.attempts,
+                dependencies=self._dependencies,
             )
+            if applied is False:
+                logger.warning(
+                    "ignoring stale mark_failed for feature %s (row %s, attempt %d): superseded",
+                    row.feature,
+                    row.id,
+                    row.attempts,
+                )
+                return False
             logger.warning(
                 "feature %s failed for document %s (attempt %d): %s",
                 row.feature,
@@ -200,12 +276,21 @@ class FeatureReconciler:
         Fail the row terminally; when it is ``extract``, also fail the document visibly.
         """
         message = f"no processor registered for feature {row.feature}"
-        self._repo.mark_failed(
+        applied = self._repo.mark_failed(
             row.id,
             error=f"no_processor: {message}",
             next_attempt_at=self._clock(),
             terminal=True,
+            expected_attempts=row.attempts,
+            dependencies=self._dependencies,
         )
+        if applied is False:
+            logger.warning(
+                "ignoring stale no-processor failure for superseded row %s (feature %s)",
+                row.id,
+                row.feature,
+            )
+            return False
         if row.feature == "extract" and self._documents is not None:
             self._documents.fail(
                 tenant_id,

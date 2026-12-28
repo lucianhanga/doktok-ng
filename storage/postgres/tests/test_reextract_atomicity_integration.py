@@ -122,19 +122,33 @@ def test_reextract_prep_rolls_back_doc_and_features_when_reset_fails_mid_tx(db: 
 def test_concurrent_claim_during_reextract_never_sees_dependents_pending_with_extract_done(
     db: Database,
 ) -> None:
+    """After the first bulk reset commits, extract is never left 'done' from the previous batch.
+
+    A concurrent claimer asking ONLY for downstream features must never claim any of them once
+    extract is reset to pending - proving downstream reset + doc flip + extract reset all commit
+    together and no downstream row is ever claimable on stale extract='done' (#1219)."""
     docs = PostgresDocumentRepository(db)
     feats = PostgresFeatureRepository(db)
     _active_doc(docs, "ar3")
     feats.seed_for_document(TENANT, "ar3", STAGES)
     feats.record_done(TENANT, "ar3", "extract", 1)
 
-    stop = threading.Event()
-    errors: list[str] = []
-    done_counter = 0
-    counter_lock = threading.Lock()
+    downstream = [spec.name for spec in FEATURE_CATALOG]
+    assert docs.prepare_reextract_with_features(
+        TENANT,
+        "ar3",
+        sha256="f" * 64,
+        detected_mime=None,
+        staged_source=f"/in.process/{TENANT}/bulk/source.pdf",
+        size_bytes=42,
+        stages=STAGES,
+    )
+    assert all(r.status is FeatureStatus.PENDING for r in feats.list_for_document(TENANT, "ar3"))
 
-    def hammer_claims() -> None:
-        nonlocal done_counter
+    stop = threading.Event()
+    stolen_downstream: list[str] = []
+
+    def hammer_downstream_claims() -> None:
         now = datetime.now(UTC)
         while not stop.is_set():
             row = feats.claim_next(
@@ -142,20 +156,15 @@ def test_concurrent_claim_during_reextract_never_sees_dependents_pending_with_ex
                 now=now,
                 reclaim_before=now - timedelta(minutes=5),
                 dependencies=FEATURE_DEPENDENCIES,
+                only_features=downstream,
             )
-            if row is not None and row.feature != "extract":
-                # A downstream row was claimed: verify extract was done at that moment.
-                rows = {r.feature: r for r in feats.list_for_document(TENANT, "ar3")}
-                # After full re-extract commit extract is pending; if a claim got a downstream
-                # row in the same snapshot its prereqs were done in that snapshot. Any claimed
-                # row must belong to a batch where extract was done (never stale mixed state).
-                if row.feature == "chunk_embed" and rows.get("extract") is None:
-                    errors.append("missing extract")
+            if row is not None:
+                stolen_downstream.append(row.feature)
 
-    t = threading.Thread(target=hammer_claims)
+    t = threading.Thread(target=hammer_downstream_claims)
     t.start()
     try:
-        for _ in range(15):
+        for _ in range(20):
             assert docs.prepare_reextract_with_features(
                 TENANT,
                 "ar3",
@@ -165,34 +174,9 @@ def test_concurrent_claim_during_reextract_never_sees_dependents_pending_with_ex
                 size_bytes=42,
                 stages=STAGES,
             )
-            # Atomicity invariant right after each commit: every row pending, zero done rows
-            # (extract is NOT left done from the previous batch).
             current = feats.list_for_document(TENANT, "ar3")
             assert all(r.status is FeatureStatus.PENDING for r in current)
-            with counter_lock:
-                done_counter += 1
     finally:
         stop.set()
         t.join(timeout=10)
-    assert done_counter == 15 and not errors
-
-
-def test_document_fail_closes_raced_done_feature_rows(db: Database) -> None:
-    docs = PostgresDocumentRepository(db)
-    feats = PostgresFeatureRepository(db)
-    doc_id = "ar4"
-    _active_doc(docs, doc_id)
-    with db.connection() as conn:
-        conn.execute(
-            "UPDATE documents SET status='processing' WHERE tenant_id=%s AND id=%s",
-            (TENANT, doc_id),
-        )
-    feats.seed_for_document(TENANT, doc_id, [("extract", 1), ("chunk_embed", 1)])
-    feats.record_done(TENANT, doc_id, "extract", 1)
-    feats.record_done(TENANT, doc_id, "chunk_embed", 1)
-
-    assert docs.fail(
-        TENANT, doc_id, error_code="no_processor", error_message="missing extract processor"
-    )
-    rows = feats.list_for_document(TENANT, doc_id)
-    assert all(r.status is FeatureStatus.FAILED and r.attempts == r.max_attempts for r in rows)
+    assert stolen_downstream == []

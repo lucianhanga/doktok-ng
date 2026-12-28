@@ -244,7 +244,7 @@ from the identity machinery:
   least one focus person (`focus_pairs` on each group restricts rendering and Simple-mode stats);
   an empty focus list returns all shared-surname hints. Cross-referencing (`core/.../family_focus.py`)
   is deterministic: diacritic/umlaut folding, title stripping, token-subset partial names and
-  initials, and bounded Levenshtein spelling variants (distance 1 for 4–7 chars, 2 for 8+). Migration
+  initials, focus-side initials only, and bounded Levenshtein spelling variants for tokens >=6 chars (distance 1 for 6, 2 for 7+). Migration
   `0066` cleared the pre-focus `kg_family_dismissal` rows once on upgrade.
 - **Manual Rescan after merges (#1146).** Merging duplicates elsewhere collapses some hints
   (nodes merged into one disappear from canonical-only groups). The **Rescan family hints**

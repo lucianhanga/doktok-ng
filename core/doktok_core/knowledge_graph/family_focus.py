@@ -64,14 +64,17 @@ def _edit_within(a: str, b: str, limit: int) -> bool:
 def _token_match(f: str, c: str) -> bool:
     if f == c:
         return True
+    # Only a short initial in the FOCUS entry may prefix-match a full candidate token
+    # (e.g. focus 'K' in 'K Aigner' -> 'Kirsten'). Never expand a full focus name like
+    # 'Magdalena' to match an unrelated candidate initial like 'M' in 'M Alcock'.
     if len(f) == 1 and c.startswith(f):
         return True
-    if len(c) == 1 and f.startswith(c):
-        return True
+    # Fuzzy spelling variants only on longer tokens (>=6 chars): catches OCR typos such as
+    # 'Cotirlea'/'Cortirlea' without matching distinct short names like 'Hanga'/'Hanna'.
     m = min(len(f), len(c))
-    if m < 4:
+    if m < 6:
         return False
-    limit = 2 if m >= 8 else 1
+    limit = 2 if m >= 7 else 1
     return _edit_within(f, c, limit)
 
 
@@ -108,7 +111,11 @@ def name_matches_focus(focus_label: str, candidate_labels: Sequence[str]) -> boo
         if not c_tokens:
             continue
         c_set = set(c_tokens)
-        if f_set == c_set or f_set.issubset(c_set) or c_set.issubset(f_set):
+        if f_set == c_set or f_set.issubset(c_set):
+            return True
+        # Reverse partial subset (candidate tokens inside focus label) only with >=2 tokens
+        # on the smaller candidate side — same guard as Duplicates token_subset (#1156 focus).
+        if len(c_tokens) >= 2 and c_set.issubset(f_set):
             return True
         if _tokens_cover(f_tokens, c_tokens):
             return True

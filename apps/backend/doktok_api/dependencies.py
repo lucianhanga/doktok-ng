@@ -8,6 +8,7 @@ so the health endpoint and tests that inject in-memory repositories never touch 
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import threading
@@ -124,6 +125,21 @@ def require_tenant(
                 detail="user is not active",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        if resolution.via == "jwt":
+            # Session revocation on password reset (#1137): a JWT carries the token_version minted
+            # at login (absent on pre-upgrade tokens = 0). A password change bumps the user's
+            # stored token_version, immediately invalidating every older JWT regardless of TTL.
+            from doktok_core.security.sessions import session_token_version
+
+            current_version = session_token_version(
+                registry, resolution.tenant_id, resolution.user_id
+            )
+            if int(resolution.token_version or 0) != current_version:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="session is no longer valid",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
     from doktok_core.logging_setup import tenant_id_var
 
     tenant_id_var.set(resolution.tenant_id)  # correlate log lines by tenant (APP-12)
@@ -714,15 +730,95 @@ def get_memory_repository(request: Request) -> MemoryRepository:
     return repository
 
 
-def get_memory_status_tracker(request: Request) -> MemoryStatusTracker:
-    """Shared app-wide memory health tracker (thread-safe, in-process)."""
-    from doktok_core.memory.service import MemoryStatusTracker
+_MEMORY_TRACKERS_LOCK = threading.Lock()
 
-    tracker = getattr(request.app.state, "memory_status_tracker", None)
-    if tracker is None:
-        tracker = MemoryStatusTracker()
-        request.app.state.memory_status_tracker = tracker
-    return tracker
+
+class _PrincipalTrackerView:
+    """Principal-scoped view over a dedicated per-principal ``MemoryStatusTracker`` delegate.
+
+    ``snapshot``/``record_*``/``is_turn_suppressed`` read and write ONLY the principal's own
+    tracker, so neither ``last_error``/stats nor turn suppression leak across users or tenants.
+    ``suppress_turn``/``unsuppress_turn`` additionally mirror into ``mirror`` (a pre-registered
+    Mem0 service's original tracker) so legacy callers holding that raw reference still observe
+    suppress/unsuppress calls for the turn; routers and services built via DI share ``delegate``
+    for suppression decisions.
+    """
+
+    def __init__(self, delegate: Any, mirror: Any = None) -> None:
+        self._delegate = delegate
+        self._mirror = mirror
+
+    def suppress_turn(self, tenant_id: str, turn_key: str) -> None:
+        self._delegate.suppress_turn(tenant_id, turn_key)
+        if self._mirror is not None:
+            self._mirror.suppress_turn(tenant_id, turn_key)
+
+    def unsuppress_turn(self, tenant_id: str, turn_key: str) -> None:
+        self._delegate.unsuppress_turn(tenant_id, turn_key)
+        if self._mirror is not None:
+            self._mirror.unsuppress_turn(tenant_id, turn_key)
+
+    def is_turn_suppressed(self, tenant_id: str, turn_key: str) -> bool:
+        return bool(self._delegate.is_turn_suppressed(tenant_id, turn_key))
+
+    def record_success(self, saved: int) -> None:
+        self._delegate.record_success(saved)
+
+    def record_error(self, message: str) -> None:
+        self._delegate.record_error(message)
+
+    def snapshot(self) -> dict[str, Any]:
+        return dict(self._delegate.snapshot())
+
+
+def _principal_memory_tracker(request: Request) -> tuple[Any, Any]:
+    """Resolve (delegate, view) bound to the authenticated caller's principal scope (#1141).
+
+    The underlying ``MemoryStatusTracker`` instances live in one map per app keyed by
+    ``principal_key(tenant_id, user_id)``, so background learning scheduled during the request
+    updates the same per-principal state later ``/memories/status`` polls read.
+    """
+    from doktok_core.memory.service import MemoryStatusTracker, principal_key
+
+    tenant = require_tenant(request, request.headers.get("authorization"))
+    pkey = principal_key(tenant.tenant_id, tenant.user_id)
+
+    delegate: Any | None = None
+    mirror: Any = None
+    registry = request.app.state.registry
+    with _MEMORY_TRACKERS_LOCK:
+        delegates: dict[str, Any] | None = getattr(
+            request.app.state, "_principal_memory_trackers", None
+        )
+        if delegates is None:
+            delegates = {}
+            request.app.state._principal_memory_trackers = delegates
+        delegate = delegates.get(pkey)
+        if delegate is None:
+            delegate = MemoryStatusTracker()
+            delegates[pkey] = delegate
+
+    from doktok_contracts.ports import LongTermMemoryService
+    from doktok_core.memory.service import Mem0LongTermMemoryService
+
+    if registry.is_registered(LongTermMemoryService):
+        base_svc = registry.resolve(LongTermMemoryService)
+        if isinstance(base_svc, Mem0LongTermMemoryService):
+            mirror = base_svc.tracker
+
+    view = _PrincipalTrackerView(delegate, mirror)
+    return delegate, view
+
+
+def get_memory_status_tracker(request: Request) -> MemoryStatusTracker:
+    """Memory health tracker scoped to the caller's ``(tenant_id, principal_key(user_id))``.
+
+    Previously this was one app-wide singleton, leaking one tenant's ``last_error`` (DB/LLM error
+    text) to other tenants' viewers and sharing per-tenant turn suppression across users (#1141).
+    Returns a principal-bound view; ``delegate`` remains a ``MemoryStatusTracker`` instance.
+    """
+    _delegate, view = _principal_memory_tracker(request)
+    return cast("MemoryStatusTracker", view)
 
 
 def get_long_term_memory_service(request: Request) -> LongTermMemoryService:
@@ -730,15 +826,26 @@ def get_long_term_memory_service(request: Request) -> LongTermMemoryService:
 
     ``llm_factory`` resolves ``get_quick_model(request)`` lazily inside each consolidation call,
     so Settings model changes and registry fakes are respected and no client is shared across
-    concurrent runs. Store + tracker are shared on ``app.state`` (connection pool is shared).
+    concurrent runs. Store is shared on ``app.state`` (connection pool is shared); the tracker is
+    the caller's principal-scoped tracker so ``svc.tracker`` and ``get_memory_status_tracker``
+    are the same principal state and cannot diverge (#1141).
     """
     from doktok_contracts.ports import LongTermMemoryService
     from doktok_core.memory.service import Mem0LongTermMemoryService
     from doktok_storage_postgres import PostgresLongTermMemoryStore
 
+    delegate, _view = _principal_memory_tracker(request)
     registry = request.app.state.registry
     if registry.is_registered(LongTermMemoryService):
-        return cast(LongTermMemoryService, registry.resolve(LongTermMemoryService))
+        base_svc = registry.resolve(LongTermMemoryService)
+        if isinstance(base_svc, Mem0LongTermMemoryService):
+            # Per-request principal binding: background learn_from_turn checks is_turn_suppressed
+            # against THIS principal's tracker only (never another user's suppression). A shallow
+            # copy keeps the original service (and its type / store) intact for non-DI callers.
+            bound = copy.copy(base_svc)
+            bound._tracker = delegate  # noqa: SLF001
+            return bound
+        return cast(LongTermMemoryService, base_svc)
 
     store = getattr(request.app.state, "mem0_memory_store", None)
     if store is None:
@@ -749,7 +856,7 @@ def get_long_term_memory_service(request: Request) -> LongTermMemoryService:
         store=store,
         llm_factory=lambda: get_quick_model(request),
         embedder=get_embedding_provider(request),
-        tracker=get_memory_status_tracker(request),
+        tracker=delegate,
     )
 
 

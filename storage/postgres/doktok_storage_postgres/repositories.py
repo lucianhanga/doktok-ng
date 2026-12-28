@@ -5387,6 +5387,10 @@ class PostgresMemoryRepository:
             return cur.rowcount
 
 
+class _InvitationClaimLost(Exception):
+    """Internal rollback trigger when an invite accept precondition fails mid-transaction."""
+
+
 class PostgresTenantRegistry:
     """DB-backed tenant/user/api-token registry (#554, ADR-0008).
 
@@ -5486,12 +5490,50 @@ class PostgresTenantRegistry:
             ).fetchall()
         return [User(**row) for row in rows]
 
-    def set_user_password(self, tenant_id: str, user_id: str, password_hash: str) -> None:
+    # Reserved user_preferences subject for per-user session token versions (#1137): never a
+    # real user id, so preferences listings for users never surface this internal row and no
+    # schema migration is required.
+    _SESSION_TOKEN_KEY = "token_version"
+
+    @staticmethod
+    def _session_token_subject(user_id: str) -> str:
+        return f"__auth_session__:{user_id}"
+
+    def _bump_token_version(self, conn: Any, tenant_id: str, user_id: str) -> None:
+        conn.execute(
+            "INSERT INTO user_preferences (tenant_id, subject, key, value, updated_at) "
+            "VALUES (%s, %s, %s, jsonb_build_object('version', 1), now()) "
+            "ON CONFLICT (tenant_id, subject, key) DO UPDATE "
+            "SET value = jsonb_build_object("
+            "'version', COALESCE((user_preferences.value->>'version')::int, 0) + 1"
+            "), updated_at = now()",
+            (tenant_id, self._session_token_subject(user_id), self._SESSION_TOKEN_KEY),
+        )
+
+    def get_token_version(self, tenant_id: str, user_id: str) -> int:
+        """Current session token version for JWT revocation on password change (#1137)."""
         with self._db.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            row = cur.execute(
+                "SELECT value FROM user_preferences WHERE tenant_id=%s AND subject=%s AND key=%s",
+                (tenant_id, self._session_token_subject(user_id), self._SESSION_TOKEN_KEY),
+            ).fetchone()
+        if row is None:
+            return 0
+        value = row["value"]
+        if isinstance(value, dict):
+            return int(value.get("version", 0))
+        return int(value)
+
+    def set_user_password(self, tenant_id: str, user_id: str, password_hash: str) -> None:
+        # Bump token_version atomically with the password change so all previously issued session
+        # JWTs for this user stop resolving (#1137).
+        with self._db.connection() as conn, conn.transaction():
             conn.execute(
                 "UPDATE users SET password_hash=%s WHERE tenant_id=%s AND id=%s",
                 (password_hash, tenant_id, user_id),
             )
+            self._bump_token_version(conn, tenant_id, user_id)
 
     def set_user_role(self, tenant_id: str, user_id: str, role: str) -> None:
         with self._db.connection() as conn:
@@ -5501,11 +5543,19 @@ class PostgresTenantRegistry:
             )
 
     def set_user_status(self, tenant_id: str, user_id: str, status: str) -> None:
-        with self._db.connection() as conn:
+        with self._db.connection() as conn, conn.transaction():
             conn.execute(
                 "UPDATE users SET status=%s WHERE tenant_id=%s AND id=%s",
                 (status, tenant_id, user_id),
             )
+            if status != "active":
+                # Deactivating (or un-activating) a member revokes their unaccepted invitations
+                # so an outstanding invite link cannot re-activate the account (#1137).
+                conn.execute(
+                    "DELETE FROM invitations "
+                    "WHERE tenant_id=%s AND user_id=%s AND accepted_at IS NULL",
+                    (tenant_id, user_id),
+                )
 
     def create_invitation(self, invitation: Invitation) -> None:
         with self._db.connection() as conn:
@@ -5544,27 +5594,32 @@ class PostgresTenantRegistry:
     def accept_invitation(
         self, tenant_id: str, user_id: str, invitation_id: str, password_hash: str
     ) -> bool:
-        # F-36 (#648): one transaction; the conditional UPDATE ... accepted_at IS NULL is the
-        # race arbiter - exactly one concurrent accept claims the row, then the password-set +
-        # activation ride in the same transaction.
-        with self._db.connection() as conn, conn.transaction():
-            cur = conn.cursor()
-            claimed = cur.execute(
-                "UPDATE invitations SET accepted_at=now() "
-                "WHERE id=%s AND accepted_at IS NULL RETURNING id",
-                (invitation_id,),
-            ).fetchone()
-            if claimed is None:
-                return False
-            conn.execute(
-                "UPDATE users SET password_hash=%s WHERE tenant_id=%s AND id=%s",
-                (password_hash, tenant_id, user_id),
-            )
-            conn.execute(
-                "UPDATE users SET status='active' WHERE tenant_id=%s AND id=%s",
-                (tenant_id, user_id),
-            )
-            return True
+        # F-36 (#648) + #1137: one transaction; the conditional claim re-checks tenant/user scope
+        # and expiry, and activation is conditional on the user STILL being status='invited'.
+        # Any failed condition raises to roll the transaction back, so a partial claim can never
+        # commit without activation (or vice versa).
+        try:
+            with self._db.connection() as conn, conn.transaction():
+                cur = conn.cursor()
+                claimed = cur.execute(
+                    "UPDATE invitations SET accepted_at=now() "
+                    "WHERE id=%s AND tenant_id=%s AND user_id=%s "
+                    "AND accepted_at IS NULL AND expires_at > now() RETURNING id",
+                    (invitation_id, tenant_id, user_id),
+                ).fetchone()
+                if claimed is None:
+                    raise _InvitationClaimLost
+                cur.execute(
+                    "UPDATE users SET password_hash=%s, status='active' "
+                    "WHERE tenant_id=%s AND id=%s AND status='invited'",
+                    (password_hash, tenant_id, user_id),
+                )
+                if cur.rowcount != 1:
+                    raise _InvitationClaimLost
+                self._bump_token_version(conn, tenant_id, user_id)
+        except _InvitationClaimLost:
+            return False
+        return True
 
     def create_api_token(self, token: ApiToken) -> None:
         with self._db.connection() as conn:

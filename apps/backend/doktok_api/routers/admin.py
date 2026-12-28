@@ -23,7 +23,7 @@ from doktok_contracts.ports import AuditLogRepository, TenantRegistry
 from doktok_contracts.schemas import ApiToken, AuditEventType, Invitation, Tenant, User
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.security.auth import hash_token
-from doktok_core.security.passwords import hash_password, validate_password
+from doktok_core.security.passwords import MAX_PASSWORD_LENGTH, hash_password, validate_password
 from doktok_core.security.roles import Role
 from doktok_core.tenants.provisioning import provision_tenant
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -110,7 +110,7 @@ class SetRoleRequest(BaseModel):
 
 
 class SetPasswordRequest(BaseModel):
-    password: str = Field(min_length=1)
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
 
 
 class TokenView(BaseModel):
@@ -314,6 +314,7 @@ def set_user_role(
 def set_user_password(
     user_id: str, body: SetPasswordRequest, caller: AdminUser, registry: Registry, audit: Audit
 ) -> None:
+    """Reset a member's password; bumps their session token_version so existing JWTs are revoked."""
     user = registry.get_user(caller.tenant_id, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no such user")

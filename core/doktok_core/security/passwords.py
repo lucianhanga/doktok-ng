@@ -29,6 +29,15 @@ _DKLEN = 32
 _SALT_BYTES = 16
 _MAXMEM = 256 * 1024 * 1024  # OpenSSL needs maxmem >= 128*N*r (128 MiB here); headroom above.
 
+# Upper bounds on the cost parameters accepted from a stored digest during verification. Stored
+# parameters are honored so pre-existing (e.g. N=2^14) and current (N=2^17) hashes keep verifying,
+# but a corrupt/hostile digest must not be able to trigger an unbounded allocation. Also caps the
+# password input size so direct callers (outside LoginRequest's max_length) cannot pass megabytes.
+_MAX_VERIFY_N = 2**18
+_MAX_VERIFY_R = 16
+_MAX_VERIFY_P = 8
+_MAX_VERIFY_INPUT_CHARS = 1024
+
 
 # Password length policy (NIST SP 800-63B): a meaningful minimum, a generous maximum, and NO
 # composition rules (they push users to predictable patterns). The maximum caps the scrypt work an
@@ -71,20 +80,34 @@ def verify_password(password: str, stored: str | None) -> bool:
     A user with no password set (``stored`` is ``None``/empty) cannot log in with a password - this
     returns ``False`` rather than treating an empty stored hash as a match.
     """
-    if not stored or not password:
+    if not stored or not password or len(password) > _MAX_VERIFY_INPUT_CHARS:
         return False
     try:
         scheme, n_s, r_s, p_s, salt_b64, dk_b64 = stored.split("$")
         if scheme != "scrypt":
             return False
+        n, r, p = int(n_s), int(r_s), int(p_s)
+        if (
+            n < 2
+            or n > _MAX_VERIFY_N
+            or (n & (n - 1)) != 0
+            or r < 1
+            or r > _MAX_VERIFY_R
+            or p < 1
+            or p > _MAX_VERIFY_P
+            or 128 * n * r > _MAXMEM
+        ):
+            return False
         salt = _unb64(salt_b64)
         expected = _unb64(dk_b64)
+        if not (1 <= len(salt) <= 64) or not (16 <= len(expected) <= 64):
+            return False
         candidate = hashlib.scrypt(
             password.encode("utf-8"),
             salt=salt,
-            n=int(n_s),
-            r=int(r_s),
-            p=int(p_s),
+            n=n,
+            r=r,
+            p=p,
             dklen=len(expected),
             maxmem=_MAXMEM,
         )

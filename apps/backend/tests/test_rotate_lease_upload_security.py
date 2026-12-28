@@ -60,7 +60,7 @@ TENANT = "tenant-a"
 AUTH = {"Authorization": "Bearer tok-a"}
 
 # Captured at import time, before the autouse env-isolation fixture strips DOKTOK_* variables.
-_PG_DSN = os.environ.get("DOKTOK_TEST_DATABASE_URL")
+_PG_DSN = os.environ.get("DOKTOK_TEST_DATABASE_URL") or os.environ.get("DOKTOK_DATABASE_URL")
 
 
 @pytest.fixture(autouse=True)

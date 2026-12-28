@@ -216,10 +216,12 @@ export async function installOnDeviceLanguage(
 
 // ---- Continuous dictation session with auto-restart and duplicate-free accumulation ----
 
+export type DictationEndReason = "natural" | "stop" | "abort";
+
 export interface DictationCallbacks {
   onStart?: () => void;
   onUpdate?: (fullText: string, interimText: string) => void;
-  onEnd?: (finalText: string) => void;
+  onEnd?: (finalText: string, reason: DictationEndReason) => void;
   onError?: (message: string, code: string) => void;
 }
 
@@ -247,6 +249,7 @@ export class VoiceDictationSession {
   private wantActive = false;
   private fatalError = false;
   private endEmitted = false;
+  private endReason: DictationEndReason = "stop";
 
   constructor(opts: DictationOptions, cb: DictationCallbacks) {
     this.opts = opts;
@@ -278,6 +281,7 @@ export class VoiceDictationSession {
     this.wantActive = true;
     this.fatalError = false;
     this.endEmitted = false;
+    this.endReason = "stop";
     return this.spawn();
   }
 
@@ -337,11 +341,11 @@ export class VoiceDictationSession {
     rec.onend = () => {
       this.clearSilenceTimer();
       if (this.fatalError) {
-        this.emitEndOnce();
+        this.emitEndOnce("abort");
         return;
       }
       if (!this.wantActive) {
-        this.emitEndOnce();
+        this.emitEndOnce(this.endReason);
         return;
       }
       // Chrome closed the session on silence while user still wants dictation: fold this
@@ -354,7 +358,7 @@ export class VoiceDictationSession {
 
       if (this.opts.autoRestart === false) {
         this.wantActive = false;
-        this.emitEndOnce();
+        this.emitEndOnce("natural");
         return;
       }
       this.clearRestartTimer();
@@ -377,7 +381,7 @@ export class VoiceDictationSession {
             rec.start();
           } catch {
             this.wantActive = false;
-            this.emitEndOnce();
+            this.emitEndOnce("abort");
           }
         }
       }, this.opts.restartDelayMs ?? 250);
@@ -406,34 +410,35 @@ export class VoiceDictationSession {
     this.silenceTimer = setTimeout(() => {
       this.silenceTimer = null;
       if (!this.wantActive || this.fatalError) return;
-      if (this.fullText().trim()) this.stop();
+      if (this.fullText().trim()) this.stop("natural");
     }, ms);
   }
 
-  private emitEndOnce(): void {
+  private emitEndOnce(reason: DictationEndReason): void {
     if (this.endEmitted) return;
     this.endEmitted = true;
-    this.cb.onEnd?.(this.fullText());
+    this.cb.onEnd?.(this.fullText(), reason);
   }
 
   /** Stop listening, finalize buffered speech and keep accumulated text. */
-  stop(): void {
+  stop(reason: "stop" | "natural" = "stop"): void {
     this.clearSilenceTimer();
     if (!this.wantActive) {
       this.clearRestartTimer();
       return;
     }
     this.wantActive = false;
+    this.endReason = reason;
     this.clearRestartTimer();
     try {
       this.rec?.stop();
     } catch {
       /* already stopped */
     }
-    this.emitEndOnce();
+    this.emitEndOnce(reason);
   }
 
-  /** Abort immediately without waiting for final results. */
+  /** Abort immediately without waiting for final results. Emits onEnd with reason "abort". */
   abort(): void {
     this.clearSilenceTimer();
     this.wantActive = false;
@@ -443,7 +448,7 @@ export class VoiceDictationSession {
     } catch {
       /* already aborted */
     }
-    this.emitEndOnce();
+    this.emitEndOnce("abort");
   }
 
   dispose(): void {

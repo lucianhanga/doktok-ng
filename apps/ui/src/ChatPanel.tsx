@@ -1218,6 +1218,9 @@ export function ChatPanel({
   const [onDeviceStatus, setOnDeviceStatus] = useState<OnDeviceStatus | null>(null);
   const [onDeviceBusy, setOnDeviceBusy] = useState(false);
   const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
+  const voiceAutoSendTimerRef = useRef<number | null>(null);
+  const voiceSessionGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const voiceFatalRef = useRef(false);
   const voiceStateRef = useRef({ autoSendVoice, voiceLang, streaming: null as unknown });
   voiceStateRef.current = { autoSendVoice, voiceLang, streaming };
@@ -1231,7 +1234,11 @@ export function ChatPanel({
   ) | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      clearVoiceAutoSendTimer();
+      voiceSessionGenRef.current += 1;
       voiceSessionRef.current?.dispose();
       voiceSessionRef.current = null;
       if (ttsNoticeTimerRef.current !== null) window.clearTimeout(ttsNoticeTimerRef.current);
@@ -1316,8 +1323,9 @@ export function ChatPanel({
   const threadRef = useRef<string | null>(null);
   // Latest `active` for the async completion handler (props are captured stale in the closure).
   const activeRef = useRef(active);
+  activeRef.current = active;
   useEffect(() => {
-    activeRef.current = active;
+    if (!active) cancelVoiceCapture();
   }, [active]);
 
   function refreshThreads() {
@@ -1708,12 +1716,34 @@ export function ChatPanel({
     controllersRef.current.get(currentKey())?.abort();
   }
 
+  function clearVoiceAutoSendTimer() {
+    if (voiceAutoSendTimerRef.current !== null) {
+      window.clearTimeout(voiceAutoSendTimerRef.current);
+      voiceAutoSendTimerRef.current = null;
+    }
+  }
+
+  // Cancel active dictation without ever auto-sending or dropping partial text into a new thread.
+  function cancelVoiceCapture() {
+    clearVoiceAutoSendTimer();
+    voiceSessionGenRef.current += 1;
+    const s = voiceSessionRef.current;
+    voiceSessionRef.current = null; // detach before abort so its onEnd("abort") is ignored as stale
+    if (s) s.abort();
+    if (mountedRef.current) {
+      setListening(false);
+      setVoiceLiveText("");
+      setVoiceInterim("");
+      setDraftVoiceLang(null);
+    }
+  }
+
   // New conversation: switch to a fresh empty thread. Any in-flight stream keeps running in the
   // background (we do NOT abort it) and lands as an unread conversation when it finishes.
   function toggleVoiceInput(langCode?: VoiceLangCode) {
     const existing = voiceSessionRef.current;
     if (listening && existing) {
-      existing.stop();
+      existing.stop("stop"); // explicit user Stop button ("Stop and send question")
       return;
     }
     // Barge-in: starting to speak stops any ongoing spoken answer.
@@ -1745,18 +1775,26 @@ export function ChatPanel({
         ctor: Ctor,
       },
       {
-        onStart: () => setListening(true),
+        onStart: () => {
+          if (mountedRef.current && voiceSessionRef.current === session) setListening(true);
+        },
         onUpdate: (fullText, interimText) => {
+          if (!mountedRef.current || voiceSessionRef.current !== session) return;
           setVoiceLiveText(fullText);
           setVoiceInterim(interimText);
           setDraftVoiceLang(langAtStart);
         },
-        onEnd: (finalText) => {
+        onEnd: (finalText, reason) => {
+          if (!mountedRef.current || voiceSessionRef.current !== session) return;
+          voiceSessionRef.current = null;
           setListening(false);
-          if (voiceSessionRef.current === session) voiceSessionRef.current = null;
+          setVoiceInterim("");
+          if (reason === "abort") {
+            setVoiceLiveText("");
+            return;
+          }
           const t = finalText.trim();
           setVoiceLiveText(t);
-          setVoiceInterim("");
           if (t) setDraftVoiceLang(langAtStart);
           const latest = voiceStateRef.current;
           if (
@@ -1765,7 +1803,11 @@ export function ChatPanel({
             t &&
             latest.streaming === null
           ) {
-            window.setTimeout(() => {
+            clearVoiceAutoSendTimer();
+            const gen = voiceSessionGenRef.current;
+            voiceAutoSendTimerRef.current = window.setTimeout(() => {
+              voiceAutoSendTimerRef.current = null;
+              if (!mountedRef.current || voiceSessionGenRef.current !== gen) return;
               askRef.current?.(undefined, {
                 text: t,
                 queryLanguage: langAtStart,
@@ -1777,13 +1819,18 @@ export function ChatPanel({
           }
         },
         onError: (message) => {
+          if (!mountedRef.current || voiceSessionRef.current !== session) return;
           voiceFatalRef.current = true;
           setVoiceError(message);
           setListening(false);
         },
       },
     );
-    voiceSessionRef.current?.dispose();
+    clearVoiceAutoSendTimer();
+    voiceSessionGenRef.current += 1;
+    const prevSession = voiceSessionRef.current;
+    voiceSessionRef.current = null;
+    prevSession?.dispose();
     voiceSessionRef.current = session;
     setDraftVoiceLang(langAtStart);
     const ok = session.start();
@@ -1799,7 +1846,7 @@ export function ChatPanel({
 
   function selectInputMethod(method: "write" | "speak") {
     if (method === "write") {
-      if (listening && voiceSessionRef.current) voiceSessionRef.current.stop();
+      cancelVoiceCapture();
       setTypeInstead(true);
       window.setTimeout(() => inputRef.current?.focus(), 0);
     } else {
@@ -1861,10 +1908,7 @@ export function ChatPanel({
     stopSpeaking();
     narratingRef.current = false;
     setNarrating(false);
-    voiceSessionRef.current?.abort();
-    voiceSessionRef.current = null;
-    setListening(false);
-    setDraftVoiceLang(null);
+    cancelVoiceCapture();
     setVoiceError(null);
     setStreaming(null);
     setExchanges([]);
@@ -2037,6 +2081,7 @@ export function ChatPanel({
   }
 
   function resume(id: string) {
+    cancelVoiceCapture();
     stopSpeaking();
     narratingRef.current = false;
     setNarrating(false);

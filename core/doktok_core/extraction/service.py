@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from doktok_contracts.errors import RenderLimitExceededError
 from doktok_contracts.media import OcrPageResult, PageLayout, RenderedPage, SearchablePageSpec
 from doktok_contracts.ports import (
     ChatModelProvider,
@@ -47,6 +48,35 @@ MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MIME_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 OFFICE_MIMES: frozenset[str] = frozenset({MIME_DOCX, MIME_XLSX, MIME_PPTX})
+
+# Direct image/* inputs skip PDF rasterization caps entirely; bound them to the same ~12 MP
+# budget as OCR inference so decode, OCR and the searchable-PDF JPEG share one frame (#1221).
+MAX_DIRECT_IMAGE_PIXELS = 12_000_000
+
+
+def _bounded_direct_image(image_bytes: bytes, max_pixels: int = MAX_DIRECT_IMAGE_PIXELS) -> bytes:
+    """Return ``image_bytes`` unchanged when within ``max_pixels``, else one RGB PNG downscaled to
+    fit ``max_pixels``. Undecodable payloads pass through unchanged (OCR handles/rejects them)."""
+    import contextlib
+    import io
+
+    from PIL import Image
+
+    with contextlib.suppress(Exception):
+        with Image.open(io.BytesIO(image_bytes)) as im:
+            w, h = im.size
+            if w <= 0 or h <= 0 or w * h <= max_pixels:
+                return image_bytes
+            rgb = im.convert("RGB")
+        scale = (max_pixels / (w * h)) ** 0.5
+        resized = rgb.resize(
+            (max(1, int(w * scale)), max(1, int(h * scale))),
+            Image.Resampling.BILINEAR,
+        )
+        buf = io.BytesIO()
+        resized.save(buf, format="PNG")
+        return buf.getvalue()
+    return image_bytes
 
 
 class NeedsOcrError(Exception):
@@ -162,7 +192,7 @@ def extract_document(
     if mime.startswith("image/"):
         if ocr is None:
             raise NeedsOcrError(f"{mime} requires OCR")
-        image = Path(path).read_bytes()
+        image = _bounded_direct_image(Path(path).read_bytes())
         page = ocr.ocr_image(image)
         # dpi=None: a source image's boxes are in its own pixels, not a rendered DPI.
         layout = PageLayout(page.width, page.height, None, page.lines) if page.lines else None
@@ -227,11 +257,24 @@ def _extract_pdf(
     # of PNG buffers is held in RAM at a time (prevents multi-GB RSS on long scans; #932).
     window_size = max(4, ocr_concurrency * 4)
 
+    def _render_bounded(idxs: list[int]) -> dict[int, bytes]:
+        """Render a window, halving on byte-budget overflow so flat-color large pages split into
+        smaller batches instead of failing the document (only a single over-cap page fails)."""
+        try:
+            return renderer.render_pages_subset(path, idxs, dpi=ocr_dpi)
+        except RenderLimitExceededError:
+            if len(idxs) <= 1:
+                raise
+            mid = len(idxs) // 2
+            merged = _render_bounded(idxs[:mid])
+            merged.update(_render_bounded(idxs[mid:]))
+            return merged
+
     def _ocr_from_map(image_map: dict[int, bytes], i: int) -> OcrPageResult:
         return ocr.ocr_image(image_map[i])
 
     def _run_window(idxs: list[int]) -> dict[int, OcrPageResult]:
-        rendered = renderer.render_pages_subset(path, idxs, dpi=ocr_dpi)
+        rendered = _render_bounded(idxs)
         return {
             i: ocr.ocr_image(rendered[i]) if i in rendered else OcrPageResult(text="") for i in idxs
         }
@@ -242,7 +285,7 @@ def _extract_pdf(
             with ThreadPoolExecutor(max_workers=min(ocr_concurrency, len(to_ocr))) as pool:
                 for start in range(0, len(to_ocr), window_size):
                     idxs = to_ocr[start : start + window_size]
-                    rendered = renderer.render_pages_subset(path, idxs, dpi=ocr_dpi)
+                    rendered = _render_bounded(idxs)
                     out_idx = [i for i in idxs if i in rendered]
                     results = list(pool.map(_ocr_from_map, [rendered] * len(out_idx), out_idx))
                     ocr_results.update(zip(out_idx, results, strict=True))
@@ -316,7 +359,7 @@ def _extract_pdf(
                 all_indices = list(range(len(pages)))
                 for start in range(0, len(all_indices), window_size):
                     idxs = all_indices[start : start + window_size]
-                    rendered = renderer.render_pages_subset(path, idxs, dpi=ocr_dpi)
+                    rendered = _render_bounded(idxs)
                     for i in idxs:
                         if i not in rendered:
                             continue

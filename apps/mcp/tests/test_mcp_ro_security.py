@@ -20,11 +20,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from psycopg import sql
 
-PG_DSN = (
-    os.environ.get("DOKTOK_TEST_DATABASE_URL")
-    or os.environ.get("DOKTOK_DATABASE_URL")
-    or "postgresql://doktok:doktok@127.0.0.1:5472/doktok"
-)
+PG_DSN = os.environ.get("DOKTOK_TEST_DATABASE_URL") or os.environ.get("DOKTOK_DATABASE_URL") or ""
 # Non-secret test role password on the throwaway local Postgres container.
 RO_ROLE_PW = "p3-ro-role-test-pw"  # pragma: allowlist secret
 
@@ -33,7 +29,7 @@ def _settings(**kw: Any) -> Settings:
     base: dict[str, Any] = {
         "mcp_tenant": "tenant-a",
         "tenant_tokens": {"tok-a": "tenant-a"},
-        "database_url": "postgresql://doktok:doktok@127.0.0.1:5472/doktok",
+        "database_url": PG_DSN or "postgresql://localhost/unused-in-unit-tests",
         "mcp_database_url": "",
     }
     base.update(kw)
@@ -158,6 +154,8 @@ def test_structured_log_audit_repo_emits_log_line(caplog: pytest.LogCaptureFixtu
 
 
 def _pg_available() -> bool:
+    if not PG_DSN:
+        return False
     try:
         with psycopg.connect(PG_DSN, connect_timeout=2):
             return True
@@ -247,7 +245,7 @@ def test_select_only_role_rejects_writes_by_privilege_even_if_session_ro_disable
                 )
             )
 
-        dsn = f"postgresql://{role_name}:{RO_ROLE_PW}@127.0.0.1:5472/doktok"
+        dsn = f"host=127.0.0.1 port=5472 dbname=doktok user={role_name} password={RO_ROLE_PW}"
         ro = server.ReadOnlyDatabase(dsn, min_size=1, max_size=1)
         with ro.connection() as conn:
             assert _scalar(conn, "SELECT current_user") == role_name

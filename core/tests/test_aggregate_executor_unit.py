@@ -153,3 +153,43 @@ def test_count_specific_kind_still_allows_fulltext_kind_match() -> None:
     execute_aggregate(plan, runner, tenant_id="t")
     count_sql = next(sql for sql, _ in runner.calls if "COUNT(DISTINCT d.id)" in sql)
     assert "tsv @@ to_tsquery" in count_sql
+
+
+def test_strip_honorifics_removes_titles_keeps_names() -> None:
+    from doktok_core.aggregation.query_executor import _strip_honorifics
+
+    assert _strip_honorifics("Herr Keilmann") == "Keilmann"
+    assert _strip_honorifics("Herrn Keilmann") == "Keilmann"
+    assert _strip_honorifics("Frau Dr. med. Keilmann") == "Keilmann"
+    assert _strip_honorifics("Dr. med. Keilmann") == "Keilmann"
+    assert _strip_honorifics("Dr. med. Pascal Keilmann") == "Pascal Keilmann"
+    assert _strip_honorifics("Prof. Müller") == "Müller"
+    assert _strip_honorifics("Mrs. Smith") == "Smith"
+    assert _strip_honorifics("Herrn") == ""
+
+
+def test_person_doc_ids_unions_kg_mentions_and_document_entities_deduped() -> None:
+    from doktok_core.aggregation.query_executor import _person_doc_ids_for_tenant
+
+    seen_patterns: list[str] = []
+
+    def fake(sql: str, params: Any) -> list[dict[str, Any]]:
+        if "FROM kg_entities e" in sql and "UNION" in sql:
+            exact = params[2] if params[1] == "PERSON" else params[1]
+            seen_patterns.extend(exact)
+            return [{"cid": "canon-k"}]
+        if "FROM kg_entity_mentions" in sql:
+            return [{"doc_id": "doc-kg-1"}, {"doc_id": "doc-shared"}]
+        if "FROM document_entities" in sql:
+            seen_patterns.append(str(params[-2]))
+            return [{"doc_id": "doc-shared"}, {"doc_id": "doc-de-1"}]
+        return []
+
+    for surface in ("Herr Keilmann", "Dr. med. Keilmann"):
+        seen_patterns.clear()
+        plan = AggregatePlan(is_aggregate=True, operation="extremum", entity=surface)
+        assumptions: list[str] = []
+        ids, _ = _person_doc_ids_for_tenant("t1", plan, fake, assumptions)
+        assert ids == ["doc-de-1", "doc-kg-1", "doc-shared"]
+        assert any("keilmann" in p for p in seen_patterns)
+        assert not any("herr" in p for p in seen_patterns)

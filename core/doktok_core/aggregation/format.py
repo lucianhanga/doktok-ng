@@ -44,6 +44,14 @@ _LABELS: dict[str, dict[str, str]] = {
         "entity_label": "entity '{entity}'",
         "method_kind": "title/filename or full-text kind match",
         "method_all": "all active documents",
+        "relax_date_note": (
+            "No matching document found in the requested date range — "
+            "showing result without the date filter."
+        ),
+        "relax_narrow_note": (
+            "No match with the additional category/tag/type filters — "
+            "showing result without those filters."
+        ),
     },
     "de": {
         "found_count": "Es gibt genau {total} passende Dokumente ({kind}{entity}, {scope}).",
@@ -82,6 +90,13 @@ _LABELS: dict[str, dict[str, str]] = {
         "entity_label": "Person/Entität '{entity}'",
         "method_kind": "Titel-/Dateinamen- oder Volltext-Treffer",
         "method_all": "alle aktiven Dokumente",
+        "relax_date_note": (
+            "Kein passendes Dokument im angefragten Zeitraum gefunden — Ergebnis ohne Datumsfilter."
+        ),
+        "relax_narrow_note": (
+            "Kein Treffer mit den Zusatzfiltern (Kategorie/Schlagwort/Art) — "
+            "Ergebnis ohne diese Filter."
+        ),
     },
     "ro": {
         "found_count": "Există exact {total} documente potrivite ({kind}{entity}, {scope}).",
@@ -119,6 +134,13 @@ _LABELS: dict[str, dict[str, str]] = {
         "entity_label": "entitate '{entity}'",
         "method_kind": "potrivire titlu/nume fișier sau text integral",
         "method_all": "toate documentele active",
+        "relax_date_note": (
+            "Niciun document găsit în intervalul cerut — rezultat afișat fără filtrul de dată."
+        ),
+        "relax_narrow_note": (
+            "Niciun rezultat cu filtrele suplimentare (categorie/etichetă/tip) — "
+            "rezultat fără acele filtre."
+        ),
     },
 }
 
@@ -275,6 +297,11 @@ def format_aggregate_text(
         if lines:
             body += "\n\n" + "\n".join(lines)
     return body + _notes_block(plan, result, lang)
+
+
+def relaxed_filter_assumption(code: str, answer_language: str = "en") -> str:
+    lang = normalize_lang_code(answer_language) or "en"
+    return _LABELS[lang][code]
 
 
 def format_aggregate_answer(

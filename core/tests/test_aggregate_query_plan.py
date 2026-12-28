@@ -217,3 +217,12 @@ def test_extremum_generic_document_does_not_force_semantic_criteria() -> None:
     )
     plan = plan_document_aggregate("last document uploaded", model)
     assert plan is not None and plan.semantic_criteria is None
+
+
+def test_aggregate_prompt_guides_honorific_omission_and_stt_normalization() -> None:
+    prompt = build_aggregate_prompt(
+        "suche mich für die letzte Brief für Herr Keilmann dieser Monat"
+    )
+    assert "honorific" in prompt.lower() or "Herr Keilmann" in prompt
+    assert "Herr" in prompt and "Dr." in prompt
+    assert "STT" in prompt or "voice" in prompt.lower()

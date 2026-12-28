@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import logging
 import shutil
+import threading
 import uuid
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -91,6 +95,7 @@ from doktok_api.dependencies import (
     get_tenant_registry,
     resolve_caller_role,
 )
+from doktok_api.ratelimit import RateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +156,19 @@ def _size_bytes_for_list(doc: Document) -> int | None:
 
 _MAX_TOKENS = 20  # cap on token filters per request
 
+# Expected cursor value tags per sort key (#1141): `s` (str) on `acquired` otherwise reaches
+# Postgres as 'not-a-date'::timestamptz -> unhandled 500. `n` (NULL) is allowed only for sorts
+# whose keyset SQL uses the nullable three-branch form.
+_CURSOR_TAGS_BY_SORT: dict[DocumentSort, frozenset[str]] = {
+    DocumentSort.ACQUIRED: frozenset({"t"}),
+    DocumentSort.CREATED: frozenset({"d", "n"}),
+    DocumentSort.TITLE: frozenset({"s", "n"}),
+    DocumentSort.CATEGORY: frozenset({"s", "n"}),
+    DocumentSort.STATUS: frozenset({"s"}),
+    DocumentSort.ENTITIES: frozenset({"i", "n"}),
+    DocumentSort.CHUNKS: frozenset({"i", "n"}),
+}
+
 
 def _encode_cursor(anchor: ListAnchor | None) -> str | None:
     if anchor is None:
@@ -182,6 +200,10 @@ def _decode_cursor(token: str | None, sort: DocumentSort, direction: SortDir) ->
         if csort != sort.value or cdir != direction.value:
             raise ValueError("cursor does not match the requested ordering")
         tag, _, body = payload.partition(":")
+        if tag not in _CURSOR_TAGS_BY_SORT[sort]:
+            raise ValueError("cursor value type does not match sort")
+        if not doc_id:
+            raise ValueError("cursor missing document id")
         value: datetime | date | int | str | None
         if tag == "n":
             value = None
@@ -214,7 +236,7 @@ def list_documents(
     categories: Categories,
     tag_repo: TagRepo,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    cursor: Annotated[str | None, Query()] = None,
+    cursor: Annotated[str | None, Query(max_length=512)] = None,
     q: Annotated[str | None, Query(max_length=500)] = None,
     category: Annotated[list[str] | None, Query()] = None,
     status: Annotated[list[DocumentStatus] | None, Query()] = None,
@@ -619,7 +641,7 @@ def retry_document_feature(
 
 @router.post("/features/{feature}/reprocess-all")
 def reprocess_all_documents_feature(
-    feature: str, tenant: Tenant, repo: Repo, features: Features, audit: Audit
+    feature: str, request: Request, tenant: Tenant, repo: Repo, features: Features, audit: Audit
 ) -> dict[str, str | int]:
     """Re-queue one catalog feature for every document in the tenant's corpus.
 
@@ -629,10 +651,11 @@ def reprocess_all_documents_feature(
     """
     if feature not in _CATALOG_FEATURE_NAMES:
         raise HTTPException(status_code=404, detail="unknown feature")
-    ids, _total, _truncated = repo.list_document_ids(
-        tenant.tenant_id, status=(DocumentStatus.ACTIVE, DocumentStatus.PROCESSING)
-    )
-    count = sum(1 for doc_id in ids if features.reset(tenant.tenant_id, doc_id, feature))
+    with _heavy_action_guard(request, tenant.tenant_id, "reprocess", use_semaphore=False):
+        ids, _total, _truncated = repo.list_document_ids(
+            tenant.tenant_id, status=(DocumentStatus.ACTIVE, DocumentStatus.PROCESSING)
+        )
+        count = sum(1 for doc_id in ids if features.reset(tenant.tenant_id, doc_id, feature))
     record_activity(
         audit,
         tenant.tenant_id,
@@ -660,7 +683,7 @@ class GroupReprocessResponse(BaseModel):
     response_model=GroupReprocessResponse,
 )
 def reprocess_all_documents_group(
-    group: str, tenant: Tenant, repo: Repo, features: Features, audit: Audit
+    group: str, request: Request, tenant: Tenant, repo: Repo, features: Features, audit: Audit
 ) -> GroupReprocessResponse:
     """Re-queue all features in a named group for every document in the tenant's corpus.
 
@@ -673,18 +696,20 @@ def reprocess_all_documents_group(
     feature_group = FEATURE_GROUPS_BY_ID.get(group)
     if feature_group is None:
         raise HTTPException(status_code=404, detail="unknown feature group")
-    ids, _total, _truncated = repo.list_document_ids(
-        tenant.tenant_id, status=(DocumentStatus.ACTIVE, DocumentStatus.PROCESSING)
-    )
-    count = 0
-    for doc_id in ids:
-        # Reset ALL features in the set for this document (no short-circuit) so the reconciler
-        # sees every feature as pending.  Count the document if any reset succeeded.
-        results = [
-            features.reset(tenant.tenant_id, doc_id, feat) for feat in feature_group.reprocess_set
-        ]
-        if any(results):
-            count += 1
+    with _heavy_action_guard(request, tenant.tenant_id, "reprocess", use_semaphore=False):
+        ids, _total, _truncated = repo.list_document_ids(
+            tenant.tenant_id, status=(DocumentStatus.ACTIVE, DocumentStatus.PROCESSING)
+        )
+        count = 0
+        for doc_id in ids:
+            # Reset ALL features in the set for this document (no short-circuit) so the reconciler
+            # sees every feature as pending.  Count the document if any reset succeeded.
+            results = [
+                features.reset(tenant.tenant_id, doc_id, feat)
+                for feat in feature_group.reprocess_set
+            ]
+            if any(results):
+                count += 1
     record_activity(
         audit,
         tenant.tenant_id,
@@ -722,20 +747,20 @@ def _staged_source_path(document: Document, files_root: Path) -> Path | None:
     return p if in_process in p.parents else None
 
 
-def _read_original(document: Document, files_root: Path) -> bytes:
-    """Read a document's original bytes (canonical original or surviving staged source).
+def _resolve_original_file(document: Document, files_root: Path) -> Path:
+    """Resolve a document's original file path on disk (canonical original, staged, or artifact).
 
-    Documents that fail before activation (e.g. extract_interrupted) never get a storage_path,
-    but their staged file in in.process/<job_id>/ is still intact and can be re-ingested."""
+    Never loads file bytes into memory - callers can stream-copy from the returned path.
+    """
     base = _document_dir(document, files_root)
     if base is not None:
         rel = document.metadata.get("original") or document.original_filename
         source = (base / str(rel)).resolve()
         if (source == base or base in source.parents) and source.is_file():
-            return source.read_bytes()  # read before purging, so nothing is lost
+            return source
     staged = _staged_source_path(document, files_root)
     if staged is not None and staged.is_file():
-        return staged.read_bytes()  # fallback for failed-before-activation docs
+        return staged
     # Last-ditch fallback (#978): an attempt that died after writing docs.active artifacts may
     # still have original.* there even though storage_path/activation never committed.
     from doktok_core.ingestion.layout import FilesystemLayout
@@ -747,7 +772,7 @@ def _read_original(document: Document, files_root: Path) -> bytes:
     if (active_dir == tenant_base or tenant_base in active_dir.parents) and active_dir.is_dir():
         for candidate in sorted(active_dir.glob("original.*")):
             if candidate.is_file():
-                return candidate.read_bytes()
+                return candidate
     raise HTTPException(
         status_code=404,
         detail=(
@@ -755,6 +780,15 @@ def _read_original(document: Document, files_root: Path) -> bytes:
             "please re-upload the file"
         ),
     )
+
+
+def _read_original(document: Document, files_root: Path) -> bytes:
+    """Read a document's original bytes (kept for callers that need bytes in memory).
+
+    Rotate/re-ingest endpoints stream from ``_resolve_original_file`` or enforce size bounds before
+    reading so multi-MB scans are never duplicated in API-process memory.
+    """
+    return _resolve_original_file(document, files_root).read_bytes()
 
 
 def _ensure_no_running_features(
@@ -769,13 +803,93 @@ def _ensure_no_running_features(
         )
 
 
+# Rotate/reprocess OOM guards (#1135): the API container is capped at 768 MB, while rotate_source
+# holds PyMuPDF / Pillow decode+encode buffers alongside input and output byte strings. Strict
+# per-request bounds + a global concurrency semaphore + a per-tenant token-bucket rate limit keep
+# simultaneous rotations from OOM-killing the API process.
+_ROTATE_MAX_SOURCE_BYTES = 64 * 1024 * 1024  # 64 MiB compressed source before reading into RAM
+_ROTATE_MAX_PDF_PAGES = 2000
+_ROTATE_MAX_IMAGE_PIXELS = 16_000_000  # ~64 MB RGBA decode (and bounded rotate buffer copies)
+_HEAVY_ACTION_RATE_PER_MINUTE = 20
+_HEAVY_ACTION_CONCURRENCY = 2
+_STAGE_COPY_CHUNK = 1024 * 1024  # 1 MiB
+
+
+@contextmanager
+def _heavy_action_guard(
+    request: Request, tenant_id: str, action: str, *, use_semaphore: bool = True
+) -> Iterator[None]:
+    limiter: RateLimiter | None = getattr(request.app.state, "heavy_action_limiter", None)
+    if limiter is None:
+        limiter = RateLimiter(_HEAVY_ACTION_RATE_PER_MINUTE)
+        request.app.state.heavy_action_limiter = limiter
+    allowed, retry_after = limiter.allow(f"{tenant_id}:{action}")
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="too many requests; please retry shortly",
+            headers={"Retry-After": str(retry_after)},
+        )
+    if not use_semaphore:
+        yield
+        return
+    sem: threading.BoundedSemaphore | None = getattr(request.app.state, "rotate_semaphore", None)
+    if sem is None:
+        sem = threading.BoundedSemaphore(_HEAVY_ACTION_CONCURRENCY)
+        request.app.state.rotate_semaphore = sem
+    if not sem.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="another rotate/re-ingest is running; please retry shortly",
+            headers={"Retry-After": "2"},
+        )
+    try:
+        yield
+    finally:
+        sem.release()
+
+
+def _check_rotate_source_bounds(data: bytes, mime: str | None) -> None:
+    """Pre-decode page/pixel bounds so rotate_source never allocates oversized raster buffers."""
+    if mime == "application/pdf":
+        import fitz
+
+        with fitz.open(stream=data, filetype="pdf") as pdf:
+            pages = len(pdf)
+        if pages > _ROTATE_MAX_PDF_PAGES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"PDF has too many pages to rotate safely (max {_ROTATE_MAX_PDF_PAGES})",
+            )
+    elif mime and mime.startswith("image/"):
+        from PIL import Image
+
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                width, height = image.size  # header-only read; pixels are NOT decoded here
+        except Image.DecompressionBombError as exc:
+            raise HTTPException(
+                status_code=422, detail="image dimensions exceed safe limits"
+            ) from exc
+        if width <= 0 or height <= 0 or width * height > _ROTATE_MAX_IMAGE_PIXELS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"image exceeds maximum rotation size ({_ROTATE_MAX_IMAGE_PIXELS} pixels)",
+            )
+
+
 def _stage_inplace_reextract(
     document: Document,
-    data: bytes,
+    data: bytes | Path,
     files_root: Path,
     repo: DocumentRepository,
     features: FeatureRepository,
 ) -> None:
+    """Stage source bytes (or stream-copy a Path) for an IN-PLACE re-extract (#1157).
+
+    A ``Path`` input is copied in bounded chunks with incremental SHA-256 so re-ingest never
+    materializes a second multi-MB in-memory copy of the original (#1135). Preserves document.id.
+    """
     tenant_id = document.tenant_id
     workdir = files_root / tenant_id / "in.process" / uuid.uuid4().hex
     workdir.mkdir(parents=True, exist_ok=False)
@@ -783,15 +897,30 @@ def _stage_inplace_reextract(
     target = workdir / safe_name
     tmp = workdir / f".{safe_name}.{uuid.uuid4().hex}.tmp"
     try:
-        tmp.write_bytes(data)
+        if isinstance(data, Path):
+            digest = hashlib.sha256()
+            size_bytes = 0
+            with data.open("rb") as src, tmp.open("wb") as out:
+                while chunk := src.read(_STAGE_COPY_CHUNK):
+                    digest.update(chunk)
+                    out.write(chunk)
+                    size_bytes += len(chunk)
+            sha256 = digest.hexdigest()
+        else:
+            sha256 = hashlib.sha256(data).hexdigest()
+            size_bytes = len(data)
+            with tmp.open("wb") as out:
+                view = memoryview(data)
+                for offset in range(0, size_bytes, _STAGE_COPY_CHUNK):
+                    out.write(view[offset : offset + _STAGE_COPY_CHUNK])
         tmp.replace(target)
         prepared = repo.prepare_reextract(
             tenant_id,
             document.id,
-            sha256=hashlib.sha256(data).hexdigest(),
+            sha256=sha256,
             detected_mime=document.detected_mime,
             staged_source=str(target.resolve()),
-            size_bytes=len(data),
+            size_bytes=size_bytes,
         )
     except Exception:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -830,8 +959,9 @@ def reingest_document(
         raise HTTPException(status_code=404, detail="document not found")
     _ensure_no_running_features(features, tenant.tenant_id, document_id)
     files_root = Path(request.app.state.settings.files_root)
-    data = _read_original(document, files_root)
-    _stage_inplace_reextract(document, data, files_root, repo, features)
+    source_path = _resolve_original_file(document, files_root)
+    with _heavy_action_guard(request, tenant.tenant_id, "reingest"):
+        _stage_inplace_reextract(document, source_path, files_root, repo, features)
     record_activity(
         audit,
         tenant.tenant_id,
@@ -871,12 +1001,30 @@ def rotate_document(
         raise HTTPException(status_code=404, detail="document not found")
     _ensure_no_running_features(features, tenant.tenant_id, document_id)
     files_root = Path(request.app.state.settings.files_root)
-    data = _read_original(document, files_root)
+    source_path = _resolve_original_file(document, files_root)
     try:
-        rotated = rotate_source(data, document.detected_mime, degrees)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    _stage_inplace_reextract(document, rotated, files_root, repo, features)
+        source_size = source_path.stat().st_size
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="original file not found on server") from exc
+    if source_size > _ROTATE_MAX_SOURCE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"source is {source_size // (1024 * 1024)} MB; rotating files larger than "
+                f"{_ROTATE_MAX_SOURCE_BYTES // (1024 * 1024)} MB is not supported in the API"
+            ),
+        )
+    with _heavy_action_guard(request, tenant.tenant_id, "rotate"):
+        data = source_path.read_bytes()  # bounded by _ROTATE_MAX_SOURCE_BYTES above
+        try:
+            _check_rotate_source_bounds(data, document.detected_mime)
+            rotated = rotate_source(data, document.detected_mime, degrees)
+        except HTTPException:
+            raise
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        del data  # release input bytes before staging the rotated output
+        _stage_inplace_reextract(document, rotated, files_root, repo, features)
     record_activity(
         audit,
         tenant.tenant_id,
@@ -1408,6 +1556,21 @@ def _resolve_file(document: Document, variant: str) -> tuple[Path, str]:
     return orig_path, orig_media or "application/octet-stream"
 
 
+_UNSAFE_INLINE_MIMES = frozenset(
+    {
+        "text/html",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "text/javascript",
+        "application/javascript",
+        "application/x-javascript",
+        "application/xml",
+        "text/xml",
+    }
+)
+_UNSAFE_INLINE_SUFFIXES = frozenset({".html", ".htm", ".svg", ".js", ".mjs", ".xhtml"})
+
+
 @router.get("/{document_id}/file")
 def get_document_file(
     document_id: str,
@@ -1416,7 +1579,11 @@ def get_document_file(
     variant: Annotated[Literal["original", "normalized"], Query()] = "original",
     disposition: Annotated[Literal["inline", "attachment"], Query()] = "inline",
 ) -> FileResponse:
-    """Serve the raw document bytes (for in-browser preview / open-in-new-tab / download)."""
+    """Serve the raw document bytes (for in-browser preview / open-in-new-tab / download).
+
+    Untrusted active content (HTML/SVG/JS or quarantined docs) is NEVER rendered inline on the UI
+    origin: forced to attachment + application/octet-stream with CSP sandbox and nosniff (#1135).
+    """
     document = repo.get(tenant.tenant_id, document_id)
     if document is None or not document.storage_path:
         raise HTTPException(status_code=404, detail="document not found")
@@ -1424,12 +1591,22 @@ def get_document_file(
     download_name = document.original_filename
     if path.suffix.lower() == ".pdf" and not download_name.lower().endswith(".pdf"):
         download_name = f"{Path(download_name).stem}.pdf"
+    base_mime = (media_type or "").split(";", 1)[0].strip().lower()
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"}
+    if (
+        document.status is DocumentStatus.QUARANTINED
+        or base_mime in _UNSAFE_INLINE_MIMES
+        or path.suffix.lower() in _UNSAFE_INLINE_SUFFIXES
+    ):
+        media_type = "application/octet-stream"
+        disposition = "attachment"
+        headers["Content-Security-Policy"] = "sandbox"
     return FileResponse(
         path,
         media_type=media_type,
         filename=download_name,
         content_disposition_type=disposition,
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"},
+        headers=headers,
     )
 
 

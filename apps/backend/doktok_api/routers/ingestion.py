@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import shutil
+import threading
+import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Annotated
 
@@ -11,6 +15,7 @@ from doktok_contracts.ports import IngestionJobRepository
 from doktok_contracts.schemas import AuditEventType, IngestionJob, IngestUploadResult, JobStatus
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.ingestion.layout import FilesystemLayout
+from doktok_core.ingestion.pipeline import reap_stale_upload_parts
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 
 from doktok_api.dependencies import Tenant, get_audit_repository, get_job_repository
@@ -21,6 +26,40 @@ Repo = Annotated[IngestionJobRepository, Depends(get_job_repository)]
 
 # Bounded chunk size for the streaming upload write (F-12); mirrors the restore preview's pattern.
 _UPLOAD_CHUNK = 1024 * 1024  # 1 MiB
+# Bound concurrent multipart writes into ingest/ so parallel uploads cannot exhaust fds or disk.
+_MAX_CONCURRENT_UPLOADS = 4
+# Periodic leftover sweep on upload requests (first request = startup sweep), throttled.
+_UPLOAD_PART_REAPER_INTERVAL_SECONDS = 300.0
+
+
+@contextmanager
+def _upload_slot(request: Request) -> Iterator[None]:
+    sem: threading.BoundedSemaphore | None = getattr(request.app.state, "upload_semaphore", None)
+    if sem is None:
+        sem = threading.BoundedSemaphore(_MAX_CONCURRENT_UPLOADS)
+        request.app.state.upload_semaphore = sem
+    if not sem.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="too many concurrent uploads; please retry shortly",
+            headers={"Retry-After": "5"},
+        )
+    try:
+        yield
+    finally:
+        sem.release()
+
+
+def _maybe_reap_upload_parts(ingest_dir: Path, request: Request) -> None:
+    """Startup + periodic ``.upload-*.part`` reaper (throttled, age-guarded inside the reaper)."""
+    state = request.app.state
+    now = time.monotonic()
+    last = getattr(state, "upload_part_reaper_at", None)
+    if last is not None and now - last < _UPLOAD_PART_REAPER_INTERVAL_SECONDS:
+        return
+    state.upload_part_reaper_at = now
+    with suppress(OSError):
+        reap_stale_upload_parts(ingest_dir)
 
 
 def _safe_filename(name: str | None) -> str | None:
@@ -66,48 +105,56 @@ async def upload_documents(
         )
     layout = FilesystemLayout(settings.files_root, tenant.tenant_id)
     layout.ensure()
+    _maybe_reap_upload_parts(layout.ingest, request)
     limit = settings.max_request_mb * 1024 * 1024
     accepted: list[str] = []
     rejected: list[str] = []
-    for upload in files:
-        safe = _safe_filename(upload.filename)
-        if safe is None:
-            rejected.append(f"{upload.filename!r}: invalid filename")
-            continue
-        target = _unique_target(layout.ingest, safe)
-        tmp = layout.ingest / f".upload-{uuid.uuid4().hex}.part"
-        written = 0
-        oversized = False
-        try:
-            with tmp.open("wb") as out:
-                while chunk := await upload.read(_UPLOAD_CHUNK):
-                    written += len(chunk)
-                    if written > limit:
-                        oversized = True
-                        break
-                    out.write(chunk)
-        finally:
-            await upload.close()
-        if oversized:
-            tmp.unlink(missing_ok=True)
-            rejected.append(f"{safe}: exceeds {settings.max_request_mb} MB")
-            continue
-        if written == 0:
-            tmp.unlink(missing_ok=True)
-            rejected.append(f"{safe}: empty file")
-            continue
-        tmp.rename(target)  # atomic publish; the worker only claims non-dotfiles
-        accepted.append(target.name)
-        # F-21 (#635): record the HUMAN uploader - the worker's pipeline events carry
-        # actor="worker", so without this row "who uploaded this file?" is unanswerable.
-        record_activity(
-            get_audit_repository(request),
-            tenant.tenant_id,
-            AuditEventType.DOCUMENT_UPLOADED,
-            actor=actor_identity(tenant),
-            actor_kind="user",
-            doc_filename=target.name,
-        )
+    with _upload_slot(request):
+        for upload in files:
+            tmp: Path | None = None
+            published = False
+            try:
+                safe = _safe_filename(upload.filename)
+                if safe is None:
+                    rejected.append(f"{upload.filename!r}: invalid filename")
+                    continue
+                target = _unique_target(layout.ingest, safe)
+                tmp = layout.ingest / f".upload-{uuid.uuid4().hex}.part"
+                written = 0
+                oversized = False
+                with tmp.open("wb") as out:
+                    while chunk := await upload.read(_UPLOAD_CHUNK):
+                        written += len(chunk)
+                        if written > limit:
+                            oversized = True
+                            break
+                        out.write(chunk)
+                if oversized:
+                    rejected.append(f"{safe}: exceeds {settings.max_request_mb} MB")
+                    continue
+                if written == 0:
+                    rejected.append(f"{safe}: empty file")
+                    continue
+                tmp.rename(target)  # atomic publish; the worker only claims non-dotfiles
+                published = True
+                accepted.append(target.name)
+                # F-21 (#635): record the HUMAN uploader - the worker's pipeline events carry
+                # actor="worker", so without this row "who uploaded this file?" is unanswerable.
+                record_activity(
+                    get_audit_repository(request),
+                    tenant.tenant_id,
+                    AuditEventType.DOCUMENT_UPLOADED,
+                    actor=actor_identity(tenant),
+                    actor_kind="user",
+                    doc_filename=target.name,
+                )
+            finally:
+                # Client abort (ClientDisconnect / CancelledError) or a disk/DB error used to leak
+                # the .upload-*.part file and leave UploadFile's spooled temp unclosed.
+                await upload.close()
+                if not published and tmp is not None:
+                    with suppress(OSError):
+                        tmp.unlink(missing_ok=True)
     return IngestUploadResult(accepted=accepted, rejected=rejected)
 
 

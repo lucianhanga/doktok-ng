@@ -641,7 +641,7 @@ class ProjectionRequestRepository(Protocol):
         ...
 
     def claim_next(self) -> ProjectionRequest | None:
-        """Claim the oldest pending request across tenants (marks it running); None if none."""
+        """Claim the oldest pending request (or a stale running lease), marking it running."""
         ...
 
     def complete(self, request_id: str) -> None:

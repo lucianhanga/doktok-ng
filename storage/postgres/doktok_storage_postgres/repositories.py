@@ -4627,7 +4627,14 @@ class PostgresAppSettingsRepository:
         return TenantAiSettings.model_validate(row["value"]) if row else None
 
     def set_tenant_ai_settings(self, tenant_id: str, settings: TenantAiSettings) -> None:
-        with self._db.connection() as conn:
+        # Static env tokens (DOKTOK_TENANT_TOKENS) have no tenants registry row (#554), yet
+        # tenant_ai_settings FK-references tenants(id). Provision the minimal parent row first
+        # in the same transaction so overrides save cleanly for static-token tenants too.
+        with self._db.connection() as conn, conn.transaction():
+            conn.execute(
+                "INSERT INTO tenants (id, name) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING",
+                (tenant_id, tenant_id),
+            )
             conn.execute(
                 "INSERT INTO tenant_ai_settings (tenant_id, value) VALUES (%s, %s) "
                 "ON CONFLICT (tenant_id) DO UPDATE SET value=EXCLUDED.value, updated_at=now()",
@@ -4895,19 +4902,26 @@ class PostgresProjectionRequestRepository:
             ).fetchone()
         return row is not None
 
-    def claim_next(self) -> ProjectionRequest | None:
-        # Claim the oldest pending request; SKIP LOCKED stops two workers grabbing the same one.
+    def claim_next(self, *, stale_after_seconds: float = 900.0) -> ProjectionRequest | None:
+        # Atomically claim the oldest pending request, or a running one whose lease is stale
+        # (worker SIGKILL/OOM left status='running' behind, #1208). SKIP LOCKED keeps two workers
+        # from grabbing the same row.
         with self._db.connection() as conn, conn.transaction():
             row = conn.execute(
-                "SELECT id, tenant_id, requested_at FROM projection_requests "
-                "WHERE status='pending' ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1"
+                "UPDATE projection_requests SET status='running', claimed_at=now() "
+                "WHERE id = ("
+                "  SELECT id FROM projection_requests "
+                "  WHERE status='pending' OR ("
+                "    status='running' AND claimed_at IS NOT NULL "
+                "    AND claimed_at < now() - (%s * interval '1 second')"
+                "  ) "
+                "  ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1"
+                ") "
+                "RETURNING id, tenant_id, requested_at",
+                (max(0.0, stale_after_seconds),),
             ).fetchone()
-            if row is None:
-                return None
-            conn.execute(
-                "UPDATE projection_requests SET status='running', claimed_at=now() WHERE id=%s",
-                (row[0],),
-            )
+        if row is None:
+            return None
         return ProjectionRequest(id=row[0], tenant_id=row[1], requested_at=row[2], status="running")
 
     def complete(self, request_id: str) -> None:

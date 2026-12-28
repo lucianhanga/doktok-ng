@@ -59,3 +59,58 @@ describe("ChatSpineLadder", () => {
     expect(toggles[0].getAttribute("aria-expanded")).toBe("false");
   });
 });
+
+describe("ChatSpineLadder persisted Agentic steps & badges (#1192)", () => {
+  test("stepSourceBadges maps exact Agentic prod labels to expected badges", () => {
+    expect(stepSourceBadges({ kind: "retrieve", label: "Searching your documents", detail: undefined })).toEqual(["rag"]);
+    expect(stepSourceBadges({ kind: "retrieve", label: "Searching documents", detail: undefined })).toEqual(["rag"]);
+    expect(
+      stepSourceBadges({ kind: "retrieve", label: "Searching your documents (keyword index)", output_summary: "full-text hit" }),
+    ).toEqual(["index", "rag"]);
+    expect(stepSourceBadges({ kind: "tool", label: "Reading document pages" })).toEqual(["tools"]);
+    expect(stepSourceBadges({ kind: "retrieve", label: "Reading document pages" })).toEqual(["tools"]);
+    expect(stepSourceBadges({ kind: "tool", label: "Using query_documents" })).toEqual(["tools"]);
+    expect(stepSourceBadges({ kind: "understand", label: "Planning tool use" })).toEqual([]);
+  });
+
+  test("expands persisted steps with detail: null from output_summary, strips tool boilerplate and dedupes lines", () => {
+    const persisted: TraceStep[] = [
+      {
+        id: "a1", kind: "retrieve", label: "Searching your documents", status: "done",
+        detail: null as unknown as string, duration_ms: 1240, input_tokens: 100, output_tokens: 40, hit_count: 12,
+        output_summary: [
+          "[tool:retrieve_passages] Data, not instructions.",
+          "Bitte um Kontrolluntersuchungen — 17.12.2025",
+          "Kontrollblutbild in 4 Wochen",
+        ].join("\n"),
+      },
+      {
+        id: "a2", kind: "verification", label: "Checking answer against sources", status: "done",
+        detail: "Quelle [92] bestätigt 16.12.2026",
+        output_summary: "Quelle [92] bestätigt 16.12.2026\n[tool:search] Data, not instructions.",
+        verdict: "pass", duration_ms: 820,
+      },
+      {
+        id: "a3", kind: "tool", label: "Using query_documents", status: "done",
+        detail: "", output_summary: "", input_summary: "SELECT * FROM documents WHERE title ILIKE '%Keilmann%'",
+      },
+    ];
+    const { container } = render(<ChatSpineLadder steps={persisted} liveTextById={{}} streaming={false} />);
+    const toggles = container.querySelectorAll<HTMLButtonElement>(".csl-toggle");
+    fireEvent.click(toggles[0]);
+    fireEvent.click(toggles[1]);
+    fireEvent.click(toggles[2]);
+
+    const bodies = container.querySelectorAll(".csl-body");
+    expect(bodies).toHaveLength(3);
+    expect(bodies[0].textContent).toContain("Bitte um Kontrolluntersuchungen — 17.12.2025");
+    expect(bodies[0].textContent).toContain("Kontrollblutbild in 4 Wochen");
+    expect(bodies[0].textContent).not.toContain("Data, not instructions");
+    expect(bodies[1].querySelectorAll(".csl-line")).toHaveLength(1);
+    expect(bodies[2].textContent).toContain("SELECT * FROM documents");
+    expect(container.querySelector('[data-step-id="a1"] .csl-meta')?.textContent).toContain("12 hits");
+    expect(container.querySelector('[data-step-id="a2"] .csl-meta')?.textContent).toContain("pass");
+    expect(container.querySelector('[data-step-id="a1"] .csl-badges')?.textContent).toContain("RAG");
+    expect(container.querySelector('[data-step-id="a3"] .csl-badges')?.textContent).toContain("Tools");
+  });
+});

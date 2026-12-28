@@ -14,6 +14,7 @@ const citation: Citation = {
   original_filename: "bucket-invoice.pdf",
   snippet: "Total 42",
   relevance: 0.9,
+  cited: true,
 };
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -55,4 +56,56 @@ test("DocumentBucket loads thumbnails immediately via shared cache and reuses th
   const lightboxImg = screen.getByAltText("bucket-invoice.pdf");
   expect(lightboxImg.getAttribute("src")).toBe(thumbSrc);
   expect(thumbCalls()).toHaveLength(1);
+});
+
+test("DocumentBucket defaults to All sources when 0 cited docs and Relevant shows clean empty state (#1192)", () => {
+  const nonCited: Citation[] = [
+    { index: 1, document_id: "decoy-1", chunk_id: "c1", original_filename: "Rezept.pdf", snippet: "rezept", relevance: 0.95, cited: false },
+    { index: 4, document_id: "decoy-2", chunk_id: "c2", original_filename: "Absenzen.pdf", snippet: "absenzen", relevance: 0.9, cited: false },
+    { index: 7, document_id: "decoy-3", chunk_id: "c3", original_filename: "Mathe.pdf", snippet: "mathe", relevance: 0.85, cited: false },
+  ];
+  render(<DocumentBucket citations={nonCited} title="Brief" answer="Kein expliziter Beleg im Text." />);
+
+  const allTab = screen.getByRole("tab", { name: "All sources (3)" });
+  const relTab = screen.getByRole("tab", { name: "Relevant (0)" });
+  expect(allTab).toHaveAttribute("aria-selected", "true");
+  expect(relTab).toHaveAttribute("aria-selected", "false");
+  expect(screen.getAllByText("Retrieved").length).toBeGreaterThanOrEqual(3);
+  expect(screen.queryByText("Rezept.pdf")?.closest(".cdb-pick-label")).not.toHaveClass("cdb-card-dim");
+
+  fireEvent.click(relTab);
+  expect(relTab).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("No explicitly cited documents in this answer — see All sources")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Inspect / })).toBeNull();
+});
+
+test("DocumentBucket shows only cited docs under Relevant with [index] badges and opens cited doc", () => {
+  const opened: string[] = [];
+  const mixed: Citation[] = [
+    { index: 92, document_id: "doc-6904", chunk_id: "c92", original_filename: "0006904.pdf", snippet: "s92", relevance: 0.88, cited: true },
+    { index: 93, document_id: "doc-6077", chunk_id: "c93", original_filename: "0006077.pdf", snippet: "s93", relevance: 0.8, cited: true },
+    { index: 4, document_id: "decoy-1", chunk_id: "c4", original_filename: "Rezept.pdf", snippet: "s4", relevance: 0.97, cited: false },
+  ];
+  render(
+    <DocumentBucket
+      citations={mixed}
+      title="Brief"
+      answer="Antwort mit [92] und [93]."
+      onOpenDocument={(id) => opened.push(id)}
+    />,
+  );
+  expect(screen.getByRole("tab", { name: "Relevant (2)" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("[92]")).toBeInTheDocument();
+  expect(screen.getByText("[93]")).toBeInTheDocument();
+  expect(screen.queryByText("Rezept.pdf")).toBeNull();
+
+  fireEvent.click(screen.getByRole("tab", { name: "All sources (3)" }));
+  expect(screen.getAllByText("Retrieved").length).toBeGreaterThanOrEqual(1);
+  expect(screen.getAllByText("Relevant").length).toBeGreaterThanOrEqual(2);
+  expect(screen.getByText("[92]")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("tab", { name: "Relevant (2)" }));
+  fireEvent.click(screen.getByRole("button", { name: "List" }));
+  fireEvent.click(screen.getByRole("button", { name: /0006904\.pdf/ }));
+  expect(opened).toEqual(["doc-6904"]);
 });

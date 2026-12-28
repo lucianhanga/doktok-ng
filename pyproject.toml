@@ -32,6 +32,20 @@ name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
+[tool.uv]
+constraint-dependencies = [
+    # Security floors for transitive dependencies (clears pip-audit advisories):
+    "anyio>=4.14.2",
+    "certifi>=2026.10.18",
+    "filelock>=4.3.0",
+    "fsspec>=2026.6.0",
+    "langgraph-sdk>=0.4.16",
+    "langsmith>=0.16.11",
+    "setuptools>=84.1.0",
+    "transformers>=5.25.0,<5.28.0",
+    "urllib3>=2.8.0",
+]
+
 [tool.uv.workspace]
 members = [
     "contracts",

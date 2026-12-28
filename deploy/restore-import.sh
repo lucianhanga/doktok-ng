@@ -72,7 +72,11 @@ maintenance_set=0
 destruction_started=0
 db_touched=0
 files_swapped=0
+status_applying_started=0
+final_status_written=0
+failing=0
 LOCK_TIMERS=(doktok-backup-diff.timer doktok-backup-full.timer doktok-pg-wal-freshness.timer)
+LOCK_SERVICES=(doktok-backup-diff.service doktok-backup-full.service doktok-backup-pg-logical.service)
 
 # restore_status <state> <step> [detail] - mirror the backend's restore.json sentinel writer.
 restore_status() {
@@ -83,11 +87,14 @@ restore_status() {
     chmod 0755 "$STATUS_DIR" 2>/dev/null || true
     local tmp
     tmp="$(mktemp "${STATUS_DIR}/.restore.XXXXXX")"
-    printf '{"state":"%s","step":"%s","detail":"%s","restore_id":"%s","finished_at":"%s"}\n' \
+    printf '{"state":"%s","step":"%s","detail":"%s","restore_id":"%s","finished_at":"%s","updated_at":"%s"}\n' \
         "$state" "$step" "$(_json_escape "$detail")" "${RESTORE_ID:-}" \
-        "$([ "$state" = done ] || [ "$state" = failed ] && echo "$now" || echo "")" >"$tmp"
+        "$([ "$state" = done ] || [ "$state" = failed ] && echo "$now" || echo "")" "$now" >"$tmp"
     mv -f "$tmp" "${STATUS_DIR}/restore.json"
     chmod 0644 "${STATUS_DIR}/restore.json"
+    if [ "$state" = "done" ] || [ "$state" = "failed" ]; then
+        final_status_written=1
+    fi
 }
 
 _start_worker_and_quiesce_off() {
@@ -136,7 +143,7 @@ _pg_restore_stream() {
 
 _rollback_files() {
     if [ "$mode" = "compose" ]; then
-        "${compose[@]}" run --rm -T --no-deps backend sh -s -- /data/files "$files_tag" <<'EOF' || warn "compose files rollback failed"
+        "${compose[@]}" run --rm -T --no-deps backend sh -s -- /data/files "$files_tag" <<'EOF'
 set -eu
 dst="$1"; tag="$2"
 old="$dst/.old.$tag"
@@ -150,38 +157,73 @@ EOF
     else
         if [ -n "$files_old" ] && [ -d "$files_old" ]; then
             local failed="${files_root}.failed.$(date +%s)"
-            [ ! -e "$files_root" ] || mv -f "$files_root" "$failed"
-            mv -f "$files_old" "$files_root" || warn "files rollback mv failed"
+            [ ! -e "$files_root" ] || mv -f "$files_root" "$failed" || return 1
+            mv -f "$files_old" "$files_root" || return 1
         fi
     fi
 }
 
-# Fail-safe rollback: restore same-mode DB dump + prior files, restart worker & timers in a
-# deterministic order, LEAVE maintenance ON for a human.
+# pg_dump/pg_restore --clean only drop objects PRESENT IN THE DUMP; objects added by post-import
+# `migrate` would survive. Reset public schema first so rollback restores the exact prior schema.
+_pg_reset_schema_for_rollback() {
+    local sql="DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO PUBLIC; CREATE EXTENSION IF NOT EXISTS vector;"
+    if [ "$mode" = "compose" ]; then
+        "${compose[@]}" exec -T db psql -U doktok -d doktok -v ON_ERROR_STOP=1 -c "$sql" >/dev/null
+    else
+        _pg_run psql -v ON_ERROR_STOP=1 -c "$sql" >/dev/null
+    fi
+}
+
+# Fail-safe rollback: restore same-mode DB dump + prior files. Restart worker + clear quiesce +
+# restart timers ONLY when BOTH rollbacks succeeded; otherwise leave worker/timers STOPPED and
+# maintenance ON for manual recovery (#1228). Maintenance stays ON for a human either way.
 fail_restore() {
     local msg="$1"
     trap - ERR
+    if [ "$failing" = "1" ]; then
+        exit 1
+    fi
+    failing=1
     set +e
     err "restore FAILED: ${msg}"
     restore_status failed rollback "restore failed: ${msg}"
     log_event restore failure false "restore failed: ${msg}"
+    local db_ok=1 files_ok=1
     if [ "$db_touched" = 1 ] && [ -n "$WORK_DIR" ] && [ -f "${WORK_DIR}/rollback-db.dump" ]; then
         warn "rolling back database from pre-restore logical dump into running Postgres"
         _pg_terminate_others
-        _pg_restore_stream "${WORK_DIR}/rollback-db.dump" || warn "DB logical rollback failed - manual recovery needed"
+        if _pg_reset_schema_for_rollback; then
+            if ! _pg_restore_stream "${WORK_DIR}/rollback-db.dump"; then
+                db_ok=0
+                warn "DB logical rollback failed - manual recovery needed"
+            fi
+        else
+            db_ok=0
+            warn "DB rollback schema reset failed - manual recovery needed"
+        fi
     fi
     if [ "$files_swapped" = 1 ]; then
         warn "rolling back files root from pre-restore tree"
-        _rollback_files || warn "files rollback failed - manual recovery needed"
+        if ! _rollback_files; then
+            files_ok=0
+            warn "files rollback failed - manual recovery needed"
+        fi
     fi
-    # Deterministic recovery order: DB is running (never stopped here) -> worker -> timers.
-    _start_worker_and_quiesce_off
-    _restart_timers
-    if [ "$maintenance_set" = 1 ] || [ "$destruction_started" = 1 ]; then
+    if [ "$db_ok" = 1 ] && [ "$files_ok" = 1 ]; then
+        # Deterministic recovery order: DB is running (never stopped here) -> worker -> timers.
+        _start_worker_and_quiesce_off
+        _restart_timers
+    else
+        warn "rollback incomplete (db_ok=${db_ok} files_ok=${files_ok}); worker and timers left STOPPED - manual recovery required"
+    fi
+    if [ "$maintenance_set" = 1 ] || [ "$destruction_started" = 1 ] || [ "$db_ok" != 1 ] || [ "$files_ok" != 1 ]; then
         mkdir -p "$STATUS_DIR"
         date -u +%Y-%m-%dT%H:%M:%SZ >"$MAINT_FLAG"
         chmod 0644 "$MAINT_FLAG" 2>/dev/null || true
         warn "maintenance mode left ON (${MAINT_FLAG}); inspect, then remove it to resume"
+    fi
+    if [ "$db_ok" != 1 ] || [ "$files_ok" != 1 ]; then
+        restore_status failed rollback "restore failed (${msg}); manual recovery required (manual intervention required): rollback incomplete, worker/timers stopped, maintenance ON"
     fi
     exit 1
 }
@@ -192,14 +234,28 @@ _cleanup_work() {
         rm -rf "$WORK_DIR"
     fi
 }
-trap _cleanup_work EXIT
+_on_exit() {
+    local rc=$?
+    trap - EXIT ERR
+    if [ "$rc" -ne 0 ] && [ "$status_applying_started" = "1" ] && [ "$final_status_written" != "1" ]; then
+        restore_status failed failed "restore exited unexpectedly (rc=${rc}) before completion" || true
+        log_event restore failure false "restore exited unexpectedly (rc=${rc})" || true
+    fi
+    _cleanup_work
+    exit "$rc"
+}
+trap _on_exit EXIT
 
 # Early read-only existence check on host-resolvable staging (before lock dirs are created).
+RESTORE_ID="$(sed -n 's/.*"restore_id":[[:space:]]*"\([^"]*\)".*/\1/p' "${STATUS_DIR}/requests/restore.request" 2>/dev/null || true)"
+if [ -z "$RESTORE_ID" ]; then
+    RESTORE_ID="$(sed -n 's/.*"restore_id":[[:space:]]*"\([^"]*\)".*/\1/p' "${STATUS_DIR}/restore.json" 2>/dev/null || true)"
+fi
 if [ -n "$STAGING" ] && [ ! -f "$DB_DUMP" ]; then
     fail_restore "staged db.dump not found (was preview run?)"
 fi
 
-# Single-flight lock across restore + anything else holding the lock file (#1133).
+# Single-flight lock across restores (#1133); single owner here (systemd ExecStart calls us directly).
 LOCK_FILE="${DOKTOK_RESTORE_LOCK_FILE:-/run/doktok-restore-import.lock}"
 if [ ! -w "$(dirname "$LOCK_FILE")" ] 2>/dev/null; then
     mkdir -p "$STATUS_DIR"
@@ -207,10 +263,16 @@ if [ ! -w "$(dirname "$LOCK_FILE")" ] 2>/dev/null; then
 fi
 exec 9>"$LOCK_FILE"
 if command -v flock >/dev/null 2>&1; then
-    flock -n 9 || { err "another restore is already running (lock busy)"; exit 1; }
+    if ! flock -n 9; then
+        err "another restore is already running (lock busy)"
+        # Never clobber a DIFFERENT (newer) request's status; never leave our request applying.
+        cur_id="$(sed -n 's/.*"restore_id":[[:space:]]*"\([^"]*\)".*/\1/p' "${STATUS_DIR}/restore.json" 2>/dev/null || true)"
+        if [ -z "$RESTORE_ID" ] || [ -z "$cur_id" ] || [ "$cur_id" = "$RESTORE_ID" ]; then
+            restore_status failed lock "another restore holds the restore lock - request aborted"
+        fi
+        exit 1
+    fi
 fi
-
-RESTORE_ID="$(sed -n 's/.*"restore_id":[[:space:]]*"\([^"]*\)".*/\1/p' "${STATUS_DIR}/requests/restore.request" 2>/dev/null || true)"
 
 # Stage a private root-only copy of staging NOW; verify and apply THIS exact copy so tampering with
 # backend-writable staging between verify and use cannot take effect (TOCTOU M1).
@@ -231,6 +293,7 @@ fi
 
 # --- 1) Mandatory pre-restore safety snapshot of the CURRENT state -------------------------------
 echo "=== restore 1/5: pre-restore safety snapshot ==="
+status_applying_started=1
 restore_status applying snapshot "taking the pre-restore safety snapshot"
 log_event restore start true "portable restore starting"
 if [ ! -d "${STAGING_COPY}/extracted" ] && [ "$mode" = "compose" ]; then
@@ -254,12 +317,27 @@ if [ ! -f "${STAGING_COPY}/extracted/db.dump" ]; then
 fi
 [ -f "${STAGING_COPY}/.validated" ] || fail_restore ".validated marker missing - run preview first"
 
-# Lock out scheduled backups / WAL stampers during the destructive window (timer stop; fd 9 flock held).
+# Lock out scheduled backups / WAL stampers during the destructive window (#1229): stopping a
+# .timer does NOT stop an already-running .service oneshot, so stop BOTH timers and active backup
+# services, then acquire the SAME shared backup flock (fd 8) backups use. Restore holds it for the
+# rest of the run and exports DOKTOK_BACKUP_LOCK_HELD=1 so the nested safety-snapshot backup.sh
+# inherits our lock instead of skipping or self-conflicting.
 if [ "${DOKTOK_RESTORE_MANAGE_TIMERS:-1}" = "1" ] && command -v systemctl >/dev/null 2>&1 \
     && systemctl list-unit-files doktok-backup-diff.timer >/dev/null 2>&1; then
-    systemctl stop "${LOCK_TIMERS[@]}" >/dev/null 2>&1 || true
+    systemctl stop "${LOCK_TIMERS[@]}" "${LOCK_SERVICES[@]}" >/dev/null 2>&1 || true
     timers_stopped=1
 fi
+BACKUP_LOCK_FILE="${DOKTOK_BACKUP_LOCK_FILE:-/run/doktok-backup.lock}"
+if [ ! -w "$(dirname "$BACKUP_LOCK_FILE")" ] 2>/dev/null; then
+    mkdir -p "$STATUS_DIR"
+    BACKUP_LOCK_FILE="${STATUS_DIR}/.backup.lock"
+fi
+if command -v flock >/dev/null 2>&1; then
+    exec 8>"$BACKUP_LOCK_FILE"
+    flock -w "${DOKTOK_BACKUP_LOCK_WAIT:-120}" 8 \
+        || fail_restore "another backup still holds the shared backup lock - aborting restore before any destruction"
+fi
+export DOKTOK_BACKUP_LOCK_HELD=1
 
 if ! ./deploy/backup.sh full >/dev/null 2>&1; then
     fail_restore "pre-restore safety snapshot failed - aborting before any destruction"
@@ -312,10 +390,11 @@ ok "apply-time HMAC + member checksum verification passed"
 
 # Same-mode local logical rollback artifact (into running Postgres - never restore-pg.sh into live PG).
 if [ "$mode" = "compose" ]; then
-    "${compose[@]}" exec -T db pg_dump -U doktok -d doktok --format=custom >"${WORK_DIR}/rollback-db.dump" \
+    "${compose[@]}" exec -T db pg_dump -U doktok -d doktok --format=custom --clean --if-exists \
+        >"${WORK_DIR}/rollback-db.dump" \
         || fail_restore "could not create local rollback pg_dump"
 else
-    _pg_run pg_dump --format=custom >"${WORK_DIR}/rollback-db.dump" \
+    _pg_run pg_dump --format=custom --clean --if-exists >"${WORK_DIR}/rollback-db.dump" \
         || fail_restore "could not create local rollback pg_dump"
 fi
 chmod 600 "${WORK_DIR}/rollback-db.dump"

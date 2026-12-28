@@ -124,27 +124,129 @@ def test_cursor_continuation_used_in_list_sql() -> None:
     assert row_params[-1] == 11  # fetch limit + 1 to compute has_more
 
 
-def test_extremum_specific_kind_restricts_sql_kind_to_title_and_runs_tier_b_judge() -> None:
+def test_extremum_without_semantic_criteria_keeps_title_only_prefilter() -> None:
     runner = _ScriptedRunner()
-    judge_prompts: list[str] = []
-
-    def judge(p: str) -> str:
-        judge_prompts.append(p)
-        return '{"keep_ids": ["d1"]}'
-
     plan = AggregatePlan(
         is_aggregate=True,
         operation="extremum",
         doc_type="passport",
         type_terms=["passport"],
         limit=1,
-        semantic_criteria="Romanian passport (document itself)",
     )
-    res = execute_aggregate(plan, runner, judge=judge, tenant_id="t")
-    assert res.is_tier_b is True and judge_prompts
+    res = execute_aggregate(plan, runner, tenant_id="t")
+    assert res.is_tier_b is False
     sql_texts = "\n".join(sql for sql, _ in runner.calls if "documents d" in sql)
     assert "tsv @@ to_tsquery" not in sql_texts
     assert "doktok_fold(COALESCE(d.title, '')) LIKE" in sql_texts
+    for sql, params in runner.calls:
+        assert sql.count("%s") == len(params)
+
+
+def test_tier_b_extremum_broadens_prefilter_and_skips_title_only_narrowing() -> None:
+    from doktok_core.aggregation.query_executor import execute_aggregate as _exec
+
+    rows = [
+        {
+            "document_id": "new-letter",
+            "title": "Bitte um Kontrolluntersuchungen",
+            "original_filename": "scan-2026-12-16.pdf",
+            "document_date": date(2026, 12, 16),
+            "created_at": datetime(2026, 12, 16, tzinfo=UTC),
+            "snippet": "Sehr geehrter Herr Dr Keilmann, wegen Daniel ...",
+            "page_start": 1,
+            "chunk_id": "c-new",
+            "person_names": [],
+        },
+        {
+            "document_id": "old-spz",
+            "title": "SPZ-Brief",
+            "original_filename": "spz.pdf",
+            "document_date": date(2026, 3, 5),
+            "created_at": datetime(2026, 3, 5, tzinfo=UTC),
+            "snippet": "Brief vom März",
+            "page_start": 1,
+            "chunk_id": "c-old",
+            "person_names": [],
+        },
+    ]
+    seen: list[tuple[str, list[Any]]] = []
+    judged_ids: list[str] = []
+
+    def fake(sql: str, params: Any) -> list[dict[str, Any]]:
+        seen.append((sql, list(params)))
+        if "COUNT(DISTINCT d.id)" in sql:
+            return [{"n": len(rows)}]
+        if "SELECT d.id AS document_id" in sql:
+            return rows[: int(params[-1])]
+        return []
+
+    def judge(prompt: str) -> str:
+        import re
+
+        ids = re.findall(r'"document_id":\s*"([^"]+)"', prompt)
+        judged_ids.extend(ids)
+        return '{"keep_ids": ["new-letter"]}'
+
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="extremum",
+        doc_type="Brief",
+        type_terms=["Brief"],
+        semantic_criteria="letter about Daniel",
+        order="desc",
+        limit=1,
+    )
+    res = _exec(plan, fake, judge=judge, tenant_id="t")
+    assert res.is_tier_b is True
+    count_sql, count_params = next((sql, p) for sql, p in seen if "COUNT(DISTINCT d.id)" in sql)
+    assert "doktok_fold(COALESCE(d.title, '')) LIKE" in count_sql
+    assert "OR EXISTS (SELECT 1 FROM document_chunks" in count_sql
+    assert "tsv @@ to_tsquery" in count_sql
+    assert count_sql.count("%s") == len(count_params)
+    for sql, params in seen:
+        assert sql.count("%s") == len(params)
+
+    fetch_sql = next(sql for sql, _ in seen if "SELECT d.id AS document_id" in sql)
+    assert "ORDER BY d.document_date DESC NULLS LAST" in fetch_sql
+    assert judged_ids == ["new-letter", "old-spz"]
+    assert res.candidates_total == 2 and res.candidates_checked == 2
+    assert res.all_candidates_checked is True
+    assert [it.document_id for it in res.items] == ["new-letter"]
+
+
+def test_tier_b_extremum_tsquery_none_falls_back_to_title_clause(
+    monkeypatch: Any,
+) -> None:
+    import doktok_core.aggregation.query_executor as qe
+
+    monkeypatch.setattr(qe, "build_fts_tsquery", lambda *a, **k: None)
+    seen: list[tuple[str, list[Any]]] = []
+
+    def fake(sql: str, params: Any) -> list[dict[str, Any]]:
+        seen.append((sql, list(params)))
+        if "COUNT(DISTINCT d.id)" in sql:
+            return [{"n": 1}]
+        return []
+
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="extremum",
+        type_terms=["Brief"],
+        semantic_criteria="letter about Daniel",
+        limit=1,
+    )
+    qe.execute_aggregate(
+        plan,
+        fake,
+        judge=lambda p: '{"keep_ids": []}',
+        tenant_id="t",
+    )
+    count_sql, count_params = next((sql, p) for sql, p in seen if "COUNT(DISTINCT d.id)" in sql)
+    assert "doktok_fold(COALESCE(d.title, '')) LIKE" in count_sql
+    assert "to_tsquery" not in count_sql
+    assert "()" not in count_sql
+    for sql, params in seen:
+        assert sql.count("%s") == len(params)
 
 
 def test_count_specific_kind_still_allows_fulltext_kind_match() -> None:

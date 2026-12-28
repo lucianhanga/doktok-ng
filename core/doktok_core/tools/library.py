@@ -280,11 +280,18 @@ def _diversify_hits(hits: list[SearchHit], limit: int, per_doc: int = 2) -> list
     return out
 
 
+def _rerank_input_hit(h: SearchHit) -> SearchHit:
+    """Copy of a hit carrying clean title + summary ahead of noisy OCR body for the reranker."""
+    ctx = f"Document title: {h.title or ''}\nSummary: {h.summary or ''}\nPassage text: "
+    return h.model_copy(update={"text": ctx + (h.text or h.snippet)})
+
+
 class RetrievePassagesTool:
     name = "retrieve_passages"
     description = (
         "Semantic + keyword search over the documents; returns the most relevant passages with "
-        "citations. Use to find evidence to answer a content question."
+        "citations. For best recall, include the document-type words in the language they appear "
+        "in the documents alongside names or numbers (not only English translations)."
     )
     args_model: type[BaseModel] = RetrieveArgs
 
@@ -300,34 +307,19 @@ class RetrievePassagesTool:
         self._graph = graph_retriever
 
     def run(self, tenant_id: str, args: RetrieveArgs) -> ToolResult:
-        if self._reranker is None and self._graph is None:
-            hits = self._retriever.search(tenant_id, args.query, args.limit)
-            if not hits:
-                return ToolResult(self.name, summary=f"No passages found for '{args.query}'.")
-            citations = [
-                Citation(
-                    index=i + 1,
-                    document_id=h.document_id,
-                    chunk_id=h.chunk_id,
-                    original_filename=h.original_filename,
-                    title=h.title,
-                    page_start=h.page_start,
-                    page_end=h.page_end,
-                    snippet=h.snippet,
-                    source_kind="passage",
-                )
-                for i, h in enumerate(hits)
-            ]
-            summary = "\n".join(
-                f"[{i + 1}] {_escape_text_brackets(h.snippet)}" for i, h in enumerate(hits)
-            )
-            return ToolResult(
-                self.name, summary=summary, data={"count": len(hits)}, citations=citations
-            )
-
-        wide = max(args.limit * 3, 20)
+        # Combine hybrid vector search with title/summary-aware lexical phrase search (#1240
+        # follow-up): agents often pass an English query for non-English documents, where a single
+        # strict AND-group misses documents that title_tsv / fts_or_search surfaces.
+        wide = max(args.limit * 4, 30)
         primary = self._retriever.search(tenant_id, args.query, wide)
-        graph_hits = []
+        lex_hits: list[SearchHit] = []
+        fts_fn = getattr(self._retriever, "fts_or_search", None)
+        if callable(fts_fn):
+            try:
+                lex_hits = list(fts_fn(tenant_id, [args.query], wide))
+            except Exception:  # noqa: BLE001 - lexical lane is additive; never break tool
+                logger.debug("fts_or_search lane failed in retrieve_passages", exc_info=True)
+        graph_hits: list[SearchHit] = []
         # Graph linking loads the full entity/alias dictionary (seconds on 12k+ nodes) and pollutes
         # top-k when reranker is passthrough; use only for relational queries (graph_lookup exists).
         if self._graph is not None and looks_relational(args.query):
@@ -337,13 +329,21 @@ class RetrievePassagesTool:
                 )
             except Exception:  # noqa: BLE001 - graph signal is additive
                 logger.debug("graph retrieval failed in retrieve_passages", exc_info=True)
-        pool = merge_candidate_hits([primary, graph_hits], cap=max(wide, 48))
+        pool = merge_candidate_hits([primary, lex_hits, graph_hits], cap=max(wide, 48))
+        if not pool:
+            return ToolResult(self.name, summary=f"No passages found for '{args.query}'.")
         reranked = (
-            self._reranker.rerank(args.query, pool, top_k=max(args.limit * 3, args.limit))
-            if self._reranker is not None and pool
+            self._reranker.rerank(
+                args.query,
+                [_rerank_input_hit(h) for h in pool],
+                top_k=max(args.limit * 3, args.limit),
+            )
+            if self._reranker is not None
             else pool[:wide]
         )
-        hits = _diversify_hits(reranked, args.limit, per_doc=2)
+        by_chunk = {h.chunk_id: h for h in pool}
+        ordered = [by_chunk.get(h.chunk_id, h) for h in reranked]
+        hits = _diversify_hits(ordered, args.limit, per_doc=2)
         if not hits:
             return ToolResult(self.name, summary=f"No passages found for '{args.query}'.")
         citations = [
@@ -365,7 +365,8 @@ class RetrievePassagesTool:
             body = _escape_text_brackets((h.text or h.snippet)[:900])
             src = h.original_filename or h.title or h.document_id
             pg = f", p.{h.page_start}" if h.page_start else ""
-            lines.append(f"[{i + 1}] ({src}{pg}, id={h.document_id}) {body}")
+            tpart = f", title={_escape_text_brackets(h.title[:100])}" if h.title else ""
+            lines.append(f"[{i + 1}] ({src}{pg}, id={h.document_id}{tpart}) {body}")
         summary = "\n".join(lines)
         return ToolResult(
             self.name, summary=summary, data={"count": len(hits)}, citations=citations

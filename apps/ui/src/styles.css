@@ -18450,3 +18450,31 @@ input[type="date"].dv-edit-input {
 .dv-act-day-head .dv-act-chev {
   font-size: 13px;
 }
+
+.chat-simple-narr-row {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 6px 6px;
+}
+
+.chat-narr-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 15px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.chat-narr-toggle-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}

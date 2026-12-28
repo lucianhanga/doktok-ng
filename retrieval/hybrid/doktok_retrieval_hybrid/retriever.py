@@ -47,7 +47,7 @@ _BRIDGE_CACHE_MAX = 256
 
 _SELECT = (
     "SELECT c.id AS chunk_id, c.document_id, c.page_start, c.page_end, c.text, "
-    "d.original_filename, d.title"
+    "d.original_filename, d.title, d.summary"
 )
 
 
@@ -136,6 +136,7 @@ def _hits_from_fts_rows(rows: Sequence[dict[str, Any]]) -> list[SearchHit]:
             chunk_id=row["chunk_id"],
             original_filename=row["original_filename"],
             title=row["title"],
+            summary=row.get("summary"),
             page_start=row["page_start"],
             page_end=row["page_end"],
             snippet=_snippet(row["text"]),
@@ -179,6 +180,7 @@ def _fuse_fts(
                 chunk_id=row["chunk_id"],
                 original_filename=row["original_filename"],
                 title=row["title"],
+                summary=row.get("summary"),
                 page_start=row["page_start"],
                 page_end=row["page_end"],
                 snippet=_snippet(row["text"]),
@@ -424,9 +426,9 @@ class HybridPostgresRetriever:
                 flt, fparams = _filter_sql(filters)
                 rows = cur.execute(
                     "SELECT chunk_id, document_id, page_start, page_end, text, "
-                    "original_filename, title FROM ("
+                    "original_filename, title, summary FROM ("
                     "SELECT c.id AS chunk_id, c.document_id, c.page_start, c.page_end, c.text, "
-                    "d.original_filename, d.title, "
+                    "d.original_filename, d.title, d.summary, "
                     "ROW_NUMBER() OVER (PARTITION BY c.document_id ORDER BY "
                     "(c.tsv @@ to_tsquery('simple', %s)) DESC, "
                     "ts_rank_cd(c.tsv, to_tsquery('simple', %s), 34) DESC, "
@@ -771,6 +773,7 @@ def _fuse(
                 chunk_id=row["chunk_id"],
                 original_filename=row["original_filename"],
                 title=row["title"],
+                summary=row.get("summary"),
                 page_start=row["page_start"],
                 page_end=row["page_end"],
                 snippet=_snippet(row["text"]),

@@ -103,6 +103,12 @@ export function migrateChatMode(v: unknown): ChatMode {
 // DRAFT_KEY) so it survives remount/reload. Cleared on successful send.
 const DRAFT_KEY = "doktok.chat.composerDraft";
 
+let localKeySeq = 0;
+function makeLocalKey(): string {
+  localKeySeq += 1;
+  return `__local__:${Date.now().toString(36)}-${localKeySeq}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function loadDraft(): string {
   try { return sessionStorage.getItem(DRAFT_KEY) ?? ""; } catch { return ""; }
 }
@@ -1154,7 +1160,12 @@ export function ChatPanel({
 }) {
   const [question, setQuestion] = useState(() => loadDraft());
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
-  const [streaming, setStreaming] = useState<Streaming | null>(null);
+  const [streaming, setStreamingState] = useState<Streaming | null>(null);
+  const streamingRef = useRef<Streaming | null>(null);
+  function setStreaming(next: Streaming | null) {
+    streamingRef.current = next;
+    setStreamingState(next);
+  }
   const [showReasoning, setShowReasoning] = useState(true);
   // Chat level (#942): Quick (fast multilingual), Deep (RAG+KAG+rerank), Agentic (tools+judge).
   const [chatMode, setChatMode] = useState<ChatMode>(() =>
@@ -1323,6 +1334,10 @@ export function ChatPanel({
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   // Latest thread id for the streaming callbacks (state is captured stale in the closure).
   const threadRef = useRef<string | null>(null);
+  const localKeyRef = useRef<string>(makeLocalKey());
+  const navSeqRef = useRef(0);
+  const truncateSeqRef = useRef(0);
+  const resumeAbortRef = useRef<AbortController | null>(null);
   // Latest `active` for the async completion handler (props are captured stale in the closure).
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -1413,8 +1428,9 @@ export function ChatPanel({
     if (atBottom || (mode === "simple" && streaming !== null)) scrollTranscriptToBottom();
   }, [streaming?.answer, streaming?.steps.length, simpleLiveChars]);
 
-  const LOCAL_KEY = "__local__"; // stream key when persistence is unavailable (no thread id)
-  const currentKey = () => threadRef.current ?? LOCAL_KEY;
+  // Stream key for an unthreaded conversation; unique per local conversation so streams from a
+  // reset conversation never mix tokens with a later local conversation.
+  const currentKey = () => threadRef.current ?? localKeyRef.current;
 
   function setFlag(setter: typeof setStreamingThreads, key: string, on: boolean) {
     setter((prev) => {
@@ -1564,16 +1580,24 @@ export function ChatPanel({
   }
   const lastNarratableAnswer = lastExchangeAnswer || lastVoiceAnswer;
 
-  function completeStream(key: string, grounded: boolean, agentMode: string | null = null) {
+  function completeStream(
+    key: string,
+    grounded: boolean,
+    agentMode: string | null,
+    controller: AbortController,
+  ) {
+    // Per-run identity guard: an older completing stream must never delete a newer stream's entries.
+    if (controllersRef.current.get(key) !== controller) return;
     controllersRef.current.delete(key);
     const acc = liveRef.current.get(key);
     liveRef.current.delete(key);
-    setFlag(setStreamingThreads, key, false);
+    if (mountedRef.current) setFlag(setStreamingThreads, key, false);
     refreshThreads(); // title seeded from the first message; updated_at bumped
+    if (!mountedRef.current) return;
     if (key === currentKey()) {
       if (acc) appendExchange(acc, grounded, agentMode);
       setStreaming(null);
-    } else if (acc?.answer.trim()) {
+    } else if (acc?.answer.trim() && !key.startsWith("__local__:")) {
       setFlag(setUnreadThreads, key, true); // finished in the background -> unread badge
     }
     if (!activeRef.current) onBackgroundDone?.(); // also flag the Chat tab unread when off-tab
@@ -1610,7 +1634,10 @@ export function ChatPanel({
     const forceA = opts?.forceAgentic === true || q.startsWith("!");
     if (q.startsWith("!")) q = q.slice(1).trim();
     const qLang = opts?.queryLanguage ?? draftVoiceLang ?? undefined;
-    if (!q || streaming) return; // one in-flight turn per conversation
+    // Read live refs so stale closures or concurrent starts on the same conversation never overlap.
+    const originThreadId = threadRef.current;
+    const originKey = originThreadId ?? localKeyRef.current;
+    if (!q || streamingRef.current !== null || controllersRef.current.has(originKey)) return;
     setQuestion("");
     setDraftVoiceLang(null);
     setErrorMsg(null);
@@ -1644,28 +1671,73 @@ export function ChatPanel({
     setNarrating(false);
     setLastVoiceAnswer("");
     setLastVoiceLang(null);
+
+    // Register controller + live accumulator synchronously BEFORE any await so Stop works during
+    // createChatThread and concurrent streams cannot overwrite each other's map entries.
+    const controller = new AbortController();
+    const originNavSeq = navSeqRef.current;
+    liveRef.current.set(originKey, init);
+    controllersRef.current.set(originKey, controller);
+    setFlag(setStreamingThreads, originKey, true);
     setStreaming(init); // instant feedback in the current view
+
+    const cleanupOrigin = () => {
+      if (controllersRef.current.get(originKey) !== controller) return;
+      controllersRef.current.delete(originKey);
+      liveRef.current.delete(originKey);
+      setFlag(setStreamingThreads, originKey, false);
+      if (mountedRef.current && originKey === currentKey()) setStreaming(null);
+    };
+    // Pre-stream abort cleans up immediately even if createChatThread is still pending.
+    const onPreStreamAbort = () => cleanupOrigin();
+    controller.signal.addEventListener("abort", onPreStreamAbort);
 
     void (async () => {
       // Persist conversations server-side: create a thread on the first turn, then reuse it. The
       // server loads history from the thread, so the client-sent history is empty when threaded.
-      let tid = threadRef.current;
+      let tid = originThreadId;
       // Incognito: never create a thread - the backend is stateless without a thread_id, so the
       // conversation lives only in client-held history and nothing is persisted.
       if (!tid && !incognito) {
         try {
           tid = (await createChatThread()).id;
         } catch {
+          if (controller.signal.aborted || controllersRef.current.get(originKey) !== controller) {
+            controller.signal.removeEventListener("abort", onPreStreamAbort);
+            cleanupOrigin();
+            return;
+          }
           tid = null; // persistence unavailable -> fall back to stateless client-held history
         }
+      }
+      controller.signal.removeEventListener("abort", onPreStreamAbort);
+      // Bail cleanly if Stop was pressed or the user navigated elsewhere while creating the thread.
+      if (
+        controller.signal.aborted ||
+        controllersRef.current.get(originKey) !== controller ||
+        navSeqRef.current !== originNavSeq ||
+        threadRef.current !== originThreadId
+      ) {
+        cleanupOrigin();
+        return;
+      }
+      const key = tid ?? localKeyRef.current;
+      if (key !== originKey) {
+        if (controllersRef.current.has(key)) {
+          cleanupOrigin();
+          return; // another run already owns that thread's slot; never overwrite it
+        }
+        controllersRef.current.set(key, controller);
+        liveRef.current.set(key, liveRef.current.get(originKey) ?? init);
+        controllersRef.current.delete(originKey);
+        liveRef.current.delete(originKey);
+        setFlag(setStreamingThreads, originKey, false);
+        setFlag(setStreamingThreads, key, true);
+      }
+      if (tid && tid !== originThreadId) {
         threadRef.current = tid;
         setThreadId(tid);
       }
-      const key = tid ?? LOCAL_KEY;
-      liveRef.current.set(key, init);
-      setFlag(setStreamingThreads, key, true);
-      const controller = new AbortController();
-      controllersRef.current.set(key, controller);
       const history: ChatTurn[] = tid
         ? []
         : exchanges.flatMap((ex) => [
@@ -1724,17 +1796,18 @@ export function ChatPanel({
           },
           forceA ? { forceAgentic: true } : undefined,
         );
-        completeStream(key, grounded, doneAgentMode);
+        completeStream(key, grounded, doneAgentMode, controller);
       } catch (err) {
+        if (controllersRef.current.get(key) !== controller) return;
         if (controller.signal.aborted) {
           patchThread(key, (s) => ({ ...s, stopped: true })); // mark the turn as user-stopped
-          completeStream(key, false); // keep whatever streamed before Stop
+          completeStream(key, false, null, controller); // keep whatever streamed before Stop
           return;
         }
         controllersRef.current.delete(key);
         liveRef.current.delete(key);
-        setFlag(setStreamingThreads, key, false);
-        if (key === currentKey()) {
+        if (mountedRef.current) setFlag(setStreamingThreads, key, false);
+        if (mountedRef.current && key === currentKey()) {
           setStreaming(null);
           setErrorMsg(err instanceof Error ? err.message : "unknown error");
         }
@@ -1938,16 +2011,22 @@ export function ChatPanel({
   }
 
   function reset() {
+    navSeqRef.current += 1;
+    truncateSeqRef.current += 1;
+    resumeAbortRef.current?.abort();
+    resumeAbortRef.current = null;
     stopSpeaking();
+    clearVoiceLoopTimers();
     narratingRef.current = false;
     setNarrating(false);
     cancelVoiceCapture();
     setVoiceError(null);
+    threadRef.current = null;
+    localKeyRef.current = makeLocalKey(); // fresh local key isolates prior unthreaded streams
     setStreaming(null);
     setExchanges([]);
     setErrorMsg(null);
     setRail({ mode: "none" });
-    threadRef.current = null;
     setThreadId(null);
   }
 
@@ -1965,13 +2044,13 @@ export function ChatPanel({
   }, [newConversationNonce]);
 
   async function runDeepDive(turnIndex: number) {
-    if (streaming) return;
+    const tid = threadRef.current;
+    const key = tid ?? localKeyRef.current;
+    if (streamingRef.current !== null || controllersRef.current.has(key)) return;
     const ex = exchanges[turnIndex];
     if (!ex || exchangeHasAgentic(ex)) return;
     setErrorMsg(null);
     const q = ex.question;
-    const tid = threadRef.current;
-    const key = tid ?? LOCAL_KEY;
     const priorHistory: ChatTurn[] = tid
       ? []
       : exchanges.flatMap((item) => [
@@ -2059,23 +2138,27 @@ export function ChatPanel({
         },
         { forceAgentic: true },
       );
-      completeStream(key, grounded, doneAgentMode ?? "agentic");
+      completeStream(key, grounded, doneAgentMode ?? "agentic", controller);
     } catch (err) {
+      if (controllersRef.current.get(key) !== controller) return;
+      if (controller.signal.aborted) {
+        patchThread(key, (s) => ({ ...s, stopped: true }));
+        completeStream(key, false, null, controller);
+        return;
+      }
       controllersRef.current.delete(key);
       liveRef.current.delete(key);
-      setFlag(setStreamingThreads, key, false);
-      if (key === currentKey()) {
+      if (mountedRef.current) setFlag(setStreamingThreads, key, false);
+      if (mountedRef.current && key === currentKey()) {
         setStreaming(null);
-        if (!controller.signal.aborted) {
-          setErrorMsg(err instanceof Error ? err.message : "Deep dive failed");
-        }
+        setErrorMsg(err instanceof Error ? err.message : "Deep dive failed");
       }
     }
   }
 
   // Delete a turn (and everything after it) from the UI + the persisted thread. Maps the turn index
   // to its backing user message ordinal so flattened previous_answers snapshots never shift targets.
-  async function truncateFrom(turnIndex: number) {
+  async function truncateFrom(turnIndex: number): Promise<boolean> {
     setRail({ mode: "none" });
     const uIdx = exchanges[turnIndex]?.userTurnIndex;
     const serverUserOrdinal = uIdx ?? turnIndex;
@@ -2084,16 +2167,21 @@ export function ChatPanel({
         ? Math.max(0, exchanges.findIndex((e) => e.userTurnIndex === uIdx))
         : turnIndex;
     const tid = threadRef.current;
+    const seq = ++truncateSeqRef.current;
+    let serverOk = true;
     if (tid) {
       try {
         const msgs = await getThreadMessages(tid);
         const target = msgs.filter((m) => m.role === "user")[serverUserOrdinal];
         if (target) await deleteMessagesFrom(tid, target.id);
       } catch {
-        // best-effort: still trim the UI even if the server call fails
+        serverOk = false; // best-effort: still trim UI if still on the same thread & truncation
       }
     }
+    if (!mountedRef.current || threadRef.current !== tid || truncateSeqRef.current !== seq) return false;
     setExchanges((prev) => prev.slice(0, sliceIdx));
+    if (tid && serverOk) refreshThreads();
+    return true;
   }
 
   function remainingUserTurns(fromIndex: number): number {
@@ -2103,39 +2191,58 @@ export function ChatPanel({
   }
 
   function deleteQuestion(turnIndex: number) {
-    if (streaming) return; // never modify history mid-stream
+    if (streamingRef.current !== null) return; // never modify history mid-stream
     void truncateFrom(turnIndex);
   }
 
   function editQuestion(turnIndex: number) {
-    if (streaming) return;
+    if (streamingRef.current !== null) return;
+    const tid = threadRef.current;
     const q = exchanges[turnIndex]?.question ?? "";
-    void truncateFrom(turnIndex).then(() => setQuestion(q)); // load it back for editing + resubmit
+    void truncateFrom(turnIndex).then((applied) => {
+      if (applied && mountedRef.current && threadRef.current === tid) setQuestion(q);
+    });
   }
 
   function resume(id: string) {
     cancelVoiceCapture();
     stopSpeaking();
+    clearVoiceLoopTimers();
     narratingRef.current = false;
     setNarrating(false);
     setErrorMsg(null);
     setRail({ mode: "none" }); // a turnIndex from the previous thread must not leak across
-    const liveForId = liveRef.current.get(id) ?? null; // re-attach if it is still streaming
+    threadRef.current = id; // set synchronously so patches/routing target the new thread immediately
+    const seq = ++navSeqRef.current;
+    truncateSeqRef.current += 1;
+    resumeAbortRef.current?.abort();
+    const fetchCtrl = new AbortController();
+    resumeAbortRef.current = fetchCtrl;
+    setThreadId(id);
+    const liveNow = liveRef.current.get(id);
+    const ctrlNow = controllersRef.current.get(id);
+    setStreaming(liveNow && ctrlNow && !ctrlNow.signal.aborted ? liveNow : null);
+    setExchanges([]); // never display the previous thread's exchanges while loading
     setFlag(setUnreadThreads, id, false); // opening it clears the unread badge
-    getThreadMessages(id)
+    getThreadMessages(id, fetchCtrl.signal)
       .then((messages) => {
+        if (!mountedRef.current || navSeqRef.current !== seq || threadRef.current !== id) return;
+        // Re-read live state at apply time: stream may have finished or been replaced during fetch.
+        const live = liveRef.current.get(id);
+        const ctrl = controllersRef.current.get(id);
+        const attach = live && ctrl && !ctrl.signal.aborted ? live : null;
         // Pair consecutive user -> assistant messages back into exchanges. Reasoning + citations
         // are persisted with the assistant turn, so a resumed thread re-shows them (and the
         // top-documents source cards). A trailing user turn with no reply is the in-flight question
         // of a still-streaming thread - the live accumulator renders it, so skip it here.
         setExchanges(exchangesFromMessages(messages));
-        threadRef.current = id;
-        setThreadId(id);
-        setStreaming(liveForId);
+        setStreaming(attach);
       })
-      .catch((err: unknown) =>
-        setErrorMsg(err instanceof Error ? err.message : "unknown error"),
-      );
+      .catch((err: unknown) => {
+        if (!mountedRef.current || navSeqRef.current !== seq || threadRef.current !== id) return;
+        if (err instanceof Error && err.name === "AbortError") return;
+        setErrorMsg(err instanceof Error ? err.message : "unknown error");
+      });
   }
 
   function removeThread(id: string) {

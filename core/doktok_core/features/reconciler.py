@@ -135,9 +135,7 @@ class FeatureReconciler:
     def _process(self, tenant_id: str, row: DocumentFeature) -> bool:
         processor = self._processors.get(row.feature)
         if processor is None:
-            # No code for this feature (e.g. retired); don't leave the row stuck.
-            self._repo.mark_done(row.id, feature_version=row.feature_version)
-            return True
+            return self._fail_no_processor(tenant_id, row)
         try:
             t0 = time.monotonic()
             processor.process(tenant_id, row.document_id)
@@ -193,6 +191,40 @@ class FeatureReconciler:
                 details={"feature": row.feature, "error": str(exc), "attempt": row.attempts},
             )
             return True
+
+    def _fail_no_processor(self, tenant_id: str, row: DocumentFeature) -> bool:
+        """Handle a ledger row whose feature has no registered processor (#1219).
+
+        Never mark it done: on re-extract ``extract`` would go green without extracting, downstream
+        features would run on stale content, and the document would stay ``processing`` forever.
+        Fail the row terminally; when it is ``extract``, also fail the document visibly.
+        """
+        message = f"no processor registered for feature {row.feature}"
+        self._repo.mark_failed(
+            row.id,
+            error=f"no_processor: {message}",
+            next_attempt_at=self._clock(),
+            terminal=True,
+        )
+        if row.feature == "extract" and self._documents is not None:
+            self._documents.fail(
+                tenant_id,
+                row.document_id,
+                error_code="no_processor",
+                error_message=message,
+            )
+        logger.error(
+            "feature %s has no registered processor for document %s", row.feature, row.document_id
+        )
+        self._record(
+            tenant_id,
+            AuditEventType.FEATURE_FAILED,
+            row,
+            severity="error",
+            description=f"{row.feature} failed: {message}"[:240],
+            details={"feature": row.feature, "error": f"no_processor: {message}"},
+        )
+        return True
 
     def _metrics(self, processor: FeatureProcessor, duration_ms: int) -> FeatureMetrics:
         """Build the per-run metrics: wall-clock duration always, plus token usage when the

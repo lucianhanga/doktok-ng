@@ -62,6 +62,7 @@ from doktok_contracts.schemas import (
     SimilarDocument,
     SortDir,
     Tag,
+    TenantContext,
     TokenMatch,
 )
 from doktok_core.audit.logger import actor_identity, record_activity
@@ -656,10 +657,56 @@ def get_document_categories(
 
 @router.post("/{document_id}/features/{feature}/retry")
 def retry_document_feature(
-    document_id: str, feature: str, tenant: Tenant, features: Features, audit: Audit
+    document_id: str,
+    feature: str,
+    request: Request,
+    tenant: Tenant,
+    repo: Repo,
+    features: Features,
+    audit: Audit,
 ) -> dict[str, str]:
-    if not features.reset(tenant.tenant_id, document_id, feature):
+    doc = repo.get(tenant.tenant_id, document_id)
+    row = next(
+        (
+            r
+            for r in features.list_for_document(tenant.tenant_id, document_id)
+            if r.feature == feature
+        ),
+        None,
+    )
+    if doc is None or row is None:
         raise HTTPException(status_code=404, detail="feature not found for this document")
+    if doc.status is DocumentStatus.FAILED:
+        if feature == "extract":
+            queue_document_reextract(
+                request,
+                tenant,
+                doc,
+                repo,
+                features,
+                audit,
+                description="Feature retry on extract re-queued as document re-ingest",
+            )
+            return {"status": "queued"}
+        raise HTTPException(
+            status_code=409,
+            detail="document is failed; retry extract or re-ingest the document first",
+        )
+    if row.status is FeatureStatus.RUNNING:
+        raise HTTPException(
+            status_code=409,
+            detail="feature is currently running; retry once the current attempt finishes",
+        )
+    if doc.status not in (DocumentStatus.ACTIVE, DocumentStatus.PROCESSING):
+        raise HTTPException(
+            status_code=409,
+            detail=f"document status {doc.status} does not allow feature retry",
+        )
+    if not features.reset(tenant.tenant_id, document_id, feature):
+        raise HTTPException(
+            status_code=409,
+            detail="feature could not be re-queued in its current state",
+        )
     record_activity(
         audit,
         tenant.tenant_id,
@@ -827,6 +874,17 @@ def _read_original(document: Document, files_root: Path) -> bytes:
     return _resolve_original_file(document, files_root).read_bytes()
 
 
+def _ensure_staged_reextract(request: Request) -> None:
+    if not request.app.state.settings.staged_ingestion:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "re-ingest/rotate require staged ingestion (staged_ingestion=True) so a worker "
+                "extract processor is registered"
+            ),
+        )
+
+
 def _ensure_no_running_features(
     features: FeatureRepository, tenant_id: str, document_id: str
 ) -> None:
@@ -950,13 +1008,15 @@ def _stage_inplace_reextract(
                 for offset in range(0, size_bytes, _STAGE_COPY_CHUNK):
                     out.write(view[offset : offset + _STAGE_COPY_CHUNK])
         tmp.replace(target)
-        prepared = repo.prepare_reextract(
+        prepared = repo.prepare_reextract_with_features(
             tenant_id,
             document.id,
             sha256=sha256,
             detected_mime=document.detected_mime,
             staged_source=str(target.resolve()),
             size_bytes=size_bytes,
+            stages=_REEXTRACT_STAGES,
+            feature_repo=features,
         )
     except Exception:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -967,13 +1027,42 @@ def _stage_inplace_reextract(
         shutil.rmtree(workdir, ignore_errors=True)
         raise HTTPException(status_code=404, detail="document not found")
 
-    features.seed_for_document(
-        tenant_id,
-        document.id,
-        [("extract", 1), *[(spec.name, spec.version) for spec in FEATURE_CATALOG]],
+
+_REEXTRACT_STAGES: list[tuple[str, int]] = [
+    ("extract", 1),
+    *[(spec.name, spec.version) for spec in FEATURE_CATALOG],
+]
+
+
+def queue_document_reextract(
+    request: Request,
+    tenant: TenantContext,
+    document: Document,
+    repo: DocumentRepository,
+    features: FeatureRepository,
+    audit: AuditLogRepository,
+    *,
+    profile: str = "standard",
+    description: str | None = None,
+) -> None:
+    """Shared document-level in-place re-ingest path for re-ingest, job retry and extract retry."""
+    _ensure_staged_reextract(request)
+    _ensure_no_running_features(features, tenant.tenant_id, document.id)
+    files_root = Path(request.app.state.settings.files_root)
+    source_path = _resolve_original_file(document, files_root)
+    with _heavy_action_guard(request, tenant.tenant_id, "reingest"):
+        _stage_inplace_reextract(document, source_path, files_root, repo, features)
+    record_activity(
+        audit,
+        tenant.tenant_id,
+        AuditEventType.DOCUMENT_REINGESTED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        document_id=document.id,
+        doc_filename=document.original_filename,
+        description=description or f"Re-ingested by user ({profile} profile)",
+        details={"profile": profile},
     )
-    for row in features.list_for_document(tenant_id, document.id):
-        features.reset(tenant_id, document.id, row.feature)
 
 
 @router.post("/{document_id}/reingest")
@@ -993,22 +1082,7 @@ def reingest_document(
     document = repo.get(tenant.tenant_id, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="document not found")
-    _ensure_no_running_features(features, tenant.tenant_id, document_id)
-    files_root = Path(request.app.state.settings.files_root)
-    source_path = _resolve_original_file(document, files_root)
-    with _heavy_action_guard(request, tenant.tenant_id, "reingest"):
-        _stage_inplace_reextract(document, source_path, files_root, repo, features)
-    record_activity(
-        audit,
-        tenant.tenant_id,
-        AuditEventType.DOCUMENT_REINGESTED,
-        actor=actor_identity(tenant),
-        actor_kind="user",
-        document_id=document.id,
-        doc_filename=document.original_filename,
-        description=f"Re-ingested by user ({profile} profile)",
-        details={"profile": profile},
-    )
+    queue_document_reextract(request, tenant, document, repo, features, audit, profile=profile)
     return {
         "status": "queued",
         "filename": document.original_filename,
@@ -1036,6 +1110,7 @@ def rotate_document(
     if document is None:
         raise HTTPException(status_code=404, detail="document not found")
     _ensure_no_running_features(features, tenant.tenant_id, document_id)
+    _ensure_staged_reextract(request)
     files_root = Path(request.app.state.settings.files_root)
     source_path = _resolve_original_file(document, files_root)
     try:

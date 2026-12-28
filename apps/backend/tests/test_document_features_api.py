@@ -84,14 +84,7 @@ def _doc(doc_id: str, tenant: str) -> Document:
 
 
 def _client(repo: FakeFeatureRepository) -> TestClient:
-    registry = build_registry()
-    registry.register(FeatureRepository, repo)
-    registry.register(
-        AuditLogRepository,  # type: ignore[type-abstract]
-        InMemoryAuditLogRepository(),
-    )
-    settings = Settings(env="test", tenant_tokens=TOKENS, _env_file=None)  # type: ignore[call-arg]
-    return TestClient(create_app(settings=settings, registry=registry))
+    return _client_with_docs(repo, _doc("d1", "tenant-a"))
 
 
 def _client_with_docs(feat_repo: FakeFeatureRepository, *docs: Document) -> TestClient:

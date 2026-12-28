@@ -8,6 +8,7 @@ from functools import cmp_to_key
 from typing import Any
 
 from doktok_contracts.errors import DuplicateActiveDocumentError
+from doktok_contracts.ports import FeatureRepository
 from doktok_contracts.schemas import (
     Document,
     DocumentEnumeration,
@@ -21,6 +22,8 @@ from doktok_contracts.schemas import (
     TokenMatch,
 )
 
+from doktok_core.features.inmemory import InMemoryFeatureRepository
+
 # A sort value can be a datetime (acquired), date (created), int (entities/chunks), string, or None.
 type _SortVal = datetime | date | int | str | None
 
@@ -31,8 +34,9 @@ def _cmp_scalar(x: Any, y: Any) -> int:
 
 
 class InMemoryDocumentRepository:
-    def __init__(self) -> None:
+    def __init__(self, feature_repo: FeatureRepository | None = None) -> None:
         self._docs: dict[str, Document] = {}
+        self.feature_repo = feature_repo
         # Test seams for the join-based filters the real repo derives in SQL: ids of documents with
         # a non-done feature, the active category names per document, and the (entity_type, value)
         # tokens per document (for token filtering).
@@ -194,6 +198,42 @@ class InMemoryDocumentRepository:
         doc = self._docs.get(document_id)
         if doc is None or doc.tenant_id != tenant_id:
             return False
+        self._apply_reextract_fields(doc, sha256, detected_mime, staged_source, size_bytes)
+        return True
+
+    def prepare_reextract_with_features(
+        self,
+        tenant_id: str,
+        document_id: str,
+        *,
+        sha256: str,
+        detected_mime: str | None,
+        staged_source: str,
+        size_bytes: int,
+        stages: Sequence[tuple[str, int]],
+        feature_repo: FeatureRepository | None = None,
+    ) -> bool:
+        doc = self._docs.get(document_id)
+        if doc is None or doc.tenant_id != tenant_id:
+            return False
+        self._apply_reextract_fields(doc, sha256, detected_mime, staged_source, size_bytes)
+        ledger = feature_repo or self.feature_repo
+        if isinstance(ledger, InMemoryFeatureRepository):
+            ledger.reset_all_for_document(tenant_id, document_id, stages)
+        elif ledger is not None:
+            ledger.seed_for_document(tenant_id, document_id, list(stages))
+            for row in ledger.list_for_document(tenant_id, document_id):
+                ledger.reset(tenant_id, document_id, row.feature)
+        return True
+
+    def _apply_reextract_fields(
+        self,
+        doc: Document,
+        sha256: str,
+        detected_mime: str | None,
+        staged_source: str,
+        size_bytes: int,
+    ) -> None:
         metadata = {
             k: v
             for k, v in doc.metadata.items()
@@ -211,7 +251,6 @@ class InMemoryDocumentRepository:
         if detected_mime is not None:
             doc.detected_mime = detected_mime
         doc.metadata = metadata
-        return True
 
     def fail(
         self,
@@ -226,6 +265,13 @@ class InMemoryDocumentRepository:
             return False
         doc.status = DocumentStatus.FAILED
         doc.metadata = {**doc.metadata, "error_code": error_code, "error_message": error_message}
+        ledger = self.feature_repo
+        if ledger is not None and hasattr(ledger, "fail_open_rows_for_document"):
+            ledger.fail_open_rows_for_document(
+                tenant_id,
+                document_id,
+                f"document failed ({error_code}): {error_message}"[:2000],
+            )
         return True
 
     def list_processing(self, tenant_id: str, *, older_than: datetime) -> list[Document]:

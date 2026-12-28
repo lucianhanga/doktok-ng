@@ -923,6 +923,7 @@ export function DocumentDetail({
   const defaultTab: Tab = isPhone ? "content" : "info";
   const [data, setData] = useState<DocumentDetailData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(defaultTab);
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Tab>>(() => new Set<Tab>([defaultTab]));
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -1132,15 +1133,26 @@ export function DocumentDetail({
   }, [moreOpen]);
 
   function retry(feature: string) {
+    setActionError(null);
     retryDocumentFeature(id, feature)
-      .then(() => load())
-      .catch(() => undefined);
+      .then(() => {
+        setActionError(null);
+        load();
+      })
+      .catch((err: unknown) =>
+        setActionError(
+          `Could not retry ${feature}: ${err instanceof Error ? err.message : "unknown error"}`,
+        ),
+      );
   }
 
   function reingest() {
+    setActionError(null);
     reingestDocument(id)
       .then(onClose)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "could not re-ingest"));
+      .catch((err: unknown) =>
+        setActionError(err instanceof Error ? err.message : "could not re-ingest"),
+      );
   }
 
   function reocr(profile: "standard" | "enhanced") {
@@ -1149,16 +1161,22 @@ export function DocumentDetail({
         ? "Re-OCR with the Enhanced profile (slower: higher DPI + heavier models + orientation/unwarp)?"
         : "Re-OCR this document? It is re-processed from the original.";
     if (!window.confirm(note)) return;
+    setActionError(null);
     reingestDocument(id, profile)
       .then(onClose)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "could not re-OCR"));
+      .catch((err: unknown) =>
+        setActionError(err instanceof Error ? err.message : "could not re-OCR"),
+      );
   }
 
   function rotateRight() {
     if (!window.confirm("Rotate 90° clockwise and re-process this document?")) return;
+    setActionError(null);
     rotateDocument(id, 90)
       .then(onClose)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "could not rotate"));
+      .catch((err: unknown) =>
+        setActionError(err instanceof Error ? err.message : "could not rotate"),
+      );
   }
 
   function showFullText() {
@@ -2489,6 +2507,11 @@ export function DocumentDetail({
       {error && (
         <p role="alert" className="status-error dv-load-error">
           Could not load document: {error}
+        </p>
+      )}
+      {actionError && (
+        <p role="alert" className="status-error dv-action-error">
+          {actionError}
         </p>
       )}
       {!data && !error && <p role="status" className="dv-loading">Loading document…</p>}

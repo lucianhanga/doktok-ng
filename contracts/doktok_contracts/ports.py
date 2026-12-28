@@ -284,6 +284,26 @@ class DocumentRepository(Protocol):
         without deleting it or touching notes/tags/links. Returns False when not found in tenant."""
         ...
 
+    def prepare_reextract_with_features(
+        self,
+        tenant_id: str,
+        document_id: str,
+        *,
+        sha256: str,
+        detected_mime: str | None,
+        staged_source: str,
+        size_bytes: int,
+        stages: Sequence[tuple[str, int]],
+        feature_repo: FeatureRepository | None = None,
+    ) -> bool:
+        """Atomically flip the document to ``processing`` with its staged source, seed any missing
+        ``stages`` rows, and bulk-reset EVERY feature row for the document to ``pending`` in one
+        transaction (#1219). Never commits a half-reset ledger where a downstream row is pending
+        while ``extract`` is still ``done``. ``feature_repo`` lets in-memory adapters share the
+        caller's ledger; PostgreSQL updates both tables in its own transaction. Returns False
+        (without changing anything) when the document is not found in ``tenant_id``."""
+        ...
+
     def fail(
         self,
         tenant_id: str,
@@ -1784,7 +1804,18 @@ class FeatureRepository(Protocol):
         persist it onto the row's ``metrics`` jsonb; when None, leave the column unchanged."""
         ...
 
-    def mark_failed(self, feature_id: str, *, error: str, next_attempt_at: datetime) -> None: ...
+    def mark_failed(
+        self,
+        feature_id: str,
+        *,
+        error: str,
+        next_attempt_at: datetime,
+        terminal: bool = False,
+    ) -> None:
+        """Mark a claimed feature attempt failed. When ``terminal`` is True (e.g. no processor
+        registered), exhaust retry attempts so the row is never re-claimed."""
+        ...
+
     def feature_counts_for_documents(
         self, tenant_id: str, document_ids: list[str]
     ) -> dict[str, tuple[int, int]]:

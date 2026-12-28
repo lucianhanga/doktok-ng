@@ -84,7 +84,13 @@ def _registry(*, docs: InMemoryDocumentRepository | None = None) -> Registry:
 
 
 def _client(tmp_path: Path, registry: Registry | None = None) -> tuple[TestClient, FastAPI]:
-    settings = Settings(env="test", tenant_tokens=TOKENS, files_root=str(tmp_path), _env_file=None)  # type: ignore[call-arg]
+    settings = Settings(  # type: ignore[call-arg]
+        env="test",
+        tenant_tokens=TOKENS,
+        files_root=str(tmp_path),
+        staged_ingestion=True,
+        _env_file=None,
+    )
     app = create_app(settings=settings, registry=registry or _registry())
     return TestClient(app), app
 

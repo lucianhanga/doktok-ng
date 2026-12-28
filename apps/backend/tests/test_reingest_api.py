@@ -71,7 +71,11 @@ def _client(
     )
     registry.register(KnowledgeGraphRepository, kg or InMemoryKnowledgeGraphRepository())  # type: ignore[type-abstract]
     settings = Settings(
-        env="test", tenant_tokens=TOKENS, files_root=str(files_root), _env_file=None
+        env="test",
+        tenant_tokens=TOKENS,
+        files_root=str(files_root),
+        staged_ingestion=True,
+        _env_file=None,
     )  # type: ignore[call-arg]
     return TestClient(create_app(settings=settings, registry=registry))
 
@@ -440,3 +444,91 @@ def test_reingest_staged_source_outside_files_root_refused(tmp_path: Path) -> No
     )
     assert resp.status_code == 404
     assert outside.exists() and docs.get(TENANT, "d1") is not None
+
+
+def test_feature_retry_extract_on_failed_doc_reingests_and_other_features_409(
+    tmp_path: Path,
+) -> None:
+    failed_dir = tmp_path / TENANT / "docs.failed" / "guid9"
+    failed_dir.mkdir(parents=True)
+    (failed_dir / "report.pdf").write_bytes(b"%PDF-1.4 fake")
+    docs = InMemoryDocumentRepository()
+    docs.add(_failed_doc(str(failed_dir), status=DocumentStatus.FAILED))
+    features = InMemoryFeatureRepository(document_repo=docs)
+    features.seed_for_document(TENANT, "d1", [("extract", 1), ("entities", 1)])
+    for row in features.list_for_document(TENANT, "d1"):
+        features.mark_failed(row.id, error="boom", next_attempt_at=datetime.now(UTC), terminal=True)
+
+    client = _client(tmp_path, docs, InMemoryIngestionJobRepository(), features=features)
+    other = client.post("/api/v1/documents/d1/features/entities/retry", headers=AUTH)
+    assert other.status_code == 409
+    assert "failed" in other.json()["detail"]
+    # Non-extract retry did not flip any feature row.
+    assert all(r.status is FeatureStatus.FAILED for r in features.list_for_document(TENANT, "d1"))
+
+    extract = client.post("/api/v1/documents/d1/features/extract/retry", headers=AUTH)
+    assert extract.status_code == 200, extract.text
+    assert extract.json() == {"status": "queued"}
+    doc = docs.get(TENANT, "d1")
+    assert doc is not None and doc.status is DocumentStatus.PROCESSING
+    assert all(
+        r.status is FeatureStatus.PENDING and r.attempts == 0
+        for r in features.list_for_document(TENANT, "d1")
+    )
+
+
+def test_feature_retry_running_feature_returns_409_not_404(tmp_path: Path) -> None:
+    active_dir = tmp_path / TENANT / "docs.active" / "guid7"
+    active_dir.mkdir(parents=True)
+    docs = InMemoryDocumentRepository()
+    docs.add(_failed_doc(str(active_dir), status=DocumentStatus.ACTIVE))
+    features = InMemoryFeatureRepository(document_repo=docs)
+    features.seed_for_document(TENANT, "d1", [("entities", 1)])
+    now = datetime.now(UTC)
+    claimed = features.claim_next(TENANT, now=now, reclaim_before=now)
+    assert claimed is not None and claimed.feature == "entities"
+
+    client = _client(tmp_path, docs, InMemoryIngestionJobRepository(), features=features)
+    resp = client.post("/api/v1/documents/d1/features/entities/retry", headers=AUTH)
+    assert resp.status_code == 409
+    assert "running" in resp.json()["detail"]
+
+
+def test_reingest_rotate_and_failed_extract_retry_409_when_staged_ingestion_disabled(
+    tmp_path: Path,
+) -> None:
+    active_dir = tmp_path / TENANT / "docs.active" / "guid-ns"
+    active_dir.mkdir(parents=True)
+    (active_dir / "report.pdf").write_bytes(b"%PDF-1.4 fake")
+    docs = InMemoryDocumentRepository()
+    docs.add(_failed_doc(str(active_dir), status=DocumentStatus.FAILED))
+    features = InMemoryFeatureRepository(document_repo=docs)
+    features.seed_for_document(TENANT, "d1", [("extract", 1)])
+
+    registry = build_registry()
+    registry.register(DocumentRepository, docs)  # type: ignore[type-abstract]
+    registry.register(IngestionJobRepository, InMemoryIngestionJobRepository())  # type: ignore[type-abstract]
+    registry.register(FeatureRepository, features)  # type: ignore[type-abstract]
+    registry.register(
+        AuditLogRepository,  # type: ignore[type-abstract]
+        InMemoryAuditLogRepository(),
+    )
+    settings = Settings(
+        env="test",
+        tenant_tokens=TOKENS,
+        files_root=str(tmp_path),
+        staged_ingestion=False,
+        _env_file=None,
+    )  # type: ignore[call-arg]
+    client = TestClient(create_app(settings=settings, registry=registry))
+
+    assert client.post("/api/v1/documents/d1/reingest", headers=AUTH).status_code == 409
+    assert client.post("/api/v1/documents/d1/rotate?degrees=90", headers=AUTH).status_code == 409
+    retry = client.post("/api/v1/documents/d1/features/extract/retry", headers=AUTH)
+    assert retry.status_code == 409
+    assert "staged" in retry.json()["detail"]
+
+    doc = docs.get(TENANT, "d1")
+    assert doc is not None and doc.status is DocumentStatus.FAILED
+    rows = features.list_for_document(TENANT, "d1")
+    assert rows[0].status is FeatureStatus.PENDING

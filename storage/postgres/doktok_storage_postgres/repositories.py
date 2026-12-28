@@ -11,6 +11,7 @@ from typing import Any
 
 from doktok_contracts.errors import DuplicateActiveDocumentError
 from doktok_contracts.media import ExtractedTerm
+from doktok_contracts.ports import FeatureRepository
 from doktok_contracts.schemas import (
     CONFIDENCE_HIGH,
     CONFIDENCE_MEDIUM,
@@ -128,6 +129,13 @@ _DOC_COLUMNS = (
     "document_date_source, location_source, auto_document_date, auto_location"
 )
 _DOC_COLUMNS_D = ", ".join(f"d.{c}" for c in _DOC_COLUMNS.split(", "))
+_PREPARE_REEXTRACT_SQL = (
+    "UPDATE documents SET status='processing', sha256=%s, "
+    "detected_mime=COALESCE(%s, detected_mime), "
+    "metadata = (metadata - 'error_code' - 'error_message' - 'inplace_reextract' "
+    "- 'staged_source') || %s::jsonb "
+    "WHERE id=%s AND tenant_id=%s"
+)
 
 
 def _row_to_document(row: dict[str, Any]) -> Document:
@@ -636,14 +644,58 @@ class PostgresDocumentRepository:
         }
         with self._db.connection() as conn:
             cur = conn.execute(
-                "UPDATE documents SET status='processing', sha256=%s, "
-                "detected_mime=COALESCE(%s, detected_mime), "
-                "metadata = (metadata - 'error_code' - 'error_message' - 'inplace_reextract' "
-                "- 'staged_source') || %s::jsonb "
-                "WHERE id=%s AND tenant_id=%s",
+                _PREPARE_REEXTRACT_SQL,
                 (sha256, detected_mime, Json(payload), document_id, tenant_id),
             )
             return cur.rowcount > 0
+
+    def prepare_reextract_with_features(
+        self,
+        tenant_id: str,
+        document_id: str,
+        *,
+        sha256: str,
+        detected_mime: str | None,
+        staged_source: str,
+        size_bytes: int,
+        stages: Sequence[tuple[str, int]],
+        feature_repo: FeatureRepository | None = None,
+    ) -> bool:
+        del feature_repo  # both tables are updated in one Postgres transaction below
+        payload = {
+            "staged_source": staged_source,
+            "size_bytes": size_bytes,
+            "inplace_reextract": True,
+        }
+        names = [name for name, _ in stages]
+        versions = [version for _, version in stages]
+        with self._db.connection() as conn, conn.transaction():
+            cur = conn.execute(
+                _PREPARE_REEXTRACT_SQL,
+                (sha256, detected_mime, Json(payload), document_id, tenant_id),
+            )
+            if cur.rowcount == 0:
+                return False
+            if names:
+                conn.execute(
+                    "INSERT INTO document_features "
+                    "(id, tenant_id, document_id, feature, feature_version, status) "
+                    "SELECT gen_random_uuid()::text, %s, %s, s.name, s.version, 'pending' "
+                    "FROM unnest(%s::text[], %s::int[]) AS s(name, version) "
+                    "ON CONFLICT (tenant_id, document_id, feature) DO NOTHING",
+                    (tenant_id, document_id, names, versions),
+                )
+            # One bulk statement resets every feature (including extract and any running rows)
+            # before commit, so claim_next never observes pending downstream rows with extract
+            # still done. Late completions from pre-reset running rows are fenced separately.
+            conn.execute(
+                "UPDATE document_features SET status='pending', attempts=0, last_error=NULL, "
+                "next_attempt_at=NULL, last_attempt_at=NULL, completed_at=NULL, "
+                "run_started_at=now(), updated_at=now() "
+                "WHERE tenant_id=%s AND document_id=%s",
+                (tenant_id, document_id),
+            )
+            return True
 
     def fail(
         self,
@@ -667,7 +719,8 @@ class PostgresDocumentRepository:
                 conn.execute(
                     "UPDATE document_features SET status='failed', attempts=max_attempts, "
                     "next_attempt_at=NULL, last_error=%s, updated_at=now() "
-                    "WHERE tenant_id=%s AND document_id=%s AND status IN ('pending', 'running')",
+                    "WHERE tenant_id=%s AND document_id=%s "
+                    "AND status IN ('pending', 'running', 'done')",
                     (
                         f"document failed ({error_code}): {error_message}"[:2000],
                         tenant_id,
@@ -3789,14 +3842,23 @@ class PostgresFeatureRepository:
             ).fetchall()
         return {r["document_id"]: (int(r["done"]), int(r["failed"])) for r in rows}
 
-    def mark_failed(self, feature_id: str, *, error: str, next_attempt_at: datetime) -> None:
+    def mark_failed(
+        self,
+        feature_id: str,
+        *,
+        error: str,
+        next_attempt_at: datetime,
+        terminal: bool = False,
+    ) -> None:
         with self._db.connection() as conn:
             conn.execute(
                 "UPDATE document_features f SET status='failed', last_error=%s, "
-                "next_attempt_at=%s, updated_at=now() WHERE f.id=%s"
+                "attempts=CASE WHEN %s THEN max_attempts ELSE f.attempts END, "
+                "next_attempt_at=CASE WHEN %s OR f.attempts >= f.max_attempts THEN NULL "
+                "ELSE %s END, updated_at=now() WHERE f.id=%s"
                 " AND EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id=f.tenant_id "
                 "AND d.id=f.document_id AND d.status IN ('processing', 'active'))",
-                (error[:2000], next_attempt_at, feature_id),
+                (error[:2000], terminal, terminal, next_attempt_at, feature_id),
             )
 
     def list_for_document(self, tenant_id: str, document_id: str) -> list[DocumentFeature]:

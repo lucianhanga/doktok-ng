@@ -73,6 +73,10 @@ _GENERIC_TARGET_WORDS = frozenset(
         "latest",
         "first",
         "find",
+        "mrs",
+        "prof",
+        "herr",
+        "frau",
     }
 )
 
@@ -160,8 +164,9 @@ def draft_gate_failure(
     Checks run only against ``cited_hits`` (the caller maps ``[n]`` via prompt numbering):
     1. Long identifiers (>=6 digits after removing internal separators, excluding formatted dates)
        must appear in cited text digits. Specific factual numbers/dates with no cited source fail.
-    2. When ``target_person_terms`` is given, at least one folded target token must appear in cited
-       text (so a span only naming another person cannot back the target's claim).
+    2. When ``target_person_terms`` is given, ALL distinctive folded target tokens (given + surname)
+       must appear as whole words in cited text; excluded person tokens must not appear as whole
+       words unless all target tokens co-occur in that cited text.
     3. When ``require_doc_kind`` is given and the answer states specific dates/numbers, cited text
        must mention at least one folded document-kind term.
     """
@@ -170,6 +175,9 @@ def draft_gate_failure(
     cited_folded = fold_search_text(cited_text)
     cited_digits = re.sub(r"\D", "", cited_text)
     identifiers = _long_identifiers(text)
+
+    def has_word(tok: str) -> bool:
+        return re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", cited_folded) is not None
 
     if not text:
         return "empty draft"
@@ -187,7 +195,21 @@ def draft_gate_failure(
         if len(tok) >= 3 and tok not in _GENERIC_TARGET_WORDS
     ]
     target_tokens = list(dict.fromkeys(target_tokens))
-    if target_tokens and not any(tok in cited_folded for tok in target_tokens):
+    target_matched = bool(target_tokens) and all(has_word(tok) for tok in target_tokens)
+    if target_tokens and not target_matched:
+        return "cited span is about a different person"
+
+    excluded_tokens = [
+        [
+            tok
+            for tok in _TOKEN_RE.findall(fold_search_text(term))
+            if len(tok) >= 3 and tok not in _GENERIC_TARGET_WORDS
+        ]
+        for term in exclude_person_terms
+    ]
+    if not target_matched and any(
+        toks and all(has_word(tok) for tok in toks) for toks in excluded_tokens
+    ):
         return "cited span is about a different person"
 
     kind_terms = [

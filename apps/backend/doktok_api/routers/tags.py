@@ -13,7 +13,7 @@ from doktok_contracts.schemas import AuditEventType, Tag, TagCreate, TagOut, Tag
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.tags import TAG_PALETTE, normalize_tag_name
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from psycopg.errors import IntegrityError
+from psycopg.errors import IntegrityError, UniqueViolation
 from pydantic import BaseModel, Field
 
 from doktok_api.dependencies import Tenant, get_audit_repository, get_tag_repository
@@ -92,6 +92,14 @@ def create_tag(payload: TagCreate, tenant: TagManager, repo: Repo, audit: Audit)
             raise HTTPException(
                 status_code=409, detail="tenant already has 100 active tags"
             ) from exc
+        if isinstance(exc, UniqueViolation):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "duplicate",
+                    "message": "an active tag with this name already exists",
+                },
+            ) from exc
         raise
     record_activity(
         audit,
@@ -135,14 +143,20 @@ def update_tag(
                     "existing": {"id": existing.id, "name": existing.name},
                 },
             )
-    updated = repo.update_tag(
-        tenant.tenant_id,
-        tag_id,
-        name=new_name,
-        normalized=new_normalized,
-        description=payload.description.strip() if payload.description is not None else None,
-        color=payload.color,
-    )
+    try:
+        updated = repo.update_tag(
+            tenant.tenant_id,
+            tag_id,
+            name=new_name,
+            normalized=new_normalized,
+            description=payload.description.strip() if payload.description is not None else None,
+            color=payload.color,
+        )
+    except UniqueViolation as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "duplicate", "message": "an active tag with this name already exists"},
+        ) from exc
     assert updated is not None  # the row existed a statement ago
     record_activity(
         audit,

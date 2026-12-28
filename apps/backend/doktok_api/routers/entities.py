@@ -44,6 +44,7 @@ from doktok_core.knowledge_graph.resolver import (
     run_person_resolution,
     unite_warnings,
 )
+from doktok_core.security.roles import Role, role_at_least
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
@@ -54,6 +55,7 @@ from doktok_api.dependencies import (
     get_entity_merge_adjudicator,
     get_entity_repository,
     get_knowledge_graph_repository,
+    resolve_caller_role,
 )
 from doktok_api.kg_auto_merge_scheduler import get_or_create_scheduler
 
@@ -107,19 +109,19 @@ def documents_for_entity(
 
 @router.get("/merge-suggestions", response_model=list[KgMergeSuggestion])
 def list_merge_suggestions(
+    request: Request,
     tenant: Tenant,
     kg: KgRepo,
-    adjudicator: OptAdjudicator,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    adjudicate: Annotated[bool, Query()] = False,
 ) -> list[KgMergeSuggestion]:
     """Return candidate entity merges, optionally enriched by the pipeline LLM adjudicator.
 
-    When the pipeline model is available every non-``token_set`` suggestion (``fuzzy_trgm``,
-    ``token_subset``, ``token_typo``) is adjudicated: pairs the LLM says are different
-    real-world entities are dropped; surviving pairs are enriched with ``llm_*`` fields.
-    ``token_set`` suggestions (certain matches) always pass through unchanged. Falls back to
-    the plain deterministic list when the adjudicator is unavailable (egress blocked, no
-    settings, model error).
+    Deterministic and side-effect-free by default (#1211): LLM adjudication only runs when the
+    caller holds at least the ``editor`` role AND explicitly passes ``adjudicate=true``. Viewers
+    always receive the deterministic suggestions with zero LLM calls and zero verdict writes.
+    Falls back to the deterministic list when the adjudicator is unavailable (egress blocked,
+    no settings, model error).
     """
     suggestions = kg.list_merge_suggestions(tenant.tenant_id, limit=limit)
     # Drop pairs the user has already rejected so they are not re-proposed (#530). Keyed on the
@@ -132,8 +134,10 @@ def list_merge_suggestions(
             for s in suggestions
             if merge_adjudication_pair_key(s.canonical_value, s.alias_value) not in rejected
         ]
-    if adjudicator is not None:
-        suggestions = adjudicate_suggestions(suggestions, kg, adjudicator, limit=limit)
+    if adjudicate and role_at_least(resolve_caller_role(request, tenant), Role.EDITOR):
+        adjudicator = get_entity_merge_adjudicator(request)
+        if adjudicator is not None:
+            suggestions = adjudicate_suggestions(suggestions, kg, adjudicator, limit=limit)
     # Re-point one-hop chains at the terminal canonical AFTER adjudication (so a dropped fuzzy link
     # can't bridge a cluster): "hanja lucian" -> "lucian cosmin hanga", not "-> lucian hanga" (#566
     # follow-up).

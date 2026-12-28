@@ -28,8 +28,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from doktok_contracts.ports import AuditLogRepository
@@ -51,16 +50,17 @@ audit_logger = logging.getLogger("doktok.mcp.audit")
 class ReadOnlyDatabase(Database):
     """A ``Database`` pool whose checked-out sessions are always read-only transactions.
 
-    Postgres ``default_transaction_read_only=on`` is a session setting: setting it on checkout
-    (outside any transaction, in autocommit mode) covers every subsequent transaction run by
-    repositories on that connection, and survives pool check-in/check-out cycles.
+    ``default_transaction_read_only=on`` is applied in the pre-transaction session hook, before
+    ``Database.connection`` opens its statement-timeout transaction block, so the current open
+    transaction itself runs read-only (#1210). It is reset to ``off`` in the check-in hook so
+    pool connections are not left read-only for callers outside this wrapper.
     """
 
-    @contextmanager
-    def connection(self) -> Iterator[Connection]:
-        with super().connection() as conn:
-            conn.execute("SET default_transaction_read_only = on")
-            yield conn
+    def _configure_session(self, conn: Connection) -> None:
+        conn.execute("SET default_transaction_read_only = on")
+
+    def _reset_session(self, conn: Connection) -> None:
+        conn.execute("SET default_transaction_read_only = off")
 
 
 def resolve_database_dsn(settings: Settings) -> str:

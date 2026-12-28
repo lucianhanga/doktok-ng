@@ -215,7 +215,7 @@ def test_retry_updates_assistant_in_place_and_preserves_order_and_versions(
         assert done[-1]["agent_mode"] == "agentic"
         assert structured_calls == []
         ctx = pai_calls[-1]["extra_context"]
-        assert "this is the german one" in ctx and "I want Viviana, not Magdalena" in ctx
+        assert "this is the german one" not in ctx and "I want Viviana, not Magdalena" not in ctx
         assert pai_calls[-1]["budget"].max_tool_rounds == 6
 
     msgs = threads.get_messages("tenant-a", tid)

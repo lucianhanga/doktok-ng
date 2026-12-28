@@ -93,13 +93,13 @@ class _Sentinel:
     pass
 
 
-def test_pool_uses_spawn_context_and_page_timeout(monkeypatch) -> None:
+def test_pool_uses_spawn_context_and_page_timeout(monkeypatch: Any) -> None:
     """The pool must spawn (fork inside the multi-threaded worker deadlocks children) and every
     page call must carry a timeout so a wedged child can never hang the worker (2026-10-26)."""
     import doktok_provider_rapidocr.ocr as mod
 
     captured: dict[str, Any] = {}
-    sentinel = _Sentinel()
+    sentinel: Any = _Sentinel()
 
     class _FakeFuture:
         def result(self, timeout: float | None = None) -> Any:
@@ -123,7 +123,7 @@ def test_pool_uses_spawn_context_and_page_timeout(monkeypatch) -> None:
     assert captured["timeout"] == mod._PAGE_TIMEOUT_S
 
 
-def test_wedged_child_discards_pool_and_propagates(monkeypatch) -> None:
+def test_wedged_child_discards_pool_and_propagates(monkeypatch: Any) -> None:
     import doktok_provider_rapidocr.ocr as mod
 
     class _WedgedFuture:

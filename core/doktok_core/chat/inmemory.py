@@ -336,6 +336,7 @@ class InMemoryChatThreadRepository:
             return 0
         removed = len(msgs) - idx
         self._messages[(tenant_id, thread_id)] = msgs[:idx]
+        self._summaries[(tenant_id, thread_id)] = ("", 0)
         return removed
 
     def update_title(

@@ -1707,8 +1707,9 @@ class PostgresKnowledgeGraphRepository:
     def replace_mentions_for_document(
         self, tenant_id: str, document_id: str, mentions: list[KgEntityMention]
     ) -> None:
-        # One transaction: delete the document's prior links then insert the current set, so a crash
-        # never leaves a half-resolved document.
+        # One transaction: delete the document's non-manual links then insert the current set, so a
+        # crash never leaves a half-resolved document. Preserved manual mentions already exist in
+        # kg_entity_mentions and must neither be re-inserted nor overwritten by auto data.
         with self._db.connection() as conn, conn.transaction():
             conn.execute(
                 "DELETE FROM kg_entity_mentions WHERE tenant_id=%s AND document_id=%s "
@@ -1717,7 +1718,17 @@ class PostgresKnowledgeGraphRepository:
                 "AND metadata->>'origin'='manual')",
                 (tenant_id, document_id, tenant_id, document_id),
             )
+            manual_ids = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT id FROM document_entities WHERE tenant_id=%s AND document_id=%s "
+                    "AND metadata->>'origin'='manual'",
+                    (tenant_id, document_id),
+                ).fetchall()
+            }
             for mention in mentions:
+                if mention.mention_id in manual_ids:
+                    continue
                 conn.execute(
                     "INSERT INTO kg_entity_mentions "
                     "(mention_id, tenant_id, canonical_entity_id, document_id, chunk_id, "
@@ -4824,7 +4835,14 @@ class PostgresAppSettingsRepository:
         return TenantAiSettings.model_validate(row["value"]) if row else None
 
     def set_tenant_ai_settings(self, tenant_id: str, settings: TenantAiSettings) -> None:
-        with self._db.connection() as conn:
+        # Static env tokens (DOKTOK_TENANT_TOKENS) have no tenants registry row (#554), yet
+        # tenant_ai_settings FK-references tenants(id). Provision the minimal parent row first
+        # in the same transaction so overrides save cleanly for static-token tenants too.
+        with self._db.connection() as conn, conn.transaction():
+            conn.execute(
+                "INSERT INTO tenants (id, name) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING",
+                (tenant_id, tenant_id),
+            )
             conn.execute(
                 "INSERT INTO tenant_ai_settings (tenant_id, value) VALUES (%s, %s) "
                 "ON CONFLICT (tenant_id) DO UPDATE SET value=EXCLUDED.value, updated_at=now()",
@@ -5092,19 +5110,26 @@ class PostgresProjectionRequestRepository:
             ).fetchone()
         return row is not None
 
-    def claim_next(self) -> ProjectionRequest | None:
-        # Claim the oldest pending request; SKIP LOCKED stops two workers grabbing the same one.
+    def claim_next(self, *, stale_after_seconds: float = 900.0) -> ProjectionRequest | None:
+        # Atomically claim the oldest pending request, or a running one whose lease is stale
+        # (worker SIGKILL/OOM left status='running' behind, #1208). SKIP LOCKED keeps two workers
+        # from grabbing the same row.
         with self._db.connection() as conn, conn.transaction():
             row = conn.execute(
-                "SELECT id, tenant_id, requested_at FROM projection_requests "
-                "WHERE status='pending' ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1"
+                "UPDATE projection_requests SET status='running', claimed_at=now() "
+                "WHERE id = ("
+                "  SELECT id FROM projection_requests "
+                "  WHERE status='pending' OR ("
+                "    status='running' AND claimed_at IS NOT NULL "
+                "    AND claimed_at < now() - (%s * interval '1 second')"
+                "  ) "
+                "  ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1"
+                ") "
+                "RETURNING id, tenant_id, requested_at",
+                (max(0.0, stale_after_seconds),),
             ).fetchone()
-            if row is None:
-                return None
-            conn.execute(
-                "UPDATE projection_requests SET status='running', claimed_at=now() WHERE id=%s",
-                (row[0],),
-            )
+        if row is None:
+            return None
         return ProjectionRequest(id=row[0], tenant_id=row[1], requested_at=row[2], status="running")
 
     def complete(self, request_id: str) -> None:
@@ -5543,7 +5568,8 @@ class PostgresChatThreadRepository:
             )
             removed = cur.rowcount
             conn.execute(
-                "UPDATE chat_threads SET updated_at = now() WHERE id=%s AND tenant_id=%s",
+                "UPDATE chat_threads SET summary = '', summary_through = 0, updated_at = now() "
+                "WHERE id=%s AND tenant_id=%s",
                 (thread_id, tenant_id),
             )
         return removed

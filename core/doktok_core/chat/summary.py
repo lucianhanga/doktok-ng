@@ -28,18 +28,21 @@ _FOLD_PROMPT = (
 )
 
 
-def fold_summary(existing: str, overflow: Sequence[ChatTurn], model: ChatModelProvider) -> str:
-    """Fold ``overflow`` turns into ``existing``, returning the updated summary (or ``existing`` on
-    no overflow / any failure - summarization never breaks the turn)."""
+def fold_summary(
+    existing: str, overflow: Sequence[ChatTurn], model: ChatModelProvider
+) -> str | None:
+    """Fold ``overflow`` turns into ``existing``. Returns the updated summary on success (or
+    ``existing`` when there is nothing to fold), or ``None`` when folding failed so callers never
+    advance the watermark over unsummarized turns."""
     if not overflow:
         return existing
     turns_text = "\n".join(f"{t.role}: {t.content}" for t in overflow)
     prompt = _FOLD_PROMPT.format(summary=existing or "(none)", turns=turns_text)
     try:
-        return model.complete(prompt).strip() or existing
+        return model.complete(prompt).strip() or None
     except Exception:  # noqa: BLE001 - best-effort STM; keep the prior summary
         logger.debug("summary fold failed; keeping prior summary", exc_info=True)
-        return existing
+        return None
 
 
 def compact_history(
@@ -65,14 +68,23 @@ def prepare_context(
 ) -> list[ChatTurn]:
     """Fold overflow beyond ``keep_recent`` into the thread's rolling summary (persisted), then
     return the compacted context. A no-op (returns ``full_history`` unchanged) for stateless chat,
-    or a thread within ``keep_recent`` turns - short conversations behave exactly as before."""
+    or a thread within ``keep_recent`` turns - short conversations behave exactly as before.
+    A failed fold leaves the persisted watermark unchanged and returns the summary plus all
+    unsummarized turns from the old watermark onward so skipped turns are retried next turn."""
     history = list(full_history)
     if thread_id is None or len(history) <= keep_recent:
         return history
     summary, through = repo.get_summary(tenant_id, thread_id)
     cutoff = len(history) - keep_recent
+    if through < 0 or through > cutoff or through > len(history):
+        summary, through = "", 0
     overflow = history[through:cutoff]
     if overflow:
-        summary = fold_summary(summary, overflow, model)
-        repo.update_summary(tenant_id, thread_id, summary, cutoff)
+        folded = fold_summary(summary, overflow, model)
+        if folded is not None:
+            summary = folded
+            repo.update_summary(tenant_id, thread_id, summary, cutoff)
+        else:
+            unsummarized = history[through:]
+            return compact_history(unsummarized, summary=summary, keep_recent=len(unsummarized))
     return compact_history(history, summary=summary, keep_recent=keep_recent)

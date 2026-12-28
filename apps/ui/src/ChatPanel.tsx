@@ -103,6 +103,12 @@ export function migrateChatMode(v: unknown): ChatMode {
 // DRAFT_KEY) so it survives remount/reload. Cleared on successful send.
 const DRAFT_KEY = "doktok.chat.composerDraft";
 
+let localKeySeq = 0;
+function makeLocalKey(): string {
+  localKeySeq += 1;
+  return `__local__:${Date.now().toString(36)}-${localKeySeq}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function loadDraft(): string {
   try { return sessionStorage.getItem(DRAFT_KEY) ?? ""; } catch { return ""; }
 }
@@ -153,6 +159,8 @@ interface Exchange {
   ranking?: RankedChunk[];
   metrics?: TurnMetrics | null;
   stopped?: boolean; // the user pressed Stop (or Esc) mid-stream
+  failed?: boolean; // stream errored or ended prematurely (local-only; backend did not persist)
+  errorMessage?: string;
   startedAt?: number; // epoch-ms when the question was submitted (for relative timestamps)
   agentMode?: string | null;
   superseded?: boolean; // historical previous_answers snapshot; edit/delete disabled
@@ -180,6 +188,7 @@ interface Streaming {
   voiceTtsLang?: VoiceLangCode;
   agentMode?: string | null;
   failed?: boolean;
+  errorMessage?: string;
 }
 
 /** A unified view of either a completed exchange or the streaming turn, for rendering. */
@@ -201,6 +210,8 @@ interface TurnView {
   metrics: TurnMetrics | null;
   stopped: boolean;
   startedAt?: number; // epoch-ms when the question was submitted
+  failed?: boolean;
+  errorMessage?: string;
 }
 
 function exchangeHasAgentic(ex: Exchange): boolean {
@@ -634,6 +645,7 @@ export function AnswerBlock({
   const isLongQuestion = turn.question.length > 200;
   const citeMap = new Map(turn.citations.map((c) => [c.index, c.document_id]));
   const citationIndices = new Set(turn.citations.map((c) => c.index));
+  const isFailed = Boolean(turn.failed) && !turn.streaming;
   const ungrounded = !turn.grounded && turn.citations.length === 0;
   const onCitationClick =
     onOpenDocument && citeMap.size > 0
@@ -644,7 +656,7 @@ export function AnswerBlock({
       : undefined;
 
   return (
-    <div className={mode === "simple" ? "chat-answer-block chat-b-turn cs-simple-turn" : "chat-answer-block chat-b-turn"}>
+    <div className={`${mode === "simple" ? "chat-answer-block chat-b-turn cs-simple-turn" : "chat-answer-block chat-b-turn"}${isFailed ? " chat-b-turn--failed" : ""}`}>
       <div className="chat-user-bubble">
         <p
           className={`chat-question${isLongQuestion && !questionExpanded ? " is-clamped" : ""}`}
@@ -806,7 +818,12 @@ export function AnswerBlock({
               <span className="chat-caret" aria-hidden="true" />
             )}
           </div>
-          {!turn.streaming && ungrounded && !turn.stopped && (
+          {isFailed && (
+            <p role="alert" className="chat-turn-error status-error">
+              {turn.errorMessage || "Answer failed or was interrupted"}
+            </p>
+          )}
+          {!turn.streaming && ungrounded && !turn.stopped && !isFailed && (
             <p role="status" className="banner-warning">
               This answer isn&apos;t grounded in your documents - no supporting sources were found, so
               treat it with caution.
@@ -947,6 +964,7 @@ function ThreadRow({
   active,
   streaming,
   unread,
+  failed = false,
   onResume,
   onDelete,
   onRename,
@@ -955,6 +973,7 @@ function ThreadRow({
   active: boolean;
   streaming: boolean;
   unread: boolean;
+  failed?: boolean;
   onResume: (id: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, title: string) => void;
@@ -1019,6 +1038,11 @@ function ThreadRow({
           />
         )}
         {!streaming && unread && <span className="chat-thread-unread" aria-label="Unread reply" />}
+        {!streaming && failed && (
+          <span className="chat-thread-failed" role="status" aria-label="Answer failed" title="Answer failed">
+            !
+          </span>
+        )}
         <span className="chat-thread-title">{label}</span>
         <span className="muted chat-thread-meta">{thread.message_count}</span>
       </button>
@@ -1051,6 +1075,7 @@ function ThreadList({
   activeId,
   streamingIds,
   unreadIds,
+  failedIds,
   collapsed,
   onToggleCollapse,
   onResume,
@@ -1062,6 +1087,7 @@ function ThreadList({
   activeId: string | null;
   streamingIds: Set<string>;
   unreadIds: Set<string>;
+  failedIds?: Set<string>;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onResume: (id: string) => void;
@@ -1123,6 +1149,7 @@ function ThreadList({
             active={t.id === activeId}
             streaming={streamingIds.has(t.id)}
             unread={unreadIds.has(t.id) && t.id !== activeId}
+            failed={failedIds?.has(t.id)}
             onResume={onResume}
             onDelete={onDelete}
             onRename={onRename}
@@ -1154,7 +1181,12 @@ export function ChatPanel({
 }) {
   const [question, setQuestion] = useState(() => loadDraft());
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
-  const [streaming, setStreaming] = useState<Streaming | null>(null);
+  const [streaming, setStreamingState] = useState<Streaming | null>(null);
+  const streamingRef = useRef<Streaming | null>(null);
+  function setStreaming(next: Streaming | null) {
+    streamingRef.current = next;
+    setStreamingState(next);
+  }
   const [showReasoning, setShowReasoning] = useState(true);
   // Chat level (#942): Quick (fast multilingual), Deep (RAG+KAG+rerank), Agentic (tools+judge).
   const [chatMode, setChatMode] = useState<ChatMode>(() =>
@@ -1218,6 +1250,10 @@ export function ChatPanel({
   const [onDeviceStatus, setOnDeviceStatus] = useState<OnDeviceStatus | null>(null);
   const [onDeviceBusy, setOnDeviceBusy] = useState(false);
   const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
+  const voiceAutoSendTimerRef = useRef<number | null>(null);
+  const voiceLoopTimersRef = useRef<Set<number>>(new Set());
+  const voiceSessionGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const voiceFatalRef = useRef(false);
   const voiceStateRef = useRef({ autoSendVoice, voiceLang, streaming: null as unknown });
   voiceStateRef.current = { autoSendVoice, voiceLang, streaming };
@@ -1231,7 +1267,12 @@ export function ChatPanel({
   ) | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      clearVoiceAutoSendTimer();
+      clearVoiceLoopTimers();
+      voiceSessionGenRef.current += 1;
       voiceSessionRef.current?.dispose();
       voiceSessionRef.current = null;
       if (ttsNoticeTimerRef.current !== null) window.clearTimeout(ttsNoticeTimerRef.current);
@@ -1302,6 +1343,7 @@ export function ChatPanel({
   // while you were away (sidebar unread dot, cleared when you open them).
   const [streamingThreads, setStreamingThreads] = useState<Set<string>>(new Set());
   const [unreadThreads, setUnreadThreads] = useState<Set<string>>(new Set());
+  const [failedThreads, setFailedThreads] = useState<Set<string>>(new Set());
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadJSON(SIDEBAR_KEY, false),
   );
@@ -1314,10 +1356,21 @@ export function ChatPanel({
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   // Latest thread id for the streaming callbacks (state is captured stale in the closure).
   const threadRef = useRef<string | null>(null);
+  const localKeyRef = useRef<string>(makeLocalKey());
+  const navSeqRef = useRef(0);
+  const truncateSeqRef = useRef(0);
+  const resumeAbortRef = useRef<AbortController | null>(null);
   // Latest `active` for the async completion handler (props are captured stale in the closure).
   const activeRef = useRef(active);
+  activeRef.current = active;
   useEffect(() => {
-    activeRef.current = active;
+    if (!active) {
+      cancelVoiceCapture();
+      clearVoiceLoopTimers();
+      stopSpeaking();
+      narratingRef.current = false;
+      if (mountedRef.current) setNarrating(false);
+    }
   }, [active]);
 
   function refreshThreads() {
@@ -1397,8 +1450,9 @@ export function ChatPanel({
     if (atBottom || (mode === "simple" && streaming !== null)) scrollTranscriptToBottom();
   }, [streaming?.answer, streaming?.steps.length, simpleLiveChars]);
 
-  const LOCAL_KEY = "__local__"; // stream key when persistence is unavailable (no thread id)
-  const currentKey = () => threadRef.current ?? LOCAL_KEY;
+  // Stream key for an unthreaded conversation; unique per local conversation so streams from a
+  // reset conversation never mix tokens with a later local conversation.
+  const currentKey = () => threadRef.current ?? localKeyRef.current;
 
   function setFlag(setter: typeof setStreamingThreads, key: string, on: boolean) {
     setter((prev) => {
@@ -1419,9 +1473,10 @@ export function ChatPanel({
   }
 
   function appendExchange(s: Streaming, grounded: boolean, agentMode: string | null = null) {
+    const isFailed = Boolean(s.failed);
     const draftText = Object.values(s.stepLiveText ?? {}).join("\n\n").trim();
     const answerText = s.answer.trim() ? s.answer : s.stopped ? draftText : s.answer;
-    if (!answerText.trim() && (!s.stopped || (s.steps.length === 0 && !s.reasoning.trim()))) {
+    if (!isFailed && !answerText.trim() && (!s.stopped || (s.steps.length === 0 && !s.reasoning.trim()))) {
       return;
     }
     setExchanges((prev) => {
@@ -1433,13 +1488,15 @@ export function ChatPanel({
           question: s.question,
           reasoning: s.reasoning || undefined,
           steps: s.steps.map((st) =>
-            st.status === "running" ? { ...st, status: s.stopped ? "failed" : "done" } : st,
+            st.status === "running" ? { ...st, status: s.stopped || isFailed ? "failed" : "done" } : st,
           ),
           segments: s.segments,
           stepLiveText: s.stepLiveText,
           ranking: s.ranking,
           metrics: s.metrics,
           stopped: s.stopped,
+          failed: isFailed,
+          errorMessage: isFailed ? s.errorMessage || "Answer failed or was interrupted" : undefined,
           startedAt: s.startedAt,
           agentMode,
           userTurnIndex: nextUserTurnIndex,
@@ -1482,13 +1539,30 @@ export function ChatPanel({
     }, 8000);
   }
 
+  function clearVoiceLoopTimers() {
+    for (const id of voiceLoopTimersRef.current) window.clearTimeout(id);
+    voiceLoopTimersRef.current.clear();
+  }
+
+  function scheduleVoiceLoop(fn: () => void, ms: number) {
+    if (!mountedRef.current || !activeRef.current) return;
+    const id = window.setTimeout(() => {
+      voiceLoopTimersRef.current.delete(id);
+      if (!mountedRef.current || !activeRef.current) return;
+      fn();
+    }, ms);
+    voiceLoopTimersRef.current.add(id);
+  }
+
   function maybeLoopVoice() {
-    if (handsFreeRef.current && liveRef.current.size === 0) {
-      window.setTimeout(() => startVoiceIdleRef.current?.(), 350);
-    }
+    if (!mountedRef.current || !activeRef.current || !handsFreeRef.current) return;
+    // Only consider the current thread's in-flight stream, not other threads' background streams.
+    if (liveRef.current.has(currentKey())) return;
+    scheduleVoiceLoop(() => startVoiceIdleRef.current?.(), 350);
   }
 
   function startNarration(text: string, lang: VoiceLangCode, fromAuto: boolean) {
+    if (fromAuto && (!mountedRef.current || !activeRef.current)) return;
     clearTtsNotice();
     if (!text.trim()) {
       setNarrating(false);
@@ -1501,17 +1575,20 @@ export function ChatPanel({
       lang,
       () => {
         narratingRef.current = false;
-        setNarrating(false);
+        if (mountedRef.current) setNarrating(false);
         if (fromAuto) maybeLoopVoice();
       },
       undefined,
-      { onUnavailable: () => showTtsNotice(lang) },
+      { onUnavailable: () => {
+        if (mountedRef.current) showTtsNotice(lang);
+      } },
     );
     narratingRef.current = started;
     setNarrating(started);
   }
 
   function stopNarration() {
+    clearVoiceLoopTimers();
     stopSpeaking();
     narratingRef.current = false;
     setNarrating(false);
@@ -1528,23 +1605,39 @@ export function ChatPanel({
   }
   const lastNarratableAnswer = lastExchangeAnswer || lastVoiceAnswer;
 
-  function completeStream(key: string, grounded: boolean, agentMode: string | null = null) {
+  function completeStream(
+    key: string,
+    grounded: boolean,
+    agentMode: string | null,
+    controller: AbortController,
+  ) {
+    // Per-run identity guard: an older completing stream must never delete a newer stream's entries.
+    if (controllersRef.current.get(key) !== controller) return;
     controllersRef.current.delete(key);
     const acc = liveRef.current.get(key);
     liveRef.current.delete(key);
-    setFlag(setStreamingThreads, key, false);
+    if (mountedRef.current) setFlag(setStreamingThreads, key, false);
     refreshThreads(); // title seeded from the first message; updated_at bumped
+    if (!mountedRef.current) return;
+    const isFailed = Boolean(acc?.failed);
     if (key === currentKey()) {
-      if (acc) appendExchange(acc, grounded, agentMode);
+      if (acc) appendExchange(acc, isFailed ? false : grounded, agentMode);
       setStreaming(null);
-    } else if (acc?.answer.trim()) {
+    } else if (!isFailed && acc?.answer.trim() && !key.startsWith("__local__:")) {
       setFlag(setUnreadThreads, key, true); // finished in the background -> unread badge
     }
-    if (!activeRef.current) onBackgroundDone?.(); // also flag the Chat tab unread when off-tab
+    if (isFailed && key !== currentKey() && !key.startsWith("__local__:")) {
+      // Background failures never set the unread badge, but get a visible failure indicator.
+      setFlag(setFailedThreads, key, true);
+    }
+    if (!activeRef.current && !isFailed) onBackgroundDone?.(); // Chat tab unread only on success
 
     // Option E: speak voice-originated answers aloud in their question language, and optionally
-    // continue hands-free listening once speech playback finishes.
+    // continue hands-free listening once speech playback finishes. Never narrate failed turns.
     if (
+      mountedRef.current &&
+      activeRef.current &&
+      !isFailed &&
       acc &&
       acc.voiceTtsLang &&
       key === currentKey() &&
@@ -1558,7 +1651,7 @@ export function ChatPanel({
       if (ttsEnabledRef.current) {
         startNarration(answerForTts, langForTts, true);
       } else if (handsFreeRef.current) {
-        window.setTimeout(maybeLoopVoice, 500);
+        scheduleVoiceLoop(maybeLoopVoice, 500);
       }
     }
   }
@@ -1572,7 +1665,10 @@ export function ChatPanel({
     const forceA = opts?.forceAgentic === true || q.startsWith("!");
     if (q.startsWith("!")) q = q.slice(1).trim();
     const qLang = opts?.queryLanguage ?? draftVoiceLang ?? undefined;
-    if (!q || streaming) return; // one in-flight turn per conversation
+    // Read live refs so stale closures or concurrent starts on the same conversation never overlap.
+    const originThreadId = threadRef.current;
+    const originKey = originThreadId ?? localKeyRef.current;
+    if (!q || streamingRef.current !== null || controllersRef.current.has(originKey)) return;
     setQuestion("");
     setDraftVoiceLang(null);
     setErrorMsg(null);
@@ -1606,28 +1702,74 @@ export function ChatPanel({
     setNarrating(false);
     setLastVoiceAnswer("");
     setLastVoiceLang(null);
+
+    // Register controller + live accumulator synchronously BEFORE any await so Stop works during
+    // createChatThread and concurrent streams cannot overwrite each other's map entries.
+    const controller = new AbortController();
+    const originNavSeq = navSeqRef.current;
+    liveRef.current.set(originKey, init);
+    controllersRef.current.set(originKey, controller);
+    setFlag(setStreamingThreads, originKey, true);
+    if (originThreadId) setFlag(setFailedThreads, originThreadId, false);
     setStreaming(init); // instant feedback in the current view
+
+    const cleanupOrigin = () => {
+      if (controllersRef.current.get(originKey) !== controller) return;
+      controllersRef.current.delete(originKey);
+      liveRef.current.delete(originKey);
+      setFlag(setStreamingThreads, originKey, false);
+      if (mountedRef.current && originKey === currentKey()) setStreaming(null);
+    };
+    // Pre-stream abort cleans up immediately even if createChatThread is still pending.
+    const onPreStreamAbort = () => cleanupOrigin();
+    controller.signal.addEventListener("abort", onPreStreamAbort);
 
     void (async () => {
       // Persist conversations server-side: create a thread on the first turn, then reuse it. The
       // server loads history from the thread, so the client-sent history is empty when threaded.
-      let tid = threadRef.current;
+      let tid = originThreadId;
       // Incognito: never create a thread - the backend is stateless without a thread_id, so the
       // conversation lives only in client-held history and nothing is persisted.
       if (!tid && !incognito) {
         try {
           tid = (await createChatThread()).id;
         } catch {
+          if (controller.signal.aborted || controllersRef.current.get(originKey) !== controller) {
+            controller.signal.removeEventListener("abort", onPreStreamAbort);
+            cleanupOrigin();
+            return;
+          }
           tid = null; // persistence unavailable -> fall back to stateless client-held history
         }
+      }
+      controller.signal.removeEventListener("abort", onPreStreamAbort);
+      // Bail cleanly if Stop was pressed or the user navigated elsewhere while creating the thread.
+      if (
+        controller.signal.aborted ||
+        controllersRef.current.get(originKey) !== controller ||
+        navSeqRef.current !== originNavSeq ||
+        threadRef.current !== originThreadId
+      ) {
+        cleanupOrigin();
+        return;
+      }
+      const key = tid ?? localKeyRef.current;
+      if (key !== originKey) {
+        if (controllersRef.current.has(key)) {
+          cleanupOrigin();
+          return; // another run already owns that thread's slot; never overwrite it
+        }
+        controllersRef.current.set(key, controller);
+        liveRef.current.set(key, liveRef.current.get(originKey) ?? init);
+        controllersRef.current.delete(originKey);
+        liveRef.current.delete(originKey);
+        setFlag(setStreamingThreads, originKey, false);
+        setFlag(setStreamingThreads, key, true);
+      }
+      if (tid && tid !== originThreadId) {
         threadRef.current = tid;
         setThreadId(tid);
       }
-      const key = tid ?? LOCAL_KEY;
-      liveRef.current.set(key, init);
-      setFlag(setStreamingThreads, key, true);
-      const controller = new AbortController();
-      controllersRef.current.set(key, controller);
       const history: ChatTurn[] = tid
         ? []
         : exchanges.flatMap((ex) => [
@@ -1635,7 +1777,12 @@ export function ChatPanel({
             { role: "assistant" as const, content: ex.answer.answer },
           ]);
       try {
-        const { grounded, agentMode: doneAgentMode } = await chatStream(
+        const {
+          grounded,
+          agentMode: doneAgentMode,
+          completed,
+          error: streamError,
+        } = await chatStream(
           q,
           history,
           // Advanced can force reasoning on; Simple follows the configured setting and hides it.
@@ -1670,8 +1817,7 @@ export function ChatPanel({
             onRanking: (r) => patchThread(key, (s) => ({ ...s, ranking: r })),
             onMetrics: (m) => patchThread(key, (s) => ({ ...s, metrics: m })),
             onError: (m) => {
-              patchThread(key, (s) => ({ ...s, failed: true }));
-              if (key === currentKey()) setErrorMsg(m);
+              patchThread(key, (s) => ({ ...s, failed: true, errorMessage: m }));
             },
           },
           controller.signal,
@@ -1686,20 +1832,26 @@ export function ChatPanel({
           },
           forceA ? { forceAgentic: true } : undefined,
         );
-        completeStream(key, grounded, doneAgentMode);
+        if (!completed) {
+          patchThread(key, (s) => ({
+            ...s,
+            failed: true,
+            errorMessage: s.errorMessage || streamError || "Answer stream ended before completion.",
+          }));
+        }
+        completeStream(key, completed && grounded, doneAgentMode, controller);
       } catch (err) {
+        if (controllersRef.current.get(key) !== controller) return;
         if (controller.signal.aborted) {
           patchThread(key, (s) => ({ ...s, stopped: true })); // mark the turn as user-stopped
-          completeStream(key, false); // keep whatever streamed before Stop
+          completeStream(key, false, null, controller); // keep whatever streamed before Stop
           return;
         }
-        controllersRef.current.delete(key);
-        liveRef.current.delete(key);
-        setFlag(setStreamingThreads, key, false);
-        if (key === currentKey()) {
-          setStreaming(null);
-          setErrorMsg(err instanceof Error ? err.message : "unknown error");
-        }
+        // Non-abort failure (HTTP status, network drop): surface persistently on the failed turn
+        // (with partial tokens if any) instead of discarding tokens or failing silently off-thread.
+        const msg = err instanceof Error ? err.message : "unknown error";
+        patchThread(key, (s) => ({ ...s, failed: true, errorMessage: s.errorMessage || msg }));
+        completeStream(key, false, null, controller);
       }
     })();
   }
@@ -1708,12 +1860,34 @@ export function ChatPanel({
     controllersRef.current.get(currentKey())?.abort();
   }
 
+  function clearVoiceAutoSendTimer() {
+    if (voiceAutoSendTimerRef.current !== null) {
+      window.clearTimeout(voiceAutoSendTimerRef.current);
+      voiceAutoSendTimerRef.current = null;
+    }
+  }
+
+  // Cancel active dictation without ever auto-sending or dropping partial text into a new thread.
+  function cancelVoiceCapture() {
+    clearVoiceAutoSendTimer();
+    voiceSessionGenRef.current += 1;
+    const s = voiceSessionRef.current;
+    voiceSessionRef.current = null; // detach before abort so its onEnd("abort") is ignored as stale
+    if (s) s.abort();
+    if (mountedRef.current) {
+      setListening(false);
+      setVoiceLiveText("");
+      setVoiceInterim("");
+      setDraftVoiceLang(null);
+    }
+  }
+
   // New conversation: switch to a fresh empty thread. Any in-flight stream keeps running in the
   // background (we do NOT abort it) and lands as an unread conversation when it finishes.
   function toggleVoiceInput(langCode?: VoiceLangCode) {
     const existing = voiceSessionRef.current;
     if (listening && existing) {
-      existing.stop();
+      existing.stop("stop"); // explicit user Stop button ("Stop and send question")
       return;
     }
     // Barge-in: starting to speak stops any ongoing spoken answer.
@@ -1745,18 +1919,26 @@ export function ChatPanel({
         ctor: Ctor,
       },
       {
-        onStart: () => setListening(true),
+        onStart: () => {
+          if (mountedRef.current && voiceSessionRef.current === session) setListening(true);
+        },
         onUpdate: (fullText, interimText) => {
+          if (!mountedRef.current || voiceSessionRef.current !== session) return;
           setVoiceLiveText(fullText);
           setVoiceInterim(interimText);
           setDraftVoiceLang(langAtStart);
         },
-        onEnd: (finalText) => {
+        onEnd: (finalText, reason) => {
+          if (!mountedRef.current || voiceSessionRef.current !== session) return;
+          voiceSessionRef.current = null;
           setListening(false);
-          if (voiceSessionRef.current === session) voiceSessionRef.current = null;
+          setVoiceInterim("");
+          if (reason === "abort") {
+            setVoiceLiveText("");
+            return;
+          }
           const t = finalText.trim();
           setVoiceLiveText(t);
-          setVoiceInterim("");
           if (t) setDraftVoiceLang(langAtStart);
           const latest = voiceStateRef.current;
           if (
@@ -1765,7 +1947,11 @@ export function ChatPanel({
             t &&
             latest.streaming === null
           ) {
-            window.setTimeout(() => {
+            clearVoiceAutoSendTimer();
+            const gen = voiceSessionGenRef.current;
+            voiceAutoSendTimerRef.current = window.setTimeout(() => {
+              voiceAutoSendTimerRef.current = null;
+              if (!mountedRef.current || voiceSessionGenRef.current !== gen) return;
               askRef.current?.(undefined, {
                 text: t,
                 queryLanguage: langAtStart,
@@ -1777,13 +1963,18 @@ export function ChatPanel({
           }
         },
         onError: (message) => {
+          if (!mountedRef.current || voiceSessionRef.current !== session) return;
           voiceFatalRef.current = true;
           setVoiceError(message);
           setListening(false);
         },
       },
     );
-    voiceSessionRef.current?.dispose();
+    clearVoiceAutoSendTimer();
+    voiceSessionGenRef.current += 1;
+    const prevSession = voiceSessionRef.current;
+    voiceSessionRef.current = null;
+    prevSession?.dispose();
     voiceSessionRef.current = session;
     setDraftVoiceLang(langAtStart);
     const ok = session.start();
@@ -1793,13 +1984,16 @@ export function ChatPanel({
 
   useEffect(() => {
     startVoiceIdleRef.current = () => {
-      if (!voiceSessionRef.current && !listening && streaming === null) toggleVoiceInput();
+      if (!mountedRef.current || !activeRef.current) return;
+      if (!voiceSessionRef.current && !listening && streaming === null && !liveRef.current.has(currentKey())) {
+        toggleVoiceInput();
+      }
     };
   });
 
   function selectInputMethod(method: "write" | "speak") {
     if (method === "write") {
-      if (listening && voiceSessionRef.current) voiceSessionRef.current.stop();
+      cancelVoiceCapture();
       setTypeInstead(true);
       window.setTimeout(() => inputRef.current?.focus(), 0);
     } else {
@@ -1858,19 +2052,22 @@ export function ChatPanel({
   }
 
   function reset() {
+    navSeqRef.current += 1;
+    truncateSeqRef.current += 1;
+    resumeAbortRef.current?.abort();
+    resumeAbortRef.current = null;
     stopSpeaking();
+    clearVoiceLoopTimers();
     narratingRef.current = false;
     setNarrating(false);
-    voiceSessionRef.current?.abort();
-    voiceSessionRef.current = null;
-    setListening(false);
-    setDraftVoiceLang(null);
+    cancelVoiceCapture();
     setVoiceError(null);
+    threadRef.current = null;
+    localKeyRef.current = makeLocalKey(); // fresh local key isolates prior unthreaded streams
     setStreaming(null);
     setExchanges([]);
     setErrorMsg(null);
     setRail({ mode: "none" });
-    threadRef.current = null;
     setThreadId(null);
   }
 
@@ -1888,13 +2085,13 @@ export function ChatPanel({
   }, [newConversationNonce]);
 
   async function runDeepDive(turnIndex: number) {
-    if (streaming) return;
+    const tid = threadRef.current;
+    const key = tid ?? localKeyRef.current;
+    if (streamingRef.current !== null || controllersRef.current.has(key)) return;
     const ex = exchanges[turnIndex];
-    if (!ex || exchangeHasAgentic(ex)) return;
+    if (!ex || (exchangeHasAgentic(ex) && !ex.failed)) return;
     setErrorMsg(null);
     const q = ex.question;
-    const tid = threadRef.current;
-    const key = tid ?? LOCAL_KEY;
     const priorHistory: ChatTurn[] = tid
       ? []
       : exchanges.flatMap((item) => [
@@ -1933,8 +2130,14 @@ export function ChatPanel({
     setFlag(setStreamingThreads, key, true);
     const controller = new AbortController();
     controllersRef.current.set(key, controller);
+    setFlag(setFailedThreads, key, false);
     try {
-      const { grounded, agentMode: doneAgentMode } = await chatStream(
+      const {
+        grounded,
+        agentMode: doneAgentMode,
+        completed,
+        error: streamError,
+      } = await chatStream(
         q,
         priorHistory,
         mode === "advanced" ? showReasoning : undefined,
@@ -1967,8 +2170,7 @@ export function ChatPanel({
           onRanking: (r) => patchThread(key, (s) => ({ ...s, ranking: r })),
           onMetrics: (m) => patchThread(key, (s) => ({ ...s, metrics: m })),
           onError: (m) => {
-            patchThread(key, (s) => ({ ...s, failed: true }));
-            if (key === currentKey()) setErrorMsg(m);
+            patchThread(key, (s) => ({ ...s, failed: true, errorMessage: m }));
           },
         },
         controller.signal,
@@ -1982,23 +2184,41 @@ export function ChatPanel({
         },
         { forceAgentic: true },
       );
-      completeStream(key, grounded, doneAgentMode ?? "agentic");
+      const accError = liveRef.current.get(key)?.errorMessage;
+      if (!completed || accError || liveRef.current.get(key)?.failed) {
+        // A failed Deep dive never appends a turn over prior answers; keep the original turns and
+        // surface the failure banner while the original turn's Deep dive stays available to retry.
+        if (controllersRef.current.get(key) !== controller) return;
+        controllersRef.current.delete(key);
+        liveRef.current.delete(key);
+        if (mountedRef.current) setFlag(setStreamingThreads, key, false);
+        if (mountedRef.current && key === currentKey()) {
+          setStreaming(null);
+          setErrorMsg(accError || streamError || "Deep dive failed");
+        }
+        return;
+      }
+      completeStream(key, grounded, doneAgentMode ?? "agentic", controller);
     } catch (err) {
+      if (controllersRef.current.get(key) !== controller) return;
+      if (controller.signal.aborted) {
+        patchThread(key, (s) => ({ ...s, stopped: true }));
+        completeStream(key, false, null, controller);
+        return;
+      }
       controllersRef.current.delete(key);
       liveRef.current.delete(key);
-      setFlag(setStreamingThreads, key, false);
-      if (key === currentKey()) {
+      if (mountedRef.current) setFlag(setStreamingThreads, key, false);
+      if (mountedRef.current && key === currentKey()) {
         setStreaming(null);
-        if (!controller.signal.aborted) {
-          setErrorMsg(err instanceof Error ? err.message : "Deep dive failed");
-        }
+        setErrorMsg(err instanceof Error ? err.message : "Deep dive failed");
       }
     }
   }
 
   // Delete a turn (and everything after it) from the UI + the persisted thread. Maps the turn index
   // to its backing user message ordinal so flattened previous_answers snapshots never shift targets.
-  async function truncateFrom(turnIndex: number) {
+  async function truncateFrom(turnIndex: number): Promise<boolean> {
     setRail({ mode: "none" });
     const uIdx = exchanges[turnIndex]?.userTurnIndex;
     const serverUserOrdinal = uIdx ?? turnIndex;
@@ -2007,16 +2227,21 @@ export function ChatPanel({
         ? Math.max(0, exchanges.findIndex((e) => e.userTurnIndex === uIdx))
         : turnIndex;
     const tid = threadRef.current;
+    const seq = ++truncateSeqRef.current;
+    let serverOk = true;
     if (tid) {
       try {
         const msgs = await getThreadMessages(tid);
         const target = msgs.filter((m) => m.role === "user")[serverUserOrdinal];
         if (target) await deleteMessagesFrom(tid, target.id);
       } catch {
-        // best-effort: still trim the UI even if the server call fails
+        serverOk = false; // best-effort: still trim UI if still on the same thread & truncation
       }
     }
+    if (!mountedRef.current || threadRef.current !== tid || truncateSeqRef.current !== seq) return false;
     setExchanges((prev) => prev.slice(0, sliceIdx));
+    if (tid && serverOk) refreshThreads();
+    return true;
   }
 
   function remainingUserTurns(fromIndex: number): number {
@@ -2026,38 +2251,59 @@ export function ChatPanel({
   }
 
   function deleteQuestion(turnIndex: number) {
-    if (streaming) return; // never modify history mid-stream
+    if (streamingRef.current !== null) return; // never modify history mid-stream
     void truncateFrom(turnIndex);
   }
 
   function editQuestion(turnIndex: number) {
-    if (streaming) return;
+    if (streamingRef.current !== null) return;
+    const tid = threadRef.current;
     const q = exchanges[turnIndex]?.question ?? "";
-    void truncateFrom(turnIndex).then(() => setQuestion(q)); // load it back for editing + resubmit
+    void truncateFrom(turnIndex).then((applied) => {
+      if (applied && mountedRef.current && threadRef.current === tid) setQuestion(q);
+    });
   }
 
   function resume(id: string) {
+    cancelVoiceCapture();
     stopSpeaking();
+    clearVoiceLoopTimers();
     narratingRef.current = false;
     setNarrating(false);
     setErrorMsg(null);
     setRail({ mode: "none" }); // a turnIndex from the previous thread must not leak across
-    const liveForId = liveRef.current.get(id) ?? null; // re-attach if it is still streaming
+    threadRef.current = id; // set synchronously so patches/routing target the new thread immediately
+    const seq = ++navSeqRef.current;
+    truncateSeqRef.current += 1;
+    resumeAbortRef.current?.abort();
+    const fetchCtrl = new AbortController();
+    resumeAbortRef.current = fetchCtrl;
+    setThreadId(id);
+    const liveNow = liveRef.current.get(id);
+    const ctrlNow = controllersRef.current.get(id);
+    setStreaming(liveNow && ctrlNow && !ctrlNow.signal.aborted ? liveNow : null);
+    setExchanges([]); // never display the previous thread's exchanges while loading
     setFlag(setUnreadThreads, id, false); // opening it clears the unread badge
-    getThreadMessages(id)
+    setFlag(setFailedThreads, id, false);
+    getThreadMessages(id, fetchCtrl.signal)
       .then((messages) => {
+        if (!mountedRef.current || navSeqRef.current !== seq || threadRef.current !== id) return;
+        // Re-read live state at apply time: stream may have finished or been replaced during fetch.
+        const live = liveRef.current.get(id);
+        const ctrl = controllersRef.current.get(id);
+        const attach = live && ctrl && !ctrl.signal.aborted ? live : null;
         // Pair consecutive user -> assistant messages back into exchanges. Reasoning + citations
         // are persisted with the assistant turn, so a resumed thread re-shows them (and the
         // top-documents source cards). A trailing user turn with no reply is the in-flight question
         // of a still-streaming thread - the live accumulator renders it, so skip it here.
         setExchanges(exchangesFromMessages(messages));
-        threadRef.current = id;
-        setThreadId(id);
-        setStreaming(liveForId);
+        setStreaming(attach);
       })
-      .catch((err: unknown) =>
-        setErrorMsg(err instanceof Error ? err.message : "unknown error"),
-      );
+      .catch((err: unknown) => {
+        if (!mountedRef.current || navSeqRef.current !== seq || threadRef.current !== id) return;
+        if (err instanceof Error && err.name === "AbortError") return;
+        setErrorMsg(err instanceof Error ? err.message : "unknown error");
+      });
   }
 
   function removeThread(id: string) {
@@ -2066,6 +2312,7 @@ export function ChatPanel({
     liveRef.current.delete(id);
     setFlag(setStreamingThreads, id, false);
     setFlag(setUnreadThreads, id, false);
+    setFlag(setFailedThreads, id, false);
     void deleteChatThread(id).then(refreshThreads);
     if (id === threadRef.current) reset();
   }
@@ -2114,6 +2361,8 @@ export function ChatPanel({
     metrics: ex.metrics ?? null,
     stopped: ex.stopped ?? false,
     startedAt: ex.startedAt,
+    failed: ex.failed,
+    errorMessage: ex.errorMessage,
   }));
   let turns: TurnView[] = completedTurns;
   if (streaming) {
@@ -2224,6 +2473,7 @@ export function ChatPanel({
           activeId={threadId}
           streamingIds={streamingThreads}
           unreadIds={unreadThreads}
+          failedIds={failedThreads}
           collapsed={sidebarCollapsed}
           onToggleCollapse={toggleSidebar}
           onResume={resume}
@@ -2344,7 +2594,7 @@ export function ChatPanel({
                   showReasoning={showReasoning}
                   turnsToRemove={remainingUserTurns(i)}
                   mode={mode}
-                  showDeepDive={!turn.streaming && exchanges[i] ? !exchangeHasAgentic(exchanges[i]) : false}
+                  showDeepDive={!turn.streaming && exchanges[i] ? !exchangeHasAgentic(exchanges[i]) || Boolean(exchanges[i].failed) : false}
                   deepDiveDisabled={streaming !== null}
                   onDeepDive={() => void runDeepDive(i)}
                 />

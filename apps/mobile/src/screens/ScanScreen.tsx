@@ -12,8 +12,12 @@ import * as DocumentPicker from "expo-document-picker";
 import DocumentScanner, { ResponseType, ScanDocumentResponseStatus } from "react-native-document-scanner-plugin";
 
 import { useAuth } from "../auth/AuthContext";
-import { basename, buildScanPdf, uploadFile, uploadScanPdf } from "../scan/upload";
-import { useIngestionTracker, type TrackedUpload } from "../scan/tracker";
+import { buildScanPdf, uploadFile, uploadScanPdf } from "../scan/upload";
+import {
+  useIngestionTracker,
+  type TrackedState,
+  type TrackedUpload,
+} from "../scan/tracker";
 import { colors, spacing, typeScale } from "../theme";
 
 // Camera scanning (#774) + library/files upload (#775): ML Kit scanner or picked PDFs/images ->
@@ -31,16 +35,17 @@ function guessMime(name: string, mime?: string): string {
   return "application/octet-stream";
 }
 
-const STATE_STYLE: Record<TrackedUpload["state"], { color: string; label: string }> = {
+const STATE_STYLE: Record<TrackedState, { color: string; label: string }> = {
   queued: { color: colors.warning, label: "queued …" },
   processing: { color: colors.warning, label: "processing …" },
   ready: { color: colors.success, label: "ready ✓" },
   failed: { color: colors.danger, label: "failed ✗" },
+  timeout: { color: colors.danger, label: "timed out ✗" },
 };
 
 export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
   const { token } = useAuth();
-  const { uploads, track, clearFinished } = useIngestionTracker();
+  const { uploads, track, dismiss, clearFinished } = useIngestionTracker();
   const [pages, setPages] = useState<Page[]>([]);
   const [busy, setBusy] = useState<"scan" | "upload" | "files" | null>(null);
   const [progress, setProgress] = useState(0);
@@ -83,9 +88,10 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
     setProgress(0);
     setMessage(null);
     try {
+      const startedAt = Date.now();
       const pdf = await buildScanPdf(pages.map((p) => p.uri));
       const res = await uploadScanPdf(pdf, token, setProgress);
-      track(basename(pdf)); // server stores the file under its basename
+      for (const name of res.accepted) track(name, startedAt);
       setMessage({
         ok: res.rejected.length === 0,
         text: `${res.accepted.length} document(s) queued for ingestion${
@@ -119,11 +125,17 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
         const asset = res.assets[i];
         setMessage({ ok: true, text: `uploading ${i + 1}/${res.assets.length}: ${asset.name}` });
         try {
-          const out = await uploadFile(asset.uri, guessMime(asset.name, asset.mimeType), token, setProgress);
+          const startedAt = Date.now();
+          const out = await uploadFile(
+            asset.uri,
+            guessMime(asset.name, asset.mimeType),
+            token,
+            setProgress,
+            asset.name,
+          );
           accepted += out.accepted.length;
           rejected += out.rejected.length;
-          // The server stores the file under the multipart filename = cache-copy basename.
-          track(basename(asset.uri));
+          for (const name of out.accepted) track(name, startedAt);
         } catch {
           rejected += 1;
         }
@@ -141,7 +153,9 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
     }
   }
 
-  const anyFinished = uploads.some((u) => u.state === "ready" || u.state === "failed");
+  const anyFinished = uploads.some(
+    (u) => u.state === "ready" || u.state === "failed" || u.state === "timeout",
+  );
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={{ padding: spacing.md }}>
@@ -226,11 +240,14 @@ export function ScanScreen({ onUploaded }: { onUploaded?: () => void }) {
               <Text style={[styles.trackerState, { color: STATE_STYLE[u.state].color }]}>
                 {STATE_STYLE[u.state].label}
               </Text>
-              {u.state === "failed" && u.detail && (
+              {(u.state === "failed" || u.state === "timeout") && u.detail && (
                 <Text style={styles.trackerDetail} numberOfLines={2}>
                   {u.detail}
                 </Text>
               )}
+              <TouchableOpacity onPress={() => dismiss(u.id)} accessibilityLabel={`dismiss ${u.filename}`}>
+                <Text style={[styles.action, { color: colors.muted }]}>dismiss</Text>
+              </TouchableOpacity>
             </View>
           ))}
         </View>

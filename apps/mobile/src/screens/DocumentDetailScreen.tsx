@@ -10,7 +10,6 @@ import {
   View,
 } from "react-native";
 import Markdown from "react-native-markdown-display";
-import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 
 import { ApiError } from "../api/client";
@@ -52,6 +51,8 @@ import {
 import type { DocumentTag, DokDocument } from "../api/documents";
 import { TagChip } from "../components/TagChip";
 import { useAuth } from "../auth/AuthContext";
+import { shareVerifiedPdf } from "../pdf/pdfCache";
+import { legacyPdfCacheFs } from "../pdf/nativePdfCache";
 import { colors, spacing, typeScale } from "../theme";
 
 // Document detail (#773): metadata header, Content/Entities/Activity/Notes tabs, page thumbnails,
@@ -64,14 +65,20 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "notes", label: "Notes" },
 ];
 
-const authHeaders = (token: string) => ({ Authorization: `Bearer ${token}` });
+function docVersion(doc: DokDocument): string {
+  return (
+    doc.ingested_at ??
+    (doc.metadata?.activated_at as string | undefined) ??
+    doc.created_at
+  );
+}
 
 export function DocumentDetailScreen({
   id,
   onOpenPdf,
 }: {
   id: string;
-  onOpenPdf?: (variant: "original" | "normalized") => void;
+  onOpenPdf?: (variant: "original" | "normalized", version?: string | null) => void;
 }) {
   const { token } = useAuth();
   const [doc, setDoc] = useState<DokDocument | null>(null);
@@ -145,13 +152,18 @@ export function DocumentDetailScreen({
     if (!token || !doc) return;
     setSharing(true);
     try {
-      const target = `${FileSystem.cacheDirectory}${doc.id}-${variant}.pdf`;
-      const res = await FileSystem.downloadAsync(
-        documentFileUrl(doc.id, variant),
-        target,
-        { headers: authHeaders(token) },
+      await shareVerifiedPdf(
+        legacyPdfCacheFs,
+        (uri, opts) => Sharing.shareAsync(uri, opts),
+        {
+          id: doc.id,
+          variant,
+          version: docVersion(doc),
+          url: documentFileUrl(doc.id, variant),
+          token,
+          title: doc.title ?? doc.original_filename,
+        },
       );
-      await Sharing.shareAsync(res.uri, { mimeType: "application/pdf", dialogTitle: doc.title ?? doc.original_filename });
     } catch (e) {
       setError(e instanceof Error ? e.message : "could not open the PDF");
     } finally {
@@ -218,7 +230,7 @@ export function DocumentDetailScreen({
       <View style={styles.actions}>
         <TouchableOpacity
           style={styles.actionBtn}
-          onPress={() => (onOpenPdf ? onOpenPdf("original") : void sharePdf("original"))}
+          onPress={() => (onOpenPdf ? onOpenPdf("original", docVersion(doc)) : void sharePdf("original"))}
           disabled={sharing}
         >
           <Text style={styles.actionText}>{sharing ? "opening…" : "view PDF"}</Text>
@@ -226,7 +238,9 @@ export function DocumentDetailScreen({
         {(doc.metadata?.system_document as string | undefined) && (
           <TouchableOpacity
             style={styles.actionBtn}
-            onPress={() => (onOpenPdf ? onOpenPdf("normalized") : void sharePdf("normalized"))}
+            onPress={() =>
+              onOpenPdf ? onOpenPdf("normalized", docVersion(doc)) : void sharePdf("normalized")
+            }
             disabled={sharing}
           >
             <Text style={styles.actionText}>view searchable</Text>

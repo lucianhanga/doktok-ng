@@ -8,61 +8,67 @@ import React, {
 } from "react";
 
 import { useAuth } from "../auth/AuthContext";
-import { fetchDocuments, type DokDocument } from "../api/documents";
+import { fetchIngestionJobs } from "../api/ingestion";
+import { fetchDocument } from "../api/documentDetail";
 import { fetchDocumentFeatures } from "../api/features";
+import {
+  isTerminalTrackedState,
+  pollTrackedItem,
+  type TrackedUpload,
+} from "./trackerLogic";
 import { notifyIngestion } from "./notify";
 
-// Ingestion tracking (#775): the upload endpoint only returns filenames (the worker creates the
-// document asynchronously), so we poll the recent-documents list until the file appears, then its
-// feature ledger until every row is terminal. States: queued (not yet visible) -> processing ->
-// ready | failed. Terminal transitions fire a local notification.
-export type TrackedState = "queued" | "processing" | "ready" | "failed";
-
-export interface TrackedUpload {
-  id: string;
-  filename: string;
-  state: TrackedState;
-  /** Failure reason (first failed feature's last_error, or the feature name). */
-  detail?: string;
-}
+export type { TrackedState, TrackedUpload } from "./trackerLogic";
 
 const POLL_MS = 4000;
-const MAX_ITEMS = 20;
+const MAX_ITEMS = 200;
 
 interface Tracker {
   uploads: TrackedUpload[];
-  track: (filename: string) => void;
+  track: (filename: string, uploadStartedAt?: number) => void;
+  dismiss: (id: string) => void;
   clearFinished: () => void;
 }
 
-const TrackerContext = createContext<Tracker>({ uploads: [], track: () => {}, clearFinished: () => {} });
+const TrackerContext = createContext<Tracker>({
+  uploads: [],
+  track: () => {},
+  dismiss: () => {},
+  clearFinished: () => {},
+});
 
 export function useIngestionTracker(): Tracker {
   return useContext(TrackerContext);
 }
 
-async function findDocument(filename: string, token: string): Promise<DokDocument | undefined> {
-  const page = await fetchDocuments({ sort: "acquired", dir: "desc", limit: 25 }, token);
-  return page.items.find((d) => d.original_filename === filename);
-}
-
 export function IngestionTrackerProvider({ children }: { children: React.ReactNode }) {
   const { token } = useAuth();
   const [uploads, setUploads] = useState<TrackedUpload[]>([]);
-  // Latest snapshot for the poller (avoids stale closures); terminal items are skipped there.
   const uploadsRef = useRef(uploads);
   uploadsRef.current = uploads;
   const seq = useRef(0);
+  const inFlightRef = useRef(false);
 
-  const track = useCallback((filename: string) => {
+  const track = useCallback((filename: string, uploadStartedAt?: number) => {
+    if (!filename) return;
     seq.current += 1;
-    setUploads((prev) =>
-      [{ id: `up-${seq.current}`, filename, state: "queued" as const }, ...prev].slice(0, MAX_ITEMS),
-    );
+    const now = Date.now();
+    const item: TrackedUpload = {
+      id: `up-${seq.current}`,
+      filename,
+      state: "queued",
+      createdAt: now,
+      uploadStartedAt: uploadStartedAt ?? now,
+    };
+    setUploads((prev) => [item, ...prev].slice(0, MAX_ITEMS));
+  }, []);
+
+  const dismiss = useCallback((id: string) => {
+    setUploads((prev) => prev.filter((u) => u.id !== id));
   }, []);
 
   const clearFinished = useCallback(() => {
-    setUploads((prev) => prev.filter((u) => u.state === "queued" || u.state === "processing"));
+    setUploads((prev) => prev.filter((u) => !isTerminalTrackedState(u.state)));
   }, []);
 
   useEffect(() => {
@@ -70,44 +76,44 @@ export function IngestionTrackerProvider({ children }: { children: React.ReactNo
     let cancelled = false;
 
     async function pollOnce() {
-      const active = uploadsRef.current.filter(
-        (u) => u.state === "queued" || u.state === "processing",
-      );
+      if (inFlightRef.current) return;
+      const active = uploadsRef.current.filter((u) => !isTerminalTrackedState(u.state));
       if (active.length === 0) return;
-      for (const item of active) {
-        try {
-          const doc = await findDocument(item.filename, token!);
+      inFlightRef.current = true;
+      try {
+        const jobs = await fetchIngestionJobs(token!, { limit: 200 });
+        const linkedThisTick = new Set<string>();
+        for (const item of active) {
           if (cancelled) return;
-          if (!doc) continue; // still queued for the worker to pick up
-          const rows = await fetchDocumentFeatures([doc.id], token!);
-          if (cancelled) return;
-          const failedRow = rows.find((r) => r.status === "failed");
-          const busy = rows.some((r) => r.status === "pending" || r.status === "running");
-          let next: TrackedUpload;
-          if (failedRow) {
-            next = {
-              ...item,
-              state: "failed",
-              detail: failedRow.last_error ?? `${failedRow.feature} failed`,
-            };
-          } else if (doc.status === "active" && rows.length > 0 && !busy) {
-            next = { ...item, state: "ready" };
-          } else {
-            next = { ...item, state: "processing" };
+          const othersClaimed = new Set<string>(linkedThisTick);
+          for (const other of uploadsRef.current) {
+            if (other.id !== item.id && other.jobId) othersClaimed.add(other.jobId);
           }
-          if (next.state !== item.state || next.detail !== item.detail) {
-            setUploads((prev) => prev.map((u) => (u.id === item.id ? next : u)));
-            if (next.state === "ready" || next.state === "failed") {
-              void notifyIngestion(item.filename, next.state === "ready", next.detail);
+          try {
+            const next = await pollTrackedItem(item, jobs, othersClaimed, token!, {
+              fetchDocument: (id, t) => fetchDocument(id, t),
+              fetchFeatures: (ids, t) => fetchDocumentFeatures(ids, t),
+            });
+            if (cancelled) return;
+            if (next.jobId) linkedThisTick.add(next.jobId);
+            if (next.state !== item.state || next.detail !== item.detail || next.jobId !== item.jobId) {
+              setUploads((prev) => prev.map((u) => (u.id === item.id ? next : u)));
+              if (next.state === "ready" || next.state === "failed") {
+                void notifyIngestion(item.filename, next.state === "ready", next.detail);
+              }
             }
+          } catch {
+            // Transient poll errors keep the current state; per-item timeout bounds them.
           }
-        } catch {
-          // Transient poll errors (backend restart, tunnel drop) keep the current state; the next
-          // tick retries. Tracking is best-effort and must never crash the screen.
         }
+      } catch {
+        // Jobs list fetch failed transiently; retry on the next tick.
+      } finally {
+        inFlightRef.current = false;
       }
     }
 
+    void pollOnce();
     const id = setInterval(() => void pollOnce(), POLL_MS);
     return () => {
       cancelled = true;
@@ -116,7 +122,7 @@ export function IngestionTrackerProvider({ children }: { children: React.ReactNo
   }, [token]);
 
   return (
-    <TrackerContext.Provider value={{ uploads, track, clearFinished }}>
+    <TrackerContext.Provider value={{ uploads, track, dismiss, clearFinished }}>
       {children}
     </TrackerContext.Provider>
   );

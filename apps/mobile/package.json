@@ -36,7 +36,7 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "lint": "echo 'no eslint configured for mobile yet' && exit 0",
-    "test": "echo 'no tests for mobile yet (M1.3+)' && exit 0"
+    "test": "node scripts/run-tests.mjs"
   },
   "private": true
 }

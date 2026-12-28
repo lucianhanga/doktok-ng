@@ -442,9 +442,9 @@ Opened via `Insights → Knowledge Graph → Duplicates inbox`. Uses a dry-run p
 
 ## Step A KG hygiene (#1128, items 2–4)
 
-- **Person display names & `family_name`:** auto `display_name` is chosen by frequency votes plus
-  spelling consistency with `normalized_value` (an OCR typo mention like `Cortirlea` never overwrites
-  the established `Cotirlea`). `display_name_auto=false` (manual rename) is preserved permanently.
+- **Person display names & `family_name`:** auto `display_name` candidates must match canonical `normalized_value`'s clean token `sort_key`
+  exactly (#1142 — OCR spelling typos like `Cortirlea` can never compete); ranked by natural word order
+  then frequency votes. Name parts (`family_name` etc.) always derive from canonical `normalized_value` order. `display_name_auto=false` (manual rename) is preserved permanently.
   OCR letter-spaced runs (`H a n g a` → `Hanga`) collapse before name parsing; 1-letter surnames are
   never stored in `metadata.family_name` (fixes fake `'A'` surname groups from spaced OCR).
 - **Edge rules:**

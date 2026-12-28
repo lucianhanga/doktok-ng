@@ -337,30 +337,10 @@ def clean_person_label_text(label: str | None) -> str:
     return plain_label(s)
 
 
-def person_display_score(label: str, normalized_value: str) -> tuple[int, int, int, str]:
-    """Lower is better: (norm-mismatch count, cleanliness penalty, -word count, plain label)."""
-    clean_disp = plain_label(label).casefold()
-    norm_toks = _fold_alpha_tokens(normalized_value)
-    disp_toks = _fold_alpha_tokens(clean_disp)
-    mismatches = 0
-    if norm_toks:
-        # Match each candidate token against node identity tokens (exact or umlaut-folded prefix).
-        mismatches = sum(
-            1
-            for dt in disp_toks
-            if dt not in norm_toks
-            and not any(len(dt) == len(nt) and _lev1(dt, nt) for nt in norm_toks)
-        )
-    pen = label_cleanliness_key(clean_disp)[0]
-    return (mismatches, pen, -len(disp_toks), clean_disp)
-
-
-def _lev1(a: str, b: str) -> bool:
-    """True if strings differ by at most one substitution (same length)."""
-    if len(a) != len(b):
-        return False
-    diff = sum(1 for x, y in zip(a, b, strict=True) if x != y)
-    return diff <= 1
+def _eligible_person_candidates(normalized_value: str) -> tuple[CleanPersonName, str]:
+    """Canonical clean base from node identity + its canonical sort_key (eligibility gate)."""
+    base = clean_person_name(normalized_value, normalized_value)
+    return base, base.sort_key
 
 
 def choose_auto_person_display(
@@ -369,27 +349,55 @@ def choose_auto_person_display(
     incoming_display: str | None,
     normalized_value: str,
 ) -> tuple[str | None, dict[str, int]]:
-    """Pick frequency-backed, spelling-consistent auto display label + updated vote map."""
-    votes: dict[str, int] = {}
+    """Choose auto person display label (#1142, fixes #1128 label scoring).
+
+    Rules:
+    1. Eligible labels ONLY — after cleaning, a label's ``clean_person_name.sort_key`` must EQUAL
+       canonical ``normalized_value``'s clean ``sort_key``. OCR spelling typos (Cortirlea vs
+       Cotirlea, Gfegor vs Gregor) can NEVER compete with or override canonical spelling.
+    2. Among eligible labels (casing variants, same clean tokens), rank by:
+       (a) same natural word order as canonical node value first (never pick 'Cotarlea Magdalena'),
+       (b) highest frequency votes, (c) cleanliness penalty, (d) deterministic label string.
+    """
+    base, want_key = _eligible_person_candidates(normalized_value)
+    base_disp = clean_person_label_text(base.display_name or base.node_value)
+    base_norm_order = " ".join(_fold_alpha_tokens(base.node_value))
+
+    eligible_votes: dict[str, int] = {}
+
+    def _accum(label: str | None, weight: int = 1) -> None:
+        if not label:
+            return
+        lbl = clean_person_label_text(label)
+        if not lbl or clean_person_name(lbl, lbl).sort_key != want_key:
+            return  # spelling/token-set mismatch — never a display candidate
+        eligible_votes[lbl] = eligible_votes.get(lbl, 0) + weight
+
     if isinstance(votes_raw, dict):
         for k, v in votes_raw.items():
-            if isinstance(k, str) and k and isinstance(v, int) and v > 0:
-                votes[k] = v
-    inc = clean_person_label_text(incoming_display)
-    if inc:
-        votes[inc] = votes.get(inc, 0) + 1
-    if existing_display and existing_display not in votes:
-        # Credit an already-displayed clean label with 1 vote so it competes fairly.
-        ex_clean = clean_person_label_text(existing_display)
-        if ex_clean:
-            votes.setdefault(ex_clean, 1)
-    # Keep the vote map bounded to the 12 strongest labels.
-    top = sorted(votes.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+            if isinstance(k, str) and k and isinstance(v, (int, float)) and v > 0:
+                _accum(k, int(v))
+    _accum(incoming_display, 1)
+    _accum(existing_display, 0)  # credit 0 — added via setdefault below if missing and eligible
+    if existing_display:
+        ex_lbl = clean_person_label_text(existing_display)
+        if ex_lbl and clean_person_name(ex_lbl, ex_lbl).sort_key == want_key:
+            eligible_votes.setdefault(ex_lbl, 1)
+    if base_disp:
+        eligible_votes.setdefault(base_disp, 1)
+
+    # Bound vote map to top 12 AFTER eligibility filtering.
+    top = sorted(eligible_votes.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
     votes = dict(top)
+
+    def _rank(lbl: str) -> tuple[int, int, int, str]:
+        c = clean_person_name(lbl, lbl)
+        lbl_order = " ".join(_fold_alpha_tokens(" ".join(c.words)))
+        order_pen = 0 if lbl_order == base_norm_order else 1
+        pen = label_cleanliness_key(lbl)[0]
+        return (order_pen, -votes[lbl], pen, lbl)
+
     if not votes:
-        fallback = clean_person_label_text(normalized_value)
-        return (fallback or None), votes
-    best = min(
-        votes.keys(), key=lambda lbl: (person_display_score(lbl, normalized_value), -votes[lbl])
-    )
+        return (base_disp or None), ({base_disp: 1} if base_disp else {})
+    best = min(votes.keys(), key=_rank)
     return best, votes

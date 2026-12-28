@@ -103,7 +103,9 @@ def _person_display_and_meta_plan(
             None,  # votes already seeded above; do not auto-increment a synthetic mention
             e.normalized_value,
         )
-        clean_for_parts = clean_person_name(best_disp or e.normalized_value, best_disp)
+        # Name parts always derive from canonical node identity order — never from a display
+        # candidate whose words might be surname-first or inverted (#1142).
+        clean_for_parts = clean_person_name(e.normalized_value, e.normalized_value)
         clean_meta = person_name_metadata(clean_for_parts)
 
         new_meta = {

@@ -43,16 +43,32 @@ def test_collapse_ocr_spaced_letters_and_hanga_surname() -> None:
 def test_display_name_prefers_clean_normalized_spelling_over_ocr_typo() -> None:
     best1, votes = choose_auto_person_display(None, {}, "Viviana Cotirlea", "viviana cotirlea")
     assert best1 == "Viviana Cotirlea"
-    # A later single OCR typo mention must not overwrite clean frequent spelling
-    best2, votes2 = choose_auto_person_display(
-        best1, votes, "Viviana Cortirlea", "viviana cotirlea"
-    )
+    assert votes == {"Viviana Cotirlea": 1}
+    best2, _ = choose_auto_person_display(best1, votes, "Viviana Cortirlea", "viviana cotirlea")
     assert best2 == "Viviana Cotirlea"
-    # Parentheses / titles junk cleaned on incoming labels
     best3, _ = choose_auto_person_display(
         None, {}, "frau dr. med. Magdalena (Ioan) Cotirlea", "magdalena cotirlea"
     )
     assert best3 is not None and "(" not in best3 and "Dr" not in best3
+
+
+def test_prod_failure_strings_never_choose_typo_or_inverted_label() -> None:
+    def pick(disp: str | None, votes: dict[str, int], nv: str) -> str | None:
+        return choose_auto_person_display(disp, votes, None, nv)[0]
+
+    assert pick("Viviana Cortirlea", {}, "viviana cotirlea") == "Viviana Cotirlea"
+    assert pick("Gfegor Wimbauer", {"Gfegor Wimbauer": 5}, "gregor wimbauer") == "Gregor Wimbauer"
+    assert (
+        pick("Klaus Peter Rdhler", {"Klaus Peter Rdhler": 9}, "klaus-peter röhler")
+        == "Klaus Peter Röhler"
+    )
+    assert pick("Mahmogd Bares", {"Mahmogd Bares": 7}, "mahmood bares") == "Mahmood Bares"
+    # Even a high-vote inverted label must not override canonical natural order
+    inv = {"Cotarlea Magdalena": 20, "Magdalena Cotirlea": 1}
+    assert pick("Cotarlea Magdalena", inv, "magdalena cotirlea") == "Magdalena Cotirlea"
+    # High-vote typo labels never crowd out clean fallback in top-12 pruning
+    lots_of_typos = {f"Zypo {i:02d}": 50 for i in range(15)}
+    assert pick(None, lots_of_typos, "magdalena cotirlea") == "Magdalena Cotirlea"
 
 
 def test_employment_evidence_verdict_distinguishes_employer_customer_and_patient() -> None:

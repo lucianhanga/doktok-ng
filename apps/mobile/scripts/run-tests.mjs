@@ -30,5 +30,8 @@ const testFiles = fs
   .sort()
   .map((f) => path.join(testsDir, f));
 
-const run = spawnSync(process.execPath, ["--test", ...testFiles], { cwd: root, stdio: "inherit" });
+const run = spawnSync(process.execPath, ["--test", "--test-force-exit", ...testFiles], {
+  cwd: root,
+  stdio: "inherit",
+});
 process.exit(run.status ?? 1);

@@ -33,7 +33,7 @@ const navTheme: Theme = {
 };
 
 function Gate() {
-  const { status, signOut } = useAuth();
+  const { status, signOut, offlineWarning, retryConnection } = useAuth();
 
   if (status === "loading") {
     return (
@@ -46,6 +46,19 @@ function Gate() {
     return <LoginScreen />;
   }
   return (
+    <View style={styles.signedInRoot}>
+      {offlineWarning && (
+        <View style={styles.offlineBanner} accessibilityRole="alert">
+          <Text style={styles.offlineText}>backend unreachable — kept cached session</Text>
+          <TouchableOpacity
+            onPress={() => void retryConnection()}
+            accessibilityRole="button"
+            accessibilityLabel="retry connection"
+          >
+            <Text style={styles.offlineRetry}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      )}
     <NavigationContainer theme={navTheme}>
       <StatusBar style="light" />
       <Tab.Navigator
@@ -78,6 +91,7 @@ function Gate() {
         ))}
       </Tab.Navigator>
     </NavigationContainer>
+    </View>
   );
 }
 
@@ -100,6 +114,19 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  signedInRoot: { flex: 1, backgroundColor: colors.bg },
+  offlineBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: colors.surfaceAlt,
+    borderBottomColor: colors.warning,
+    borderBottomWidth: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  offlineText: { ...typeScale.small, color: colors.warning },
+  offlineRetry: { ...typeScale.small, color: colors.accent, fontWeight: "700" },
   signOut: { marginRight: spacing.md },
   signOutText: { ...typeScale.muted, color: colors.accent },
 });

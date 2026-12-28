@@ -38,6 +38,7 @@ export function DocumentsStack() {
         {({ route, navigation }) => (
           <DocumentDetailScreen
             id={route.params.id}
+            onBack={() => navigation.goBack()}
             onOpenPdf={(variant, version) =>
               navigation.navigate("PdfViewer", {
                 id: route.params.id,

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -11,12 +11,11 @@ import {
 } from "react-native";
 import Markdown from "react-native-markdown-display";
 import * as Sharing from "expo-sharing";
+import { useNavigation } from "@react-navigation/native";
 
 import { ApiError } from "../api/client";
 import { AuthImage } from "../components/AuthImage";
 
-// Make every markdown text node selectable (long-press -> copy) - this is how users copy text out
-// of a document until a proper content-search exists.
 const MD_RULES = {
   text: (
     node: { key: string; content: string },
@@ -53,10 +52,9 @@ import { TagChip } from "../components/TagChip";
 import { useAuth } from "../auth/AuthContext";
 import { shareVerifiedPdf } from "../pdf/pdfCache";
 import { legacyPdfCacheFs } from "../pdf/nativePdfCache";
+import { idleSlice, sliceFailed, sliceLoaded, type AsyncSlice } from "./detailState";
 import { colors, spacing, typeScale } from "../theme";
 
-// Document detail (#773): metadata header, Content/Entities/Activity/Notes tabs, page thumbnails,
-// open-PDF action (download + system share sheet). Spartan like the web card.
 type Tab = "content" | "entities" | "activity" | "notes";
 const TABS: { id: Tab; label: string }[] = [
   { id: "content", label: "Content" },
@@ -73,58 +71,112 @@ function docVersion(doc: DokDocument): string {
   );
 }
 
+function errorMessage(e: unknown, fallback: string): string {
+  return e instanceof ApiError || e instanceof Error ? e.message : fallback;
+}
+
 export function DocumentDetailScreen({
   id,
   onOpenPdf,
+  onBack,
 }: {
   id: string;
   onOpenPdf?: (variant: "original" | "normalized", version?: string | null) => void;
+  onBack?: () => void;
 }) {
+  const navigation = useNavigation();
   const { token } = useAuth();
   const [doc, setDoc] = useState<DokDocument | null>(null);
   const [tab, setTab] = useState<Tab>("content");
-  const [content, setContent] = useState<string | null>(null);
-  const [entities, setEntities] = useState<DocEntity[] | null>(null);
-  const [activity, setActivity] = useState<AuditEvent[] | null>(null);
+  const [contentSlice, setContentSlice] = useState<AsyncSlice<string>>(idleSlice);
+  const [entitiesSlice, setEntitiesSlice] = useState<AsyncSlice<DocEntity[]>>(idleSlice);
+  const [activitySlice, setActivitySlice] = useState<AsyncSlice<AuditEvent[]>>(idleSlice);
+  const [notesSlice, setNotesSlice] = useState<AsyncSlice<DocumentNote[]>>(idleSlice);
   const [docTags, setDocTags] = useState<DocumentTag[]>([]);
-  const [notes, setNotes] = useState<DocumentNote[] | null>(null);
   const [newNote, setNewNote] = useState("");
   const [noteBusy, setNoteBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [initialError, setInitialError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
 
-  useEffect(() => {
+  const loadDoc = useCallback(async () => {
     if (!token) return;
-    fetchDocument(id, token)
-      .then(setDoc)
-      .catch((e) => setError(e instanceof ApiError ? e.message : "failed to load document"));
-    fetchDocumentContent(id, token)
-      .then(setContent)
-      .catch(() => setContent(""));
-    fetchDocumentEntities(id, token)
-      .then(setEntities)
-      .catch(() => setEntities([]));
-    fetchDocumentActivity(id, token)
-      .then(setActivity)
-      .catch(() => setActivity([]));
-    fetchDocumentTags(id, token)
-      .then(setDocTags)
-      .catch(() => setDocTags([]));
-    listDocumentNotes(id, token)
-      .then(setNotes)
-      .catch(() => setNotes([]));
+    setInitialError(null);
+    try {
+      setDoc(await fetchDocument(id, token));
+    } catch (e) {
+      setInitialError(errorMessage(e, "failed to load document"));
+    }
   }, [id, token]);
+
+  const loadContent = useCallback(async () => {
+    if (!token) return;
+    setContentSlice((s) => ({ ...s, error: null }));
+    try {
+      setContentSlice(sliceLoaded(await fetchDocumentContent(id, token)));
+    } catch (e) {
+      setContentSlice((s) => sliceFailed(s, errorMessage(e, "failed to load content")));
+    }
+  }, [id, token]);
+
+  const loadEntities = useCallback(async () => {
+    if (!token) return;
+    setEntitiesSlice((s) => ({ ...s, error: null }));
+    try {
+      setEntitiesSlice(sliceLoaded(await fetchDocumentEntities(id, token)));
+    } catch (e) {
+      setEntitiesSlice((s) => sliceFailed(s, errorMessage(e, "failed to load entities")));
+    }
+  }, [id, token]);
+
+  const loadActivity = useCallback(async () => {
+    if (!token) return;
+    setActivitySlice((s) => ({ ...s, error: null }));
+    try {
+      setActivitySlice(sliceLoaded(await fetchDocumentActivity(id, token)));
+    } catch (e) {
+      setActivitySlice((s) => sliceFailed(s, errorMessage(e, "failed to load activity")));
+    }
+  }, [id, token]);
+
+  const loadNotes = useCallback(async () => {
+    if (!token) return;
+    setNotesSlice((s) => ({ ...s, error: null }));
+    try {
+      setNotesSlice(sliceLoaded(await listDocumentNotes(id, token)));
+    } catch (e) {
+      setNotesSlice((s) => sliceFailed(s, errorMessage(e, "failed to load notes")));
+    }
+  }, [id, token]);
+
+  const loadAll = useCallback(() => {
+    void loadDoc();
+    void loadContent();
+    void loadEntities();
+    void loadActivity();
+    void loadNotes();
+    if (token) {
+      fetchDocumentTags(id, token)
+        .then(setDocTags)
+        .catch(() => setDocTags([]));
+    }
+  }, [id, token, loadDoc, loadContent, loadEntities, loadActivity, loadNotes]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
 
   async function addNote() {
     const body = newNote.trim();
     if (!body || !token || noteBusy) return;
     setNoteBusy(true);
+    setActionError(null);
     try {
       const note = await addDocumentNote(id, body, token);
-      setNotes((prev) => [note, ...(prev ?? [])]);
+      setNotesSlice((s) => ({ ...s, data: [note, ...(s.data ?? [])] }));
       setNewNote("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "failed to add the note");
+      setActionError(errorMessage(e, "failed to add the note"));
     } finally {
       setNoteBusy(false);
     }
@@ -139,10 +191,13 @@ export function DocumentDetailScreen({
         style: "destructive",
         onPress: () => {
           void deleteDocumentNote(id, note.id, token)
-            .then(() => setNotes((prev) => (prev ?? []).filter((n) => n.id !== note.id)))
-            .catch((e) =>
-              setError(e instanceof Error ? e.message : "failed to delete the note"),
-            );
+            .then(() =>
+              setNotesSlice((s) => ({
+                ...s,
+                data: (s.data ?? []).filter((n) => n.id !== note.id),
+              })),
+            )
+            .catch((e) => setActionError(errorMessage(e, "failed to delete the note")));
         },
       },
     ]);
@@ -151,6 +206,7 @@ export function DocumentDetailScreen({
   async function sharePdf(variant: "original" | "normalized") {
     if (!token || !doc) return;
     setSharing(true);
+    setActionError(null);
     try {
       await shareVerifiedPdf(
         legacyPdfCacheFs,
@@ -165,18 +221,38 @@ export function DocumentDetailScreen({
         },
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "could not open the PDF");
+      setActionError(errorMessage(e, "could not open the PDF"));
     } finally {
       setSharing(false);
     }
   }
 
-  if (error) {
+  const goBack = () => (onBack ? onBack() : navigation.goBack());
+
+  if (initialError && !doc) {
     return (
       <View style={styles.center}>
         <Text style={styles.error} role="alert">
-          {error}
+          {initialError}
         </Text>
+        <View style={styles.initialButtons}>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={loadAll}
+            accessibilityRole="button"
+            accessibilityLabel="retry loading document"
+          >
+            <Text style={styles.retryBtnText}>Retry</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.retryBtn, styles.backBtn]}
+            onPress={goBack}
+            accessibilityRole="button"
+            accessibilityLabel="go back"
+          >
+            <Text style={styles.retryBtnText}>Back</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     );
   }
@@ -189,9 +265,37 @@ export function DocumentDetailScreen({
   }
 
   const pageCount = (doc.metadata?.page_count as number | undefined) ?? 0;
+  const { data: content, error: contentError } = contentSlice;
+  const { data: entities, error: entitiesError } = entitiesSlice;
+  const { data: activity, error: activityError } = activitySlice;
+  const { data: notes, error: notesError } = notesSlice;
+
+  const renderErrorWithRetry = (msg: string, onRetry: () => void, label: string) => (
+    <View style={styles.tabErrorBox} accessibilityRole="alert">
+      <Text style={styles.tabErrorText}>{msg}</Text>
+      <TouchableOpacity onPress={onRetry} accessibilityRole="button" accessibilityLabel={label}>
+        <Text style={styles.retryLink}>Retry</Text>
+      </TouchableOpacity>
+    </View>
+  );
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: spacing.xl }}>
+      {actionError && (
+        <View style={styles.actionBanner} accessibilityRole="alert">
+          <Text style={styles.actionBannerText} selectable>
+            {actionError}
+          </Text>
+          <TouchableOpacity
+            onPress={() => setActionError(null)}
+            accessibilityRole="button"
+            accessibilityLabel="dismiss error"
+          >
+            <Text style={styles.retryLink}>dismiss</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       <View style={styles.header}>
         <Text style={typeScale.title} numberOfLines={2}>
           {doc.title || doc.original_filename}
@@ -259,51 +363,66 @@ export function DocumentDetailScreen({
         ))}
       </View>
 
-      {tab === "content" &&
-        (content === null ? (
-          <ActivityIndicator color={colors.accent} style={styles.sectionSpinner} />
-        ) : content === "" ? (
-          <Text style={typeScale.muted}>no extracted content yet</Text>
-        ) : (
-          <Markdown
-            style={{ body: styles.md, heading3: styles.mdH, code_inline: styles.mdCode, fence: styles.mdCode }}
-            rules={MD_RULES}
-          >
-            {content}
-          </Markdown>
-        ))}
+      {tab === "content" && (
+        <View>
+          {contentError &&
+            renderErrorWithRetry(contentError, () => void loadContent(), "retry content")}
+          {!contentError && content === null ? (
+            <ActivityIndicator color={colors.accent} style={styles.sectionSpinner} />
+          ) : content !== null && content !== "" ? (
+            <Markdown
+              style={{ body: styles.md, heading3: styles.mdH, code_inline: styles.mdCode, fence: styles.mdCode }}
+              rules={MD_RULES}
+            >
+              {content}
+            </Markdown>
+          ) : !contentError && content === "" ? (
+            <Text style={typeScale.muted}>no extracted content yet</Text>
+          ) : null}
+        </View>
+      )}
 
-      {tab === "entities" &&
-        (entities === null ? (
-          <ActivityIndicator color={colors.accent} style={styles.sectionSpinner} />
-        ) : entities.length === 0 ? (
-          <Text style={typeScale.muted}>no entities extracted</Text>
-        ) : (
-          entities.map((e, i) => (
-            <View key={`${e.entity_type}-${e.normalized_value}-${i}`} style={styles.listRow}>
-              <Text style={typeScale.body}>{e.normalized_value ?? "?"}</Text>
-              <Text style={typeScale.small}>
-                {e.entity_type} · {e.frequency}×
-              </Text>
-            </View>
-          ))
-        ))}
+      {tab === "entities" && (
+        <View>
+          {entitiesError &&
+            renderErrorWithRetry(entitiesError, () => void loadEntities(), "retry entities")}
+          {!entitiesError && entities === null ? (
+            <ActivityIndicator color={colors.accent} style={styles.sectionSpinner} />
+          ) : entities && entities.length > 0 ? (
+            entities.map((e, i) => (
+              <View key={`${e.entity_type}-${e.normalized_value}-${i}`} style={styles.listRow}>
+                <Text style={typeScale.body}>{e.normalized_value ?? "?"}</Text>
+                <Text style={typeScale.small}>
+                  {e.entity_type} · {e.frequency}×
+                </Text>
+              </View>
+            ))
+          ) : !entitiesError && entities ? (
+            <Text style={typeScale.muted}>no entities extracted</Text>
+          ) : null}
+        </View>
+      )}
 
-      {tab === "activity" &&
-        (activity === null ? (
-          <ActivityIndicator color={colors.accent} style={styles.sectionSpinner} />
-        ) : activity.length === 0 ? (
-          <Text style={typeScale.muted}>no activity yet</Text>
-        ) : (
-          activity.map((ev) => (
-            <View key={ev.id} style={styles.listRow}>
-              <Text style={typeScale.body}>{ev.description || ev.event_type}</Text>
-              <Text style={typeScale.small}>
-                {new Date(ev.timestamp).toLocaleString()} · {ev.actor}
-              </Text>
-            </View>
-          ))
-        ))}
+      {tab === "activity" && (
+        <View>
+          {activityError &&
+            renderErrorWithRetry(activityError, () => void loadActivity(), "retry activity")}
+          {!activityError && activity === null ? (
+            <ActivityIndicator color={colors.accent} style={styles.sectionSpinner} />
+          ) : activity && activity.length > 0 ? (
+            activity.map((ev) => (
+              <View key={ev.id} style={styles.listRow}>
+                <Text style={typeScale.body}>{ev.description || ev.event_type}</Text>
+                <Text style={typeScale.small}>
+                  {new Date(ev.timestamp).toLocaleString()} · {ev.actor}
+                </Text>
+              </View>
+            ))
+          ) : !activityError && activity ? (
+            <Text style={typeScale.muted}>no activity yet</Text>
+          ) : null}
+        </View>
+      )}
 
       {tab === "notes" && (
         <View>
@@ -324,11 +443,10 @@ export function DocumentDetailScreen({
               <Text style={styles.noteBtnText}>{noteBusy ? "adding…" : "add"}</Text>
             </TouchableOpacity>
           </View>
-          {notes === null ? (
+          {notesError && renderErrorWithRetry(notesError, () => void loadNotes(), "retry notes")}
+          {!notesError && notes === null ? (
             <ActivityIndicator color={colors.accent} style={styles.sectionSpinner} />
-          ) : notes.length === 0 ? (
-            <Text style={[typeScale.muted, styles.notesEmpty]}>no notes yet</Text>
-          ) : (
+          ) : notes && notes.length > 0 ? (
             notes.map((n) => (
               <TouchableOpacity
                 key={n.id}
@@ -344,7 +462,9 @@ export function DocumentDetailScreen({
                 </Text>
               </TouchableOpacity>
             ))
-          )}
+          ) : !notesError && notes ? (
+            <Text style={[typeScale.muted, styles.notesEmpty]}>no notes yet</Text>
+          ) : null}
         </View>
       )}
     </ScrollView>
@@ -353,8 +473,51 @@ export function DocumentDetailScreen({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
-  center: { flex: 1, backgroundColor: colors.bg, alignItems: "center", justifyContent: "center" },
-  error: { color: colors.danger, padding: spacing.xl, textAlign: "center" },
+  center: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: spacing.xl,
+  },
+  error: { color: colors.danger, padding: spacing.md, textAlign: "center" },
+  initialButtons: { flexDirection: "row", gap: spacing.md, marginTop: spacing.lg },
+  retryBtn: {
+    backgroundColor: colors.surfaceAlt,
+    borderColor: colors.accent,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
+  backBtn: { borderColor: colors.borderStrong },
+  retryBtnText: { ...typeScale.body, color: colors.accent },
+  actionBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderColor: colors.danger,
+    borderWidth: 1,
+    borderRadius: 8,
+    margin: spacing.md,
+    marginBottom: 0,
+    padding: spacing.sm + 2,
+  },
+  actionBannerText: { ...typeScale.small, color: colors.danger, flex: 1 },
+  tabErrorBox: {
+    marginHorizontal: spacing.md,
+    marginTop: spacing.md,
+    padding: spacing.md,
+    borderColor: colors.danger,
+    borderWidth: 1,
+    borderRadius: 8,
+    alignItems: "center",
+    gap: spacing.sm,
+  },
+  tabErrorText: { ...typeScale.body, color: colors.danger, textAlign: "center" },
+  retryLink: { ...typeScale.small, color: colors.accent, fontWeight: "700" },
   header: { padding: spacing.md, borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
   badge: { ...typeScale.small, fontWeight: "700", textTransform: "uppercase", marginTop: spacing.xs },
   tagsRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginTop: spacing.sm },

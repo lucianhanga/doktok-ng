@@ -24,6 +24,7 @@ from doktok_core.chat.pipeline_common import (
     build_ranking,
     citations_for_answer,
     drain_answer,
+    ensure_graph_provenance_hits,
     format_history_labeled,
     get_usage,
     merge_candidate_hits,
@@ -186,8 +187,8 @@ def run_quick_stream(
         groups.append(fts_hits)
         weights.append(1.0)
     merged = merge_candidate_hits(groups, weights=weights, cap=max(36, limit * 4))
-    hits = merged[:limit]
     triples = list(g_res.triples)
+    hits = ensure_graph_provenance_hits(merged[:limit], triples)
     relevance = relevance_map(hits)
     ranking = build_ranking(hits, merged, relevance)
 

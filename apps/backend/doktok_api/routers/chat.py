@@ -203,6 +203,8 @@ def _try_document_aggregate(
             return res.operation == "group_count" or bool(res.items)
 
         result = execute_aggregate(plan, runner, **exec_kwargs)
+        if plan.operation == "count" and plan.entity and result.total_count <= 0:
+            return None
         if plan.operation != "count" and not _has_hits(result):
             if plan.date_from or plan.date_to:
                 plan = plan.model_copy(update={"date_from": None, "date_to": None})

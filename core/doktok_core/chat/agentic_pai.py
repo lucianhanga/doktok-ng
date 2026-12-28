@@ -77,6 +77,26 @@ _CITATION_RE = re.compile(r"\[(\d+)\]")
 _LOCAL_LINE_RE = re.compile(r"^\[(\d+)\]\s+(.+)$", re.MULTILINE)
 _NUMERIC_TOOLS = {"count_documents", "query_documents", "aggregate_transactions", "corpus_stats"}
 _STOP = object()
+_OUT_Q_MAXSIZE = 2000
+_DROPPABLE_EVENT_TYPES = frozenset({"reasoning", "step_progress"})
+
+
+def _enqueue_nonblocking(out_q: queue.Queue[object], item: object) -> None:
+    """Never block the producer (asyncio loop thread) on a full queue."""
+    if getattr(item, "type", None) in _DROPPABLE_EVENT_TYPES:
+        with contextlib.suppress(queue.Full):
+            out_q.put_nowait(item)
+        return
+    for _ in range(8):
+        try:
+            out_q.put_nowait(item)
+            return
+        except queue.Full:
+            try:
+                out_q.get_nowait()
+            except queue.Empty:
+                continue
+
 
 _BASE_INSTRUCTIONS = (
     "You are DokTok, a careful research assistant for the user's own document corpus and "
@@ -343,9 +363,12 @@ async def _drive(
     budget: AgenticBudget,
     answer_language: str | None = None,
     extra_context: str = "",
+    cancel_event: threading.Event | None = None,
 ) -> None:
     def emit(ev: ChatEvent) -> None:
-        out_q.put(ev)
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        _enqueue_nonblocking(out_q, ev)
 
     t0 = time.monotonic()
     deps = _Deps(
@@ -714,15 +737,21 @@ def _run_async_thread(
         pass
     except Exception:
         logger.exception("agentic-pai worker thread crashed")
-        if not state["done_flag"].get("done"):
-            out_q.put(ChatEvent(type="error", message="Agentic run failed."))
+        cancel_event = kwargs.get("cancel_event")
+        cancelled = cancel_event is not None and cancel_event.is_set()
+        if not state["done_flag"].get("done") and not cancelled:
+            _enqueue_nonblocking(out_q, ChatEvent(type="error", message="Agentic run failed."))
             from doktok_core.chat.language import refusal_for_language as _rfl
 
-            out_q.put(ChatEvent(type="token", delta=_rfl(kwargs.get("answer_language"))))
-            out_q.put(ChatEvent(type="metrics", metrics=TurnMetrics(estimated=True)))
-            out_q.put(ChatEvent(type="done", grounded=False))
+            _enqueue_nonblocking(
+                out_q, ChatEvent(type="token", delta=_rfl(kwargs.get("answer_language")))
+            )
+            _enqueue_nonblocking(
+                out_q, ChatEvent(type="metrics", metrics=TurnMetrics(estimated=True))
+            )
+            _enqueue_nonblocking(out_q, ChatEvent(type="done", grounded=False))
     finally:
-        out_q.put(_STOP)
+        _enqueue_nonblocking(out_q, _STOP)
         with contextlib.suppress(Exception):
             loop.close()
 
@@ -749,8 +778,9 @@ def run_agentic_pai_stream(
     Main ``token`` events carry ONLY the final accepted answer (once). Closing the generator on
     client disconnect cancels the asyncio task, aborting in-flight model/tool HTTP requests.
     """
-    out_q: queue.Queue[object] = queue.Queue(maxsize=2000)
-    state: dict[str, Any] = {"done_flag": {}}
+    out_q: queue.Queue[object] = queue.Queue(maxsize=_OUT_Q_MAXSIZE)
+    cancel_event = threading.Event()
+    state: dict[str, Any] = {"done_flag": {}, "cancel_event": cancel_event}
     kwargs: dict[str, Any] = {
         "tenant_id": tenant_id,
         "question": question,
@@ -766,6 +796,7 @@ def run_agentic_pai_stream(
         "budget": budget or AgenticBudget(),
         "answer_language": answer_language,
         "extra_context": extra_context,
+        "cancel_event": cancel_event,
     }
     th = threading.Thread(
         target=_run_async_thread, args=(out_q, state, kwargs), daemon=True, name="agentic-pai"
@@ -779,6 +810,7 @@ def run_agentic_pai_stream(
             if isinstance(item, ChatEvent):
                 yield item
     finally:
+        cancel_event.set()
         if not state["done_flag"].get("done"):
             lp = state.get("loop")
             task = state.get("task")

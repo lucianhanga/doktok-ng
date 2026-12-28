@@ -45,6 +45,11 @@ from doktok_core.tools.web_search import InternetSearchTool, WebSearchHit
 logger = logging.getLogger("doktok.tools.library")
 
 
+def _escape_text_brackets(text: str) -> str:
+    """Neutralize numeric citation-like brackets in raw text so renumbering never rewrites them."""
+    return re.sub(r"\[(\d+(?:\s*,\s*\d+)*)\]", r"(\1)", text)
+
+
 class _NoArgs(BaseModel):
     pass
 
@@ -138,7 +143,9 @@ class QueryDocumentsArgs(BaseModel):
         default_factory=list, max_length=12, description="Ancillary title terms to exclude."
     )
     entity: str | None = Field(default=None, description="Person/org name filter.")
-    entity_role: str = Field(default="person", description="person/owner/holder vs mention/org.")
+    entity_role: str = Field(
+        default="mention", description="mention (default, untyped) vs person/owner/holder or org."
+    )
     date_from: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     date_to: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     category: str | None = None
@@ -237,6 +244,7 @@ class QueryDocumentsTool:
             "candidates_unverified": result.candidates_unverified,
             "all_candidates_checked": result.all_candidates_checked,
             "rolled_back_steps": result.rolled_back_steps,
+            "note_codes": result.note_codes,
         }
         citations = format_aggregate_answer(plan, result, "en").citations
         return ToolResult(tool=self.name, summary=summary, data=data, citations=citations, ok=True)
@@ -310,7 +318,9 @@ class RetrievePassagesTool:
                 )
                 for i, h in enumerate(hits)
             ]
-            summary = "\n".join(f"[{i + 1}] {h.snippet}" for i, h in enumerate(hits))
+            summary = "\n".join(
+                f"[{i + 1}] {_escape_text_brackets(h.snippet)}" for i, h in enumerate(hits)
+            )
             return ToolResult(
                 self.name, summary=summary, data={"count": len(hits)}, citations=citations
             )
@@ -352,7 +362,7 @@ class RetrievePassagesTool:
         ]
         lines = []
         for i, h in enumerate(hits):
-            body = re.sub(r"\[(\d+)\]", r"(\1)", (h.text or h.snippet)[:900])
+            body = _escape_text_brackets((h.text or h.snippet)[:900])
             src = h.original_filename or h.title or h.document_id
             pg = f", p.{h.page_start}" if h.page_start else ""
             lines.append(f"[{i + 1}] ({src}{pg}, id={h.document_id}) {body}")
@@ -431,7 +441,10 @@ class GraphLookupTool:
         retrieval = self._graph.retrieve(tenant_id, args.question, limit=args.limit)
         if not retrieval.hits and not retrieval.triples:
             return ToolResult(self.name, summary="No relationships found in the knowledge graph.")
-        triples = [f"{t.subject} {t.predicate} {t.object}" for t in retrieval.triples]
+        triples = [
+            _escape_text_brackets(f"{t.subject} {t.predicate} {t.object}")
+            for t in retrieval.triples
+        ]
         citations = [
             Citation(
                 index=i + 1,
@@ -450,7 +463,9 @@ class GraphLookupTool:
         if triples:
             parts.append("Relationships:\n" + "\n".join(triples))
         if citations:
-            parts.append("\n".join(f"[{c.index}] {c.snippet}" for c in citations))
+            parts.append(
+                "\n".join(f"[{c.index}] {_escape_text_brackets(c.snippet)}" for c in citations)
+            )
         return ToolResult(
             self.name,
             summary="\n\n".join(parts),
@@ -611,16 +626,20 @@ class ReadDocumentPagesTool:
         actual_end = actual_start
         total = 0
         for n, body in chosen:
-            block = f"## Page {n}\n{body}\n"
+            block = f"## Page {n}\n{_escape_text_brackets(body)}\n"
             if total >= args.max_chars:
                 break
             blocks.append(block)
             actual_end = n
             total += len(block)
-        text = "\n".join(blocks)[: args.max_chars]
+        text = "\n".join(blocks)
+        snippet_text = text[:300]
+        summary = f"Read pages from document [1] (pages {actual_start}-{actual_end}):\n{text}"[
+            : args.max_chars
+        ]
         return ToolResult(
             tool=self.name,
-            summary=text,
+            summary=summary,
             data={"page_start": actual_start, "page_end": actual_end},
             citations=[
                 Citation(
@@ -631,7 +650,7 @@ class ReadDocumentPagesTool:
                     title=doc.title,
                     page_start=actual_start,
                     page_end=actual_end,
-                    snippet=text[:300],
+                    snippet=snippet_text,
                     source_kind="document",
                 )
             ],

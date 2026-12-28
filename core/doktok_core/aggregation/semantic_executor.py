@@ -9,9 +9,11 @@ that collapse a non-empty snapshot to zero roll back to the prior snapshot.
 from __future__ import annotations
 
 import json
+import threading
 from collections import Counter
 from collections.abc import Sequence
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, cast
 
 from doktok_core.aggregation.query_executor import (
     AggregateDocItem,
@@ -116,7 +118,7 @@ def _after_cursor(
 
 
 def _verified_groups(
-    items: list[AggregateDocItem], group_by: str
+    items: list[AggregateDocItem], group_by: str, time_field: str = "document_date"
 ) -> tuple[list[tuple[str, int]], int]:
     counter: Counter[str] = Counter()
     null_n = 0
@@ -126,7 +128,7 @@ def _verified_groups(
         elif group_by == "category":
             names = {n.strip() for n in it.category_names if n and n.strip()}
         else:
-            dval = it.document_date
+            dval = it.created_at if time_field == "created_at" else it.document_date
             if dval is None:
                 null_n += 1
                 continue
@@ -176,6 +178,34 @@ def _parse_keep_ids(raw: object, batch_ids: set[str]) -> set[str] | None:
     return set(keep) & batch_ids
 
 
+@dataclass
+class _TierBPlanCache:
+    initialized: bool = False
+    candidates: list[AggregateDocItem] = field(default_factory=list)
+    by_id: dict[str, AggregateDocItem] = field(default_factory=dict)
+    snapshots: list[list[str]] = field(default_factory=list)
+    base_filter_steps: list[dict[str, Any]] = field(default_factory=list)
+    rolled_back: list[str] = field(default_factory=list)
+    base_assumptions: list[str] = field(default_factory=list)
+    base_note_codes: list[str] = field(default_factory=list)
+    next_batch_idx: int = 0
+    kept_ids: set[str] = field(default_factory=set)
+    checked_ids: set[str] = field(default_factory=set)
+    failed_batches: int = 0
+
+
+_CACHE_ATTACH_LOCK = threading.Lock()
+
+
+def _budget_cache_for(budget: JudgeCallBudget) -> dict[tuple[str, str], _TierBPlanCache]:
+    with _CACHE_ATTACH_LOCK:
+        cache = budget.__dict__.get("verified_cache")
+        if not isinstance(cache, dict):
+            cache = {}
+            budget.__dict__["verified_cache"] = cache
+        return cast(dict[tuple[str, str], _TierBPlanCache], cache)
+
+
 def execute_semantic_aggregate(
     plan: AggregatePlan,
     query_runner: QueryRunner,
@@ -188,117 +218,141 @@ def execute_semantic_aggregate(
     judge_budget: JudgeCallBudget | None = None,
 ) -> AggregateResult:
     cap = max(1, min(5000, int(candidate_cap)))
-    extra_assumptions: list[str] = []
-    w = _build_where(tenant_id, plan, query_runner, extra_assumptions)
+    budget = judge_budget if judge_budget is not None else get_active_judge_budget()
+    use_cache = budget is not None
 
-    count_row = query_runner(
-        f"SELECT COUNT(DISTINCT d.id) AS n FROM documents d WHERE {w.sql}", w.params
-    )
-    sql_total = int(count_row[0]["n"]) if count_row else 0
+    non_cursor_plan = plan.model_copy(update={"cursor": None, "offset": 0})
+    cache_key = (tenant_id, non_cursor_plan.model_dump_json())
+    if use_cache and budget is not None:
+        shared_cache = _budget_cache_for(budget)
+        entry = shared_cache.get(cache_key)
+        if entry is None:
+            entry = _TierBPlanCache()
+            shared_cache[cache_key] = entry
+    else:
+        entry = _TierBPlanCache()
 
-    cand_plan = plan.model_copy(update={"cursor": None, "offset": 0})
-    fetched = _fetch_page(cand_plan, w, query_runner, cap)
-    by_id: dict[str, AggregateDocItem] = {}
-    for it in fetched:
-        if it.document_id not in by_id:
-            by_id[it.document_id] = it
-    candidates = list(by_id.values())
-
-    snapshots: list[list[str]] = [[it.document_id for it in candidates]]
-    labels: list[str] = ["sql_non_semantic_candidates"]
-    filter_steps: list[dict[str, Any]] = [
-        {
-            "label": "sql_non_semantic_candidates",
-            "size": len(candidates),
-            "sql_total": sql_total,
-            "snapshot_sizes": [len(snapshots[0])],
-            "rolled_back": False,
-        }
-    ]
-    rolled_back: list[str] = []
-    if sql_total > cap:
-        extra_assumptions.append(
-            f"Wide candidate snapshot capped at {cap} of {sql_total} SQL-matching documents"
-        )
-
-    # Deterministic title-kind narrowing step (DFA narrowing) with rollback on zero-collapse.
-    # Skipped for extremum: SQL prefilter is broadened to chunk FTS for Tier B extremum so the
-    # semantic judge can compare topical letters whose titles omit the kind word.
-    if plan.operation != "extremum" and w.type_terms and candidates:
-        before_ids = [it.document_id for it in candidates]
-        narrowed_items = [it for it in candidates if _matches_kind_title(it, w.type_terms)]
-        narrowed_ids = [it.document_id for it in narrowed_items]
-        if apply_reversible_step(
-            snapshots, labels, "title_kind_narrowing", before_ids, narrowed_ids
-        ):
-            candidates = narrowed_items
-            filter_steps.append(
-                {
-                    "label": "title_kind_narrowing",
-                    "before": len(before_ids),
-                    "after": len(candidates),
-                    "rolled_back": False,
-                    "snapshot_sizes": [len(s) for s in snapshots],
-                }
-            )
-        else:
-            rolled_back.append("title_kind_narrowing")
-            filter_steps.append(
-                {
-                    "label": "title_kind_narrowing",
-                    "before": len(before_ids),
-                    "after": 0,
-                    "rolled_back": True,
-                    "snapshot_sizes": [len(s) for s in snapshots],
-                }
-            )
-
-    candidates_total = len(candidates)
     batch_size = max(1, min(100, int(judge_batch_size)))
     max_calls = max(0, int(judge_max_calls))
-    batches = [candidates[i : i + batch_size] for i in range(0, candidates_total, batch_size)]
 
-    checked_ids: set[str] = set()
-    kept_ids: set[str] = set()
-    failed_batches = 0
+    if not entry.initialized:
+        extra_assumptions: list[str] = []
+        w = _build_where(tenant_id, plan, query_runner, extra_assumptions)
+        base_note_codes: list[str] = []
+        if w.entity_unresolved:
+            base_note_codes.append("entity_not_resolved")
+
+        count_row = query_runner(
+            f"SELECT COUNT(DISTINCT d.id) AS n FROM documents d WHERE {w.sql}", w.params
+        )
+        sql_total = int(count_row[0]["n"]) if count_row else 0
+
+        fetched = _fetch_page(non_cursor_plan, w, query_runner, cap)
+        by_id: dict[str, AggregateDocItem] = {}
+        for it in fetched:
+            if it.document_id not in by_id:
+                by_id[it.document_id] = it
+        candidates = list(by_id.values())
+
+        snapshots: list[list[str]] = [[it.document_id for it in candidates]]
+        labels: list[str] = ["sql_non_semantic_candidates"]
+        filter_steps: list[dict[str, Any]] = [
+            {
+                "label": "sql_non_semantic_candidates",
+                "size": len(candidates),
+                "sql_total": sql_total,
+                "snapshot_sizes": [len(snapshots[0])],
+                "rolled_back": False,
+            }
+        ]
+        rolled_back: list[str] = []
+        if sql_total > cap:
+            extra_assumptions.append(
+                f"Wide candidate snapshot capped at {cap} of {sql_total} SQL-matching documents"
+            )
+
+        if plan.operation != "extremum" and w.type_terms and candidates:
+            before_ids = [it.document_id for it in candidates]
+            narrowed_items = [it for it in candidates if _matches_kind_title(it, w.type_terms)]
+            narrowed_ids = [it.document_id for it in narrowed_items]
+            if apply_reversible_step(
+                snapshots, labels, "title_kind_narrowing", before_ids, narrowed_ids
+            ):
+                candidates = narrowed_items
+                filter_steps.append(
+                    {
+                        "label": "title_kind_narrowing",
+                        "before": len(before_ids),
+                        "after": len(candidates),
+                        "rolled_back": False,
+                        "snapshot_sizes": [len(s) for s in snapshots],
+                    }
+                )
+            else:
+                rolled_back.append("title_kind_narrowing")
+                filter_steps.append(
+                    {
+                        "label": "title_kind_narrowing",
+                        "before": len(before_ids),
+                        "after": 0,
+                        "rolled_back": True,
+                        "snapshot_sizes": [len(s) for s in snapshots],
+                    }
+                )
+
+        entry.candidates = candidates
+        entry.by_id = {it.document_id: it for it in candidates}
+        entry.snapshots = snapshots
+        entry.base_filter_steps = filter_steps
+        entry.rolled_back = rolled_back
+        entry.base_assumptions = extra_assumptions
+        entry.base_note_codes = base_note_codes
+        entry.initialized = True
+
+    candidates_total = len(entry.candidates)
+    batches = [entry.candidates[i : i + batch_size] for i in range(0, candidates_total, batch_size)]
+
     calls_made = 0
-    budget = judge_budget if judge_budget is not None else get_active_judge_budget()
-    for batch in batches:
+    while entry.next_batch_idx < len(batches):
         if calls_made >= max_calls:
             break
         if budget is not None and not budget.consume(1):
             break
+        idx = entry.next_batch_idx
+        batch = batches[idx]
+        entry.next_batch_idx = idx + 1
         batch_ids = {it.document_id for it in batch}
         calls_made += 1
         try:
-            raw = judge(build_judge_prompt(plan, batch))
+            raw = judge(build_judge_prompt(non_cursor_plan, batch))
             valid = _parse_keep_ids(raw, batch_ids)
         except Exception:  # noqa: BLE001 - judge provider failure marks batch unverified
             valid = None
         if valid is None:
-            failed_batches += 1
+            entry.failed_batches += 1
             continue
-        checked_ids.update(batch_ids)
-        kept_ids.update(valid)
+        entry.checked_ids.update(batch_ids)
+        entry.kept_ids.update(valid)
 
-    filter_steps.append(
+    filter_steps = [
+        *entry.base_filter_steps,
         {
             "label": "budgeted_judge",
             "batches_total": len(batches),
             "judge_calls_made": calls_made,
-            "failed_batches": failed_batches,
-            "candidates_checked": len(checked_ids),
+            "failed_batches": entry.failed_batches,
+            "candidates_checked": len(entry.checked_ids),
             "candidates_total": candidates_total,
-        }
-    )
+        },
+    ]
 
-    candidates_checked = len(checked_ids)
+    candidates_checked = len(entry.checked_ids)
     candidates_unverified = max(0, candidates_total - candidates_checked)
-    all_checked = candidates_checked == candidates_total
+    all_checked = candidates_checked == candidates_total and entry.next_batch_idx >= len(batches)
 
-    verified_items = _verified_sort([by_id[did] for did in kept_ids if did in by_id], plan)
-    verified_ids = {it.document_id for it in verified_items}
-    total_verified = len(verified_ids)
+    by_id = entry.by_id
+    verified_items = _verified_sort([by_id[did] for did in entry.kept_ids if did in by_id], plan)
+    total_verified = len(verified_items)
 
     null_date_count = sum(
         1
@@ -307,12 +361,16 @@ def execute_semantic_aggregate(
     )
     group_counts: list[tuple[str, int]] = []
     null_group_count = 0
+    extra_assumptions = list(entry.base_assumptions)
+    note_codes = list(entry.base_note_codes)
 
     has_more = False
     next_cursor: str | None = None
     page_items: list[AggregateDocItem] = []
     if plan.operation == "group_count":
-        group_counts, null_group_count = _verified_groups(verified_items, plan.group_by or "person")
+        group_counts, null_group_count = _verified_groups(
+            verified_items, plan.group_by or "person", time_field=plan.time_field
+        )
     elif plan.operation == "count":
         page_items = verified_items[: min(plan.limit, 30)]
     else:
@@ -322,10 +380,25 @@ def execute_semantic_aggregate(
         else:
             remaining = verified_items[plan.offset :] if plan.offset else verified_items
         page_items = remaining[: plan.limit]
-        has_more = len(remaining) > plan.limit
-        if has_more and page_items:
-            last = page_items[-1]
-            next_cursor = encode_cursor(_sort_iso(last, plan.time_field), last.document_id)
+        if use_cache and budget is not None:
+            can_judge_more = entry.next_batch_idx < len(batches) and budget.remaining > 0
+            has_more = len(remaining) > plan.limit or can_judge_more
+            if has_more and page_items:
+                last = page_items[-1]
+                next_cursor = encode_cursor(_sort_iso(last, plan.time_field), last.document_id)
+            elif has_more and decoded_cursor is not None:
+                next_cursor = encode_cursor(decoded_cursor[0], decoded_cursor[1])
+            if not has_more and entry.next_batch_idx < len(batches):
+                if "pagination_budget_exhausted" not in note_codes:
+                    note_codes.append("pagination_budget_exhausted")
+                extra_assumptions.append(
+                    "Judge budget exhausted with candidates still unverified; results are partial."
+                )
+        else:
+            has_more = len(remaining) > plan.limit
+            if has_more and page_items:
+                last = page_items[-1]
+                next_cursor = encode_cursor(_sort_iso(last, plan.time_field), last.document_id)
 
     return AggregateResult(
         plan=plan,
@@ -335,7 +408,7 @@ def execute_semantic_aggregate(
         items=page_items,
         has_more=has_more,
         next_cursor=next_cursor,
-        scope_label=f"Tier B semantic verification ({plan.semantic_criteria})",
+        scope_label=f"Tier B semantic verification ({non_cursor_plan.semantic_criteria})",
         is_tier_b=True,
         candidates_total=candidates_total,
         candidates_checked=candidates_checked,
@@ -346,9 +419,9 @@ def execute_semantic_aggregate(
         null_group_count=null_group_count,
         sample_doc_ids=[it.document_id for it in page_items],
         assumptions=extra_assumptions,
-        note_codes=[],
+        note_codes=note_codes,
         filter_steps=filter_steps,
-        rolled_back_steps=rolled_back,
-        unverified_failed_batches=failed_batches,
-        snapshots=snapshots,
+        rolled_back_steps=list(entry.rolled_back),
+        unverified_failed_batches=entry.failed_batches,
+        snapshots=entry.snapshots,
     )

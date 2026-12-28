@@ -88,6 +88,7 @@ class AuditEventType(StrEnum):
     DOCUMENT_UNTAGGED = "document.untagged"
     DOCUMENT_DELETED = "document.deleted"
     DOCUMENT_VIEWED = "document.viewed"
+    DOCUMENT_DOWNLOADED = "document.downloaded"
     # The human upload itself (#635, F-21): the worker later logs pipeline events as "worker", so
     # without this row the uploader's identity is lost for incident response.
     DOCUMENT_UPLOADED = "document.uploaded"
@@ -639,6 +640,35 @@ class AuditEvent(BaseModel):
     # document is deleted - the activity row has no FK and survives the document's cascade delete.
     doc_filename: str | None = None
     doc_title: str | None = None
+
+
+class DocumentActivityItem(BaseModel):
+    """One entry in the unified document activity timeline (#1096)."""
+
+    id: str
+    category: str  # processing | access | edits | chat
+    event_type: str
+    severity: str = "info"  # info | warning | error
+    actor: str
+    actor_kind: str  # user | worker | system
+    timestamp: datetime
+    summary: str
+    phase: str = ""
+    details: dict[str, Any] = Field(default_factory=dict)
+    thread_id: str | None = None
+    thread_title: str | None = None
+    agent_mode: str | None = None
+    page_start: int | None = None
+
+
+class DocumentActivityPage(BaseModel):
+    """Paginated document activity for the current filter plus stable per-category counts."""
+
+    items: list[DocumentActivityItem]
+    total: int
+    counts: dict[str, int]
+    limit: int
+    offset: int
 
 
 class EntitySummary(BaseModel):

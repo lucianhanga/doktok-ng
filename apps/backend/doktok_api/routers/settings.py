@@ -1484,42 +1484,143 @@ def apply_backup_restore(
             "re-run the preview as the same operator",
         )
 
+    import contextlib
+    import fcntl
+    import tempfile as _tempfile
+    import time as _time
+
     status_dir = _status_dir(request)
     requests_dir = status_dir / "requests"
     request_file = requests_dir / "restore.request"
+    restore_json = status_dir / "restore.json"
 
-    # Single-flight: refuse if a request is already pending OR a restore is currently applying.
+    def _unit_active() -> bool:
+        import subprocess as _sp
+
+        try:
+            proc = _sp.run(
+                ["systemctl", "is-active", "doktok-restore-import-ondemand.service"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, _sp.SubprocessError):
+            return False
+        return proc.returncode == 0 and proc.stdout.strip() in ("active", "activating")
+
+    def _lock_free() -> bool:
+        default_lock = "/run/doktok-restore-import.lock"
+        lock_path = Path(os.environ.get("DOKTOK_RESTORE_LOCK_FILE", default_lock))
+        if not os.access(lock_path.parent, os.W_OK):
+            lock_path = status_dir / ".restore-import.lock"
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+
+    def _age_s(raw_ts: str, path: Path) -> float:
+        now = _time.time()
+        if raw_ts:
+            with contextlib.suppress(ValueError):
+                ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).timestamp()
+                return max(0.0, now - ts)
+        with contextlib.suppress(OSError):
+            return max(0.0, now - path.stat().st_mtime)
+        return 1e9
+
+    def _atomic_json(path: Path, payload: dict[str, Any], mode: int) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = _tempfile.mkstemp(dir=str(path.parent), prefix=".restore-", suffix=".tmp")
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(_json.dumps(payload))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp, mode)
+            os.replace(tmp, path)
+            with contextlib.suppress(OSError):
+                dfd = os.open(str(path.parent), os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            raise
+
+    # Single-flight: refuse while unit active or state is fresh; reconcile stale applying/queued
+    # (unit inactive + age past timeout) instead of wedging in 409 forever (#1228).
     current = restore_mod.read_restore_status(status_dir)
-    if request_file.exists() or current.get("state") == "applying":
+    try:
+        raw_status = _json.loads(restore_json.read_text(encoding="utf-8"))
+        if not isinstance(raw_status, dict):
+            raw_status = {}
+    except (OSError, ValueError):
+        raw_status = {}
+    cur_state = str(current.get("state", ""))
+    cur_step = str(current.get("step", ""))
+    unit_active = _unit_active()
+    lock_free = _lock_free()
+    busy = unit_active or not lock_free
+    req_age = _age_s("", request_file)
+    if request_file.exists() and (busy or req_age < 30.0):
         raise HTTPException(status_code=409, detail="a restore is already in progress")
+    if cur_state in ("applying", "queued"):
+        timeout_s = 30.0 if (cur_state == "queued" or cur_step == "queued") else 90.0
+        ts_val = str(raw_status.get("updated_at") or current.get("started_at") or "")
+        state_age = _age_s(ts_val, restore_json)
+        if busy or state_age < timeout_s:
+            raise HTTPException(status_code=409, detail="a restore is already in progress")
 
+    now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     restore_id = uuid.uuid4().hex
     try:
         requests_dir.mkdir(parents=True, exist_ok=True)
-        # The request file carries ONLY the staged_id + restore_id (no passphrase - already
-        # decrypted into staging; no DSN/secret). 0600: the host helper reads it as root.
-        payload = _json.dumps(
+        # Write status BEFORE request: systemd PathExists= can fire the moment request appears.
+        # `applying` + step `queued` stays in _VALID_STATES; script flips step after holding flock.
+        _atomic_json(
+            restore_json,
             {
-                "staged_id": staged_id,
+                "state": "applying",
+                "step": "queued",
+                "detail": "restore request queued",
                 "restore_id": restore_id,
-                "requested_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "actor": tenant.tenant_id,
-            }
+                "request_id": restore_id,
+                "started_at": now_iso,
+                "updated_at": now_iso,
+                "finished_at": "",
+            },
+            0o644,
         )
-        request_file.write_text(payload, encoding="utf-8")
-        request_file.chmod(0o600)
+        # The request file carries ONLY ids/timestamps (no passphrase/DSN). 0600, atomic replace.
+        payload = {
+            "staged_id": staged_id,
+            "restore_id": restore_id,
+            "request_id": restore_id,
+            "requested_at": now_iso,
+            "actor": tenant.tenant_id,
+        }
+        _atomic_json(request_file, payload, 0o600)
     except OSError:
+        restore_mod.write_restore_status(
+            status_dir,
+            state="failed",
+            step="queue",
+            detail="could not write restore request",
+            restore_id=restore_id,
+        )
         raise HTTPException(status_code=503, detail="could not queue the restore request") from None
-
-    # Mark the status applying immediately so a rapid re-POST is single-flighted even before the
-    # host helper picks the request up (the helper overwrites this as it progresses).
-    restore_mod.write_restore_status(
-        status_dir,
-        state="applying",
-        step="queued",
-        restore_id=restore_id,
-        started_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    )
     _record_restore(
         audit,
         tenant.tenant_id,

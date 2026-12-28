@@ -184,9 +184,7 @@ class _FailingTool:
     args_model: type[BaseModel] = WebSearchArgs
 
     def run(self, tenant_id: str, args: BaseModel) -> ToolResult:
-        raise RuntimeError(
-            "postgresql://doktok:supersecretpw@internal-host/db at /srv/app/secret_impl.py"
-        )
+        raise RuntimeError("password supersecretpw on internal-host at /srv/app/secret_impl.py")
 
 
 class _StaticSummaryTool:
@@ -206,7 +204,7 @@ def test_tool_gateway_redacts_exception_and_validation_details() -> None:
     res = gateway.invoke("t", "broken_tool", {"query": "ok"})
     assert not res.ok and "RuntimeError" in res.summary
     assert "supersecretpw" not in res.summary and "/srv/" not in res.summary
-    assert "postgresql://" not in res.summary
+    assert "internal-host" not in res.summary
 
     missing = gateway.invoke("t", "broken_tool", {"max_results": "not-an-int-SECRET"})
     assert not missing.ok

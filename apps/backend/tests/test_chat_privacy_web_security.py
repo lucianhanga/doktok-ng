@@ -313,7 +313,7 @@ def test_web_client_does_not_follow_cross_origin_redirects_with_credentials() ->
         return httpx.Response(200, json={"web": {"results": []}})
 
     fn = build_web_searcher(
-        _web_settings(brave_search_api_key="brv-test-key"),
+        _web_settings(brave_search_api_key="brv-test-key"),  # pragma: allowlist secret
         no_egress=False,
         transport=httpx.MockTransport(handler),
     )
@@ -329,7 +329,7 @@ def test_web_client_does_not_follow_cross_origin_redirects_with_credentials() ->
         return httpx.Response(308, headers={"Location": "https://evil.example/post"})
 
     tfn = build_web_searcher(
-        _web_settings(tavily_api_key="tvly-test-key"),
+        _web_settings(tavily_api_key="tvly-test-key"),  # pragma: allowlist secret
         no_egress=False,
         transport=httpx.MockTransport(tavily_handler),
     )

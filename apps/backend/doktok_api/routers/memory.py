@@ -60,22 +60,43 @@ def memory_status(tenant: Tenant, http_request: Request) -> dict[str, object]:
     }
 
 
-@router.get("/memories", response_model=list[Memory])
+class MemoryListPage(BaseModel):
+    items: list[Memory]
+    total: int
+    limit: int
+    offset: int
+
+
+@router.get("/memories", response_model=MemoryListPage)
 def list_memories(
     tenant: Tenant,
     http_request: Request,
     q: Annotated[str | None, Query(max_length=200)] = None,
     category: Annotated[str | None, Query(max_length=40)] = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 200,
-) -> list[Memory]:
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> MemoryListPage:
     svc = get_long_term_memory_service(http_request)
-    return svc.list_memories(
-        tenant.tenant_id,
-        tenant.user_id,
-        query=q,
-        category=category,
-        limit=limit,
-    )
+    if isinstance(svc, Mem0LongTermMemoryService):
+        items, total = svc.list_memories_page(
+            tenant.tenant_id,
+            tenant.user_id,
+            query=q,
+            category=category,
+            limit=limit,
+            offset=offset,
+        )
+    else:
+        all_items = svc.list_memories(
+            tenant.tenant_id,
+            tenant.user_id,
+            query=q,
+            category=category,
+            limit=500,
+        )
+        total = len(all_items)
+        items = all_items[offset : offset + limit]
+    return MemoryListPage(items=items, total=total, limit=limit, offset=offset)
 
 
 @router.post("/memories", response_model=Memory, status_code=status.HTTP_201_CREATED)

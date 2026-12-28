@@ -50,6 +50,9 @@ function mockRoutes() {
           status: 200,
         });
       }
+      if (url.includes("/api/v1/chat/memories")) {
+        return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+      }
       // jobs / audit / search / entities
       return new Response(JSON.stringify([]), { status: 200 });
     }),

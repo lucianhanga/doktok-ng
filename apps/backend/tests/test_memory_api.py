@@ -118,13 +118,13 @@ def test_viewer_crud_history_and_user_isolation() -> None:
     m1 = r.json()
 
     # Viewer can also add with default category and list their own memories only.
-    assert client.get("/api/v1/chat/memories", headers=h2).json() == []
-    assert len(client.get("/api/v1/chat/memories", headers=h1).json()) == 1
+    assert client.get("/api/v1/chat/memories", headers=h2).json()["items"] == []
+    assert client.get("/api/v1/chat/memories", headers=h1).json()["total"] == 1
 
     # Search & category filter.
-    assert len(client.get("/api/v1/chat/memories?q=short", headers=h1).json()) == 1
-    assert client.get("/api/v1/chat/memories?q=nonexistent", headers=h1).json() == []
-    assert client.get("/api/v1/chat/memories?category=profile", headers=h1).json() == []
+    assert len(client.get("/api/v1/chat/memories?q=short", headers=h1).json()["items"]) == 1
+    assert client.get("/api/v1/chat/memories?q=nonexistent", headers=h1).json()["items"] == []
+    assert client.get("/api/v1/chat/memories?category=profile", headers=h1).json()["items"] == []
 
     # Edit own memory -> history has ADD + UPDATE.
     u = client.put(
@@ -148,7 +148,7 @@ def test_viewer_crud_history_and_user_isolation() -> None:
     assert (
         client.delete(f"/api/v1/chat/memories/{m1['id']}", headers=h2).status_code == 204
     )  # idempotent
-    assert len(client.get("/api/v1/chat/memories", headers=h1).json()) == 1  # not deleted!
+    assert client.get("/api/v1/chat/memories", headers=h1).json()["total"] == 1  # not deleted!
 
     # Status endpoint is static and returns engine info.
     st = client.get("/api/v1/chat/memories/status", headers=h1)
@@ -158,8 +158,8 @@ def test_viewer_crud_history_and_user_isolation() -> None:
     client.post("/api/v1/chat/memories", json={"text": "Second memory of u1"}, headers=h1)
     client.post("/api/v1/chat/memories", json={"text": "Memory of u2"}, headers=h2)
     assert client.delete("/api/v1/chat/memories", headers=h1).status_code == 204
-    assert client.get("/api/v1/chat/memories", headers=h1).json() == []
-    assert len(client.get("/api/v1/chat/memories", headers=h2).json()) == 1
+    assert client.get("/api/v1/chat/memories", headers=h1).json()["items"] == []
+    assert client.get("/api/v1/chat/memories", headers=h2).json()["total"] == 1
 
 
 def _parse_sse(text: str) -> list[dict[str, Any]]:
@@ -257,7 +257,7 @@ def test_explicit_remember_command_and_incognito(monkeypatch: pytest.MonkeyPatch
     mem_ev = next(e for e in evs if e["type"] == "memory")
     assert [s["text"] for s in mem_ev["saved_memories"]] == ["My shoe size is 44"]
     listed = client.get("/api/v1/chat/memories", headers=h1).json()
-    assert [m["text"] for m in listed] == ["My shoe size is 44"]
+    assert [m["text"] for m in listed["items"]] == ["My shoe size is 44"]
 
     # Incognito suppresses recall, explicit save, and thread persistence.
     tid = client.post("/api/v1/chat/threads", headers=h1).json()["id"]
@@ -277,7 +277,7 @@ def test_explicit_remember_command_and_incognito(monkeypatch: pytest.MonkeyPatch
     inc_mem_ev = next(e for e in _parse_sse(r_inc.text) if e["type"] == "memory")
     assert inc_mem_ev["saved_memories"] == []
     assert inc_mem_ev["memories"] == []
-    assert len(client.get("/api/v1/chat/memories", headers=h1).json()) == 1
+    assert client.get("/api/v1/chat/memories", headers=h1).json()["total"] == 1
     assert len(threads.get_messages("tenant-a", tid)) == before_count
 
 
@@ -331,3 +331,31 @@ def test_turn_saves_forget_and_unsuppress_endpoints_are_principal_scoped() -> No
     # unsuppress-turn lifts the suppression
     ru = client.post("/api/v1/chat/memories/unsuppress-turn", json=body, headers=h1)
     assert ru.status_code == 200 and not tracker.is_turn_suppressed("tenant-a", tk)
+
+
+def test_memories_pagination_and_server_filter_beyond_200() -> None:
+    store = InMemoryLongTermMemoryStore()
+    msvc = Mem0LongTermMemoryService(store=store, llm_factory=_Chat, embedder=_HashEmbedder())
+    client, _ = _client(msvc_override=msvc)
+    h1 = _bearer("u1")
+    for i in range(230):
+        msvc.add_explicit(
+            "tenant-a", "u1", f"Fact number {i:03d} about city{i}", category="general"
+        )
+    msvc.add_explicit("tenant-a", "u1", "Oldest unique needle zebra-quokka", category="profile")
+
+    p1 = client.get("/api/v1/chat/memories?limit=100&offset=0", headers=h1).json()
+    assert p1["total"] == 231
+    assert len(p1["items"]) == 100
+    assert p1["limit"] == 100 and p1["offset"] == 0
+
+    p3 = client.get("/api/v1/chat/memories?limit=100&offset=200", headers=h1).json()
+    assert p3["total"] == 231
+    assert len(p3["items"]) == 31
+
+    found = client.get("/api/v1/chat/memories?q=zebra-quokka", headers=h1).json()
+    assert found["total"] == 1
+    assert found["items"][0]["text"] == "Oldest unique needle zebra-quokka"
+
+    prof = client.get("/api/v1/chat/memories?category=profile&limit=10", headers=h1).json()
+    assert prof["total"] == 1 and len(prof["items"]) == 1

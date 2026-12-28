@@ -327,8 +327,11 @@ export function KnowledgeGraphPanel({
   );
   // Documents containing the selected entity (fetched on selection).
   const [entityDocs, setEntityDocs] = useState<DokDocument[]>([]);
+  const [entityDocsTotal, setEntityDocsTotal] = useState(0);
   const [docsLoading, setDocsLoading] = useState(false);
+  const [docsLoadingMore, setDocsLoadingMore] = useState(false);
   const [docsError, setDocsError] = useState<string | null>(null);
+  const entityDocsSeqRef = useRef(0);
   // Legend type filter: entity types toggled OFF are hidden from the canvas (nodes + their edges).
   const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
 
@@ -586,17 +589,27 @@ export function KnowledgeGraphPanel({
   // entity still shows the documents that mentioned its aliases (#kg-docs fix).
   const selectedDocsId = selectedNode?.entity.id ?? null;
   useEffect(() => {
+    entityDocsSeqRef.current += 1;
     if (!selectedDocsId) {
       setEntityDocs([]);
+      setEntityDocsTotal(0);
       setDocsError(null);
+      setDocsLoading(false);
+      setDocsLoadingMore(false);
       return;
     }
     const controller = new AbortController();
+    setEntityDocs([]);
+    setEntityDocsTotal(0);
+    setDocsLoadingMore(false);
     setDocsLoading(true);
     setDocsError(null);
-    fetchKgEntityDocuments(selectedDocsId, controller.signal)
-      .then(docs => {
-        if (!controller.signal.aborted) setEntityDocs(docs);
+    fetchKgEntityDocuments(selectedDocsId, controller.signal, { limit: 50, offset: 0 })
+      .then(page => {
+        if (!controller.signal.aborted) {
+          setEntityDocs(page.items);
+          setEntityDocsTotal(page.total);
+        }
       })
       .catch(err => {
         if (!controller.signal.aborted) {
@@ -608,6 +621,32 @@ export function KnowledgeGraphPanel({
       });
     return () => controller.abort();
   }, [selectedDocsId]);
+
+  async function loadMoreEntityDocs() {
+    if (!selectedDocsId || docsLoading || docsLoadingMore || entityDocs.length >= entityDocsTotal) return;
+    const seq = entityDocsSeqRef.current;
+    const entityId = selectedDocsId;
+    setDocsLoadingMore(true);
+    try {
+      const page = await fetchKgEntityDocuments(entityId, undefined, {
+        limit: 50,
+        offset: entityDocs.length,
+      });
+      if (seq !== entityDocsSeqRef.current) return;
+      setEntityDocsTotal(page.total);
+      setEntityDocs(prev => {
+        const seen = new Set(prev.map(d => d.id));
+        return [...prev, ...page.items.filter(d => !seen.has(d.id))];
+      });
+      setDocsError(null);
+    } catch (err) {
+      if (seq === entityDocsSeqRef.current) {
+        setDocsError(err instanceof Error ? err.message : "Could not load documents.");
+      }
+    } finally {
+      if (seq === entityDocsSeqRef.current) setDocsLoadingMore(false);
+    }
+  }
 
   // ---- Canvas sizing effect ----
 
@@ -1943,14 +1982,15 @@ export function KnowledgeGraphPanel({
 
             {/* Documents containing this entity */}
             <div className="kg-detail-panel">
-              <h4 className="kg-detail-section-label">Documents ({entityDocs.length})</h4>
-              {docsLoading ? (
+              <h4 className="kg-detail-section-label">Documents ({entityDocsTotal})</h4>
+              {docsLoading && entityDocs.length === 0 ? (
               <p className="kg-status muted">Loading documents...</p>
-            ) : docsError ? (
+            ) : docsError && entityDocs.length === 0 ? (
               <p className="kg-status status-error">{docsError}</p>
             ) : entityDocs.length === 0 ? (
               <p className="kg-status muted">No documents.</p>
             ) : (
+              <>
               <ul className="kg-doc-list">
                 {entityDocs.map(doc => {
                   const name = doc.title || doc.original_filename;
@@ -1972,6 +2012,18 @@ export function KnowledgeGraphPanel({
                   );
                 })}
               </ul>
+              {docsError && <p className="kg-status status-error">{docsError}</p>}
+              {entityDocs.length < entityDocsTotal && (
+                <button
+                  type="button"
+                  className="kg-ctrl-btn"
+                  onClick={() => void loadMoreEntityDocs()}
+                  disabled={docsLoadingMore}
+                >
+                  {docsLoadingMore ? "Loading..." : "Load more"}
+                </button>
+              )}
+              </>
               )}
             </div>
 

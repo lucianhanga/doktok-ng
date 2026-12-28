@@ -95,11 +95,17 @@ test("clicking a word shows its detail", async () => {
   expect(screen.getByText("12")).toBeInTheDocument(); // occurrences
 });
 
-test("type-filter chip refetches with the type query", async () => {
+test("type-filter chip refetches with the type query and keeps all type chips visible", async () => {
+  const THREE_TYPES = [
+    ...ENTITIES,
+    { entity_type: "VEHICLE", normalized_value: "car", document_count: 1, occurrences: 3 },
+  ];
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    const type = new URL(url, "http://x").searchParams.get("type");
-    const rows = type ? ENTITIES.filter((r) => r.entity_type === type) : ENTITIES;
+    const parsed = new URL(url, "http://x");
+    const type = parsed.searchParams.get("type");
+    expect(parsed.searchParams.get("limit")).toBe("500");
+    const rows = type ? THREE_TYPES.filter((r) => r.entity_type === type) : THREE_TYPES;
     return new Response(JSON.stringify(rows), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -109,6 +115,15 @@ test("type-filter chip refetches with the type query", async () => {
   await waitFor(() =>
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("type=PERSON"))).toBe(true),
   );
+  expect(screen.getByRole("button", { name: "PERSON" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "ORG" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "VEHICLE" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "VEHICLE" }));
+  await waitFor(() =>
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("type=VEHICLE"))).toBe(true),
+  );
+  expect(screen.getByRole("button", { name: "ORG" })).toBeInTheDocument();
 });
 
 test("shows the empty state with no entities", async () => {

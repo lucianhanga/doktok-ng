@@ -30,7 +30,7 @@ function mockSectionFetch() {
       const focus = id === "p1" ? P1 : P2;
       return json({ focus, nodes: [focus], edges: [] });
     }
-    if (/\/entities\/[^/]+\/documents/.test(url)) return json([]);
+    if (/\/entities\/[^/]+\/documents/.test(url)) return json({ items: [], total: 0 });
     if (url.includes("/entities/nodes")) return json([P1, P2]);
     return json([]);
   });

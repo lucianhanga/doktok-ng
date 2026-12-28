@@ -145,14 +145,14 @@ def test_memory_management_endpoints() -> None:
 
     listed = client.get("/api/v1/chat/memories", headers=auth)
     assert listed.status_code == 200
-    ids = [m["id"] for m in listed.json()]
+    ids = [m["id"] for m in listed.json()["items"]]
     assert len(ids) == 2
 
     assert client.delete(f"/api/v1/chat/memories/{ids[0]}", headers=auth).status_code == 204
-    assert len(client.get("/api/v1/chat/memories", headers=auth).json()) == 1
+    assert client.get("/api/v1/chat/memories", headers=auth).json()["total"] == 1
 
     assert client.delete("/api/v1/chat/memories", headers=auth).status_code == 204
-    assert client.get("/api/v1/chat/memories", headers=auth).json() == []
+    assert client.get("/api/v1/chat/memories", headers=auth).json()["items"] == []
 
 
 def test_retrieve_endpoint_is_read_only_and_echoes_query() -> None:

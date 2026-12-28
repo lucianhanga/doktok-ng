@@ -56,7 +56,7 @@ function stubFetch() {
       if (url.includes("/entities/stats")) return new Response(JSON.stringify(STATS), { status: 200 });
       if (url.includes("/neighborhood")) return new Response(JSON.stringify(NB), { status: 200 });
       if (url.includes("/entities/nodes")) return new Response(JSON.stringify([ALICE, ACME]), { status: 200 });
-      if (url.includes("/documents")) return new Response("[]", { status: 200 });
+      if (url.includes("/documents")) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
       if (url.includes("/family-suggestions")) return new Response("[]", { status: 200 });
       return new Response("[]", { status: 200 });
     }),

@@ -287,6 +287,10 @@ test("scanned PDF Document view loads variant=normalized PDF in iframe for selec
     "href",
     "/api/v1/documents/d1/file?variant=normalized",
   );
+  expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute(
+    "href",
+    "/api/v1/documents/d1/file?variant=normalized&disposition=attachment",
+  );
 });
 
 test("retries original PDF URL when normalized PDF fetch fails, then still renders iframe", async () => {

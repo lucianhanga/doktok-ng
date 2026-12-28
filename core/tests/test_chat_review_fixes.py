@@ -100,20 +100,20 @@ def _run_agentic(
     )
 
 
-def test_agentic_refusal_and_ungrounded_have_no_sources() -> None:
-    # Free-form refusal even if judge says pass/grounded.
+def test_agentic_refusal_and_ungrounded_sources() -> None:
+    # Free-form refusal without tool citations even if judge says pass/grounded.
     m = _ToolModel([ToolCallTurn(text="I cannot answer this from the documents available.")])
     ev = _run_agentic(m, _Judge(['{"verdict":"pass","grounded":false,"issues":"unsupported"}']))
     assert [e for e in ev if e.type == "done"][-1].grounded is False
     assert [e for e in ev if e.type == "sources"][-1].citations == []
 
-    # Exact REFUSAL quoted or with surrounding prose.
+    # Exact REFUSAL quoted or with surrounding prose (no tool citations gathered).
     m2 = _ToolModel([ToolCallTurn(text=f'"{REFUSAL}"')])
     ev2 = _run_agentic(m2, _Judge([]))
     assert [e for e in ev2 if e.type == "done"][-1].grounded is False
     assert [e for e in ev2 if e.type == "sources"][-1].citations == []
 
-    # Uncited claim + judge grounded:true with tool citations present -> not grounded, no sources.
+    # Uncited claim -> done.grounded False (#1191); consulted citations stay listed as non-cited.
     reg = ToolRegistry(
         [
             _FnTool(
@@ -131,7 +131,8 @@ def test_agentic_refusal_and_ungrounded_have_no_sources() -> None:
     )
     ev3 = _run_agentic(m3, _Judge([]), reg=reg)
     assert [e for e in ev3 if e.type == "done"][-1].grounded is False
-    assert [e for e in ev3 if e.type == "sources"][-1].citations == []
+    src3 = [e for e in ev3 if e.type == "sources"][-1].citations
+    assert len(src3) == 1 and src3[0].index == 1 and src3[0].cited is False
 
 
 def test_tool_result_exposes_global_citation_numbers_and_strips_inner_markers() -> None:
@@ -177,7 +178,8 @@ def test_tool_result_exposes_global_citation_numbers_and_strips_inner_markers() 
     read_msg = [t for t in tool_msgs if "Body without local numbers" in t][0]
     assert "[2]" in read_msg
     sources = [e for e in events if e.type == "sources"][-1].citations
-    assert len(sources) == 1 and sources[0].index == 2 and sources[0].document_id == "dRead"
+    assert sources[0].index == 2 and sources[0].document_id == "dRead" and sources[0].cited is True
+    assert [c.index for c in sources[1:]] == [1] and sources[1].cited is False
 
     # RetrievePassagesTool wide branch neutralizes inner [1] in passage body.
     class _R:

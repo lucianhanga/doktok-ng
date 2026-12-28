@@ -30,6 +30,7 @@ from doktok_core.agent.trace import (
 )
 from doktok_core.chat.pipeline_common import (
     REFUSAL,
+    _cited_numbers,
     drain_answer,
     format_history_labeled,
     format_memory_block,
@@ -114,6 +115,38 @@ class GlobalCitations:
         if chosen or not fallback:
             return chosen
         return list(self.citations())
+
+
+def build_agentic_sources(
+    collector: GlobalCitations,
+    answer: str,
+    *,
+    cap: int = 20,
+) -> list[Citation]:
+    """Cited-first sources with original global indices, independent of judge grounding.
+
+    Every explicitly cited citation is kept with ``cited=True`` (never truncated by ``cap``);
+    non-cited consulted citations fill remaining slots up to ``cap`` with ``cited=False``.
+    """
+    all_cites = collector.citations()
+    by_index: dict[int, Citation] = {}
+    for c in all_cites:
+        by_index.setdefault(c.index, c)
+    referenced = (
+        {c.index for c in collector.for_answer(answer, fallback=False)}
+        | {int(n) for n in _CITATION_RE.findall(answer or "")}
+        | _cited_numbers(answer or "")
+    ) & set(by_index)
+    cited_list = [by_index[i] for i in sorted(referenced)]
+    other_by_index: dict[int, Citation] = {}
+    for c in all_cites:
+        if c.index not in referenced:
+            other_by_index.setdefault(c.index, c)
+    other_list = [other_by_index[i] for i in sorted(other_by_index)]
+    other_cap = max(0, cap - len(cited_list))
+    return [c.model_copy(update={"cited": True}) for c in cited_list] + [
+        c.model_copy(update={"cited": False}) for c in other_list[:other_cap]
+    ]
 
 
 def _is_refusal_text(text: str) -> bool:
@@ -544,7 +577,7 @@ def run_agentic_stream(
         final_grounded = candidate_grounded
         break
 
-    sources = global_citations.for_answer(final_text, fallback=False) if final_grounded else []
+    sources = build_agentic_sources(global_citations, final_text)
     yield ChatEvent(type="sources", citations=sources)
     for chunk in _chunks(final_text, 30):
         yield ChatEvent(type="token", delta=chunk)

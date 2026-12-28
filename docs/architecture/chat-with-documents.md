@@ -98,7 +98,8 @@ chat keeps working. Full Simple cascade details:
   instead of an empty source box.
 - **Advanced mode — S1 Sources & memory chips:** under the answer, the **S1 Sources** disclosure
   (`InlineSourcesS1`) shows **directly cited sources first** and also lists consulted sources with `cited`
-  flags (`include_consulted=True` in `citations_for_answer`); Agentic orders its sources cited-first too.
+  flags (`include_consulted=True` in `citations_for_answer`); Agentic orders its sources cited-first too,
+  always keeping every explicitly cited global index with `cited=True` (even when `done.grounded` is False).
   **Memory chips** (`Memory used (N)` and `Saved to memory (M)`, `MemorySourcesStrip` / memory chips) appear
   above sources when relevant: click to expand the exact memory texts used as personal context or saved
   this turn, plus a `Manage memories` link to `Insights → Memory`. (The router still emits one `memory`

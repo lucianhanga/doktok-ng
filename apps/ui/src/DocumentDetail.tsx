@@ -55,6 +55,7 @@ import type { UiMode } from "./mode";
 import { entityTypeMeta } from "./entityTypes";
 import { currentUser } from "./session";
 import { tagChipStyle, tagColor } from "./tagPalette";
+import { useCallerInfo } from "./useCallerInfo";
 
 type Tab = "content" | "text" | "info" | "entities" | "records" | "activity" | "notes" | "more";
 
@@ -735,12 +736,12 @@ function EntitiesSplit({
 function DocumentTagsRow({
   docId,
   initialTags,
+  canEdit,
 }: {
   docId: string;
   initialTags: { id: string; name: string; color: string }[];
+  canEdit: boolean;
 }) {
-  const user = currentUser();
-  const canEdit = user?.role === "editor" || user?.role === "admin";
   const [tags, setTags] = useState(initialTags);
   const [allTags, setAllTags] = useState<TagOut[] | null>(null);
   const [adding, setAdding] = useState(false);
@@ -1249,7 +1250,10 @@ export function DocumentDetail({
   const doc = data?.document ?? null;
   const title = doc?.title ?? doc?.original_filename ?? id.slice(0, 8);
   const user = currentUser();
-  const canWrite = user?.role !== "viewer";
+  const callerInfo = useCallerInfo(user === null);
+  const effectiveRole = user?.role ?? callerInfo?.role;
+  const effectiveActorId = user?.id ?? callerInfo?.actor_id;
+  const canWrite = effectiveRole ? effectiveRole !== "viewer" : user?.role !== "viewer";
 
   const featureRows = Array.isArray(data?.features) ? data.features : [];
   const categoryRows = Array.isArray(data?.categories) ? data.categories : [];
@@ -1830,6 +1834,7 @@ export function DocumentDetail({
           key={doc.id}
           docId={doc.id}
           initialTags={data.tags ?? []}
+          canEdit={canWrite}
         />
         {lowTrustMessages.length > 0 && (
           <p role="status" aria-live="polite" className="trust-strip dv-trust-strip">
@@ -2064,7 +2069,7 @@ export function DocumentDetail({
   function renderNotesPanel() {
     return (
       <div className="doc-section doc-notes dv-section">
-        {(user?.role === "editor" || user?.role === "admin") && (
+        {canWrite && (
           <div className="doc-note-composer">
             <textarea
               aria-label="New note"
@@ -2104,7 +2109,7 @@ export function DocumentDetail({
                   <time dateTime={n.created_at} title={n.created_at}>
                     {new Date(n.created_at).toLocaleString()}
                   </time>
-                  {(user?.id === n.author_id || user?.role === "admin") && (
+                  {canWrite && (n.author_id === effectiveActorId || effectiveRole === "admin") && (
                     <button
                       type="button"
                       className="link-button doc-note-delete"

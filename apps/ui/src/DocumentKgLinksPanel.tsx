@@ -357,10 +357,12 @@ export function DocumentKgLinksPanel({
               aria-label="Vehicle plate"
               placeholder="Plate, e.g. M DH 2008 E"
               value={vehicleInput}
-              maxLength={40}
+              minLength={2}
+              maxLength={20}
               disabled={busy}
               onChange={e => setVehicleInput(e.target.value)}
             />
+            <span className="muted small">2–20 characters</span>
             {showVehicleSuggest && vehicleSuggestions.length > 0 && (
               <div className="kg-fam-focus-suggest" aria-label="Matching vehicles">
                 {vehicleSuggestions.map(v => {

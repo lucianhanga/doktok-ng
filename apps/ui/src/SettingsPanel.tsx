@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { InfoHint } from "./InfoHint";
 import {
+  ApiError,
   deleteTenantAiOverride,
   fetchAiSettings,
   fetchDrpHistory,
@@ -14,6 +15,7 @@ import {
   testOllamaUrl,
   testOpenAiKey,
   warmupOllama,
+  type AiPurpose,
   type AiPurposeSettings,
   type AiSettings,
   type EgressViolation,
@@ -786,6 +788,9 @@ export function SettingsPanel() {
   const [draft, setDraft] = useState<AiSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [purposeViolations, setPurposeViolations] = useState<
+    Partial<Record<AiPurpose, EgressViolation>>
+  >({});
   const [notice, setNotice] = useState("");
   // The tenant's own OpenAI key (#719): write-only — the input is never pre-filled (the key is
   // never returned); "Remove" marks it for clearing on Save. Test probes the typed key first.
@@ -906,10 +911,20 @@ export function SettingsPanel() {
   // it equals the current effective — that IS the override, #721). no_egress goes explicitly
   // (the toggle IS the tenant's posture choice). The OpenAI key goes only when touched and an
   // OpenAI purpose is in play: a typed value sets it, "Remove" clears it (#719).
+  function clearPurposeViolation(p: AiPurpose) {
+    setPurposeViolations((cur) => {
+      if (!cur[p]) return cur;
+      const next = { ...cur };
+      delete next[p];
+      return next;
+    });
+  }
+
   async function saveOverride() {
     if (!ai || !draft || !tenantDefaults) return;
     setSaving(true);
     setSaveError(null);
+    setPurposeViolations({});
     setNotice("");
     const body: TenantAiSettingsUpdate = { no_egress: draft.no_egress };
     for (const p of ["pipeline", "rag", "ner", "keg", "rerank"] as const) {
@@ -922,11 +937,22 @@ export function SettingsPanel() {
       setAi(saved);
       setDraft(saved);
       setServerDefaults(saved.defaults ?? saved);
+      setPurposeViolations({});
       setKeyInput("");
       setKeyClear(false);
       setKeyTest(null);
       setNotice("Saved for your tenant.");
     } catch (e) {
+      if (e instanceof ApiError && Array.isArray(e.violations)) {
+        const byPurpose: Partial<Record<AiPurpose, EgressViolation>> = {};
+        for (const v of e.violations) {
+          if (v && typeof v === "object" && "purpose" in v) {
+            const ev = v as EgressViolation;
+            if (typeof ev.purpose === "string") byPurpose[ev.purpose] = ev;
+          }
+        }
+        setPurposeViolations(byPurpose);
+      }
       setSaveError(e instanceof Error ? e.message : "could not save");
     } finally {
       setSaving(false);
@@ -1252,7 +1278,8 @@ export function SettingsPanel() {
                   ollamaUrlDefault={ai.ollama_base_url_default ?? ""}
                   noEgress={noEgress}
                   status={ai.purpose_status?.pipeline}
-                  onChange={(pipeline) => setDraft({ ...draft, pipeline })}
+                  violation={purposeViolations.pipeline}
+                  onChange={(pipeline) => { clearPurposeViolation("pipeline"); setDraft({ ...draft, pipeline }); }}
                 />
                 <PurposeEditor
                   title="Document interrogation"
@@ -1265,7 +1292,8 @@ export function SettingsPanel() {
                   ollamaUrlDefault={ai.ollama_base_url_default ?? ""}
                   noEgress={noEgress}
                   status={ai.purpose_status?.rag}
-                  onChange={(rag) => setDraft({ ...draft, rag })}
+                  violation={purposeViolations.rag}
+                  onChange={(rag) => { clearPurposeViolation("rag"); setDraft({ ...draft, rag }); }}
                 />
                 <PurposeEditor
                   title="Entity recognition (NER)"
@@ -1278,7 +1306,8 @@ export function SettingsPanel() {
                   ollamaUrlDefault={ai.ollama_base_url_default ?? ""}
                   noEgress={noEgress}
                   status={ai.purpose_status?.ner}
-                  onChange={(ner) => setDraft({ ...draft, ner })}
+                  violation={purposeViolations.ner}
+                  onChange={(ner) => { clearPurposeViolation("ner"); setDraft({ ...draft, ner }); }}
                 />
                 <PurposeEditor
                   title="Knowledge graph (relations)"
@@ -1291,7 +1320,8 @@ export function SettingsPanel() {
                   ollamaUrlDefault={ai.ollama_base_url_default ?? ""}
                   noEgress={noEgress}
                   status={ai.purpose_status?.keg}
-                  onChange={(keg) => setDraft({ ...draft, keg })}
+                  violation={purposeViolations.keg}
+                  onChange={(keg) => { clearPurposeViolation("keg"); setDraft({ ...draft, keg }); }}
                 />
                 <div className="settings-purpose">
                   <h4>
@@ -1324,7 +1354,8 @@ export function SettingsPanel() {
                   ollamaUrlDefault={ai.ollama_base_url_default ?? ""}
                   noEgress={noEgress}
                   status={ai.purpose_status?.rerank}
-                  onChange={(rerank) => setDraft({ ...draft, rerank })}
+                  violation={purposeViolations.rerank}
+                  onChange={(rerank) => { clearPurposeViolation("rerank"); setDraft({ ...draft, rerank }); }}
                 />
                 <div className="settings-purpose">
                   <h4>

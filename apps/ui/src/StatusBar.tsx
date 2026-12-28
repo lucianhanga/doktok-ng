@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { fetchAiSettings, fetchHealth, type HealthStatus } from "./api";
+import { fetchCallerInfo, fetchHealth, type HealthStatus } from "./api";
 import { useInterval } from "./hooks";
 import { InfoHint } from "./InfoHint";
 
@@ -25,8 +25,10 @@ export function StatusBar({ compact = false }: { compact?: boolean }) {
       .catch((err: unknown) =>
         setState({ kind: "error", message: err instanceof Error ? err.message : "unknown error" }),
       );
-    fetchAiSettings()
-      .then((s) => setNoEgress(s.no_egress ?? false))
+    fetchCallerInfo()
+      .then((d) =>
+        setNoEgress(d && typeof d.no_egress === "boolean" ? d.no_egress : null),
+      )
       .catch(() => setNoEgress(null));
   }, []);
 

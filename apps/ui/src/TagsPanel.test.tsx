@@ -86,7 +86,7 @@ function mockFetchTags(opts: {
         return new Response(null, { status: 204 });
       }
       if (url.startsWith("/api/v1/documents")) {
-        return new Response(JSON.stringify({ items: [DOC1, DOC2], total: 2, next_cursor: null }), { status: 200 });
+        return new Response(JSON.stringify({ items: [DOC1, DOC2], total: 2, next_cursor: null, tags: { d1: [{ id: "t1", name: "Rome Trip", color: "teal" }], d2: [{ id: "t2", name: "Receipts", color: "amber" }] } }), { status: 200 });
       }
       return new Response("{}", { status: 404 });
     }),
@@ -111,6 +111,9 @@ test("rail lists tags with counts and selecting one loads matching documents wit
   expect(screen.getByRole("button", { name: "List" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
   await waitFor(() => expect(screen.getAllByRole("button", { name: /Open Rome Hotel/ }).length).toBe(1));
+  const badges = Array.from(document.querySelectorAll(".tsp-tag-badges")).map((el) => el.textContent);
+  expect(badges.some((b) => b?.includes("Rome Trip"))).toBe(true);
+  expect(badges.some((b) => b?.includes("Receipts"))).toBe(true);
 });
 
 test("multi-select combines tags with Any (OR) and All (AND) queries", async () => {

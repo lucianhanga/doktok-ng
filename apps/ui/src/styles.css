@@ -18582,3 +18582,7 @@ input[type="date"].dv-edit-input {
   .tsp-btn, .tsp-input, .tsp-select { min-height: 40px; }
   .tsp-tag-btn, .tsp-drill-row { min-height: 44px; }
 }
+
+.tsp-tag-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-top: 3px; }
+.tsp-tag-badges .tag-chip { font-size: 0.67rem; line-height: 1.35; padding-top: 0; padding-bottom: 0; }
+.tsp-tag-more { font-size: 0.67rem; color: var(--muted); cursor: help; }

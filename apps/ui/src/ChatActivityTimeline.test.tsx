@@ -246,7 +246,7 @@ test("verification step with verdict=pass renders green badge in timeline", () =
   expect(badge).toHaveStyle({ color: "#1a7f37" });
 });
 
-test("verification step with verdict=revise renders amber badge in timeline", () => {
+test("verification step with verdict=revise renders red badge in timeline (#1266)", () => {
   render(
     <ChatActivityTimeline
       turns={[
@@ -259,7 +259,8 @@ test("verification step with verdict=revise renders amber badge in timeline", ()
   );
   const badge = screen.getByTestId("timeline-verdict-badge");
   expect(badge).toHaveTextContent("revise");
-  expect(badge).toHaveStyle({ color: "#b06f00" });
+  expect(badge).toHaveStyle({ color: "#dc2626" });
+  expect(badge).toHaveClass("timeline-verdict-revise");
 });
 
 test("verification step with verdict=fail renders red badge in timeline", () => {
@@ -329,4 +330,41 @@ test("stage step renders as a muted progress line in timeline", () => {
   expect(screen.getByTestId("timeline-stage")).toBeInTheDocument();
   // The stage label has "…" appended to indicate in-progress state.
   expect(screen.getByText("Planning…")).toBeInTheDocument();
+});
+
+
+test("turn header shows red revise pill even when steps collapsed and Judge analyzing live badge (#1266)", () => {
+  const { rerender } = render(
+    <ChatActivityTimeline
+      turns={[
+        makeTurn({
+          steps: [
+            { kind: "verification", label: "Checking answer against sources", role: "verifier", status: "done", verdict: "revise" },
+          ],
+        }),
+      ]}
+      streaming={null}
+    />,
+  );
+  const headBadge = screen.getByTestId("timeline-turn-verdict");
+  expect(headBadge).toHaveTextContent("revise");
+  expect(headBadge).toHaveClass("timeline-verdict-revise");
+
+  rerender(
+    <ChatActivityTimeline
+      turns={[makeTurn()]}
+      streaming={{
+        question: "Daniellas Abfahrtszeit in Heidelberg",
+        reasoning: "",
+        steps: [
+          { kind: "verification", label: "Checking answer against sources", role: "verifier", status: "running" },
+        ],
+        answer: "",
+        ranking: [],
+        metrics: null,
+      }}
+    />,
+  );
+  expect(screen.getByTestId("timeline-turn-judge-live")).toHaveTextContent("Judge analyzing");
+  expect(screen.getByTestId("timeline-judge-analyzing")).toHaveTextContent("Judge analyzing");
 });

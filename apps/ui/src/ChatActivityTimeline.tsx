@@ -151,7 +151,7 @@ const ROLE_LABELS: Record<string, string> = {
 
 const VERDICT_COLORS: Record<string, string> = {
   pass:   "#1a7f37",
-  revise: "#b06f00",
+  revise: "#dc2626",
   fail:   "#b00020",
 };
 
@@ -429,12 +429,21 @@ function renderTimelineSteps(steps: TraceStep[]): React.ReactElement {
               </time>
             )}
             <span className="chat-timeline-step-label">{step.label}</span>
+            {step.status === "running" && (
+              <span
+                className="timeline-verdict-pill timeline-verdict-judge-live"
+                data-testid="timeline-judge-analyzing"
+              >
+                Judge analyzing
+              </span>
+            )}
             {verdict && (
               <span
                 data-testid="timeline-verdict-badge"
+                className={`timeline-verdict-pill timeline-verdict-${verdict}`}
                 style={{ color: verdictColor, fontWeight: 600, marginLeft: "0.3rem" }}
               >
-                ({verdict})
+                {verdict}
               </span>
             )}
             {step.detail && (
@@ -607,6 +616,9 @@ export function ChatActivityTimeline({
         const hasContext = (entry.metrics?.context?.length ?? 0) > 0;
         const hasSources = entry.ranking.length > 0;
         const hasSteps = entry.steps.length > 0;
+        const vSteps = entry.steps.filter((s) => s.kind === "verification");
+        const runningJudge = Boolean(entry.isLive) && vSteps.some((s) => s.status === "running");
+        const lastVVerdict = [...vSteps].reverse().find((s) => s.verdict)?.verdict ?? null;
 
         const showContext = (filter === "all" || filter === "context") && hasContext;
         const showSources = (filter === "all" || filter === "sources") && hasSources;
@@ -634,6 +646,19 @@ export function ChatActivityTimeline({
               <span className="chat-timeline-turn-q" title={entry.question}>
                 {truncate(entry.question, 70)}
               </span>
+              {runningJudge && (
+                <span className="timeline-verdict-pill timeline-verdict-judge-live" data-testid="timeline-turn-judge-live">
+                  Judge analyzing
+                </span>
+              )}
+              {!runningJudge && lastVVerdict && (
+                <span
+                  className={`timeline-verdict-pill timeline-verdict-${lastVVerdict}`}
+                  data-testid="timeline-turn-verdict"
+                >
+                  {lastVVerdict}
+                </span>
+              )}
               {meta && <span className="chat-timeline-turn-meta">{meta}</span>}
               <span className="chat-timeline-chevron" aria-hidden="true">
                 {open ? "▲" : "▼"}

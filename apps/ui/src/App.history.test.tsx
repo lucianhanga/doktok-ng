@@ -74,13 +74,14 @@ test("direct #/history deep link renders the History view", async () => {
   expect(await screen.findByRole("heading", { name: "History" })).toBeInTheDocument();
 });
 
-test("Overview Search tile navigates to the Documents search view", async () => {
+test("Overview Search tile navigates to the Conversational Search view", async () => {
   mockFetch();
   window.location.hash = "#/overview";
   render(<App />);
 
   await userEvent.click(await screen.findByRole("button", { name: "Search tile" }));
-  await waitFor(() => expect(window.location.hash).toBe("#/documents"));
+  await waitFor(() => expect(window.location.hash).toBe("#/search"));
+  expect(await screen.findByRole("heading", { name: "Search" })).toBeInTheDocument();
   await waitFor(() =>
     expect(document.querySelector(".app-overview-mount")?.getAttribute("hidden")).not.toBeNull(),
   );

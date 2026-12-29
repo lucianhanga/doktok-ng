@@ -3,6 +3,7 @@ import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useRef, use
 import { ActivityPanel } from "./ActivityPanel";
 import { AdminPanel } from "./AdminPanel";
 import { ChatPanel } from "./ChatPanel";
+import { ConversationalSearchPanel } from "./ConversationalSearchPanel";
 import { DocumentDetail } from "./DocumentDetail";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { FavoritesPanel } from "./FavoritesPanel";
@@ -25,6 +26,7 @@ import { useInterval, useMediaQuery } from "./hooks";
 import { HairlineProgress } from "./HairlineProgress";
 import { BURNDOWN_DIM_COLOR, buildDuplicatesProgressProps, EMPTY_SCHEDULE_STATE, subscribeResolutionSchedule, type ResolutionScheduleState } from "./resolutionSchedule";
 import { loadUiMode, saveUiMode, type UiMode } from "./mode";
+import { cloneAst as cloneSearchAst, isSearchGroup, type SearchGroup } from "./searchAst";
 
 /** Small header status dot: green=connected, amber=connecting, red=unreachable. */
 function BackendDot() {
@@ -61,7 +63,7 @@ function BackendDot() {
   );
 }
 
-type View = "overview" | "documents" | "chat" | "graph" | "memory" | "insights" | "activity" | "settings" | "admin" | "favorites" | "history";
+type View = "overview" | "documents" | "chat" | "graph" | "memory" | "insights" | "activity" | "settings" | "admin" | "favorites" | "history" | "search";
 
 const TABS: { id: View; label: string }[] = [
   { id: "overview", label: "Overview" },
@@ -75,7 +77,7 @@ const TABS: { id: View; label: string }[] = [
   { id: "admin", label: "Admin" },
 ];
 
-const TAB_IDS = new Set<string>([...TABS.map((t) => t.id), "favorites", "history"]);
+const TAB_IDS = new Set<string>([...TABS.map((t) => t.id), "favorites", "history", "search"]);
 
 /** The URL hash IS the active section, so the menu items are real links: right-click "Open in new
  * tab", cmd/middle-click, deep-linking, back/forward all work. "#/chat" -> "chat"; unknown/empty
@@ -150,6 +152,8 @@ export default function App() {
   // Simple/advanced UI detail level (#848): persisted, simple is the default.
   const [uiMode, setUiMode] = useState<UiMode>(loadUiMode);
   const [openDoc, setOpenDoc] = useState<string | null>(null);
+  const [pendingSearchAst, setPendingSearchAst] = useState<SearchGroup | null>(null);
+  const [searchAstNonce, setSearchAstNonce] = useState(0);
   const mainRef = useRef<HTMLElement | null>(null);
   const savedListScrollRef = useRef(0);
   // Hardware/system Back closes an open document detail before changing tabs or leaving the app (#1120).
@@ -214,6 +218,7 @@ export default function App() {
       if (next !== "activity") setActivityFocusId(null);
       if (next === "chat") setChatUnread(false);
       if (next !== "graph") lastNonGraphViewRef.current = next;
+      if (next !== "search") setPendingSearchAst(null);
       setView(next);
       setHashTick(t => t + 1);
     }
@@ -341,7 +346,7 @@ export default function App() {
                   navigate("chat");
                 }}
                 onOpenFavorites={() => navigate("favorites")}
-                onOpenSearch={() => navigate("documents")}
+                onOpenSearch={() => navigate("search")}
                 onOpenHistory={() => navigate("history")}
                 onShowPendingFeatures={showPendingFeatures}
                 onShowDocumentsFilter={openDocumentsWithPreset}
@@ -372,6 +377,14 @@ export default function App() {
             {view === "favorites" && (
               <FavoritesPanel mode={uiMode} onOpenDocument={setOpenDoc} />
             )}
+            {view === "search" && (
+              <ConversationalSearchPanel
+                mode={uiMode}
+                onOpenDocument={setOpenDoc}
+                initialAst={pendingSearchAst}
+                initialAstNonce={searchAstNonce}
+              />
+            )}
             {view === "history" && (
               <HistoryPanel
                 mode={uiMode}
@@ -380,6 +393,13 @@ export default function App() {
                   window.location.hash = `#/chat?thread=${encodeURIComponent(threadId)}`;
                 }}
                 onRerunSearch={(query, filters) => {
+                  if (filters?.kind === "boolean_query" && isSearchGroup(filters.ast)) {
+                    setPendingSearchAst(cloneSearchAst(filters.ast));
+                    setSearchAstNonce((n) => n + 1);
+                    if (viewFromHash() === "search") setView("search");
+                    else window.location.hash = hrefFor("search");
+                    return;
+                  }
                   const params = new URLSearchParams({ q: query });
                   const category = filters?.category;
                   if (typeof category === "string" && category) params.set("category", category);

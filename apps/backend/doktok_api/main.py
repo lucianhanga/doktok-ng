@@ -39,6 +39,7 @@ from doktok_api.routers import (
     ingestion,
     preferences,
     search,
+    search_query,
     stats,
     tags,
     tokens,
@@ -631,6 +632,8 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     app.include_router(documents.router, dependencies=editor_writes)
     app.include_router(audit.router, dependencies=editor_writes)
     app.include_router(search.router, dependencies=editor_writes)
+    # Conversational AST search & refine (#1259): read-only POSTs (viewer-safe).
+    app.include_router(search_query.router)
     # Search/activity history (#1203): own-history DELETEs are allowed for any named user on their
     # own rows; admin per-user handlers self-gate with AdminUser (require_admin).
     app.include_router(history.router)

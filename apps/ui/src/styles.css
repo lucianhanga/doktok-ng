@@ -18553,7 +18553,7 @@ input[type="date"].dv-edit-input {
 .tsp-thumb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 0.6rem; }
 .tsp-tile { display: flex; flex-direction: column; gap: 0.3rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); padding: 0.35rem; cursor: pointer; color: var(--text); text-align: left; min-width: 0; }
 .tsp-tile:hover { border-color: var(--accent); }
-.tsp-tile-img { display: flex; align-items: center; justify-content: center; background: var(--surface); border-radius: 4px; padding: 0.3rem; }
+.tsp-tile-img { position: relative; display: flex; align-items: center; justify-content: center; background: var(--surface); border-radius: 4px; padding: 0.3rem; }
 .tsp-tile-img .tsp-thumb, .tsp-tile-img .tsp-thumb-fallback { width: 100%; height: auto; aspect-ratio: 3 / 4; }
 .tsp-load-more { display: flex; justify-content: center; margin-top: 0.6rem; }
 .tsp-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.35rem 0.5rem; margin-bottom: 0.4rem; border: 1px solid var(--accent); border-radius: 6px; background: var(--selected-fill); font-size: 0.8rem; }
@@ -18586,3 +18586,10 @@ input[type="date"].dv-edit-input {
 .tsp-tag-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-top: 3px; }
 .tsp-tag-badges .tag-chip { font-size: 0.67rem; line-height: 1.35; padding-top: 0; padding-bottom: 0; }
 .tsp-tag-more { font-size: 0.67rem; color: var(--muted); cursor: help; }
+
+.tsp-tag-badges-overlay {
+  position: absolute; left: 7px; right: 7px; bottom: 7px; margin-top: 0;
+  width: fit-content; max-width: calc(100% - 14px);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border-radius: 5px; padding: 2px 3px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}

@@ -111,7 +111,7 @@ test("rail lists tags with counts and selecting one loads matching documents wit
   expect(screen.getByRole("button", { name: "List" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
   await waitFor(() => expect(screen.getAllByRole("button", { name: /Open Rome Hotel/ }).length).toBe(1));
-  const badges = Array.from(document.querySelectorAll(".tsp-tag-badges")).map((el) => el.textContent);
+  const badges = Array.from(document.querySelectorAll(".tsp-tile-img .tsp-tag-badges-overlay")).map((el) => el.textContent);
   expect(badges.some((b) => b?.includes("Rome Trip"))).toBe(true);
   expect(badges.some((b) => b?.includes("Receipts"))).toBe(true);
 });

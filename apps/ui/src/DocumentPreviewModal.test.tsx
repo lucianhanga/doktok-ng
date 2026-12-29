@@ -1,9 +1,55 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { DocumentPreviewModal } from "./DocumentPreviewModal";
 import type { DokDocument, LayoutPage } from "./api";
+
+vi.mock("./PdfJsDocumentView", async () => {
+  const { useEffect } = await import("react");
+  return {
+    default: ({
+      url,
+      pageNumber,
+      zoomPct,
+      onReady,
+      onError,
+    }: {
+      url: string;
+      pageNumber: number;
+      zoomPct: number;
+      onReady: () => void;
+      onError: () => void;
+    }) => {
+      useEffect(() => {
+        let active = true;
+        fetch(url)
+          .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+          .then(() => {
+            if (active) onReady();
+          })
+          .catch(() => {
+            if (active) onError();
+          });
+        return () => {
+          active = false;
+        };
+      }, [url]);
+      return (
+        <div
+          role="region"
+          aria-label={`PDF canvas page ${pageNumber}`}
+          className="pdfjs-test-double"
+          data-page={pageNumber}
+          data-zoom={zoomPct}
+          data-url={url}
+        >
+          PDF canvas page {pageNumber} at {zoomPct}%
+        </div>
+      );
+    },
+  };
+});
 
 // jsdom 25 has no PointerEvent class; testing-library then builds a plain Event that drops clientX.
 if (typeof window.PointerEvent === "undefined") {
@@ -93,7 +139,7 @@ test("renders an image preview with new-tab + download and a safe rel", async ()
   expect(screen.getByLabelText("Close preview")).toBeInTheDocument();
 });
 
-test("previews an office document in the native PDF iframe (text layer) and download keeps original", async () => {
+test("previews an office document via pdf.js canvas (no iframe) and download keeps original", async () => {
   const fetchMock = stubMediaFetch();
   render(
     <DocumentPreviewModal
@@ -107,12 +153,13 @@ test("previews an office document in the native PDF iframe (text layer) and down
     />,
   );
 
-  const frame = await screen.findByTitle("Preview of report.docx");
-  expect(frame.getAttribute("src")).toBe("blob:mock");
-  expect(fetchMock).toHaveBeenCalledWith(
-    "/api/v1/documents/d1/file?variant=normalized",
+  expect(await screen.findByRole("region", { name: "PDF canvas page 1" })).toBeInTheDocument();
+  expect(document.querySelector("iframe")).toBeNull();
+  await waitFor(() =>
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/documents/d1/file?variant=normalized"),
   );
   expect(screen.queryByAltText("Page 1")).not.toBeInTheDocument();
+  expect(screen.getByText("Page 1 / 3")).toBeInTheDocument();
 
   // Download still hands back the original .docx, not the converted PDF.
   expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute(
@@ -121,7 +168,7 @@ test("previews an office document in the native PDF iframe (text layer) and down
   );
 });
 
-test("falls back to the PDF iframe when a rendered page image cannot load", async () => {
+test("PDF document view uses pdf.js canvas even when page-image requests would fail (no iframe)", async () => {
   stubLayoutAndMedia([], true);
   render(
     <DocumentPreviewModal
@@ -134,8 +181,8 @@ test("falls back to the PDF iframe when a rendered page image cannot load", asyn
     />,
   );
 
-  const frame = await screen.findByTitle("Preview of report.pdf");
-  expect(frame.getAttribute("src")).toBe("blob:mock");
+  expect(await screen.findByRole("region", { name: "PDF canvas page 1" })).toBeInTheDocument();
+  expect(document.querySelector("iframe")).toBeNull();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
@@ -185,9 +232,9 @@ test("stays in Document mode on open and preserves page and zoom across Text reg
   const railButtons = rail.querySelectorAll("button.preview-ocr-item");
   expect(railButtons.length).toBe(1);
 
-  // Toggle back and forth: native PDF iframe is restored and page/zoom state is preserved.
+  // Toggle back and forth: pdf.js canvas is restored and page/zoom state is preserved.
   await user.click(screen.getByRole("button", { name: "Document" }));
-  expect(await screen.findByTitle("Preview of invoice.pdf")).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "PDF canvas page 2" })).toBeInTheDocument();
   expect(screen.queryByRole("complementary", { name: "Text regions" })).not.toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "Text regions" }));
@@ -264,7 +311,7 @@ test("shows a not-previewable fallback for unsupported types", () => {
 });
 
 
-test("scanned PDF Document view loads variant=normalized PDF in iframe for selectable text", async () => {
+test("scanned PDF Document view loads variant=normalized PDF via pdf.js canvas for selectable text", async () => {
   const fetchMock = stubLayoutAndMedia();
   render(
     <DocumentPreviewModal
@@ -277,10 +324,10 @@ test("scanned PDF Document view loads variant=normalized PDF in iframe for selec
     />,
   );
 
-  const frame = await screen.findByTitle("Preview of scan.pdf");
-  expect(frame.getAttribute("src")).toBe("blob:mock");
-  expect(fetchMock).toHaveBeenCalledWith(
-    "/api/v1/documents/d1/file?variant=normalized",
+  expect(await screen.findByRole("region", { name: "PDF canvas page 1" })).toBeInTheDocument();
+  expect(document.querySelector("iframe")).toBeNull();
+  await waitFor(() =>
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/documents/d1/file?variant=normalized"),
   );
   expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/page/"))).toBe(false);
   expect(screen.getByRole("link", { name: /Open in new tab/ })).toHaveAttribute(
@@ -293,7 +340,7 @@ test("scanned PDF Document view loads variant=normalized PDF in iframe for selec
   );
 });
 
-test("retries original PDF URL when normalized PDF fetch fails, then still renders iframe", async () => {
+test("retries original PDF URL when normalized PDF fetch fails, then still renders pdf.js canvas", async () => {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
     if (url.includes("variant=normalized")) return new Response("missing", { status: 404 });
@@ -315,9 +362,11 @@ test("retries original PDF URL when normalized PDF fetch fails, then still rende
     />,
   );
 
-  const frame = await screen.findByTitle("Preview of report.pdf");
-  expect(frame.getAttribute("src")).toBe("blob:mock");
-  expect(fetchMock).toHaveBeenCalledWith("/api/v1/documents/d1/file");
+  expect(await screen.findByRole("region", { name: "PDF canvas page 1" })).toBeInTheDocument();
+  expect(document.querySelector("iframe")).toBeNull();
+  await waitFor(() =>
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/documents/d1/file"),
+  );
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 

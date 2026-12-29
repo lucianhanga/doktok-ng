@@ -12,7 +12,7 @@ import json
 import threading
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from doktok_core.aggregation.query_executor import (
@@ -25,9 +25,12 @@ from doktok_core.aggregation.query_executor import (
     _fetch_page,
     _fold_variants,
     _sort_iso,
+    _Where,
     decode_cursor,
     encode_cursor,
     get_active_judge_budget,
+    semantic_subject_terms,
+    topic_prefilter_clause,
 )
 from doktok_core.aggregation.query_plan import AggregatePlan
 from doktok_core.chat.pipeline_common import parse_first_json
@@ -206,6 +209,43 @@ def _budget_cache_for(budget: JudgeCallBudget) -> dict[tuple[str, str], _TierBPl
         return cast(dict[tuple[str, str], _TierBPlanCache], cache)
 
 
+def _narrow_semantic_where(
+    w: _Where, plan: AggregatePlan, query_runner: QueryRunner, base_count: int
+) -> tuple[_Where, int, str | None]:
+    """Narrow SQL candidates by distinctive semantic subject terms before the snapshot cap.
+
+    Called only when ``base_count`` exceeds the snapshot cap. Falls back to an OR-of-terms clause
+    (when base WHERE has no structured kind/entity filter) or the original WHERE when narrowing
+    collapses to zero, so synonym/cross-language criteria never erase real candidates.
+    """
+    terms = semantic_subject_terms(plan, max_terms=3)
+    if not terms:
+        return w, base_count, None
+    and_clause, and_params = topic_prefilter_clause(terms, mode="and")
+    if and_clause:
+        narrowed = replace(w, sql=f"({w.sql}) AND {and_clause}", params=[*w.params, *and_params])
+        cnt = query_runner(
+            f"SELECT COUNT(DISTINCT d.id) AS n FROM documents d WHERE {narrowed.sql}",
+            narrowed.params,
+        )
+        n_val = int(cnt[0]["n"]) if cnt else 0
+        if n_val > 0:
+            return narrowed, n_val, f"SQL subject prefilter applied ({', '.join(terms)})"
+    if w.type_terms or w.person_doc_ids:
+        return w, base_count, None
+    or_clause, or_params = topic_prefilter_clause(terms, mode="or")
+    if or_clause:
+        or_narrowed = replace(w, sql=f"({w.sql}) AND {or_clause}", params=[*w.params, *or_params])
+        cnt = query_runner(
+            f"SELECT COUNT(DISTINCT d.id) AS n FROM documents d WHERE {or_narrowed.sql}",
+            or_narrowed.params,
+        )
+        n_val = int(cnt[0]["n"]) if cnt else 0
+        if n_val > 0:
+            return or_narrowed, n_val, f"SQL broad subject prefilter applied ({', '.join(terms)})"
+    return w, base_count, None
+
+
 def execute_semantic_aggregate(
     plan: AggregatePlan,
     query_runner: QueryRunner,
@@ -246,6 +286,13 @@ def execute_semantic_aggregate(
             f"SELECT COUNT(DISTINCT d.id) AS n FROM documents d WHERE {w.sql}", w.params
         )
         sql_total = int(count_row[0]["n"]) if count_row else 0
+        if sql_total > cap:
+            base_total = sql_total
+            w, sql_total, narrow_note = _narrow_semantic_where(w, plan, query_runner, sql_total)
+            if narrow_note:
+                extra_assumptions.append(
+                    f"{narrow_note}: {base_total} -> {sql_total} SQL-matching documents"
+                )
 
         fetched = _fetch_page(non_cursor_plan, w, query_runner, cap)
         by_id: dict[str, AggregateDocItem] = {}

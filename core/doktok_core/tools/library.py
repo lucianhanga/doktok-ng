@@ -38,6 +38,7 @@ from doktok_core.aggregation.query_executor import (
 from doktok_core.aggregation.query_plan import AggregatePlan
 from doktok_core.aggregation.router import aggregation_answer
 from doktok_core.chat.pipeline_common import merge_candidate_hits
+from doktok_core.chat.query_expansion import clean_entity_surface
 from doktok_core.knowledge_graph.retrieval import looks_relational
 from doktok_core.tools.base import Tool, ToolRegistry, ToolResult
 from doktok_core.tools.web_search import InternetSearchTool, WebSearchHit
@@ -136,18 +137,39 @@ class QueryDocumentsArgs(BaseModel):
         default_factory=list,
         max_length=12,
         description=(
-            "Kind keywords across DE/EN/RO (e.g. Rechnung, invoice, factură); [] for all docs."
+            "Kind/subject keywords across DE/EN/RO (e.g. Rechnung, invoice, Muskelmasse). ALWAYS "
+            "pass topic/kind keywords here alongside semantic_criteria so SQL prefilter narrows "
+            "candidates; [] ONLY for truly unrestricted all-document queries."
         ),
     )
     exclude_terms: list[str] = Field(
         default_factory=list, max_length=12, description="Ancillary title terms to exclude."
     )
-    entity: str | None = Field(default=None, description="Person/org name filter.")
+    entity: str | None = Field(
+        default=None,
+        description=(
+            "Person/org name filter (bare name without possessive 's). ALWAYS pass the named "
+            "person/org here when known, never only inside semantic_criteria."
+        ),
+    )
     entity_role: str = Field(
         default="mention", description="mention (default, untyped) vs person/owner/holder or org."
     )
-    date_from: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
-    date_to: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    date_from: str | None = Field(
+        default=None,
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        description=(
+            "Inclusive YYYY-MM-DD lower date bound. Set from explicit month/year/date in the "
+            "request or semantic_criteria (e.g. Dezember 2026 -> 2026-12-01) when known."
+        ),
+    )
+    date_to: str | None = Field(
+        default=None,
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        description=(
+            "Inclusive YYYY-MM-DD upper date bound (e.g. Dezember 2026 -> 2026-12-31) when known."
+        ),
+    )
     category: str | None = None
     tags: list[str] = Field(default_factory=list, max_length=10)
     time_field: Literal["document_date", "created_at"] = Field(
@@ -203,7 +225,10 @@ class QueryDocumentsTool:
         self.judge_budget = judge_budget
 
     def run(self, tenant_id: str, args: QueryDocumentsArgs) -> ToolResult:
-        plan = AggregatePlan.model_validate({"is_aggregate": True, **args.model_dump()})
+        payload = args.model_dump()
+        if args.entity:
+            payload["entity"] = clean_entity_surface(args.entity)
+        plan = AggregatePlan.model_validate({"is_aggregate": True, **payload})
         if plan.operation == "extremum" and "limit" not in args.model_fields_set:
             plan = plan.model_copy(update={"limit": 1})
         with use_judge_budget(self.judge_budget):

@@ -153,16 +153,24 @@ def test_entity_bridge_mention_boost_alias_feedback_and_soft_filter(db: Database
     assert LUC_ID in seed_weights
     assert any("hanja" in p.lower() for p in alias_phrases)
 
-    # Partial given name query pulls mention-linked docs even without shared query tokens.
+    # Mention bridge only lifts docs that lexically match tsq (body or title_tsv); a doc with
+    # zero lexical match must never be injected via mention-only boost.
     hits = retr.fts_or_search(TENANT, ["Lucian", "Behoerdenschreiben"], limit=10)
     found = {h.document_id for h in hits}
-    assert "eb-mentioned" in found  # linked via canonical mention
-    assert "eb-child-mentioned" in found  # linked via child canonical_id mention
+    assert "eb-mentioned" in found  # title matches Behoerdenschreiben AND is mention-linked
+    assert "eb-child-mentioned" not in found  # zero lexical match in body/title -> no injection
     assert "eb-unlinked" in found  # soft boost: unlinked matching doc still returned
 
-    # Hybrid search inherits mention bridge too.
-    hyb = retr.search(TENANT, "Lucian Behoerdenschreiben", limit=10)
-    assert "eb-mentioned" in {h.document_id for h in hyb}
+    # Pure name query: eb-mentioned/child have no lexical name match anywhere, only mentions.
+    name_only = retr.fts_or_search(TENANT, ["Lucian"], limit=10)
+    name_found = {h.document_id for h in name_only}
+    assert "eb-lic" in name_found
+    assert "eb-mentioned" not in name_found
+    assert "eb-child-mentioned" not in name_found
+
+    # Hybrid search keeps the mention-linked lexical hit (vector lane itself is independent).
+    hyb = retr.search(TENANT, "Lucian", limit=10)
+    assert "eb-lic" in {h.document_id for h in hyb}
 
     # Alias feedback phrase reaches documents matching the alias surface ("hanja lucian").
     alias_hits = retr.fts_or_search(TENANT, ["hanja lucian"], limit=5)

@@ -63,7 +63,8 @@ Rules:
   5. Romanian with names + Romanian domain terms.
 - terms_en / terms_de / terms_ro: up to 4 short 1-4 word keywords/synonyms for CURRENT topic.
 - entities: relevant people/org names ONLY for the current resolved topic (use the best corrected
-  spelling ONLY — never include raw misspelled variants of corrected names), max 8.
+  spelling ONLY — never include raw misspelled variants of corrected names; strip possessive 's
+  and surname-genitive -s suffixes so bare entity names remain), max 8.
 - category / date_from / date_to: ONLY when user explicitly restricts to a category or date range;
   otherwise null (never invent filters). No markdown fences.
 
@@ -181,6 +182,150 @@ _STOPWORDS = frozenset(
 )
 
 
+_QUERY_FILLER_WORDS = frozenset(
+    {
+        "finde",
+        "finden",
+        "findet",
+        "find",
+        "finds",
+        "search",
+        "suche",
+        "suchen",
+        "such",
+        "zeig",
+        "zeige",
+        "zeigen",
+        "bitte",
+        "please",
+        "eintrag",
+        "eintrage",
+        "record",
+        "value",
+        "values",
+        "was",
+        "gib",
+        "gibt",
+        "give",
+        "show",
+    }
+)
+
+_RECENCY_WORDS = frozenset(
+    {
+        "letzte",
+        "letzter",
+        "letztes",
+        "letzten",
+        "letztem",
+        "neueste",
+        "neuester",
+        "neuestes",
+        "neuesten",
+        "neuestem",
+        "zuletzt",
+        "aktuellste",
+        "aktuellster",
+        "aktuellstes",
+        "aktuellsten",
+        "latest",
+        "last",
+        "newest",
+        "recent",
+    }
+)
+
+_MONTH_WORDS = frozenset(
+    {
+        "januar",
+        "january",
+        "februar",
+        "february",
+        "marz",
+        "march",
+        "april",
+        "mai",
+        "may",
+        "juni",
+        "june",
+        "juli",
+        "july",
+        "august",
+        "september",
+        "oktober",
+        "october",
+        "november",
+        "dezember",
+        "december",
+        "month",
+        "monat",
+    }
+)
+
+_RECENCY_RE = re.compile(
+    r"\b(?:letzt\w*|neuest\w*|zuletzt|aktuellste\w*|latest|newest|most\s+recent|recently|"
+    r"last(?!\s+name)\b)",
+    re.IGNORECASE,
+)
+_POSSESSIVE_RE = re.compile(r"['’‘]s\b", re.IGNORECASE)
+_GENITIVE_S_RE = re.compile(r"(?:as|es|is)$", re.IGNORECASE)
+
+
+def has_recency_intent(text: str) -> bool:
+    """True when a query asks for the latest/last/newest item (German or English)."""
+    return bool(text and _RECENCY_RE.search(text))
+
+
+def clean_entity_surface(surface: str) -> str:
+    """Strip possessive ``'s`` / ``’s`` and common German bare-genitive ``-s`` from a name surface.
+
+    Only applied to last tokens of multi-word names (or single tokens with possessive apostrophe)
+    so standalone short names like ``Hans`` are never truncated.
+    """
+    s = " ".join((surface or "").strip().split())
+    if not s:
+        return s
+    s = re.sub(r"['’‘]s$", "", s, flags=re.IGNORECASE).strip(" '’")
+    parts = s.split()
+    if len(parts) >= 2:
+        last = parts[-1]
+        if len(last) >= 5 and _GENITIVE_S_RE.search(last) and not last.lower().endswith("ss"):
+            parts[-1] = last[:-1]
+        s = " ".join(parts)
+    return s.strip()
+
+
+def distinctive_topic_terms(
+    texts: str | Sequence[str],
+    *,
+    exclude: Sequence[str] = (),
+    min_len: int = 5,
+    max_terms: int = 4,
+) -> list[str]:
+    """Folded non-filler/non-recency/non-month content terms from query or criteria text."""
+    items = [texts] if isinstance(texts, str) else list(texts)
+    excluded = {fold_search_text(t) for t in exclude if t}
+    out: list[str] = []
+    for item in items:
+        for w in _WORD_RE.findall(item or ""):
+            fw = fold_search_text(w)
+            if (
+                len(fw) < min_len
+                or not fw.isalpha()
+                or fw in _STOPWORDS
+                or fw in _QUERY_FILLER_WORDS
+                or fw in _RECENCY_WORDS
+                or fw in _MONTH_WORDS
+                or fw in excluded
+            ):
+                continue
+            if fw not in out:
+                out.append(fw)
+            if len(out) >= max_terms:
+                return out
+    return out
+
+
 def ascii_fold(text: str) -> str:
     s = text.replace("ß", "ss").replace("ẞ", "ss")
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii").lower()
@@ -250,8 +395,12 @@ def parse_search_plan(raw: str, question: str, *, keep_standalone: bool = False)
     exclude_folds = [fold_search_text(e) for e in exclude_entities]
     entities = [
         e
-        for e in _clean_list(data.get("entities"), max_items=8, max_words=8)
-        if not any(fold_search_text(e) in ef or ef in fold_search_text(e) for ef in exclude_folds)
+        for e in (
+            clean_entity_surface(raw_e)
+            for raw_e in _clean_list(data.get("entities"), max_items=8, max_words=8)
+        )
+        if e
+        and not any(fold_search_text(e) in ef or ef in fold_search_text(e) for ef in exclude_folds)
     ]
     search_queries = _clean_list(data.get("search_queries"), max_items=6, max_words=20)
     if not search_queries:
@@ -343,23 +492,24 @@ def build_fts_tsquery(
 ) -> str:
     """OR of per-phrase AND-groups for ``to_tsquery('simple', ...)`` (never exact ``<->`` phrases).
 
-    Stopwords removed, up to 4 most distinctive words per phrase (length-sorted), each token with
-    its ASCII-folded umlaut variant and prefix ``:*`` for tokens >=5 chars.
+    Stopwords, search-intent filler and recency modifiers are removed; capitalized/name-like tokens
+    are prioritized before longer generic words within the per-group word budget.
     """
     groups: list[str] = []
+    skip = _STOPWORDS | _QUERY_FILLER_WORDS | _RECENCY_WORDS
     for term in terms:
         seen: set[str] = set()
         words: list[str] = []
         for w in _WORD_RE.findall(term):
             lw = w.lower()
-            if lw in _STOPWORDS or (len(lw) < 3 and not lw.isdigit()):
+            if lw in skip or fold_search_text(lw) in skip or (len(lw) < 3 and not lw.isdigit()):
                 continue
             if lw not in seen:
                 seen.add(lw)
                 words.append(w)
         if not words:
             continue
-        words.sort(key=lambda w: (-len(w), w.lower()))
+        words.sort(key=lambda w: (-int(w[:1].isupper()), -len(w), w.lower()))
         exprs = [_lex_expr(w, _spell_for(w, spell_variants)) for w in words[:max_words_per_group]]
         group = f"({' & '.join(exprs)})" if len(exprs) > 1 else exprs[0]
         if group not in groups:
@@ -422,18 +572,19 @@ def build_and_tsquery(
     """
     raw_words: list[str] = []
     seen_folded: set[str] = set()
+    skip = _STOPWORDS | _AND_EXTRA_STOP | _QUERY_FILLER_WORDS | _RECENCY_WORDS
     for term in terms:
         for w in _WORD_RE.findall(term):
             lw = w.lower()
-            if lw in _STOPWORDS or lw in _AND_EXTRA_STOP or (len(lw) < 3 and not lw.isdigit()):
-                continue
             fk = fold_search_text(lw)
+            if lw in skip or fk in skip or (len(lw) < 3 and not lw.isdigit()):
+                continue
             if fk in seen_folded:
                 continue
             seen_folded.add(fk)
             raw_words.append(w)
 
-    raw_words.sort(key=lambda w: (-len(w), w.lower()))
+    raw_words.sort(key=lambda w: (-int(w[:1].isupper()), -len(w), w.lower()))
     parts = [_lex_expr(w, _spell_for(w, spell_variants)) for w in raw_words[:max_concepts]]
     return " & ".join(parts)
 
@@ -445,13 +596,14 @@ def build_anchor_tsquery(terms: Sequence[str], *, max_anchors: int = 8) -> str:
     ``doktok_fold`` index function, and uses prefix matching for tokens >=5 chars.
     """
     parts: list[str] = []
+    skip = _STOPWORDS | _AND_EXTRA_STOP | _QUERY_FILLER_WORDS | _RECENCY_WORDS
     for term in terms:
         expanded = re.sub(r"([a-zäöü])([A-ZÄÖÜ])", r"\1 \2", term or "")
         for w in _WORD_RE.findall(expanded):
             lw = w.lower()
-            if lw in _STOPWORDS or lw in _AND_EXTRA_STOP:
-                continue
             fw = fold_search_text(lw)
+            if lw in skip or fw in skip:
+                continue
             if not fw or (len(fw) < 3 and not fw.isdigit()):
                 continue
             lex = f"'{fw}':*" if len(fw) >= 5 else f"'{fw}'"
@@ -460,6 +612,110 @@ def build_anchor_tsquery(terms: Sequence[str], *, max_anchors: int = 8) -> str:
             if len(parts) >= max_anchors:
                 return " | ".join(parts)
     return " | ".join(parts)
+
+
+def _topic_folded_text(h: SearchHit) -> str:
+    return fold_search_text(f"{h.title or ''} {h.summary or ''} {h.snippet or ''} {h.text or ''}")
+
+
+def _topic_relevant_dated_docs(
+    hits: Sequence[SearchHit], topic_text: str, entity_names: Sequence[str]
+) -> tuple[list[str], dict[str, list[SearchHit]]]:
+    excl = [w for name in entity_names for w in _WORD_RE.findall(fold_search_text(name))]
+    terms = distinctive_topic_terms(topic_text, exclude=excl, min_len=6, max_terms=5)
+    by_doc: dict[str, list[SearchHit]] = {}
+    for h in hits:
+        if not h.document_date:
+            continue
+        if terms:
+            blob = _topic_folded_text(h)
+            if not any(t in blob for t in terms):
+                continue
+        by_doc.setdefault(h.document_id, []).append(h)
+    ordered_ids = sorted(
+        by_doc,
+        key=lambda d: max(str(h.document_date) for h in by_doc[d] if h.document_date),
+        reverse=True,
+    )
+    return ordered_ids, by_doc
+
+
+def _pick_doc_chunks(doc_hits: Sequence[SearchHit], topic_terms: Sequence[str]) -> list[SearchHit]:
+    def _score(h: SearchHit) -> int:
+        blob = fold_search_text(h.text or h.snippet or "")
+        occ = sum(blob.count(t) for t in topic_terms)
+        near = sum(1 for t in topic_terms if re.search(rf"{re.escape(t)}.{{0,30}}\d", blob))
+        return occ * 4 + near * 10
+
+    best = max(doc_hits, key=_score)
+    out = [best]
+    for h in doc_hits:
+        if h.chunk_id != best.chunk_id:
+            out.append(h)
+            break
+    return out
+
+
+def prioritize_recency_hits(
+    hits: Sequence[SearchHit],
+    topic_text: str,
+    *,
+    entity_names: Sequence[str] = (),
+    max_newest_docs: int = 3,
+) -> list[SearchHit]:
+    """Bring newest dated topic-relevant documents' measurement + context chunks to the front."""
+    doc_ids, by_doc = _topic_relevant_dated_docs(hits, topic_text, entity_names)
+    if not doc_ids:
+        return list(hits)
+    excl = [w for name in entity_names for w in _WORD_RE.findall(fold_search_text(name))]
+    terms = distinctive_topic_terms(topic_text, exclude=excl, min_len=6, max_terms=5)
+    all_by_doc: dict[str, list[SearchHit]] = {}
+    for h in hits:
+        all_by_doc.setdefault(h.document_id, []).append(h)
+    front: list[SearchHit] = []
+    for did in doc_ids[: max(1, max_newest_docs)]:
+        front.extend(_pick_doc_chunks(all_by_doc.get(did, by_doc[did]), terms))
+    out: list[SearchHit] = []
+    seen: set[str] = set()
+    counts: dict[str, int] = {}
+    for h in [*front, *hits]:
+        if h.chunk_id in seen or counts.get(h.document_id, 0) >= 2:
+            continue
+        seen.add(h.chunk_id)
+        counts[h.document_id] = counts.get(h.document_id, 0) + 1
+        out.append(h)
+    return out
+
+
+def recency_gate_failure(
+    answer_text: str,
+    pool: Sequence[SearchHit],
+    topic_text: str,
+    *,
+    entity_names: Sequence[str] = (),
+) -> str | None:
+    """Fail a recency draft that cites only older docs while a newer relevant doc is in pool.
+
+    Returns ``None`` (no opinion) when the pool has no dated topic-relevant evidence.
+    """
+    doc_ids, by_doc = _topic_relevant_dated_docs(pool, topic_text, entity_names)
+    if not doc_ids:
+        return None
+    newest_date = max(str(h.document_date) for h in by_doc[doc_ids[0]] if h.document_date)
+    newest_ids = {
+        did for did in doc_ids if any(str(h.document_date) == newest_date for h in by_doc[did])
+    }
+    cited_nums = {
+        int(n)
+        for grp in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", answer_text or "")
+        for n in grp.split(",")
+        if n.strip().isdigit()
+    }
+    cited_hits = [pool[n - 1] for n in sorted(cited_nums) if 1 <= n <= len(pool)]
+    cited_docs = {h.document_id for h in cited_hits}
+    if not cited_docs or not (cited_docs & newest_ids):
+        return "recency answer does not cite newest dated evidence in candidate pool"
+    return None
 
 
 def multi_query_search(

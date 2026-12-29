@@ -63,9 +63,15 @@ from doktok_core.chat.pipeline_common import (
 from doktok_core.chat.query_expansion import (
     SEARCH_PLAN_PROMPT,
     SearchPlan,
+    clean_entity_surface,
+    distinctive_topic_terms,
+    has_recency_intent,
     multi_query_search,
     parse_search_plan,
+    prioritize_recency_hits,
+    recency_gate_failure,
 )
+from doktok_core.knowledge_graph.retrieval import looks_relational
 from doktok_core.rag.capabilities import match_capability, now_local
 from doktok_core.search_fold import fold_search_text
 
@@ -83,6 +89,14 @@ _SUFFIX_RULE = (
     "\n\nAt the very end of your answer add one marker line (no extra prose after it): "
     "[[SUFFICIENT:yes]] if the given context fully and confidently answers the question, or "
     "[[SUFFICIENT:no]] if key facts/dates are missing or uncertain."
+)
+
+_RECENCY_SUFFIX_RULE = (
+    "\n\nRecency self-check rule: user asks for the latest/last value or document. Excerpt "
+    "header shows its document date when available. Compare those dates and answer ONLY from the "
+    "newest dated document measuring the requested topic — never from an older measurement. Cite "
+    "the newest document's excerpt(s) with [n]. If you cannot verify your value comes from the "
+    "newest dated evidence above, set [[SUFFICIENT:no]] instead of [[SUFFICIENT:yes]]."
 )
 
 _SUFF_RE = re.compile(r"\[\[SUFFICIENT:(yes|no)\]\]", re.IGNORECASE)
@@ -157,6 +171,37 @@ def _kag_lines(triples: Sequence[GraphTriple], limit: int = 4) -> list[str]:
     for t in list(triples)[:limit]:
         out.append(f"KAG: {t.subject} —[{t.predicate}]→ {t.object}")
     return out
+
+
+def _topic_stems(topic_text: str, entities: Sequence[str]) -> list[str]:
+    excl = [w for name in entities for w in _TOKEN_RE.findall(fold_search_text(name))]
+    terms = distinctive_topic_terms(topic_text, exclude=excl, min_len=5, max_terms=8)
+    return [t[:5] for t in terms]
+
+
+def _relevant_kag(
+    triples: Sequence[GraphTriple],
+    hits: Sequence[SearchHit],
+    topic_stems: Sequence[str],
+    *,
+    relational: bool,
+) -> tuple[list[GraphTriple], list[SearchHit]]:
+    if relational or not topic_stems:
+        return list(triples), list(hits)
+    kept_t = [
+        t
+        for t in triples
+        if any(s in fold_search_text(f"{t.predicate} {t.object}") for s in topic_stems)
+    ]
+    kept_h = [
+        h
+        for h in hits
+        if any(
+            s in fold_search_text(f"{h.title or ''} {h.snippet or ''} {h.text or ''}")
+            for s in topic_stems
+        )
+    ]
+    return kept_t, kept_h
 
 
 def _rag_lines(hits: Sequence[SearchHit], limit: int = 4) -> list[str]:
@@ -447,8 +492,18 @@ def run_auto_cascade_stream(
     phrases = plan.search_phrases or [question]
     applied = applied_hint_fixes(standalone, plan.entities, hints)
     entities = clean_entities_for_applied_fixes(list(plan.entities or []), applied)[:6]
-    if applied:
-        plan = replace(plan, entities=entities)
+    entities = list(
+        dict.fromkeys(clean_entity_surface(e) for e in entities if clean_entity_surface(e))
+    )
+    plan = replace(plan, entities=entities)
+    recency_intent = (
+        has_recency_intent(question)
+        or has_recency_intent(standalone)
+        or (plan.recency or "").strip().lower()
+        in {"last", "latest", "newest", "most recent", "letzte", "letzter", "neueste"}
+    )
+    topic_text = f"{standalone} {' '.join(plan.search_queries[:4])} {question}".strip()
+    topic_stems = _topic_stems(topic_text, entities)
     s1_lines = [
         f"Standalone: {standalone}",
         f"Search phrases: {', '.join(phrases[:5])}",
@@ -534,7 +589,7 @@ def run_auto_cascade_stream(
     mem_sufficient = False
     mem_usage = None
     is_dynamic_aggregate = passes_aggregate_gate(question)
-    if mem_texts and not is_dynamic_aggregate:
+    if mem_texts and not is_dynamic_aggregate and not recency_intent:
         mem_prompt = _MEM_PROMPT.format(
             lang=answer_language or "the question's language",
             memories="\n".join(f"- {m}" for m in mem_texts[:8]),
@@ -563,12 +618,14 @@ def run_auto_cascade_stream(
             "Dynamic aggregate question → skipped stale-memory direct answer; "
             "exact SQL/tools path required."
         )
-    else:
+    elif mem_sufficient:
+        s2_lines.append("LLM memory-check: direct answer found in memory → answering immediately.")
+    elif recency_intent:
         s2_lines.append(
-            "LLM memory-check: direct answer found in memory → answering immediately."
-            if mem_sufficient
-            else "LLM memory-check: memory alone not sufficient → continuing."
+            "Recency question → verifying latest value from dated documents, not memory alone."
         )
+    else:
+        s2_lines.append("LLM memory-check: memory alone not sufficient → continuing.")
     yield step_event(
         tr.end(m2, detail="\n".join(s2_lines), usage=mem_usage, hit_count=len(mem_texts))
     )
@@ -601,7 +658,8 @@ def run_auto_cascade_stream(
         detail="Searching index and knowledge graph…",
     )
     yield step_start_event(r4)
-    kag_text = " ".join([standalone, *entities, *phrases[:6]]).strip()
+    kag_text = " ".join(dict.fromkeys(entities)).strip() or standalone
+    relational_q = looks_relational(question)
     with ThreadPoolExecutor(max_workers=3) as pool:
         f_primary = pool.submit(
             _safe_hits,
@@ -638,20 +696,26 @@ def run_auto_cascade_stream(
     g_hits = _filter_candidate_hits(
         g_res.hits, excluded_doc_set, plan.exclude_entities, target_tokens
     )
+    fast_triples, g_hits = _relevant_kag(
+        g_res.triples, g_hits, topic_stems, relational=relational_q
+    )
     fast_groups: list[Sequence[SearchHit]] = [primary_hits, g_hits]
     fast_weights = [1.0, 0.85]
     if fts_hits:
         fast_groups.append(fts_hits)
         fast_weights.append(1.0)
     fast_pool = merge_candidate_hits(fast_groups, weights=fast_weights, cap=max(36, limit * 4))
+    if recency_intent:
+        fast_pool = prioritize_recency_hits(
+            fast_pool, topic_text, entity_names=entities, max_newest_docs=3
+        )
     fast_hits = fast_pool[: max(limit, 8)]
-    fast_triples = list(g_res.triples)
 
     s4_lines = [
         f"Index terms: {', '.join(phrases[:5])}"
         + (f" · Entities: {', '.join(entities)}" if entities else "")
     ]
-    s4_lines.extend(_kag_lines(fast_triples))
+    s4_lines.extend(_kag_lines(list(g_res.triples)))
     for h in fast_hits[:2]:
         s4_lines.append(
             f"Index hit: {_doc_label(h)} — „{' '.join((h.snippet or '').split())[:90]}“"
@@ -701,6 +765,7 @@ def run_auto_cascade_stream(
                 answer_language=answer_language,
             )
             + _SUFFIX_RULE
+            + (_RECENCY_SUFFIX_RULE if recency_intent else "")
         )
         parts5: list[str] = []
         if fast_hits or fast_triples:
@@ -724,6 +789,11 @@ def run_auto_cascade_stream(
                     require_doc_kind=require_doc_kind,
                 )
                 fast_sufficient = fast_gate_reason is None
+            if fast_sufficient and recency_intent:
+                fast_gate_reason = recency_gate_failure(
+                    fast_answer, fast_hits, topic_text, entity_names=entities
+                )
+                fast_sufficient = fast_gate_reason is None
 
         s5_lines = [
             f"Draft: „{' '.join(fast_answer.split())[:200]}“"
@@ -737,6 +807,8 @@ def run_auto_cascade_stream(
         ]
         if fast_gate_reason is not None:
             s5_lines.append(_GATE_FAILED_DETAIL)
+            if recency_intent:
+                s5_lines.append(f"Gate detail: {fast_gate_reason}")
     yield step_event(
         tr.end(
             c5,
@@ -787,7 +859,7 @@ def run_auto_cascade_stream(
             _safe_hits,
             lambda: retriever.search(tenant_id, standalone, retrieve_k * 2, filters=None),
         )
-        f_g6 = pool.submit(_safe_graph, graph_retriever, tenant_id, " ".join(phrases), limit)
+        f_g6 = pool.submit(_safe_graph, graph_retriever, tenant_id, kag_text, limit)
         rag_primary = f_rag.result()
         rag_wide = f_wide.result()
         g6 = f_g6.result()
@@ -801,11 +873,16 @@ def run_auto_cascade_stream(
     g6_hits = _filter_candidate_hits(
         g6.hits, excluded_doc_set, plan.exclude_entities, target_tokens
     )
+    g6_triples, g6_hits = _relevant_kag(g6.triples, g6_hits, topic_stems, relational=relational_q)
     rag_pool_raw = merge_candidate_hits(
         [rag_primary, fast_pool, rag_wide, g6_hits],
         weights=[1.0, 0.8, 0.8, 0.9],
         cap=max(retrieve_k * 2, 60),
     )
+    if recency_intent:
+        rag_pool_raw = prioritize_recency_hits(
+            rag_pool_raw, topic_text, entity_names=entities, max_newest_docs=3
+        )
     if reranker is not None and rag_pool_raw:
         try:
             ranked6 = reranker.rerank(standalone, rag_pool_raw, top_k=max(limit, 10))
@@ -817,8 +894,12 @@ def run_auto_cascade_stream(
     seen6 = {h.chunk_id for h in ranked6}
     extras6 = [h for h in fast_hits if h.chunk_id not in seen6]
     deep_hits = (list(ranked6) + extras6)[:cap6]
-    rel6 = relevance_map(ranked6)
-    deep_triples = _merge_triples(fast_triples, g6.triples)
+    if recency_intent:
+        deep_hits = prioritize_recency_hits(
+            [*deep_hits, *rag_pool_raw], topic_text, entity_names=entities, max_newest_docs=3
+        )[:cap6]
+    rel6 = relevance_map(deep_hits if recency_intent else ranked6)
+    deep_triples = _merge_triples(fast_triples, g6_triples)
 
     s6_lines = [
         f"RAG pool: {len(rag_pool_raw)} candidates → {len(deep_hits)} selected after rerank."
@@ -843,6 +924,7 @@ def run_auto_cascade_stream(
             answer_language=answer_language,
         )
         + _SUFFIX_RULE
+        + (_RECENCY_SUFFIX_RULE if recency_intent else "")
     )
     parts6: list[str] = []
     deep_usage = None
@@ -866,6 +948,11 @@ def run_auto_cascade_stream(
             target_person_terms=target_person_terms,
             exclude_person_terms=exclude_person_terms,
             require_doc_kind=require_doc_kind,
+        )
+        deep_sufficient = deep_gate_reason is None
+    if deep_sufficient and recency_intent:
+        deep_gate_reason = recency_gate_failure(
+            clean6, deep_hits, topic_text, entity_names=entities
         )
         deep_sufficient = deep_gate_reason is None
 

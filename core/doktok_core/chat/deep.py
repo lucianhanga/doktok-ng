@@ -44,8 +44,11 @@ from doktok_core.chat.pipeline_common import (
 )
 from doktok_core.chat.query_expansion import (
     SEARCH_PLAN_PROMPT,
+    clean_entity_surface,
+    has_recency_intent,
     multi_query_search,
     parse_search_plan,
+    prioritize_recency_hits,
 )
 from doktok_core.rag.capabilities import match_capability, now_local
 
@@ -182,6 +185,10 @@ def run_deep_stream(
     standalone = raw_standalone if (do_rewrite or applied) else question
     phrases = plan.search_phrases or [question]
     filters = plan.filters
+    clean_entities = [e for e in dict.fromkeys(clean_entity_surface(x) for x in plan.entities) if e]
+    recency_intent = has_recency_intent(question) or has_recency_intent(standalone)
+    topic_text = f"{standalone} {' '.join(plan.search_queries[:4])}"
+    graph_seed = " ".join(clean_entities).strip() or standalone
     summary = (
         f"Standalone query: {standalone}"
         if standalone != question
@@ -226,7 +233,7 @@ def run_deep_stream(
             _safe_graph,
             graph_retriever,
             tenant_id,
-            " ".join([standalone, *plan.entities]).strip(),
+            graph_seed,
             limit,
         )
         f_mem = pool.submit(_safe_memories, recall_memories, standalone or question)
@@ -241,6 +248,8 @@ def run_deep_stream(
         groups.append(fts_hits)
         weights.append(1.0)
     merged_pool = merge_candidate_hits(groups, weights=weights, cap=max(retrieve_k * 2, 60))
+    if recency_intent:
+        merged_pool = prioritize_recency_hits(merged_pool, topic_text, entity_names=clean_entities)
     triples = list(g_res.triples)
 
     yield step_event(
@@ -276,7 +285,7 @@ def run_deep_stream(
                 _safe_hits,
                 lambda: retriever.search(tenant_id, standalone, retrieve_k * 2, filters=None),
             )
-            f_g2 = pool.submit(_safe_graph, graph_retriever, tenant_id, " ".join(phrases), limit)
+            f_g2 = pool.submit(_safe_graph, graph_retriever, tenant_id, graph_seed, limit)
             wide_hits = f_wide.result()
             g2 = f_g2.result()
         groups2: list[Sequence[SearchHit]] = [merged_pool, wide_hits, g2.hits]

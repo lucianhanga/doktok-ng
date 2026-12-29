@@ -13,6 +13,7 @@ import binascii
 import contextlib
 import contextvars
 import json
+import re
 import threading
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -22,7 +23,7 @@ from typing import Any
 
 from doktok_core.aggregation.enumeration import _SYNONYM_TO_KEY, _TYPE_EXCLUDES, _TYPE_SYNONYMS
 from doktok_core.aggregation.query_plan import AggregatePlan
-from doktok_core.chat.query_expansion import build_fts_tsquery
+from doktok_core.chat.query_expansion import build_fts_tsquery, distinctive_topic_terms
 from doktok_core.db_statement_timeout import statement_timeout_scope
 from doktok_core.search_fold import fold_search_text, query_umlaut_variants, ue_to_u_form
 
@@ -485,12 +486,14 @@ def _build_where(
         )
         params.append(_fold_variants(tag) or [fold_search_text(tag)])
 
+    snippet_candidates = terms or semantic_subject_terms(plan, max_terms=1)
+    snippet_term = fold_search_text(max(snippet_candidates, key=len)) if snippet_candidates else ""
     return _Where(
         sql=" AND ".join(clauses),
         params=params,
         type_terms=terms,
         exclude_terms=excludes,
-        snippet_term=fold_search_text(terms[0]) if terms else "",
+        snippet_term=snippet_term,
         person_doc_ids=person_ids,
         entity_unresolved=entity_unresolved,
     )
@@ -542,6 +545,34 @@ def _sort_iso(item: AggregateDocItem, time_field: str) -> str | None:
     return val.isoformat() if val is not None else None
 
 
+def semantic_subject_terms(plan: AggregatePlan, max_terms: int = 3) -> list[str]:
+    """Distinctive folded subject keywords from ``semantic_criteria`` for SQL prefiltering."""
+    return distinctive_topic_terms(plan.semantic_criteria or "", min_len=5, max_terms=max_terms)
+
+
+def topic_prefilter_clause(terms: Sequence[str], *, mode: str = "and") -> tuple[str, list[Any]]:
+    """Doc-level topic tsquery clause: each term matches title or any chunk (cross-page safe)."""
+    clean = list(dict.fromkeys(t for t in terms if t))[:4]
+    if not clean:
+        return "", []
+    parts: list[str] = []
+    params: list[Any] = []
+    for term in clean:
+        tsq = build_fts_tsquery([term], max_groups=2)
+        if not tsq:
+            continue
+        parts.append(
+            "(d.title_tsv @@ to_tsquery('simple', %s) OR EXISTS ("
+            "SELECT 1 FROM document_chunks c WHERE c.tenant_id = d.tenant_id "
+            "AND c.document_id = d.id AND c.tsv @@ to_tsquery('simple', %s)))"
+        )
+        params.extend([tsq, tsq])
+    if not parts:
+        return "", []
+    joiner = " AND " if mode == "and" else " OR "
+    return "(" + joiner.join(parts) + ")", params
+
+
 def _row_select_sql(w: _Where) -> str:
     cat_col = (
         ", (SELECT COALESCE(array_agg(DISTINCT c.name), '{}'::text[]) "
@@ -557,9 +588,11 @@ def _row_select_sql(w: _Where) -> str:
         "AND de.entity_type = 'PERSON') AS person_names"
         f"{cat_col} "
         "FROM documents d LEFT JOIN LATERAL ("
-        "SELECT c.id AS chunk_id, c.page_start, left(c.text, 600) AS snippet "
+        "SELECT c.id AS chunk_id, c.page_start, left(c.text, 900) AS snippet "
         "FROM document_chunks c WHERE c.tenant_id = d.tenant_id AND c.document_id = d.id "
-        "ORDER BY CASE WHEN position(%s IN doktok_fold(left(c.text, 4000))) > 0 THEN 0 ELSE 1 END, "
+        "ORDER BY CASE WHEN doktok_fold(c.text) ~ %s THEN 0 "
+        "WHEN position(%s IN doktok_fold(left(c.text, 4000))) > 0 THEN 1 ELSE 2 END, "
+        "position(%s IN doktok_fold(left(c.text, 4000))) ASC NULLS LAST, "
         "c.page_start NULLS LAST, c.id ASC LIMIT 1"
         ") ch ON TRUE"
     )
@@ -595,7 +628,16 @@ def _fetch_page(
                 extra_list.append(last_id)
     offset_sql = " OFFSET %s" if plan.offset else ""
     limit_sql = "" if no_limit else f"{offset_sql} LIMIT %s"
-    all_params: list[Any] = [w.snippet_term, *w.params, *extra_list]
+    snippet_pattern = (
+        re.escape(w.snippet_term) + r"[^0-9]{0,8}[0-9]+[.,][0-9]" if w.snippet_term else ""
+    )
+    all_params: list[Any] = [
+        snippet_pattern,
+        w.snippet_term,
+        w.snippet_term,
+        *w.params,
+        *extra_list,
+    ]
     if plan.offset and not no_limit:
         all_params.append(plan.offset)
     if not no_limit:

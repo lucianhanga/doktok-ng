@@ -7,6 +7,7 @@ import { DocumentDetail } from "./DocumentDetail";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { FavoritesPanel } from "./FavoritesPanel";
 import { GlobalDropOverlay } from "./GlobalDropOverlay";
+import { HistoryPanel } from "./HistoryPanel";
 import { InsightsPanel } from "./InsightsPanel";
 import { KnowledgeGraphSection } from "./KnowledgeGraphSection";
 import { MemoryPanel } from "./MemoryPanel";
@@ -60,7 +61,7 @@ function BackendDot() {
   );
 }
 
-type View = "overview" | "documents" | "chat" | "graph" | "memory" | "insights" | "activity" | "settings" | "admin" | "favorites";
+type View = "overview" | "documents" | "chat" | "graph" | "memory" | "insights" | "activity" | "settings" | "admin" | "favorites" | "history";
 
 const TABS: { id: View; label: string }[] = [
   { id: "overview", label: "Overview" },
@@ -74,7 +75,7 @@ const TABS: { id: View; label: string }[] = [
   { id: "admin", label: "Admin" },
 ];
 
-const TAB_IDS = new Set<string>([...TABS.map((t) => t.id), "favorites"]);
+const TAB_IDS = new Set<string>([...TABS.map((t) => t.id), "favorites", "history"]);
 
 /** The URL hash IS the active section, so the menu items are real links: right-click "Open in new
  * tab", cmd/middle-click, deep-linking, back/forward all work. "#/chat" -> "chat"; unknown/empty
@@ -340,6 +341,8 @@ export default function App() {
                   navigate("chat");
                 }}
                 onOpenFavorites={() => navigate("favorites")}
+                onOpenSearch={() => navigate("documents")}
+                onOpenHistory={() => navigate("history")}
                 onShowPendingFeatures={showPendingFeatures}
                 onShowDocumentsFilter={openDocumentsWithPreset}
                 onOpenActivity={openActivity}
@@ -368,6 +371,21 @@ export default function App() {
             )}
             {view === "favorites" && (
               <FavoritesPanel mode={uiMode} onOpenDocument={setOpenDoc} />
+            )}
+            {view === "history" && (
+              <HistoryPanel
+                mode={uiMode}
+                onOpenDocument={setOpenDoc}
+                onOpenChat={(threadId) => {
+                  window.location.hash = `#/chat?thread=${encodeURIComponent(threadId)}`;
+                }}
+                onRerunSearch={(query, filters) => {
+                  const params = new URLSearchParams({ q: query });
+                  const category = filters?.category;
+                  if (typeof category === "string" && category) params.set("category", category);
+                  window.location.hash = `#/documents?${params.toString()}`;
+                }}
+              />
             )}
             {/* Chat stays MOUNTED across tab switches (hidden when inactive) so a streamed answer
                 keeps running in the background and the transcript survives; an answer that finishes

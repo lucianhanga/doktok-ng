@@ -35,6 +35,7 @@ from doktok_api.routers import (
     documents,
     entities,
     features,
+    history,
     ingestion,
     preferences,
     search,
@@ -627,6 +628,9 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     app.include_router(documents.router, dependencies=editor_writes)
     app.include_router(audit.router, dependencies=editor_writes)
     app.include_router(search.router, dependencies=editor_writes)
+    # Search/activity history (#1203): own-history DELETEs are allowed for any named user on their
+    # own rows; admin per-user handlers self-gate with AdminUser (require_admin).
+    app.include_router(history.router)
     app.include_router(entities.router, dependencies=editor_writes)
     app.include_router(stats.router, dependencies=editor_writes)
     app.include_router(chat.router, dependencies=editor_writes)

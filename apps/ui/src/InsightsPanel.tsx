@@ -2,17 +2,15 @@ import { useEffect, useState } from "react";
 
 import { CategoriesPanel } from "./CategoriesPanel";
 import { EmbeddingMapPanel } from "./EmbeddingMapPanel";
-import { TagsPanel } from "./TagsPanel";
 import { WordCloudPanel } from "./WordCloudPanel";
 import { loadJSON, saveJSON } from "./persist";
 
-type InsightsSub = "map" | "cloud" | "categories" | "tags";
+type InsightsSub = "map" | "cloud" | "categories";
 
 const SUB_TABS: { id: InsightsSub; label: string }[] = [
   { id: "map", label: "Embedding Map" },
   { id: "cloud", label: "Word Cloud" },
   { id: "categories", label: "Categories" },
-  { id: "tags", label: "Tags" },
 ];
 
 const SUB_IDS = new Set<string>(SUB_TABS.map((t) => t.id));
@@ -20,7 +18,7 @@ const STORAGE_KEY = "insights-sub";
 const DEFAULT_SUB: InsightsSub = "map";
 
 /** Extract the insights sub-tab from #/insights/<sub>. Returns null for unknown or legacy
- * segments (Knowledge Graph and Memory moved to main-menu routes). */
+ * segments (Knowledge Graph, Memory and Tags moved to main-menu routes). */
 function subFromHash(): InsightsSub | null {
   const hash = window.location.hash.replace(/^#\/?/, "");
   const parts = hash.split("/");
@@ -82,7 +80,6 @@ export function InsightsPanel({
         {sub === "categories" && (
           <CategoriesPanel onFilterByCategory={onFilterByCategory} />
         )}
-        {sub === "tags" && <TagsPanel />}
       </div>
     </section>
   );

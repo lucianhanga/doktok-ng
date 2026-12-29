@@ -78,6 +78,7 @@ test("opens More sheet with Insights/Activity/Settings/Admin links and closes on
     "aria-expanded",
     "true",
   );
+  expect(within(dialog).getByRole("link", { name: "Tags" })).toHaveAttribute("href", "#/tags");
   expect(within(dialog).getByRole("link", { name: "Knowledge Graph" })).toHaveAttribute("href", "#/graph");
   expect(within(dialog).getByRole("link", { name: "Memory" })).toHaveAttribute("href", "#/memory");
   expect(within(dialog).getByRole("link", { name: "Insights" })).toHaveAttribute(

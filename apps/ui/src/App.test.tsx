@@ -844,3 +844,14 @@ test("app-main resets scroll on preset drill-down, saves on open doc and restore
   await waitFor(() => expect(window.location.hash).toBe("#/documents"));
   await waitFor(() => expect(main.scrollTop).toBe(0));
 });
+
+test("Tags promoted to main menu (#1104) and legacy #/insights/tags redirects to #/tags", async () => {
+  mockRoutes();
+  window.location.hash = "#/insights/tags";
+  render(<App />);
+  await waitFor(() => expect(window.location.hash).toBe("#/tags"));
+  const tagsTab = screen.getByRole("tab", { name: "Tags" });
+  expect(tagsTab).toHaveAttribute("href", "#/tags");
+  expect(tagsTab).toHaveAttribute("aria-selected", "true");
+  expect(screen.queryByRole("tab", { name: "map" })).toBeNull();
+});

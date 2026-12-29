@@ -71,7 +71,6 @@ test("Insights no longer contains Knowledge Graph or Memory; defaults to Embeddi
     "Embedding Map",
     "Word Cloud",
     "Categories",
-    "Tags",
   ]);
   expect(screen.queryByRole("tab", { name: "Knowledge Graph" })).not.toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "Memory" })).not.toBeInTheDocument();
@@ -105,18 +104,17 @@ test("legacy stored insights-sub 'graph' or 'memory' falls back to default Embed
   expect(screen.getByRole("tab", { name: "Embedding Map" })).toHaveAttribute("aria-selected", "true");
 });
 
-test("#/insights/map and #/insights/tags deep links select the matching sub-tab; unknown falls back", () => {
+test("#/insights/map deep link selects sub-tab; removed tags segment falls back to default", () => {
   mockFetch();
   window.location.hash = "#/insights/tags";
   const { unmount } = render(<InsightsPanel onFilterByCategory={vi.fn()} />);
-  expect(screen.getByRole("tab", { name: "Tags" })).toHaveAttribute("aria-selected", "true");
-  unmount();
-
-  window.location.hash = "#/insights/unknown-sub";
-  render(<InsightsPanel onFilterByCategory={vi.fn()} />);
+  expect(screen.queryByRole("tab", { name: "Tags" })).toBeNull();
   expect(screen.getByRole("tab", { name: "Embedding Map" })).toHaveAttribute("aria-selected", "true");
+  unmount();
+  window.location.hash = "#/insights/map";
+  render(<InsightsPanel onFilterByCategory={vi.fn()} />);
+  expect(screen.getByRole("tab", { name: "Embedding Map" })).toBeTruthy();
 });
-
 test("hashchange to #/insights/categories switches sub-tab and category click fires onFilterByCategory", async () => {
   mockFetch();
   render(<InsightsPanel onFilterByCategory={vi.fn()} />);

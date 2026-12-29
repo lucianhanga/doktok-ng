@@ -105,6 +105,7 @@ class _StructuredLogAuditRepository:
         limit: int = 50,
         offset: int = 0,
         event_type_prefixes: tuple[str, ...] | None = None,
+        actor: str | None = None,
     ) -> list[AuditEvent]:
         return []
 

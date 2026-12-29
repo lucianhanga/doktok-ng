@@ -249,10 +249,17 @@ export interface AuditEvent {
 }
 
 export async function fetchActivity(
-  opts: { documentId?: string; limit?: number; offset?: number; signal?: AbortSignal } = {},
+  opts: {
+    documentId?: string;
+    actor?: string;
+    limit?: number;
+    offset?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<AuditEvent[]> {
   const params = new URLSearchParams();
   if (opts.documentId) params.set("document_id", opts.documentId);
+  if (opts.actor) params.set("actor", opts.actor);
   if (opts.limit) params.set("limit", String(opts.limit));
   if (opts.offset) params.set("offset", String(opts.offset));
   const query = params.toString();

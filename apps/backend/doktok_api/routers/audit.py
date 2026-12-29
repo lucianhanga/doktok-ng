@@ -26,14 +26,27 @@ def list_activity(
     tenant: Tenant,
     repo: Repo,
     document_id: Annotated[str | None, Query()] = None,
+    actor: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[AuditEvent]:
     is_admin = role_at_least(resolve_caller_role(request, tenant), Role.ADMIN)
+    # Non-admins keep _VIEWER_EVENT_PREFIXES even with an actor filter, so filtering by another
+    # user never exposes their auth/user/ops/chat events (F-19, #633; #1205).
+    prefixes = None if is_admin else _VIEWER_EVENT_PREFIXES
+    if actor is not None:
+        return repo.list_events(
+            tenant.tenant_id,
+            document_id=document_id,
+            limit=limit,
+            offset=offset,
+            event_type_prefixes=prefixes,
+            actor=actor,
+        )
     return repo.list_events(
         tenant.tenant_id,
         document_id=document_id,
         limit=limit,
         offset=offset,
-        event_type_prefixes=None if is_admin else _VIEWER_EVENT_PREFIXES,
+        event_type_prefixes=prefixes,
     )

@@ -100,7 +100,18 @@ export function UserHistoryPanel({ userId, userLabel }: UserHistoryPanelProps) {
       {!loading && !error && data && (
         <>
           <div className="hist-section" aria-label="Summary counts">
-            <p className="hist-subhead">Summary counts</p>
+            <div className="hist-section-head">
+              <p className="hist-subhead">Summary counts</p>
+              <button
+                type="button"
+                className="hist-link-btn"
+                onClick={() => {
+                  window.location.hash = `#/activity?actor=${encodeURIComponent(userId)}`;
+                }}
+              >
+                View activity
+              </button>
+            </div>
             <div className="hist-chips">
               <span className="hist-chip">
                 <strong data-testid="summary-searches">{data.searches.length}</strong>

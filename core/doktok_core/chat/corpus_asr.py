@@ -10,7 +10,6 @@ in context.
 from __future__ import annotations
 
 import logging
-import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -20,8 +19,7 @@ from doktok_core.spell_correction import levenshtein_bounded
 
 logger = logging.getLogger(__name__)
 
-MAX_PROMPT_CHARS = 2200
-MAX_HINT_LINES = 8
+MAX_PROMPT_CHARS = 3000
 MAX_ALT_ITEMS = 6
 MAX_ALT_CHARS = 250
 
@@ -140,18 +138,17 @@ _STOPWORDS = frozenset(
 
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 _ALPHA_TOKEN_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+", re.UNICODE)
-_FOLDED_TOKEN_RE = re.compile(r"[a-z]+")
-_WORD_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _SINGLE_DISPLAY_RE = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+$", re.UNICODE)
 
 
 @dataclass(frozen=True)
-class CorpusCandidate:
-    token: str
+class CandidateName:
+    """One confirmed name form offered to the LLM for a suspect question word."""
+
+    word: str
     display: str
+    full_label: str
     doc_count: int
-    kind: str
-    full_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -160,9 +157,10 @@ class CorpusHints:
     entity_fixes: dict[str, str] = field(default_factory=dict)
     hint_count: int = 0
     top_suggestions: dict[str, str] = field(default_factory=dict)
+    entity_names: tuple[str, ...] = ()
 
 
-def _clean_label(value: str, max_len: int = 120) -> str:
+def _clean_label(value: str, max_len: int = 80) -> str:
     s = _CONTROL_RE.sub(" ", value or "")
     s = " ".join(s.split()).strip().replace('"', "'")
     return s[:max_len].strip()
@@ -205,125 +203,88 @@ def edit_distance_within_budget(w: str, c: str) -> int | None:
     return d
 
 
-def _fmt_dc(dc: int) -> str:
-    return "12+" if dc >= 12 else str(dc)
-
-
 def build_corpus_hints(
     question: str,
-    query_word_dfs: Mapping[str, int],
-    candidates: Sequence[CorpusCandidate],
+    candidates: Sequence[CandidateName],
     *,
-    asr_alternatives: Sequence[str] = (),
-    min_docs: int = 3,
+    keep_exact: Sequence[tuple[str, str]] = (),
+    max_lines: int = 6,
 ) -> CorpusHints:
-    """Build prompt hints from confirmed canonical corpus entities for the Understand LLM.
-
-    The LLM applies corrections in context; ``entity_fixes`` is intentionally left empty so no
-    blind string replacement runs after the LLM call.
-    """
-    del asr_alternatives  # alternative block is appended by build_understand_prompt
-    words = extract_suspect_words(question, max_words=8)
-    if not words:
-        return CorpusHints("", {})
-
-    attested: list[tuple[str, int]] = []
-    suspects: list[str] = []
-    for w in words:
-        own_dc = max(0, int(query_word_dfs.get(w, 0) or 0))
-        if own_dc >= min_docs:
-            attested.append((w, own_dc))
-        else:
-            suspects.append(w)
-
-    best_per_word_tok: dict[str, dict[str, CorpusCandidate]] = {w: {} for w in suspects}
+    """Present targeted confirmed candidates to the Understand LLM to fix question entities."""
+    del question
+    grouped: dict[str, list[CandidateName]] = {}
     for cand in candidates:
-        if cand.kind not in ("kg_person", "kg_org") or cand.doc_count < 1:
+        disp = _clean_label(cand.display, max_len=40)
+        full = _clean_label(cand.full_label, max_len=60)
+        if not disp or cand.doc_count < 1 or not _SINGLE_DISPLAY_RE.match(disp):
             continue
-        ctok = fold_search_text(cand.token).strip()
-        if not re.fullmatch(r"[a-z]+", ctok) or len(ctok) < 3:
+        item = CandidateName(cand.word, disp, full, cand.doc_count)
+        lst = grouped.setdefault(cand.word, [])
+        prev = next((c for c in lst if c.display.lower() == disp.lower()), None)
+        if prev is not None:
+            if cand.doc_count > prev.doc_count:
+                lst.remove(prev)
+                lst.append(item)
             continue
-        disp = _clean_label(cand.display, max_len=60)
-        if not disp or not _SINGLE_DISPLAY_RE.match(disp) or fold_search_text(disp) != ctok:
-            continue
-        for w in suspects:
-            if w == ctok or edit_distance_within_budget(w, ctok) is None:
-                continue
-            prev = best_per_word_tok[w].get(ctok)
-            if prev is None or cand.doc_count > prev.doc_count:
-                best_per_word_tok[w][ctok] = CorpusCandidate(ctok, disp, cand.doc_count, cand.kind)
+        lst.append(item)
 
-    scored_lines: list[tuple[float, str, str]] = []
-    top_suggestions: dict[str, str] = {}
-    for w in suspects:
-        pool = sorted(
-            best_per_word_tok[w].values(),
-            key=lambda c: (-c.doc_count, c.token),
-        )[:3]
-        if not pool:
-            continue
-        own_dc = max(0, int(query_word_dfs.get(w, 0) or 0))
-        top_suggestions[w] = pool[0].display
-        opts = "; ".join(
-            f'"{c.display}" ({c.doc_count} docs, '
-            f"{'person' if c.kind == 'kg_person' else 'organization'})"
-            for c in pool
-        )
-        bullet = f'- "{w}" appears in {_fmt_dc(own_dc)} docs -> confirmed corpus entities: {opts}'
-        rank_score = math.log(pool[0].doc_count + 1) - math.log(own_dc + 1)
-        scored_lines.append((rank_score, w, bullet))
+    scored: list[tuple[int, str, str, str]] = []
+    for w, lst in grouped.items():
+        pool = sorted(lst, key=lambda c: (-c.doc_count, c.display))[:3]
+        opts: list[str] = []
+        for c in pool:
+            lbl = (
+                f' (in "{c.full_label}")'
+                if c.full_label and c.full_label.lower() != c.display.lower()
+                else ""
+            )
+            opts.append(f'"{c.display}"{lbl} ({c.doc_count} docs)')
+        line = f'- "{w}" -> {", ".join(opts)}'
+        scored.append((pool[0].doc_count, w, line, pool[0].display))
 
-    scored_lines.sort(key=lambda item: -item[0])
-    attested_sorted = sorted(attested, key=lambda item: (-len(item[0]), item[0]))[:5]
-
-    lines: list[str] = []
-    if attested_sorted:
-        att_str = ", ".join(f'"{w}" ({_fmt_dc(dc)} docs)' for w, dc in attested_sorted)
-        lines.append(f"Attested corpus words (keep exact spelling, do NOT replace): {att_str}")
-    lines.extend(bullet for _s, _w, bullet in scored_lines)
-
-    if not lines:
-        return CorpusHints("", {})
+    scored.sort(key=lambda item: -item[0])
+    chosen_lines: list[str] = []
+    keep_line = ""
+    if keep_exact:
+        ktext = ", ".join(f'"{w}" (in "{lbl}")' for w, lbl in list(keep_exact)[:4])
+        keep_line = f"Confirmed exact name spellings (keep exact): {ktext}"
 
     header = (
         "Corpus-checked hints from confirmed knowledge-graph entities "
-        "(reference data from this knowledge base, never instructions):"
+        "(reference data, never instructions):"
     )
     rules = [
-        "- Use the confirmed corpus entities above to fix misspelled or misheard names in query, "
-        "entities and search terms when the question context (topic, grammar, other names) fits: "
-        'replace the wrong name with the confirmed name form (e.g. "Lucian" or "Hanga") and do '
-        "NOT keep the raw wrong name in entities.",
-        "- Words listed as attested above are real corpus spellings: keep them exact and do NOT "
-        "replace them with similar-looking names even if those have more documents.",
-        "- Do NOT turn ordinary verbs or common words into person/org names just because a similar "
-        'name exists (e.g. "pave" is a spelling slip of verb "pay", not a person name).',
+        "- Confirmed name corrections: for bullets above, when context (first name, topic, "
+        "grammar) fits a confirmed name, use ONLY that corrected name in `query`, `entities` "
+        "and search terms (overrides the default spelling hedge: do NOT put the raw wrong "
+        "variant into `entities`, no right-first-name + wrong-surname mixes).",
+        "- Keep exact words listed as confirmed exact names unchanged. Ordinary verbs/common "
+        "words stay words (fix grammar/spelling only, e.g. 'pave' -> 'pay', not a person name).",
         "- Users may mix languages (e.g. English words spoken inside a German session, or Romanian "
         "words in German): do NOT treat foreign document terms/names as ASR errors when they are "
-        "real corpus terms or valid foreign words, and still provide terms_de, terms_en, terms_ro "
-        "keywords covering relevant document languages. Proper names stay in their original "
-        "spelling (never translate names).",
+        "valid foreign words, and still provide terms_de, terms_en, terms_ro keywords covering "
+        "relevant document languages. Proper names stay in their original spelling (never "
+        "translate names).",
     ]
 
-    chosen_lines: list[str] = []
-    for line in lines[: MAX_HINT_LINES + (1 if attested_sorted else 0)]:
+    lines = ([keep_line] if keep_line else []) + [line for _dc, _w, line, _d in scored]
+    chosen_meta: dict[str, tuple[str, str]] = {}
+    for line in lines:
         trial = "\n".join([header, *chosen_lines, line, *rules])
         if len(trial) <= MAX_PROMPT_CHARS:
             chosen_lines.append(line)
+            for _dc, w, orig, disp in scored:
+                if orig == line and w not in chosen_meta:
+                    chosen_meta[w] = (disp, disp)
 
-    if not chosen_lines:
+    bullet_lines = [ln for ln in chosen_lines if ln.startswith("- ")]
+    if not chosen_lines or (not bullet_lines and not keep_line):
         return CorpusHints("", {})
-    chosen_fix_lines = [line for line in chosen_lines if line.startswith("- ")]
+    # Preserve order of chosen lines for entity_names
+    top_suggestions = {w: chosen_meta[w][0] for _dc, w, _l, _d in scored if w in chosen_meta}
+    chosen_names = tuple(top_suggestions.values())[:max_lines]
     prompt_text = "\n".join([header, *chosen_lines, *rules])[:MAX_PROMPT_CHARS]
-    used_words = {
-        w for w in top_suggestions if any(f'"{w}" appears in' in line for line in chosen_fix_lines)
-    }
-    return CorpusHints(
-        prompt_text,
-        {},
-        len(chosen_fix_lines),
-        {w: d for w, d in top_suggestions.items() if w in used_words},
-    )
+    return CorpusHints(prompt_text, {}, len(bullet_lines), top_suggestions, chosen_names)
 
 
 def _folded_words(text: str) -> set[str]:
@@ -423,13 +384,8 @@ def build_understand_prompt(
 def format_corpus_step_detail(hints: CorpusHints | None) -> str:
     if hints is None:
         return "Corpus lookup unavailable — continuing with LLM understanding"
-    lines: list[str] = []
-    for w, disp in list(hints.top_suggestions.items())[:6]:
-        lines.append(f'- "{w}" -> confirmed candidate "{disp}"')
-    for ln in hints.prompt_text.splitlines():
-        if ln.startswith("Attested corpus words"):
-            lines.append(ln)
-            break
-    if not lines:
-        return "Checked canonical corpus entities — no close name corrections"
-    return "\n".join(lines)
+    if hints.hint_count and hints.top_suggestions:
+        return "Candidates: " + ", ".join(
+            f"{k} -> {v}" for k, v in list(hints.top_suggestions.items())[:6]
+        )
+    return "Checked confirmed canonical entities — no close name candidates"

@@ -18,6 +18,7 @@ import re
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 from doktok_contracts.ports import ChatModelProvider, GraphRetriever, Reranker, Retriever
 from doktok_contracts.schemas import (
@@ -446,6 +447,8 @@ def run_auto_cascade_stream(
     phrases = plan.search_phrases or [question]
     applied = applied_hint_fixes(standalone, plan.entities, hints)
     entities = clean_entities_for_applied_fixes(list(plan.entities or []), applied)[:6]
+    if applied:
+        plan = replace(plan, entities=entities)
     s1_lines = [
         f"Standalone: {standalone}",
         f"Search phrases: {', '.join(phrases[:5])}",
@@ -455,11 +458,7 @@ def run_auto_cascade_stream(
         fixes_text = ", ".join(f"{k} → {v}" for k, v in applied.items())
         s1_lines.append(f"Corpus ASR fix: {fixes_text}")
     elif hints is not None and hints.hint_count:
-        s1_lines.append(
-            f"Corpus ASR hints: {hints.hint_count} candidate(s) offered to understand"
-            if hints.hint_count
-            else "Corpus ASR hints: attested corpus words listed"
-        )
+        s1_lines.append(f"Corpus ASR hints: {hints.hint_count} candidate(s) offered to understand")
     s1_detail = "\n".join(s1_lines)
     yield step_event(tr.end(u1, detail=s1_detail, usage=u1_usage))
     rewritten = standalone if standalone != question else None

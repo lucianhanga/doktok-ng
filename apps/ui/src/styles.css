@@ -19044,3 +19044,92 @@ button.ov-kpi-cell:hover {
     grid-column: span 1;
   }
 }
+
+/* Overview Advanced refinements (#1318): sticky bottom bar outside scroll + Summary layout */
+.ov-adv-sticky-slot {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  padding: 8px 12px;
+}
+.ov-adv-sticky-slot:empty {
+  display: none;
+}
+.ov-adv-sticky-inner {
+  width: 100%;
+  margin: 0 auto;
+}
+.ov-adv-sticky-inner .ov-add-actions {
+  margin-top: 8px;
+}
+.ov-adv-sticky-inner .upload-ok,
+.ov-adv-sticky-inner .upload-fail {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 11.5px;
+}
+.ov-adv-sticky-inner .upload-progress {
+  margin: 4px 0;
+}
+@media (min-width: 641px) {
+  .ov-adv-sticky-inner {
+    max-width: 900px;
+  }
+}
+.ov-sum-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.ov-sum-tiles .ov-kpi-cell {
+  grid-column: span 1;
+  border: 1px solid var(--border);
+}
+@media (max-width: 640px) {
+  .app-main .panel.ov-adv-section-root {
+    padding-left: 10px;
+    padding-right: 10px;
+    padding-top: 6px;
+  }
+}
+.ov-inflight-top-nowrap {
+  flex-wrap: nowrap;
+}
+.ov-inflight-top-nowrap .inflight-name {
+  min-width: 0;
+}
+.ov-inflight-compact .inflight-stage {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.ov-inflight-compact .inflight-elapsed {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.ov-broken-reason {
+  font-size: 11px;
+  color: var(--danger);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 3px;
+}
+.ov-inflight-oneline {
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 10px 0 4px;
+}
+.ov-inflight-empty-center {
+  min-height: 320px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 12px 0;
+}

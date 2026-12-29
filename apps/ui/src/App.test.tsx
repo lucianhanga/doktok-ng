@@ -648,6 +648,24 @@ test("Overview header shows NO top progress bar (#1313)", async () => {
 });
 
 
+test("Overview Advanced renders sticky bottom Upload/Scan bar outside main scroll, Simple does not (#1318)", async () => {
+  mockRoutes();
+  localStorage.setItem("doktok-ui-mode", '"simple"');
+  window.location.hash = "#/overview";
+  const { container } = render(<App />);
+  await screen.findByRole("group", { name: "Quick tiles" });
+  expect(container.querySelector(".ov-adv-sticky-slot")).toBeNull();
+  fireEvent.click(screen.getAllByRole("button", { name: "Advanced" })[0]);
+  await waitFor(() => {
+    const slot = container.querySelector(".ov-adv-sticky-slot") as HTMLElement | null;
+    expect(slot).not.toBeNull();
+    expect(within(slot as HTMLElement).getByRole("button", { name: "Upload files" })).toBeInTheDocument();
+    expect(within(slot as HTMLElement).getByRole("button", { name: "Scan pages" })).toBeInTheDocument();
+    expect(container.querySelector("main")!.contains(slot)).toBe(false);
+  });
+});
+
+
 test("Overview Simple Chat quick tile opens Chat in Simple mode (#1079)", async () => {
   localStorage.setItem("doktok-ui-mode", '"simple"');
   window.location.hash = "#/overview";

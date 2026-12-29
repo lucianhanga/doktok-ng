@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { ChangeEvent } from "react";
 
 import {
@@ -240,55 +241,6 @@ function UploadToast({ upload }: { upload: UploadController }) {
 }
 
 // Click-to-browse / drop box used in Advanced mode; Simple uses the hairline CTA instead.
-function UploadDropZone({ upload }: { upload: UploadController }) {
-  const dropzoneRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
-  const { busy } = upload;
-  useEffect(() => {
-    if (!busy) return;
-    dropzoneRef.current?.scrollIntoView?.({ block: "end", behavior: "instant" });
-    const raf = requestAnimationFrame(() => {
-      dropzoneRef.current?.scrollIntoView?.({ block: "end", behavior: "instant" });
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [busy]);
-
-  return (
-    <div
-      ref={dropzoneRef}
-      className={`upload-dropzone${dragging ? " is-dragging" : ""}${busy ? " is-uploading" : ""}`}
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!busy) setDragging(true);
-      }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDragging(false);
-        void upload.send(Array.from(e.dataTransfer.files));
-      }}
-      onClick={() => upload.openFiles()}
-      role="button"
-      tabIndex={0}
-      aria-busy={busy || undefined}
-      onKeyDown={(e) => {
-        if (!busy && (e.key === "Enter" || e.key === " ")) upload.openFiles();
-      }}
-      aria-label="Upload documents for ingestion"
-    >
-      {busy ? (
-        <UploadProgressBlock upload={upload} />
-      ) : (
-        <>
-          <strong>Drag documents here to ingest</strong>
-          <span className="muted">or click to browse — they appear in Documents as they process</span>
-        </>
-      )}
-      <UploadToast upload={upload} />
-    </div>
-  );
-}
-
 function activityLabel(ev: AuditEvent): string {
   return ev.doc_title || ev.doc_filename || (ev.document_id ? ev.document_id.slice(0, 8) : "");
 }
@@ -444,46 +396,6 @@ function FeatureStageBar({ features }: { features: InflightDocument["features"] 
   );
 }
 
-function PipelineMetricRows({
-  rows,
-}: {
-  rows: { label: string; count: number; cls: string; hint: string; onClick?: () => void }[];
-}) {
-  return (
-    <>
-      {rows.map((row) => (
-        <div key={row.label} className={`pipeline-total-row${row.onClick ? " pipeline-total-row--clickable" : ""}`.trim()}>
-          <span className="pipeline-total-name muted">{row.label}</span>
-          <div
-            className="flow-bar queue-bar"
-            tabIndex={0}
-            role="region"
-            aria-label={`${row.label}: ${row.count}`}
-            title={`${row.hint} (${row.count})`}
-          >
-            {Array.from(
-              { length: Math.min(Math.max(0, row.count), MAX_BAR_TICKS) },
-              (_, i) => (
-                <i key={i} className={`queue-seg ${row.cls}`} title={`${row.label}: ${row.count}`} />
-              ),
-            )}
-          </div>
-          <strong>{row.count}</strong>
-          {row.onClick && (
-            <button
-              type="button"
-              className="pipeline-row-hit"
-              aria-label={`Filter documents: ${row.label}`}
-              title={row.hint}
-              onClick={row.onClick}
-            />
-          )}
-        </div>
-      ))}
-    </>
-  );
-}
-
 function ElapsedLabel({ start }: { start: string | null }) {
   const [, setTick] = useState(0);
   useInterval(() => setTick((n) => n + 1), start ? 1000 : null);
@@ -531,12 +443,16 @@ function InFlightList({
   departed,
   onChanged,
   compact = false,
+  compactLayout = false,
+  summaryOverride,
 }: {
   jobs: IngestionJob[];
   docs: InflightDocument[];
   departed: InflightDocument[];
   onChanged: () => void;
   compact?: boolean;
+  compactLayout?: boolean;
+  summaryOverride?: string;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -564,18 +480,16 @@ function InFlightList({
           const stage = stageOf(job.status);
           return (
             <li key={job.id}>
-              <div className="inflight-top">
+              <div className={`inflight-top${compactLayout ? " inflight-top-nowrap" : ""}`}>
                 <span className="inflight-name" title={fileName(job)}>
                   {fileName(job)}
                 </span>
-                <span className={isBroken ? "inflight-stage is-failed" : "inflight-stage muted"}>
-                  {isBroken ? brokenStage(job) : stage.label}
-                </span>
-                {isBroken ? (
-                  <span className="inflight-elapsed muted" />
-                ) : (
-                  <ElapsedLabel start={job.started_at} />
+                {!(compactLayout && isBroken) && (
+                  <span className={isBroken ? "inflight-stage is-failed" : "inflight-stage muted"}>
+                    {isBroken ? brokenStage(job) : stage.label}
+                  </span>
                 )}
+                {!isBroken && <ElapsedLabel start={job.started_at} />}
                 {isBroken && (
                   <>
                     <button
@@ -599,9 +513,15 @@ function InFlightList({
                 )}
               </div>
               {isBroken ? (
-                <div className="flow-bar">
-                  <i className="seg-failed" style={{ width: "100%" }} />
-                </div>
+                compactLayout ? (
+                  <div className="ov-broken-reason" title={brokenStage(job)}>
+                    {brokenStage(job)}
+                  </div>
+                ) : (
+                  <div className="flow-bar">
+                    <i className="seg-failed" style={{ width: "100%" }} />
+                  </div>
+                )
               ) : (
                 <div className="flow-bar stage-bar" aria-label={`stage: ${stage.label}`}>
                   {STAGE_FLOW.map((s, i) => (
@@ -635,7 +555,7 @@ function InFlightList({
           const stage = docStage(doc.features);
           return (
             <li key={doc.document_id}>
-              <div className="inflight-top">
+              <div className={`inflight-top${compactLayout ? " inflight-top-nowrap" : ""}`}>
                 <span className="inflight-name" title={doc.title ?? doc.filename}>
                   {doc.title ?? doc.filename}
                 </span>
@@ -654,13 +574,16 @@ function InFlightList({
           {actionError}
         </p>
       )}
-      {!compact && (
-        <p className="muted inflight-summary">
-          {moving.length + docs.length} in flight
-          {broken.length > 0 ? ` · ${broken.length} need${broken.length === 1 ? "s" : ""} a decision` : ""}{" "}
-          — bars are colored by stage hue (pulsing = running stage).
-        </p>
-      )}
+      {!compact &&
+        (summaryOverride !== undefined ? (
+          <p className="muted inflight-summary ov-inflight-oneline">{summaryOverride}</p>
+        ) : (
+          <p className="muted inflight-summary">
+            {moving.length + docs.length} in flight
+            {broken.length > 0 ? ` · ${broken.length} need${broken.length === 1 ? "s" : ""} a decision` : ""}{" "}
+            — bars are colored by stage hue (pulsing = running stage).
+          </p>
+        ))}
     </div>
   );
 }
@@ -737,7 +660,6 @@ const OV_QUICK_TILES: Array<{ key: string; label: string; icon: ReactNode }> = [
 export function OverviewPanel({
   mode = "simple",
   active = true,
-  onShowPendingFeatures,
   onShowDocumentsFilter,
   onOpenActivity,
   onStatsRefreshChange,
@@ -745,6 +667,7 @@ export function OverviewPanel({
   onOpenFavorites,
   onOpenSearch,
   onOpenHistory,
+  stickySlotEl = null,
 }: {
   mode?: UiMode;
   active?: boolean;
@@ -757,6 +680,7 @@ export function OverviewPanel({
   onOpenSearch?: () => void;
   onOpenHistory?: () => void;
   onOpenDocument?: (id: string) => void;
+  stickySlotEl?: HTMLElement | null;
 }) {
   const statsCacheKey = `doktok.ov.stats.${currentUser()?.tenant_id ?? "default"}`;
   const [initialSnapshot] = useState(() => readStatsSnapshot(statsCacheKey));
@@ -947,23 +871,6 @@ export function OverviewPanel({
 
   // In flight = jobs that have not become documents yet.
   const inFlight = jobs.filter((j) => j.document_id === null);
-
-  const rawQueues = stats?.stage_queues ?? [];
-  const taskSums = rawQueues.reduce(
-    (acc, q) => ({
-      running: acc.running + q.running,
-      queued: acc.queued + q.queued,
-      blocked: acc.blocked + (q.blocked ?? 0),
-      failed: acc.failed + q.failed,
-    }),
-    { running: 0, queued: 0, blocked: 0, failed: 0 },
-  );
-  const taskPipelineRows = [
-    { label: "Running tasks", count: taskSums.running, cls: "seg-processing", hint: "Feature tasks running right now" },
-    { label: "Queued now", count: taskSums.queued, cls: "seg-waiting", hint: "Claimable feature tasks in queues" },
-    { label: "Blocked upstream", count: taskSums.blocked, cls: "seg-blocked", hint: "Feature tasks waiting on upstream stages" },
-    { label: "Failed tasks", count: taskSums.failed, cls: "seg-failed", hint: "Failed feature tasks across stages" },
-  ];
 
   const stageQueues = [...(stats?.stage_queues ?? [])].sort(
     (a, b) =>
@@ -1326,13 +1233,33 @@ export function OverviewPanel({
     </div>
   );
 
+  const hasQueueItems = stageQueues.some(
+    (q) => q.queued + q.running + q.failed + (q.blocked ?? 0) > 0,
+  );
+
   const summaryPanel = (
     <div className="ov-adv-panel" role="tabpanel" aria-label="Summary">
-      <div className={statsBusy ? "ov-kpi-grid ov-values-dim" : "ov-kpi-grid"}>
-        <div className="ov-kpi-cell">
-          <span className="stat-value">{fmtCount(stats?.documents ?? "-")}</span>
-          <span className="stat-label">Documents</span>
+      <div className={statsBusy ? "ov-hero ov-values-dim" : "ov-hero"}>
+        <div className="ov-big-line">
+          {onShowDocumentsFilter ? (
+            <button
+              type="button"
+              className="ov-big-num-btn"
+              aria-label={`All documents: ${fmtCount(stats?.documents ?? "-")} — open document list`}
+              title="Show all documents"
+              onClick={() => onShowDocumentsFilter({})}
+            >
+              <span className="ov-big-num">{fmtCount(stats?.documents ?? "-")}</span>
+              <span className="ov-big-chev" aria-hidden="true">›</span>
+            </button>
+          ) : (
+            <span className="ov-big-num">{fmtCount(stats?.documents ?? "-")}</span>
+          )}
+          <span className="ov-big-unit">documents</span>
         </div>
+      </div>
+
+      <div className={statsBusy ? "ov-sum-tiles ov-values-dim" : "ov-sum-tiles"}>
         <div className="ov-kpi-cell">
           <span className="stat-value">{fmtCount(stats?.entities ?? "-")}</span>
           <span className="stat-label">Entities</span>
@@ -1344,7 +1271,7 @@ export function OverviewPanel({
         {onShowDocumentsFilter ? (
           <button
             type="button"
-            className={`ov-kpi-cell wide ${docsFailed > 0 ? "alert" : ""}`}
+            className={`ov-kpi-cell ${docsFailed > 0 ? "alert" : ""}`}
             aria-label={`Failed: ${docsFailed} — open filtered documents`}
             title="Show failed documents in Documents"
             onClick={() => onShowDocumentsFilter({ statuses: ["failed"] })}
@@ -1353,7 +1280,7 @@ export function OverviewPanel({
             <span className="stat-label">Failed</span>
           </button>
         ) : (
-          <div className={`ov-kpi-cell wide ${docsFailed > 0 ? "alert" : ""}`}>
+          <div className={`ov-kpi-cell ${docsFailed > 0 ? "alert" : ""}`}>
             <span className="stat-value">{docsFailed}</span>
             <span className="stat-label">Failed</span>
           </div>
@@ -1361,7 +1288,7 @@ export function OverviewPanel({
         {onShowDocumentsFilter ? (
           <button
             type="button"
-            className={`ov-kpi-cell wide ${pendingFeatures > 0 ? "warn" : ""}`}
+            className={`ov-kpi-cell ${pendingFeatures > 0 ? "warn" : ""}`}
             aria-label={`Needs attention: ${pendingFeatures} — open filtered documents`}
             title="Show documents needing attention"
             onClick={() => onShowDocumentsFilter({ needsAttention: true })}
@@ -1370,7 +1297,7 @@ export function OverviewPanel({
             <span className="stat-label">Needs attention</span>
           </button>
         ) : (
-          <div className={`ov-kpi-cell wide ${pendingFeatures > 0 ? "warn" : ""}`}>
+          <div className={`ov-kpi-cell ${pendingFeatures > 0 ? "warn" : ""}`}>
             <span className="stat-value">{pendingFeatures}</span>
             <span className="stat-label">Needs attention</span>
           </div>
@@ -1379,61 +1306,36 @@ export function OverviewPanel({
 
       {metaFreshContent && <div className="ov-meta-row">{metaFreshContent}</div>}
 
-      {stageQueues.length > 0 && (
+      {quickTilesBlock}
+
+      {hasQueueItems && (
         <div className="ov-adv-section">
           <h3 className="ov-adv-h3">Stage queues</h3>
           {stageQueuesBody}
         </div>
       )}
-
-      <div className="ov-adv-section">
-        <div className="pipeline-subhead muted">Feature tasks</div>
-        <div className="pipeline-totals ov-pipeline-rows">
-          <PipelineMetricRows rows={taskPipelineRows} />
-        </div>
-        {pendingFeatures > 0 && (
-          <button
-            type="button"
-            className="link-button"
-            onClick={onShowPendingFeatures}
-            disabled={!onShowPendingFeatures}
-            title="Show documents with a failed feature"
-          >
-            Show documents that need attention
-          </button>
-        )}
-      </div>
-
-      {categories.length > 0 && (
-        <div className="ov-adv-section">
-          <h3 className="ov-adv-h3">Documents by category</h3>
-          <ul className="entity-chips">
-            {categories.map((c) => (
-              <li key={c.name}>
-                <span className="chip" title={c.name}>
-                  {c.name}
-                </span>{" "}
-                {c.document_count}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </div>
   );
 
+  const movingCount = inFlight.length - brokenJobs.length;
+  const inflightSummaryText = `${movingCount + inflightDocs.length} in flight${brokenJobs.length > 0 ? ` · ${brokenJobs.length} ${brokenJobs.length === 1 ? "needs" : "need"} a decision` : ""}`;
+
   const inflightPanel = (
     <div className="ov-adv-panel" role="tabpanel" aria-label="In flight">
-      {pendingIngestBlock}
       {inFlight.length === 0 && inflightDocs.length === 0 && departed.size === 0 && !hasPendingIngest ? (
-        <p className="muted">Pipeline idle - every document is fully processed.</p>
+        <div className="ov-inflight-empty-center">Pipeline idle - every document is fully processed.</div>
       ) : (
-        <InFlightList
-          jobs={inFlight}
-          docs={inflightDocs}
-          departed={[...departed.values()].map((e) => e.doc)}
-          onChanged={load}
-        />
+        <div className="ov-inflight-compact">
+          {pendingIngestBlock}
+          <InFlightList
+            jobs={inFlight}
+            docs={inflightDocs}
+            departed={[...departed.values()].map((e) => e.doc)}
+            onChanged={load}
+            compactLayout
+            summaryOverride={inflightSummaryText}
+          />
+        </div>
       )}
     </div>
   );
@@ -1483,69 +1385,62 @@ export function OverviewPanel({
     </div>
   );
 
+  const stickyBottomContent = (
+    <div className="ov-adv-sticky-inner">
+      {upload.busy ? <UploadProgressBlock upload={upload} /> : <UploadToast upload={upload} />}
+      {bottomAddButtons}
+    </div>
+  );
+
   return (
-    <section aria-label="Overview" className="panel ov-adv-section-root">
-      <UploadFileInputs upload={upload} />
+    <>
+      <section aria-label="Overview" className="panel ov-adv-section-root">
+        <UploadFileInputs upload={upload} />
 
-      <div className="ov-adv-tabs" role="tablist" aria-label="Overview sections">
-        {(
-          [
-            ["summary", "Summary"],
-            ["inflight", inFlightCount > 0 ? `In flight (${inFlightCount})` : "In flight"],
-            ["activity", "Activity"],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={advTab === key}
-            className={`kg-e-tab${advTab === key ? " active" : ""}`}
-            onClick={() => setAdvTab(key)}
-          >
-            {label}
-          </button>
-        ))}
-        <span className="ov-adv-tabs-end">
-          <StatusLegend />
-          <button
-            type="button"
-            className="ov-adv-refresh"
-            aria-label="Refresh"
-            title="Refresh overview"
-            onClick={load}
-          >
-            ↻
-          </button>
-        </span>
-      </div>
+        <div className="ov-adv-tabs" role="tablist" aria-label="Overview sections">
+          {(
+            [
+              ["summary", "Summary"],
+              ["inflight", inFlightCount > 0 ? `In flight (${inFlightCount})` : "In flight"],
+              ["activity", "Activity"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={advTab === key}
+              className={`kg-e-tab${advTab === key ? " active" : ""}`}
+              onClick={() => setAdvTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+          <span className="ov-adv-tabs-end">
+            <StatusLegend />
+            <button
+              type="button"
+              className="ov-adv-refresh"
+              aria-label="Refresh"
+              title="Refresh overview"
+              onClick={load}
+            >
+              ↻
+            </button>
+          </span>
+        </div>
 
-      {error && (
-        <p role="alert" className="status-error">
-          Could not load overview: {error}
-        </p>
-      )}
-
-      {advTab === "summary" ? summaryPanel : advTab === "inflight" ? inflightPanel : activityPanel}
-
-      <div className="ov-adv-bottom">
-        {quickTilesBlock}
-        {isPhone ? (
-          <>
-            {upload.busy && (
-              <div className="ov-upload-live" style={{ marginTop: 10 }}>
-                <UploadProgressBlock upload={upload} />
-              </div>
-            )}
-            {!upload.busy && <UploadToast upload={upload} />}
-          </>
-        ) : (
-          <UploadDropZone upload={upload} />
+        {error && (
+          <p role="alert" className="status-error">
+            Could not load overview: {error}
+          </p>
         )}
-        {bottomAddButtons}
-      </div>
 
-      {scannerOverlay}
-    </section>
+        {advTab === "summary" ? summaryPanel : advTab === "inflight" ? inflightPanel : activityPanel}
+
+        {scannerOverlay}
+      </section>
+      {stickySlotEl ? createPortal(stickyBottomContent, stickySlotEl) : null}
+    </>
   );
 }

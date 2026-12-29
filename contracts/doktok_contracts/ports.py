@@ -564,7 +564,7 @@ class SearchablePdfBuilder(Protocol):
 
 @runtime_checkable
 class Thumbnailer(Protocol):
-    def thumbnail(self, source_path: str, *, max_edge: int = 400) -> bytes:
+    def thumbnail(self, source_path: str, *, max_edge: int = 800) -> bytes:
         """Render a small preview image (WebP bytes) of the document's first page, with the long
         edge scaled to ``max_edge`` pixels and the page aspect ratio preserved."""
         ...

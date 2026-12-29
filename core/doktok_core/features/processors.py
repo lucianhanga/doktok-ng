@@ -1073,13 +1073,15 @@ class ThumbnailFeature:
 
     Renders from the canonical normalized PDF so it is uniform across born-digital PDFs and OCR'd
     scans. Idempotent: it overwrites ``thumbnails/thumb.webp`` and ``thumbnails/page-XXXX.webp``
-    each run, so the reconciler can backfill existing documents (v1 -> v2 bump) and re-run on
-    later bumps. Per-page files are the fast thumbnails the UI strips use; the on-demand full-size
-    page render stays for detail zooming.
+    each run, so the reconciler can backfill existing documents (v1 -> v2 -> v3 bumps) and re-run on
+    later bumps. Per-page files are 320px previews; the on-demand full-size page render stays for
+    detail zooming. Card ``thumb.webp`` is 800px max edge (#1311) for crisp Retina/Large display.
     """
 
     name = "thumbnail"
-    version = 2  # v2: per-page thumbnails (v1 wrote only thumbnails/thumb.webp)
+    version = (
+        3  # v3: 800px card thumb.webp (v2 added 320px per-page thumbs, v1 only 400px card thumb)
+    )
     dependencies = ("extract",)  # needs extracted content/artifacts
 
     def __init__(

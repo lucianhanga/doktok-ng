@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from doktok_contracts.ports import ChatModelProvider, GraphRetriever, Retriever
 from doktok_contracts.schemas import (
@@ -18,6 +18,13 @@ from doktok_contracts.schemas import (
 )
 
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
+from doktok_core.chat.corpus_asr import (
+    CorpusHints,
+    apply_fixes_to_entities,
+    build_understand_prompt,
+    replace_whole_words,
+    resolve_corpus_hints,
+)
 from doktok_core.chat.language import is_refusal_text, refusal_for_language
 from doktok_core.chat.pipeline_common import (
     build_answer_prompt,
@@ -72,6 +79,23 @@ def parse_quick_understanding(raw: str, question: str) -> QuickQueryPlan:
     )
 
 
+def refine_quick_plan_with_hints(plan: QuickQueryPlan, hints: CorpusHints | None) -> QuickQueryPlan:
+    if hints is None or not hints.entity_fixes:
+        return plan
+    fixes = hints.entity_fixes
+    return replace(
+        plan,
+        standalone=replace_whole_words(plan.standalone, fixes),
+        search_phrases=list(
+            dict.fromkeys(replace_whole_words(p, fixes) for p in plan.search_phrases)
+        ),
+        search_queries=list(
+            dict.fromkeys(replace_whole_words(q, fixes) for q in plan.search_queries)
+        ),
+        entities=apply_fixes_to_entities(plan.entities, fixes),
+    )
+
+
 def _safe_hits(fn: Callable[[], list[SearchHit]]) -> list[SearchHit]:
     try:
         return fn()
@@ -113,6 +137,8 @@ def run_quick_stream(
     limit: int = 10,
     reasoning: bool | None = False,
     answer_language: str | None = None,
+    corpus_hints_provider: Callable[[str, Sequence[str]], CorpusHints | None] | None = None,
+    asr_alternatives: Sequence[str] = (),
 ) -> Iterator[ChatEvent]:
     question = question.strip()
     t0 = time.monotonic()
@@ -128,21 +154,26 @@ def run_quick_stream(
 
     u_s = tr.begin("understand", "Understanding & translating query", input_summary=question)
     yield step_start_event(u_s)
+    hints = resolve_corpus_hints(corpus_hints_provider, question, asr_alternatives)
+    base_prompt = _UNDERSTAND_PROMPT.format(
+        question=question, history=format_history_labeled(history, max_turns=4)
+    )
+    prompt = build_understand_prompt(base_prompt, hints, asr_alternatives)
     try:
-        raw = understand_model.complete(
-            _UNDERSTAND_PROMPT.format(
-                question=question, history=format_history_labeled(history, max_turns=4)
-            )
-        )
+        raw = understand_model.complete(prompt)
     except Exception:  # noqa: BLE001 - understanding degrades to original query
         raw = ""
     u_usage = get_usage(understand_model)
-    plan = parse_quick_understanding(raw, question)
+    plan = refine_quick_plan_with_hints(parse_quick_understanding(raw, question), hints)
+    summary = f"Terms: {', '.join(plan.search_phrases[1:4]) or 'original'}"
+    if hints is not None and hints.entity_fixes:
+        fixes_text = ", ".join(f"{k} → {v}" for k, v in hints.entity_fixes.items())
+        summary += f" (Corpus ASR fix: {fixes_text})"
     yield step_event(
         tr.end(
             u_s,
             usage=u_usage,
-            output_summary=f"Terms: {', '.join(plan.search_phrases[1:4]) or 'original'}",
+            output_summary=summary,
         )
     )
 
@@ -285,6 +316,8 @@ def run_quick(
     limit: int = 10,
     reasoning: bool | None = False,
     answer_language: str | None = None,
+    corpus_hints_provider: Callable[[str, Sequence[str]], CorpusHints | None] | None = None,
+    asr_alternatives: Sequence[str] = (),
 ) -> RagAnswer:
     return drain_answer(
         run_quick_stream(
@@ -300,5 +333,7 @@ def run_quick(
             limit=limit,
             reasoning=reasoning,
             answer_language=answer_language,
+            corpus_hints_provider=corpus_hints_provider,
+            asr_alternatives=asr_alternatives,
         )
     )

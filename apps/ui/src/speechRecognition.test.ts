@@ -437,3 +437,49 @@ describe("on-device helpers & error messages", () => {
     expect(s.insecureWarning).toContain("plain HTTP");
   });
 });
+
+function resultWithAlts(primary: string, alts: string[], isFinal: boolean): SpeechResultLike {
+  const r: Record<number | string, unknown> = { isFinal, length: 1 + alts.length, 0: { transcript: primary } };
+  alts.forEach((a, i) => {
+    r[i + 1] = { transcript: a };
+  });
+  return r as unknown as SpeechResultLike;
+}
+
+describe("ASR alternatives", () => {
+  it("readTranscriptResults collects r[1]/r[2] from final results only, deduped, cap 8", () => {
+    const r0 = resultWithAlts("hangar", ["Hanga", "Hanga aus"], true);
+    const r0WithExtra = { ...r0, length: 4, 3: { transcript: "third alt ignored" } } as SpeechResultLike;
+    const r1 = resultWithAlts("interim x", ["interim alt"], false);
+    const r2 = resultWithAlts("Cotirlea", ["Cotirleaa"], true);
+    const parsed = readTranscriptResults([r0WithExtra, r1, r2]);
+    expect(parsed.finalText).toBe("hangar Cotirlea");
+    expect(parsed.interimText).toBe("interim x");
+    expect(parsed.text).toBe("hangar Cotirlea interim x");
+    expect(parsed.alternatives).toEqual(["Hanga", "Hanga aus", "Cotirleaa"]);
+
+    const many = Array.from({ length: 6 }, (_, i) => resultWithAlts(`w${i}`, [`a${i}x`, `a${i}y`], true));
+    expect(readTranscriptResults(many).alternatives).toHaveLength(8);
+  });
+
+  it("session sets maxAlternatives=3 and accumulates final alternatives across restarts and reset", () => {
+    vi.useFakeTimers();
+    const { session } = makeSession();
+    expect(session.getAlternatives()).toEqual([]);
+    session.start();
+    const r0 = FakeRec.instances[0];
+    expect(r0.maxAlternatives).toBe(3);
+    r0.onresult?.(resultsList([resultWithAlts("mein hangar", ["mein Hanga", "mein Hangar"], true)]));
+    expect(session.getAlternatives()).toEqual(["mein Hanga", "mein Hangar"]);
+    r0.onend?.();
+    vi.advanceTimersByTime(150);
+    const r1 = FakeRec.instances[1];
+    r1.onresult?.(resultsList([resultWithAlts("aus München", ["bei München"], true)]));
+    expect(session.getAlternatives()).toEqual(["mein Hanga", "mein Hangar", "bei München"]);
+    session.stop("stop");
+    r1.onend?.();
+    expect(session.getAlternatives()).toEqual(["mein Hanga", "mein Hangar", "bei München"]);
+    session.start();
+    expect(session.getAlternatives()).toEqual([]);
+  });
+});

@@ -19,6 +19,12 @@ from doktok_contracts.schemas import (
 )
 
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
+from doktok_core.chat.corpus_asr import (
+    CorpusHints,
+    build_understand_prompt,
+    refine_plan_with_hints,
+    resolve_corpus_hints,
+)
 from doktok_core.chat.language import is_refusal_text, refusal_for_language
 from doktok_core.chat.pipeline_common import (
     build_answer_prompt,
@@ -131,6 +137,8 @@ def run_deep_stream(
     retrieve_k: int = 30,
     cr_min_score: float = 0.25,
     answer_language: str | None = None,
+    corpus_hints_provider: Callable[[str, Sequence[str]], CorpusHints | None] | None = None,
+    asr_alternatives: Sequence[str] = (),
 ) -> Iterator[ChatEvent]:
     question = question.strip()
     t0 = time.monotonic()
@@ -147,16 +155,19 @@ def run_deep_stream(
     u_s = tr.begin("understand", "Understanding your question", input_summary=question)
     yield step_start_event(u_s)
     do_rewrite = needs_query_rewrite(question, history)
+    hints = resolve_corpus_hints(corpus_hints_provider, question, asr_alternatives)
+    base_prompt = _REWRITE_PROMPT.format(
+        question=question, history=format_history_labeled(history, max_turns=6)
+    )
+    prompt = build_understand_prompt(base_prompt, hints, asr_alternatives)
     try:
-        raw = understand_model.complete(
-            _REWRITE_PROMPT.format(
-                question=question, history=format_history_labeled(history, max_turns=6)
-            )
-        )
+        raw = understand_model.complete(prompt)
     except Exception:  # noqa: BLE001 - degrade to original query
         raw = ""
     u_usage = get_usage(understand_model)
-    plan = parse_search_plan(raw, question, keep_standalone=not do_rewrite)
+    plan = refine_plan_with_hints(
+        parse_search_plan(raw, question, keep_standalone=not do_rewrite), hints
+    )
     standalone = plan.standalone if do_rewrite else question
     phrases = plan.search_phrases or [question]
     filters = plan.filters
@@ -165,6 +176,9 @@ def run_deep_stream(
         if do_rewrite
         else "Self-contained question — multilingual terms added for search"
     )
+    if hints is not None and hints.entity_fixes:
+        fixes_text = ", ".join(f"{k} → {v}" for k, v in hints.entity_fixes.items())
+        summary += f" (Corpus ASR fix: {fixes_text})"
     yield step_event(tr.end(u_s, usage=u_usage, output_summary=summary))
     rewritten = standalone if standalone != question else None
     yield ChatEvent(type="meta", rewritten_query=rewritten, filters=filters)
@@ -349,6 +363,8 @@ def run_deep(
     retrieve_k: int = 30,
     cr_min_score: float = 0.25,
     answer_language: str | None = None,
+    corpus_hints_provider: Callable[[str, Sequence[str]], CorpusHints | None] | None = None,
+    asr_alternatives: Sequence[str] = (),
 ) -> RagAnswer:
     return drain_answer(
         run_deep_stream(
@@ -367,5 +383,7 @@ def run_deep(
             answer_language=answer_language,
             retrieve_k=retrieve_k,
             cr_min_score=cr_min_score,
+            corpus_hints_provider=corpus_hints_provider,
+            asr_alternatives=asr_alternatives,
         )
     )

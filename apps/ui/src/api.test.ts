@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import {
+  chat,
   chatStream,
   eventToTraceStep,
   fetchDocumentIds,
@@ -387,4 +388,56 @@ test("chatStream non-OK HTTP parses JSON string detail and validation list with 
   const err2 = (await chatStream("q", [], undefined, {}).catch((e: unknown) => e)) as Error & { status?: number };
   expect(err2.message).toContain("question: String should have at least 1 character");
   expect(err2.status).toBe(422);
+});
+
+function sseDoneMock() {
+  const enc = new TextEncoder();
+  return vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(enc.encode('data: {"type":"done","grounded":true}\n\n'));
+      controller.close();
+    },
+  }), { status: 200 }));
+}
+
+test("chatStream includes asr_alternatives when asrAlternatives provided and omits otherwise", async () => {
+  const mockFetch = sseDoneMock();
+  vi.stubGlobal("fetch", mockFetch);
+
+  await chatStream("hangar?", [], undefined, {}, undefined, null, "quick", undefined, {
+    memory_read: false,
+    memory_write: false,
+    incognito: true,
+    asrAlternatives: ["Hanga?", "alt2", "alt3", "alt4", "alt5", "alt6", "alt7"],
+  });
+  const body1 = JSON.parse(String((mockFetch.mock.calls as unknown as Array<[unknown, RequestInit]>)[0][1].body)) as Record<string, unknown>;
+  expect(body1.asr_alternatives).toEqual(["Hanga?", "alt2", "alt3", "alt4", "alt5", "alt6"]);
+
+  mockFetch.mockClear();
+  await chatStream("hangar?", [], undefined, {}, undefined, null, "quick", undefined, {
+    memory_read: false,
+    memory_write: false,
+    incognito: true,
+    asrAlternatives: [],
+  });
+  const body2 = JSON.parse(String((mockFetch.mock.calls as unknown as Array<[unknown, RequestInit]>)[0][1].body)) as Record<string, unknown>;
+  expect("asr_alternatives" in body2).toBe(false);
+
+  mockFetch.mockClear();
+  await chatStream("typed", [], undefined, {});
+  const body3 = JSON.parse(String((mockFetch.mock.calls as unknown as Array<[unknown, RequestInit]>)[0][1].body)) as Record<string, unknown>;
+  expect("asr_alternatives" in body3).toBe(false);
+});
+
+test("chat non-stream includes asr_alternatives only when non-empty", async () => {
+  const mockFetch = vi.fn(async () => new Response(JSON.stringify({ answer: "ok", citations: [] }), { status: 200 }));
+  vi.stubGlobal("fetch", mockFetch);
+  await chat("hangar?", [], undefined, ["Hanga?"]);
+  const body1 = JSON.parse(String((mockFetch.mock.calls as unknown as Array<[unknown, RequestInit]>)[0][1].body)) as Record<string, unknown>;
+  expect(body1.asr_alternatives).toEqual(["Hanga?"]);
+
+  mockFetch.mockClear();
+  await chat("typed?");
+  const body2 = JSON.parse(String((mockFetch.mock.calls as unknown as Array<[unknown, RequestInit]>)[0][1].body)) as Record<string, unknown>;
+  expect("asr_alternatives" in body2).toBe(false);
 });

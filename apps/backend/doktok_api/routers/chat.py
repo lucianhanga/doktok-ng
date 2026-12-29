@@ -59,6 +59,7 @@ from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.chat.agentic import AgenticBudget
 from doktok_core.chat.agentic_pai import run_agentic_pai_stream
 from doktok_core.chat.auto_cascade import run_auto_cascade_stream
+from doktok_core.chat.corpus_asr import CorpusHints
 from doktok_core.chat.deep import run_deep_stream
 from doktok_core.chat.escalation import is_rejection_feedback, rejection_streak
 from doktok_core.chat.language import detect_question_language, resolve_answer_language
@@ -499,6 +500,26 @@ def _history_for_level(
     return prepare_context(scoped_repo, get_chat_model(http_request), tenant_id, thread_id, history)
 
 
+def _corpus_hints_provider_for(
+    http_request: Request, request: ChatRequest, tenant_id: str
+) -> tuple[Callable[[str, Sequence[str]], CorpusHints | None], list[str]]:
+    clean_alts = list(request.asr_alternatives or [])
+
+    def _provide(q: str, alts: Sequence[str]) -> CorpusHints | None:
+        from doktok_storage_postgres.corpus_lexicon import lookup_corpus_hints_for_query
+
+        from doktok_api.dependencies import _get_database
+
+        return lookup_corpus_hints_for_query(
+            _get_database(http_request),
+            tenant_id,
+            q,
+            asr_alternatives=list(alts),
+        )
+
+    return _provide, clean_alts
+
+
 def _deep_events(
     request: ChatRequest,
     http_request: Request,
@@ -508,6 +529,7 @@ def _deep_events(
     recall_fn: Callable[[str], Sequence[str]] | None,
 ) -> Iterator[ChatEvent]:
     settings = http_request.app.state.settings
+    hints_provider, clean_alts = _corpus_hints_provider_for(http_request, request, tenant_id)
     yield from run_deep_stream(
         tenant_id,
         question,
@@ -524,6 +546,8 @@ def _deep_events(
         retrieve_k=settings.chat_deep_retrieve_k,
         cr_min_score=settings.chat_deep_cr_min_score,
         answer_language=resolve_answer_language(question, request.query_language),
+        corpus_hints_provider=hints_provider,
+        asr_alternatives=clean_alts,
     )
 
 
@@ -542,6 +566,7 @@ def _level_events(
     agentic_ran: list[bool] | None = None,
 ) -> Iterator[ChatEvent]:
     settings = http_request.app.state.settings
+    hints_provider, clean_alts = _corpus_hints_provider_for(http_request, request, tenant_id)
     agentic_context = _agentic_feedback_context(feedback_notes, exclude_document_ids)
     if level == "quick":
         quick_model = get_quick_model(http_request)
@@ -558,6 +583,8 @@ def _level_events(
             limit=settings.chat_quick_top_k,
             reasoning=request.reasoning,
             answer_language=resolve_answer_language(question, request.query_language),
+            corpus_hints_provider=hints_provider,
+            asr_alternatives=clean_alts,
         )
         return
     if level == "auto":
@@ -590,6 +617,8 @@ def _level_events(
             ),
             exclude_document_ids=exclude_document_ids,
             feedback_notes=feedback_notes,
+            corpus_hints_provider=hints_provider,
+            asr_alternatives=clean_alts,
         )
         return
     if level == "agentic":

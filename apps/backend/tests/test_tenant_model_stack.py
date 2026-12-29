@@ -88,14 +88,14 @@ def test_egress_sink_is_per_tenant(tmp_path: Path) -> None:
     # Both tenants pick OpenAI for RAG; only tenant-b may egress.
     for tid in ("tenant-a", "tenant-b"):
         app_settings.set_tenant_ai_settings(
-            tid, TenantAiSettings(rag=_purpose("openai", "gpt-4o-mini"))
+            tid, TenantAiSettings(rag=_purpose("openai", "test-openai-model"))
         )
     app_settings.set_openai_api_key("sk-test")
     model_a = _build_rag_chat_model(_request(app, "tenant-a"))  # default posture: ON (blocked)
     assert isinstance(model_a, EgressBlocked)
     app_settings.set_tenant_ai_settings(
         "tenant-b",
-        TenantAiSettings(rag=_purpose("openai", "gpt-4o-mini"), no_egress=False),
+        TenantAiSettings(rag=_purpose("openai", "test-openai-model"), no_egress=False),
     )
     model_b = _build_rag_chat_model(_request(app, "tenant-b"))
     assert not isinstance(model_b, EgressBlocked)

@@ -33,13 +33,13 @@ def test_ollama_think_keeps_moe_thinking_on_for_structured() -> None:
 
 
 def test_openai_reasoning_effort_only_for_reasoning_models() -> None:
-    assert openai_reasoning_effort("medium", "gpt-4o-mini") is None  # not a reasoning model
+    assert openai_reasoning_effort("medium", "test-openai-model") is None  # not a reasoning model
     assert openai_reasoning_effort("off", "gpt-5-mini") == "minimal"
     assert openai_reasoning_effort("high", "gpt-5-nano") == "high"
 
 
 def test_ner_catalog_retains_legacy_and_luna_models() -> None:
-    assert {option.model for option in MODEL_CATALOG.ner} >= {"gpt-4o-mini", "gpt-6-luna"}
+    assert {option.model for option in MODEL_CATALOG.ner} >= {"gpt-6-luna"}
 
 
 def test_luna_offered_as_cheap_remote_options() -> None:

@@ -17,7 +17,7 @@ def _ai(
     )
 
 
-def _openai(model: str = "gpt-4o-mini") -> AiPurposeSettings:
+def _openai(model: str = "test-openai-model") -> AiPurposeSettings:
     return AiPurposeSettings(provider="openai", model=model, num_ctx=8192)
 
 

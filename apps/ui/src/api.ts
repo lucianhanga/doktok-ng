@@ -732,7 +732,7 @@ export interface AiEmbeddingSettings {
   ollama_base_url?: string | null;
 }
 
-export type AiPurpose = "pipeline" | "rag" | "embedding" | "ner" | "keg" | "rerank";
+export type AiPurpose = "pipeline" | "rag" | "quick" | "embedding" | "ner" | "keg" | "rerank";
 
 // Why a purpose is unusable under the active egress policy (no-egress gate, ADR-0006/0008).
 // "openai_selected"/"remote_ollama_url" are POLICY blocks (red, fix = flip the host env switch);
@@ -755,6 +755,7 @@ export interface AiSettings {
   pipeline: AiPurposeSettings;
   rag: AiPurposeSettings;
   ner: AiPurposeSettings;
+  quick: AiPurposeSettings;
   keg: AiPurposeSettings;
   rerank: AiPurposeSettings;
   embedding: AiEmbeddingSettings;
@@ -793,6 +794,7 @@ export interface TenantAiSettings {
   pipeline?: AiPurposeSettings | null;
   ner?: AiPurposeSettings | null;
   keg?: AiPurposeSettings | null;
+  quick?: AiPurposeSettings | null;
   rerank?: AiPurposeSettings | null;
   rag?: AiPurposeSettings | null;
   no_egress?: boolean | null;
@@ -828,6 +830,7 @@ export interface ModelCatalog {
   rag: ModelOption[];
   ner: ModelOption[];
   keg: ModelOption[];
+  quick?: ModelOption[];
   rerank: ModelOption[];
   reasoning_levels: string[];
   // The active no-egress policy, mirrored on the catalog so the picker can grey out forbidden
@@ -1194,7 +1197,7 @@ export class NoEgressLockedError extends Error {
  * NoEgressLockedError on a 422 `no_egress_locked` (host-locked posture) so the caller can surface
  * each distinctly. Both details are structured objects, NOT strings. */
 export async function putAiSettings(body: AiSettingsUpdate): Promise<AiSettings> {
-  // body already carries pipeline/rag/ner/keg/embedding as AiSettingsUpdate fields.
+  // body already carries pipeline/rag/quick/ner/keg/embedding as AiSettingsUpdate fields.
   const response = await fetch("/api/v1/settings/ai", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },

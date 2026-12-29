@@ -18,11 +18,14 @@ const CATALOG = {
   ],
   ner: [
     { provider: "gliner", model: "gliner-large-v2.1", label: "GLiNER Large v2.1", contexts: [512], supports_reasoning: false, requires_egress: false },
-    { provider: "openai", model: "gpt-4o-mini", label: "GPT-4o Mini", contexts: [128000], supports_reasoning: false, requires_egress: true },
+    { provider: "openai", model: "test-openai-model", label: "Test OpenAI model", contexts: [128000], supports_reasoning: false, requires_egress: true },
+  ],
+  quick: [
+    { provider: "openai", model: "gpt-6-luna", label: "OpenAI gpt-6-luna", contexts: [128000], supports_reasoning: true, requires_egress: true },
   ],
   keg: [
     { provider: "gliner-relex", model: "relex-base-v1", label: "ReLEx Base v1", contexts: [512], supports_reasoning: false, requires_egress: false },
-    { provider: "openai", model: "gpt-4o-mini", label: "GPT-4o Mini", contexts: [128000], supports_reasoning: false, requires_egress: true },
+    { provider: "openai", model: "test-openai-model", label: "Test OpenAI model", contexts: [128000], supports_reasoning: false, requires_egress: true },
   ],
   rerank: [
     { provider: "qwen-reranker", model: "Qwen/Qwen3-Reranker-0.6B", label: "Qwen3-Reranker 0.6B", contexts: [32768], supports_reasoning: false, requires_egress: false },
@@ -597,9 +600,9 @@ test("Save sends a typed tenant OpenAI key; untouched it is omitted (#719)", asy
   // an OpenAI purpose (and the key field stays ungated) after the first save.
   const savedAi = {
     ...AI,
-    ner: { provider: "openai", model: "gpt-4o-mini", num_ctx: 128000, reasoning: "off" },
+    ner: { provider: "openai", model: "test-openai-model", num_ctx: 128000, reasoning: "off" },
     override: {
-      ner: { provider: "openai", model: "gpt-4o-mini", num_ctx: 128000, reasoning: "off" },
+      ner: { provider: "openai", model: "test-openai-model", num_ctx: 128000, reasoning: "off" },
     },
   };
   overrideResponder = () => new Response(JSON.stringify(savedAi), { status: 200 });
@@ -607,7 +610,7 @@ test("Save sends a typed tenant OpenAI key; untouched it is omitted (#719)", asy
   await gotoModelStack();
   // The key field gates on an OpenAI draft purpose (#721): pick one (NER has an OpenAI option).
   fireEvent.change(await screen.findByLabelText("Entity recognition (NER) model"), {
-    target: { value: "openai:gpt-4o-mini" },
+    target: { value: "openai:test-openai-model" },
   });
   const keyField = await screen.findByLabelText("Tenant OpenAI API key");
 
@@ -642,7 +645,7 @@ test("the tenant key Test button probes the typed key (#719)", async () => {
   await gotoModelStack();
   // Ungate the key field first (#721): pick an OpenAI purpose.
   fireEvent.change(await screen.findByLabelText("Entity recognition (NER) model"), {
-    target: { value: "openai:gpt-4o-mini" },
+    target: { value: "openai:test-openai-model" },
   });
   const keyField = await screen.findByLabelText("Tenant OpenAI API key");
   fireEvent.change(keyField, { target: { value: "sk-typed" } });
@@ -736,7 +739,7 @@ test("the tenant key input is gated on an OpenAI draft purpose (#721)", async ()
     screen.getByText(/Only needed when a stage uses an OpenAI model/i),
   ).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Entity recognition (NER) model"), {
-    target: { value: "openai:gpt-4o-mini" },
+    target: { value: "openai:test-openai-model" },
   });
   expect(keyField).not.toBeDisabled();
   expect(
@@ -749,7 +752,7 @@ test("an OpenAI purpose has a Test button probing the saved key chain (#721)", a
   aiResponse = {
     ...AI,
     no_egress: false,
-    ner: { provider: "openai", model: "gpt-4o-mini", num_ctx: 128000, reasoning: "off" },
+    ner: { provider: "openai", model: "test-openai-model", num_ctx: 128000, reasoning: "off" },
   };
   render(<SettingsPanel />);
   await gotoModelStack();

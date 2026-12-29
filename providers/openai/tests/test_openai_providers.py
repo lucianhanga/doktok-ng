@@ -79,7 +79,7 @@ def test_retries_429_then_succeeds() -> None:
             side_effect=[_status(429, headers={"Retry-After": "0"}), _resp("ok")],
         ) as post,
     ):
-        out = OpenAiChatModelProvider("gpt-4o-mini", "k").complete("hi")
+        out = OpenAiChatModelProvider("test-openai-model", "k").complete("hi")
     assert out == "ok"
     assert post.call_count == 2 and sleep.call_count == 1
 
@@ -108,7 +108,7 @@ def test_global_semaphore_caps_concurrent_requests() -> None:
     ):
         threads = [
             threading.Thread(
-                target=lambda: OpenAiChatModelProvider("gpt-4o-mini", "k").complete("hi")
+                target=lambda: OpenAiChatModelProvider("test-openai-model", "k").complete("hi")
             )
             for _ in range(6)
         ]
@@ -125,7 +125,7 @@ def test_auth_error_fails_fast_without_retry() -> None:
         patch("doktok_provider_openai.client.httpx.post", return_value=_status(401)) as post,
         pytest.raises(OpenAiAuthError),
     ):
-        OpenAiChatModelProvider("gpt-4o-mini", "bad-key").complete("hi")
+        OpenAiChatModelProvider("test-openai-model", "bad-key").complete("hi")
     assert post.call_count == 1 and sleep.call_count == 0  # no retries on auth failure
 
 
@@ -135,7 +135,7 @@ def test_server_error_retries_then_raises_classified() -> None:
         patch("doktok_provider_openai.client.httpx.post", return_value=_status(503)) as post,
         pytest.raises(OpenAiServerError),
     ):
-        OpenAiChatModelProvider("gpt-4o-mini", "k").complete("hi")
+        OpenAiChatModelProvider("test-openai-model", "k").complete("hi")
     assert post.call_count == 4  # initial + 3 retries
 
 
@@ -145,12 +145,12 @@ def test_persistent_429_raises_rate_limit_error() -> None:
         patch("doktok_provider_openai.client.httpx.post", return_value=_status(429)),
         pytest.raises(OpenAiRateLimitError),
     ):
-        OpenAiChatModelProvider("gpt-4o-mini", "k").complete("hi")
+        OpenAiChatModelProvider("test-openai-model", "k").complete("hi")
 
 
 def test_chat_non_reasoning_uses_temperature() -> None:
     with patch("doktok_provider_openai.client.httpx.post", return_value=_resp("hello")) as post:
-        out = OpenAiChatModelProvider("gpt-4o-mini", "k").complete("hi")
+        out = OpenAiChatModelProvider("test-openai-model", "k").complete("hi")
     assert out == "hello"
     body = post.call_args.kwargs["json"]
     assert body["temperature"] == 0 and "reasoning_effort" not in body
@@ -170,7 +170,7 @@ def test_metadata_extraction() -> None:
         '"document_location":"Berlin","summary":"S"}'
     )
     with patch("doktok_provider_openai.client.httpx.post", return_value=_resp(content)):
-        md = OpenAiMetadataExtractor("gpt-4o-mini", "k").extract("body text")
+        md = OpenAiMetadataExtractor("test-openai-model", "k").extract("body text")
     assert md.title == "Invoice" and md.location == "Berlin" and md.document_date == "2024-02-03"
 
 
@@ -180,7 +180,7 @@ def test_record_extraction() -> None:
         '"amount":"42.50","currency":"EUR","direction":"debit"}]}'
     )
     with patch("doktok_provider_openai.client.httpx.post", return_value=_resp(content)):
-        rows = OpenAiRecordExtractor("gpt-4o-mini", "k").extract("statement")
+        rows = OpenAiRecordExtractor("test-openai-model", "k").extract("statement")
     assert len(rows) == 1 and rows[0].merchant == "Block House" and rows[0].amount == "42.50"
 
 
@@ -190,7 +190,7 @@ def test_ner_caps_output_and_extracts_types() -> None:
         '"job_titles":["Geschäftsführer"]}'
     )
     with patch("doktok_provider_openai.client.httpx.post", return_value=_resp(content)) as post:
-        out = OpenAiEntityNerExtractor("gpt-4o-mini", "k").extract("text")
+        out = OpenAiEntityNerExtractor("test-openai-model", "k").extract("text")
     pairs = {(e.entity_type, e.entity_text) for e in out}
     assert pairs == {
         (EntityType.PERSON, "Bob"),
@@ -220,7 +220,7 @@ def test_chat_with_tools_parses_tool_calls() -> None:
     with patch(
         "doktok_provider_openai.client.httpx.post", return_value=_tool_resp(message)
     ) as post:
-        turn = OpenAiChatModelProvider("gpt-4o-mini", "k").chat_with_tools(
+        turn = OpenAiChatModelProvider("test-openai-model", "k").chat_with_tools(
             [AgentMessage(role="user", content="how many m-net invoices")],
             [{"name": "count_documents", "description": "d", "parameters": {}}],
         )
@@ -240,7 +240,7 @@ def test_chat_with_tools_final_text() -> None:
     with patch(
         "doktok_provider_openai.client.httpx.post", return_value=_tool_resp({"content": "done"})
     ):
-        turn = OpenAiChatModelProvider("gpt-4o-mini", "k").chat_with_tools(
+        turn = OpenAiChatModelProvider("test-openai-model", "k").chat_with_tools(
             [AgentMessage(role="user", content="hi")], []
         )
     assert turn.text == "done" and not turn.tool_calls
@@ -253,7 +253,7 @@ def test_ner_repairs_truncated_json() -> None:
         "doktok_provider_openai.client.httpx.post",
         side_effect=[_resp(broken), _resp(good)],
     ) as post:
-        out = OpenAiEntityNerExtractor("gpt-4o-mini", "k").extract("text")
+        out = OpenAiEntityNerExtractor("test-openai-model", "k").extract("text")
     assert [(e.entity_type, e.entity_text) for e in out] == [(EntityType.PERSON, "Angela Merkel")]
     assert post.call_count == 2  # second call is the repair pass
 
@@ -265,7 +265,7 @@ def test_record_repairs_invalid_json() -> None:
         "doktok_provider_openai.client.httpx.post",
         side_effect=[_resp(broken), _resp(good)],
     ) as post:
-        rows = OpenAiRecordExtractor("gpt-4o-mini", "k").extract("statement")
+        rows = OpenAiRecordExtractor("test-openai-model", "k").extract("statement")
     assert len(rows) == 1 and rows[0].merchant == "Block House"
     assert post.call_count == 2  # second call is the repair pass
 
@@ -278,7 +278,7 @@ def test_record_raises_after_failed_repair() -> None:
         ),
         pytest.raises(RuntimeError, match="after repair"),
     ):
-        OpenAiRecordExtractor("gpt-4o-mini", "k").extract("statement")
+        OpenAiRecordExtractor("test-openai-model", "k").extract("statement")
 
 
 def test_relation_repairs_invalid_json() -> None:
@@ -291,7 +291,7 @@ def test_relation_repairs_invalid_json() -> None:
         "doktok_provider_openai.client.httpx.post",
         side_effect=[_resp(broken), _resp(good)],
     ) as post:
-        rels = OpenAiRelationExtractor("gpt-4o-mini", "k").extract(
+        rels = OpenAiRelationExtractor("test-openai-model", "k").extract(
             "text", [("Acme", "ORG"), ("Bob", "PERSON")]
         )
     assert len(rels) == 1 and rels[0].subject == "Acme" and rels[0].object == "Bob"
@@ -305,7 +305,7 @@ def test_classify_repairs_invalid_json() -> None:
         "doktok_provider_openai.client.httpx.post",
         side_effect=[_resp(broken), _resp(good)],
     ) as post:
-        labels = OpenAiCategoryClassifier("gpt-4o-mini", "k").classify("text", [])
+        labels = OpenAiCategoryClassifier("test-openai-model", "k").classify("text", [])
     assert labels == ["Invoice", "Medical"]
     assert post.call_count == 2  # second call is the repair pass
 
@@ -320,7 +320,7 @@ def test_metadata_repairs_invalid_json() -> None:
         "doktok_provider_openai.client.httpx.post",
         side_effect=[_resp(broken), _resp(good)],
     ) as post:
-        md = OpenAiMetadataExtractor("gpt-4o-mini", "k").extract("body text")
+        md = OpenAiMetadataExtractor("test-openai-model", "k").extract("body text")
     assert md.title == "Invoice" and md.location == "Berlin"
     assert post.call_count == 2  # second call is the repair pass
 
@@ -385,7 +385,7 @@ def test_stream_complete_fallback_when_responses_api_unavailable() -> None:
         patch("doktok_provider_openai.client.httpx.stream", return_value=fake_404),
         patch("doktok_provider_openai.client.httpx.post", return_value=_resp("fallback answer")),
     ):
-        chunks = list(OpenAiChatModelProvider("gpt-4o-mini", "k").stream_complete("hi"))
+        chunks = list(OpenAiChatModelProvider("test-openai-model", "k").stream_complete("hi"))
     assert chunks == [ChatChunk(kind="answer", text="fallback answer")]
 
 
@@ -398,7 +398,7 @@ def test_stream_complete_fallback_on_network_error() -> None:
         ),
         patch("doktok_provider_openai.client.httpx.post", return_value=_resp("fallback answer")),
     ):
-        chunks = list(OpenAiChatModelProvider("gpt-4o-mini", "k").stream_complete("hi"))
+        chunks = list(OpenAiChatModelProvider("test-openai-model", "k").stream_complete("hi"))
     assert chunks == [ChatChunk(kind="answer", text="fallback answer")]
 
 
@@ -412,7 +412,7 @@ def test_stream_complete_ignores_unknown_event_types() -> None:
     ]
     fake = _FakeStreamResp(sse_lines)
     with patch("doktok_provider_openai.client.httpx.stream", return_value=fake):
-        chunks = list(OpenAiChatModelProvider("gpt-4o-mini", "k").stream_complete("hi"))
+        chunks = list(OpenAiChatModelProvider("test-openai-model", "k").stream_complete("hi"))
     assert chunks == [ChatChunk(kind="answer", text="answer")]
 
 
@@ -424,7 +424,7 @@ def test_stream_complete_no_reasoning_payload_when_effort_absent() -> None:
     ]
     fake = _FakeStreamResp(sse_lines)
     with patch("doktok_provider_openai.client.httpx.stream", return_value=fake) as mock_stream:
-        list(OpenAiChatModelProvider("gpt-4o-mini", "k").stream_complete("hi"))
+        list(OpenAiChatModelProvider("test-openai-model", "k").stream_complete("hi"))
     payload = mock_stream.call_args.kwargs["json"]
     assert "reasoning" not in payload
     assert payload["stream"] is True
@@ -472,7 +472,7 @@ def test_stream_reply_builds_responses_input_from_messages() -> None:
         ),
     ]
     with patch("doktok_provider_openai.client.httpx.stream", return_value=fake) as mock_stream:
-        chunks = list(OpenAiChatModelProvider("gpt-4o-mini", "k").stream_reply(messages))
+        chunks = list(OpenAiChatModelProvider("test-openai-model", "k").stream_reply(messages))
 
     payload = mock_stream.call_args.kwargs["json"]
     # System message becomes instructions, not an input item.
@@ -531,7 +531,7 @@ def test_stream_reply_fallback_when_responses_api_unavailable() -> None:
         patch("doktok_provider_openai.client.httpx.stream", return_value=fake_404),
         patch("doktok_provider_openai.client.httpx.post", return_value=_resp("fallback answer")),
     ):
-        chunks = list(OpenAiChatModelProvider("gpt-4o-mini", "k").stream_reply(messages))
+        chunks = list(OpenAiChatModelProvider("test-openai-model", "k").stream_reply(messages))
     assert chunks == [ChatChunk(kind="answer", text="fallback answer")]
 
 

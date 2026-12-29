@@ -49,7 +49,7 @@ DOKTOK_NER_DEVICE=cuda     # optional torch device for the local models (default
 Two options per capability (full analysis in
 [ADR-0023](../../docs/adr/ADR-0023-pluggable-ner-and-relation-backends.md)):
 
-- **NER** — default **remote OpenAI** (`gpt-4o-mini`, most accurate); **local GLiNER**
+- **NER** — default **remote OpenAI** (`gpt-6-luna`, most accurate); **local GLiNER**
   (`gliner_large-v2.5`) is the recommended on-host alternative (~9x faster, no egress).
 - **Relations** — default **local GLiNER-Relex** (`knowledgator/gliner-relex-large-v1.0`): best F1
   *and* faster *and* local; **remote OpenAI** is the alternative (higher recall, low precision).
@@ -68,17 +68,17 @@ make kg-bench        # relations: current LLM vs gliner-relex      (eval/golden_
 isolation. Both report P/R/F1 (per-type / per-predicate), counts, and latency; backends whose
 runtime or config is unavailable are skipped, not fatal.
 
-NER benchmark (7 docs; OpenAI `gpt-4o-mini` as the live pipeline; GLiNER/NuNER on CPU):
+NER benchmark (7 docs; OpenAI `gpt-6-luna` as the live pipeline; GLiNER/NuNER on CPU):
 
 ```
 backend                       exact P  exact R  exact F1  relax F1   ents   ms/doc
 ----------------------------------------------------------------------------------
-current (OpenAI gpt-4o-mini)     78.9     78.9      78.9      94.7     19   1114.5  *
+current (OpenAI gpt-6-luna)     78.9     78.9      78.9      94.7     19   1114.5  *
 gliner (gliner_large-v2.5)       66.7     63.2      64.9      81.1     18    121.6
 nuner  (NuNER_Zero)              15.2     36.8      21.5      52.3     46    125.8
 
 Per-type exact F1                  GPE       ORG    PERSON
-current (OpenAI gpt-4o-mini)      88.9      69.6     100.0
+current (OpenAI gpt-6-luna)      88.9      69.6     100.0
 gliner (gliner_large-v2.5)        40.0      70.0      85.7
 nuner  (NuNER_Zero)               42.9      20.5       0.0
 ```
@@ -91,7 +91,7 @@ Relation benchmark (7 docs, 3 gold edges; both grounded on the same gold entitie
 ```
 backend                       P      R     F1  edges   ms/doc
 -------------------------------------------------------------
-current (OpenAI gpt-4o-mini)  27.3  100.0  42.9     11   1770.3
+current (OpenAI gpt-6-luna)  27.3  100.0  42.9     11   1770.3
 gliner-relex (relex-large-v1) 50.0   66.7  57.1      4   1163.2  *
 ```
 

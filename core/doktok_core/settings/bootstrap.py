@@ -62,7 +62,7 @@ def env_default_ai_settings(settings: Settings) -> AiSettings:
         if settings.ner_provider
         else defaults.ner
     )
-    return defaults.model_copy(update={"pipeline": pipeline, "rag": rag, "ner": ner})
+    return defaults.model_copy(update={"pipeline": pipeline, "rag": rag, "ner": ner, "quick": rag})
 
 
 def seed_ai_settings(repo: AppSettingsRepository, settings: Settings) -> bool:

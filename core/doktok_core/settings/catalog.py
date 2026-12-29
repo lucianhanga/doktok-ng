@@ -29,13 +29,6 @@ MODEL_CATALOG = ModelCatalog(
         ),
         ModelOption(
             provider="openai",
-            model="gpt-4o-mini",
-            label="OpenAI gpt-4o-mini - cheap remote (easy job)",
-            contexts=[128000],
-            supports_reasoning=False,
-        ),
-        ModelOption(
-            provider="openai",
             model="gpt-5-nano",
             label="OpenAI gpt-5-nano - cheapest reasoning remote",
             contexts=[128000],
@@ -59,13 +52,6 @@ MODEL_CATALOG = ModelCatalog(
         ),
         ModelOption(
             provider="openai",
-            model="gpt-4o-mini",
-            label="OpenAI gpt-4o-mini - cheap remote",
-            contexts=[128000],
-            supports_reasoning=False,
-        ),
-        ModelOption(
-            provider="openai",
             model="gpt-5-mini",
             label="OpenAI gpt-5-mini - cheap reasoning remote",
             contexts=[128000],
@@ -84,10 +70,10 @@ MODEL_CATALOG = ModelCatalog(
         ),
         ModelOption(
             provider="openai",
-            model="gpt-4o-mini",
-            label="OpenAI gpt-4o-mini - remote",
+            model="gpt-6-luna",
+            label="OpenAI gpt-6-luna - remote",
             contexts=[128000],
-            supports_reasoning=False,
+            supports_reasoning=True,
         ),
         ModelOption(
             provider="gliner",
@@ -108,10 +94,27 @@ MODEL_CATALOG = ModelCatalog(
         ),
         ModelOption(
             provider="openai",
-            model="gpt-4o-mini",
-            label="OpenAI gpt-4o-mini - remote",
+            model="gpt-6-luna",
+            label="OpenAI gpt-6-luna - remote",
             contexts=[128000],
-            supports_reasoning=False,
+            supports_reasoning=True,
+        ),
+    ],
+    # Chat understand / quick answers / summaries — independent of KG relations (#keg split).
+    quick=[
+        ModelOption(
+            provider="ollama",
+            model="qwen3.6:27b",
+            label="Qwen3.6 27B - local",
+            contexts=[8192, 16384, 32768],
+            supports_reasoning=True,
+        ),
+        ModelOption(
+            provider="openai",
+            model="gpt-6-luna",
+            label="OpenAI gpt-6-luna - remote (recommended)",
+            contexts=[128000],
+            supports_reasoning=True,
         ),
     ],
     # RAG reranker (#466): dedicated on-host scoring rerankers (Qwen3-Reranker). The 0.6B model is
@@ -142,6 +145,7 @@ _ALL_OPTIONS = (
     *MODEL_CATALOG.pipeline,
     *MODEL_CATALOG.ner,
     *MODEL_CATALOG.keg,
+    *MODEL_CATALOG.quick,
     *MODEL_CATALOG.rerank,
     *MODEL_CATALOG.rag,
 )

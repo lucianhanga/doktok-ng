@@ -41,6 +41,13 @@ def effective_ai_settings(repo: AppSettingsRepository, tenant_id: str, env: Sett
         return cast(AiPurposeSettings, getattr(env_defaults, purpose))
 
     resolved = {purpose: pick(purpose) for purpose in _PURPOSES}
+    # Chat quick/understand model: explicit quick purpose -> inherits effective rag when never set.
+    quick_cfg: AiPurposeSettings | None = None
+    if override is not None and override.quick is not None:
+        quick_cfg = override.quick
+    elif global_saved is not None and "quick" in global_saved.model_fields_set:
+        quick_cfg = global_saved.quick
+    resolved["quick"] = quick_cfg or resolved["rag"]
     # Embedding is deployment-global: the tenant override never touches it.
     return AiSettings(**resolved, embedding=(global_saved or env_defaults).embedding)
 

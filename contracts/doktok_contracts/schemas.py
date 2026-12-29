@@ -1780,6 +1780,10 @@ def _default_rag() -> AiPurposeSettings:
     return AiPurposeSettings(provider="ollama", model="qwen3.6:27b", num_ctx=32768)
 
 
+def _default_quick() -> AiPurposeSettings:
+    return _default_rag()
+
+
 def _default_ner() -> AiPurposeSettings:
     # Entity NER (M7.4). Default to Luna; local GLiNER remains the on-host alternative.
     return AiPurposeSettings(provider="openai", model="gpt-6-luna", num_ctx=128000)
@@ -1815,6 +1819,9 @@ class AiSettings(BaseModel):
     # independently of the chat model.
     rerank: AiPurposeSettings = Field(default_factory=_default_rerank)
     rag: AiPurposeSettings = Field(default_factory=_default_rag)
+    # Chat understand / quick model, decoupled from KG relations.
+    # Inherits effective rag in effective_ai_settings when never explicitly stored.
+    quick: AiPurposeSettings = Field(default_factory=_default_quick)
     embedding: AiEmbeddingSettings = Field(default_factory=AiEmbeddingSettings)
 
 
@@ -1829,6 +1836,7 @@ class TenantAiSettings(BaseModel):
     keg: AiPurposeSettings | None = None
     rerank: AiPurposeSettings | None = None
     rag: AiPurposeSettings | None = None
+    quick: AiPurposeSettings | None = None
     no_egress: bool | None = None
 
 
@@ -2235,6 +2243,7 @@ class ModelCatalog(BaseModel):
     keg: list[ModelOption] = Field(default_factory=list)
     rerank: list[ModelOption] = Field(default_factory=list)
     rag: list[ModelOption] = Field(default_factory=list)
+    quick: list[ModelOption] = Field(default_factory=list)
     reasoning_levels: list[str] = Field(default_factory=list)
     # The active no-egress policy, so the catalog alone tells the UI which options to disable/badge.
     no_egress: bool = True

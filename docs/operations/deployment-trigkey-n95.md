@@ -161,9 +161,9 @@ DOKTOK_EMBEDDING_KEEP_ALIVE=30m               # keep the tiny embedder resident
 # edits). Both are optional; the Settings UI remains the live-editable surface.
 DOKTOK_OPENAI_API_KEY=sk-...
 DOKTOK_PIPELINE_PROVIDER=openai
-DOKTOK_PIPELINE_MODEL=gpt-4o-mini
+DOKTOK_PIPELINE_MODEL=gpt-6-luna
 DOKTOK_RAG_PROVIDER=openai
-DOKTOK_RAG_MODEL=gpt-4o-mini
+DOKTOK_RAG_MODEL=gpt-6-luna
 ```
 
 The OpenAI **API key** and the **pipeline/RAG provider+model selection** live in the database and are

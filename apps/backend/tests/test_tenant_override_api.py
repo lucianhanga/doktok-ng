@@ -75,7 +75,12 @@ def _bearer(user_id: str) -> dict[str, str]:
 ADMIN = _bearer("u_admin")
 VIEWER = _bearer("u_view")
 PURPOSE = {"provider": "ollama", "model": "tenant-model", "num_ctx": 8192, "reasoning": "off"}
-OPENAI_PURPOSE = {"provider": "openai", "model": "gpt-4o-mini", "num_ctx": 8192, "reasoning": "off"}
+OPENAI_PURPOSE = {
+    "provider": "openai",
+    "model": "test-openai-model",
+    "num_ctx": 8192,
+    "reasoning": "off",
+}
 
 
 def test_get_returns_effective_defaults_and_override(tmp_path: Path) -> None:

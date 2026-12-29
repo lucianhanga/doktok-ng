@@ -497,7 +497,7 @@ def _build_rag_chat_model(request: Request) -> ChatModelProvider:
 
 
 def get_quick_model(request: Request) -> ChatModelProvider:
-    """Fast model for query understanding and Agentic judge (``ai_settings.keg`` purpose).
+    """Fast model for question understanding and quick chat (``ai_settings.quick`` purpose).
 
     Respects a registry-registered ``ChatModelProvider`` so unit tests injecting a fake model
     never touch external providers.
@@ -508,8 +508,8 @@ def get_quick_model(request: Request) -> ChatModelProvider:
     settings = request.app.state.settings
     app_settings = get_app_settings_repository(request)
     tenant = require_tenant(request, request.headers.get("authorization"))
-    keg = effective_ai_settings(app_settings, tenant.tenant_id, settings).keg
-    return _build_chat_model_for_purpose(request, keg, "Quick chat understanding")
+    quick_cfg = effective_ai_settings(app_settings, tenant.tenant_id, settings).quick
+    return _build_chat_model_for_purpose(request, quick_cfg, "Quick chat understanding")
 
 
 def get_configured_reranker(request: Request) -> Reranker:

@@ -576,6 +576,7 @@ const STAGE_INFO = {
   rag: "RAG chat, agents, tools and structured output over your documents.",
   ner: "Model that finds people, organizations and places in your documents.",
   keg: "Model that extracts relationships between entities for the knowledge graph.",
+  quick: "Fast model for understanding & correcting questions in chat, quick answers, counts, summaries and search refinement.",
   embedding:
     "The model that embeds your documents for semantic search. Read-only: changing it would require re-indexing the whole corpus.",
   rerank:
@@ -787,7 +788,11 @@ export function SettingsPanel() {
   const [changePwOpen, setChangePwOpen] = useState(false);
   // Editable draft of the tenant's stack: pickers mutate it; Save diffs it against the
   // tenant-effective settings and writes only genuine overrides (epic #708).
-  const [draft, setDraft] = useState<AiSettings | null>(null);
+  const [draft, setDraftRaw] = useState<AiSettings | null>(null);
+  const setDraft = (next: AiSettings | null) => {
+    if (next === null) { setDraftRaw(null); return; }
+    setDraftRaw(next.quick ? next : { ...next, quick: next.rag });
+  };
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [purposeViolations, setPurposeViolations] = useState<
@@ -848,6 +853,7 @@ export function SettingsPanel() {
       rag: "checking",
       ner: "checking",
       keg: "checking",
+      quick: "checking",
       rerank: "checking",
       embedding: "checking",
     });
@@ -856,6 +862,7 @@ export function SettingsPanel() {
       ["rag", probePurpose(settings.rag)],
       ["ner", probePurpose(settings.ner)],
       ["keg", probePurpose(settings.keg)],
+      ["quick", probePurpose(settings.quick)],
       ["rerank", probePurpose(settings.rerank)],
       [
         "embedding",
@@ -887,7 +894,8 @@ export function SettingsPanel() {
 
   const paneTitle = tab === "models" ? "Model stack" : "DRP";
 
-  const _samePurpose = (a: AiPurposeSettings, b: AiPurposeSettings) =>
+  const _samePurpose = (a: AiPurposeSettings | undefined, b: AiPurposeSettings | undefined) =>
+    !!a && !!b &&
     a.provider === b.provider &&
     a.model === b.model &&
     a.num_ctx === b.num_ctx &&
@@ -898,13 +906,18 @@ export function SettingsPanel() {
   // override. It is the picker's "Use default" target AND the Save-diff baseline — NOT the
   // effective value (which includes the override; diffing against it collapsed an explicit
   // choice into "Use default" after save and wiped the override on a no-change re-save).
-  const tenantDefaults = ai ? (ai.tenant_defaults ?? ai.defaults ?? ai) : null;
+  const baseTenantDefaults = ai ? (ai.tenant_defaults ?? ai.defaults ?? ai) : null;
+  const tenantDefaults = baseTenantDefaults
+    ? baseTenantDefaults.quick
+      ? baseTenantDefaults
+      : { ...baseTenantDefaults, quick: baseTenantDefaults.rag }
+    : null;
 
   // A tenant key is only meaningful when a draft purpose actually uses OpenAI (#721): the key
   // input + Test gate on this; "Remove" stays available whenever a key is set.
   const anyOpenAiDraft =
     !!draft &&
-    [draft.pipeline, draft.rag, draft.ner, draft.keg, draft.rerank].some(
+    [draft.pipeline, draft.rag, draft.quick, draft.ner, draft.keg, draft.rerank].some(
       (p) => p.provider === "openai",
     );
 
@@ -929,7 +942,7 @@ export function SettingsPanel() {
     setPurposeViolations({});
     setNotice("");
     const body: TenantAiSettingsUpdate = { no_egress: draft.no_egress };
-    for (const p of ["pipeline", "rag", "ner", "keg", "rerank"] as const) {
+    for (const p of ["pipeline", "rag", "quick", "ner", "keg", "rerank"] as const) {
       body[p] = _samePurpose(draft[p], tenantDefaults[p]) ? null : draft[p];
     }
     if (keyClear) body.openai_api_key = "";
@@ -1319,6 +1332,20 @@ export function SettingsPanel() {
                   status={ai.purpose_status?.ner}
                   violation={purposeViolations.ner}
                   onChange={(ner) => { clearPurposeViolation("ner"); setDraft({ ...draft, ner }); }}
+                />
+                <PurposeEditor
+                  title="Question understanding (quick)"
+                  description={STAGE_INFO.quick}
+                  options={catalog.quick && catalog.quick.length ? catalog.quick : catalog.rag}
+                  value={draft.quick}
+                  defaultValue={tenantDefaults.quick}
+                  health={health?.quick}
+                  reasoningLevels={catalog.reasoning_levels}
+                  ollamaUrlDefault={ai.ollama_base_url_default ?? ""}
+                  noEgress={noEgress}
+                  status={ai.purpose_status?.quick}
+                  violation={purposeViolations.quick}
+                  onChange={(quick) => { clearPurposeViolation("quick"); setDraft({ ...draft, quick }); }}
                 />
                 <PurposeEditor
                   title="Knowledge graph (relations)"

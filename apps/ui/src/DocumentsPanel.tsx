@@ -32,7 +32,9 @@ import {
   type TagOut,
 } from "./api";
 import { AuthImg } from "./AuthImg";
+import { useBackLayer } from "./backLayers";
 import { DataTable, type PersistedTableState } from "./DataTable";
+import { DocumentPreviewModal } from "./DocumentPreviewModal";
 import { DocumentsFilterControls } from "./DocumentsFilterControls";
 import { documentHealth } from "./documentsHealth";
 import {
@@ -50,6 +52,7 @@ import { currentUser } from "./session";
 import type { UiMode } from "./mode";
 import { loadJSON, saveJSON } from "./persist";
 import { TagChip } from "./TagsPanel";
+import { RowHoverActions, TileHoverActions } from "./TileHoverActions";
 import { StatusMicroBadge } from "./StatusMicroBadge";
 import { ThumbTagStack } from "./ThumbTagStack";
 import { tagChipStyle, tagColor } from "./tagPalette";
@@ -905,6 +908,7 @@ function DocumentCard({
   selectionEnabled,
   onToggle,
   onOpen,
+  onExpand,
   onReprocessFailed,
   onReprocessFeature,
   onReprocessFeatureGroup,
@@ -927,6 +931,7 @@ function DocumentCard({
   selectionEnabled: boolean;
   onToggle: (id: string, shiftKey: boolean) => void;
   onOpen?: (id: string) => void;
+  onExpand?: (doc: DokDocument) => void;
   onReprocessFailed?: (documentId: string, filename: string, sourceMissing?: boolean) => void;
   reprocessDisabled?: boolean;
   onReprocessFeature?: (documentId: string, feature: string, filename: string) => void;
@@ -1035,6 +1040,13 @@ function DocumentCard({
           onTagClick={onClickTag}
           docsTopOffset
         />
+        {onExpand && (
+          <TileHoverActions
+            title={title}
+            onExpand={() => onExpand(doc)}
+            onOpen={() => onOpen?.(doc.id)}
+          />
+        )}
       </div>
       {health.label === "Unidentifiable" && (
         <span id={unidentifiableDescriptionId} className="visually-hidden">
@@ -1551,6 +1563,13 @@ export function DocumentsPanel({
   const [windowSize, setWindowSize] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expandedDocumentId, setExpandedDocumentId] = useState<string | null>(null);
+  const [hoverPreviewDoc, setHoverPreviewDoc] = useState<DokDocument | null>(null);
+  const closeHoverPreviewLayer = useBackLayer(
+    hoverPreviewDoc !== null,
+    () => setHoverPreviewDoc(null),
+    "doc-grid-preview",
+  );
+  const expandDocument = useCallback((doc: DokDocument) => setHoverPreviewDoc(doc), []);
   const [activeCellDocId, setActiveCellDocId] = useState<string | null>(null);
   const [thumbsGridEl, setThumbsGridEl] = useState<HTMLDivElement | null>(null);
   const gridColumnCount = useGridColumnCount(thumbsGridEl, thumbSize);
@@ -2431,6 +2450,11 @@ export function DocumentsPanel({
               >
                 {d.title ?? d.original_filename}
               </button>
+              <RowHoverActions
+                title={d.title ?? d.original_filename}
+                onExpand={() => expandDocument(d)}
+                onOpen={() => onOpenDocument?.(d.id)}
+              />
             </div>
             <FailedDocInfo doc={d} category={state.kind === "ok" ? state.stats[d.id]?.category : null} />
           </div>
@@ -2604,7 +2628,7 @@ export function DocumentsPanel({
         },
       },
     ],
-    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, state, busy, canReprocess, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups],
+    [allLoadedSelected, toggleAll, selected, toggle, onOpenDocument, expandDocument, state, busy, canReprocess, reprocessOne, reprocessOneGroup, reprocessFailedDocument, featureGroups],
   );
 
   const simpleColumns = useMemo<ColumnDef<DokDocument, unknown>[]>(
@@ -2628,6 +2652,11 @@ export function DocumentsPanel({
               >
                 {d.title ?? d.original_filename}
               </button>
+              <RowHoverActions
+                title={d.title ?? d.original_filename}
+                onExpand={() => expandDocument(d)}
+                onOpen={() => onOpenDocument?.(d.id)}
+              />
               <FailedDocInfo doc={d} category={state.kind === "ok" ? state.stats[d.id]?.category : null} />
             </div>
           );
@@ -2692,7 +2721,7 @@ export function DocumentsPanel({
         },
       },
     ],
-    [onOpenDocument, state],
+    [onOpenDocument, expandDocument, state],
   );
 
   const simpleColumnsWithSelect = useMemo(
@@ -3166,6 +3195,7 @@ export function DocumentsPanel({
                         selectionEnabled={true}
                         onToggle={toggle}
                         onOpen={onOpenDocument}
+                        onExpand={expandDocument}
                         onReprocessFailed={reprocessFailedDocument}
                         reprocessDisabled={busy || !canReprocess}
                         onReprocessFeature={reprocessOne}
@@ -3193,6 +3223,10 @@ export function DocumentsPanel({
             Load more
           </button>
         </div>
+      )}
+
+      {hoverPreviewDoc && (
+        <DocumentPreviewModal doc={hoverPreviewDoc} onClose={closeHoverPreviewLayer} />
       )}
     </section>
   );

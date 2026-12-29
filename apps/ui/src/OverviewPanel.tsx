@@ -761,7 +761,8 @@ export function OverviewPanel({
   const statsCacheKey = `doktok.ov.stats.${currentUser()?.tenant_id ?? "default"}`;
   const [initialSnapshot] = useState(() => readStatsSnapshot(statsCacheKey));
   const isPhone = useMediaQuery("(max-width: 640px)");
-  const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
+  const [decisionSheetOpen, setDecisionSheetOpen] = useState(false);
+  const [advTab, setAdvTab] = useState<"summary" | "inflight" | "activity">("summary");
   const [scannerOpen, setScannerOpen] = useState(false);
   const [, setLoading] = useState(false);
   const [stats, setStats] = useState<Stats | null>(initialSnapshot?.stats ?? null);
@@ -942,28 +943,10 @@ export function OverviewPanel({
   const hasPendingIngest = pendingCount > 0 || pendingUploads.some((batch) => batch.names.length > 0);
   const pendingFeatures = stats?.documents_pending_features ?? 0;
   const docsFailed = stats?.documents_failed ?? 0;
-  const docsDuplicate = stats?.documents_duplicate ?? 0;
   const docsProcessing = stats?.documents_processing_features ?? 0;
 
   // In flight = jobs that have not become documents yet.
   const inFlight = jobs.filter((j) => j.document_id === null);
-
-  const tiles: {
-    value: number | string;
-    label: string;
-    cls: string;
-    filter?: { needsAttention?: boolean; statuses?: string[] };
-  }[] = [
-    { value: stats?.documents ?? "-", label: "Documents", cls: "" },
-    { value: stats?.entities ?? "-", label: "Entities", cls: "" },
-    { value: stats ? categories.length : "-", label: "Categories", cls: "" },
-  ];
-  if (mode === "advanced") {
-    tiles.push(
-      { value: docsFailed, label: "Failed", cls: docsFailed > 0 ? "alert" : "", filter: { statuses: ["failed"] } },
-      { value: pendingFeatures, label: "Needs attention", cls: pendingFeatures > 0 ? "warn" : "", filter: { needsAttention: true } },
-    );
-  }
 
   const rawQueues = stats?.stage_queues ?? [];
   const taskSums = rawQueues.reduce(
@@ -975,13 +958,6 @@ export function OverviewPanel({
     }),
     { running: 0, queued: 0, blocked: 0, failed: 0 },
   );
-  const docPipelineRows = [
-    { label: "Processing", count: docsProcessing, cls: "seg-processing", hint: "Documents with queued or running features" },
-    { label: "Files waiting intake", count: waiting, cls: "seg-waiting", hint: "Files in the ingest folder waiting to be scheduled" },
-    { label: "Needs attention", count: pendingFeatures, cls: "seg-attention", hint: "Documents with at least one failed feature", onClick: onShowDocumentsFilter ? () => onShowDocumentsFilter({ needsAttention: true }) : undefined },
-    { label: "Failed (docs)", count: docsFailed, cls: "seg-failed", hint: "Documents with status failed", onClick: onShowDocumentsFilter ? () => onShowDocumentsFilter({ statuses: ["failed"] }) : undefined },
-    { label: "Duplicates (docs)", count: docsDuplicate, cls: "seg-waiting", hint: "Documents marked as duplicate" },
-  ];
   const taskPipelineRows = [
     { label: "Running tasks", count: taskSums.running, cls: "seg-processing", hint: "Feature tasks running right now" },
     { label: "Queued now", count: taskSums.queued, cls: "seg-waiting", hint: "Claimable feature tasks in queues" },
@@ -994,31 +970,6 @@ export function OverviewPanel({
       (FEATURE_STAGE_ORDER.indexOf(a.feature) === -1 ? 99 : FEATURE_STAGE_ORDER.indexOf(a.feature)) -
       (FEATURE_STAGE_ORDER.indexOf(b.feature) === -1 ? 99 : FEATURE_STAGE_ORDER.indexOf(b.feature)),
   );
-
-  const renderTile = (t: { value: number | string; label: string; cls: string; filter?: { needsAttention?: boolean; statuses?: string[] } }) => {
-    const classes = `stat-tile ${t.cls}${t.filter ? " stat-tile-link" : ""}`.trim();
-    if (t.filter && onShowDocumentsFilter) {
-      return (
-        <button
-          key={t.label}
-          type="button"
-          className={classes}
-          aria-label={`${t.label}: ${t.value} — open filtered documents`}
-          title={`Show ${t.label === "Failed" ? "failed documents" : "documents needing attention"} in Documents`}
-          onClick={() => onShowDocumentsFilter(t.filter!)}
-        >
-          <span className="stat-value">{t.value}</span>
-          <span className="stat-label">{t.label}</span>
-        </button>
-      );
-    }
-    return (
-      <div key={t.label} className={classes}>
-        <div className="stat-value">{t.value}</div>
-        <div className="stat-label">{t.label}</div>
-      </div>
-    );
-  };
 
   const brokenJobs = inFlight.filter((j) => BROKEN_JOB.has(j.status));
   const activeCount = Math.max(docsProcessing, inflightDocs.length) + inFlight.length;
@@ -1035,18 +986,6 @@ export function OverviewPanel({
     onStatsRefreshChange?.(statsRefreshing);
   }, [statsRefreshing, onStatsRefreshChange]);
 
-  const doneFeatureCount = inflightDocs.reduce(
-    (sum, d) => sum + d.features.filter((f) => f.status === "done").length,
-    0,
-  );
-  const totalFeatureCount = inflightDocs.reduce((sum, d) => sum + Math.max(1, d.features.length), 0);
-  const progressPct =
-    totalFeatureCount > 0
-      ? Math.min(98, Math.max(4, Math.round((doneFeatureCount / totalFeatureCount) * 100)))
-      : taskSums.running + taskSums.queued > 0
-        ? Math.min(98, Math.max(4, Math.round((taskSums.running / (taskSums.running + taskSums.queued)) * 100)))
-        : 35;
-
   const metaFreshContent = statsError && !statsBusy ? (
     <span className="ov-live-label ov-stale-offline" role="alert">
       <span className="ov-dot ov-dot-danger" aria-hidden="true" />
@@ -1057,9 +996,7 @@ export function OverviewPanel({
   ) : null;
 
   const openUploadCta = () => {
-    if (upload.busy) return;
-    if (isPhone) setSourceSheetOpen(true);
-    else upload.openFiles();
+    if (!upload.busy) upload.openFiles();
   };
 
   useEffect(() => {
@@ -1077,17 +1014,16 @@ export function OverviewPanel({
       ) {
         return;
       }
-      if (e.key === "Escape") setSourceSheetOpen(false);
+      if (e.key === "Escape") setDecisionSheetOpen(false);
       else if ((e.key === "u" || e.key === "U") && !upload.busy) {
-        if (isPhone) setSourceSheetOpen(true);
-        else upload.openFiles();
+        openUploadCta();
       } else if (e.key === "r" || e.key === "R") {
         load();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode, active, upload.busy, upload.openFiles, isPhone, load, scannerOpen]);
+  }, [mode, active, upload.busy, isPhone, load]);
 
   const pendingIngestBlock = hasPendingIngest ? (
     <div className="pending-ingest" role="status">
@@ -1103,6 +1039,73 @@ export function OverviewPanel({
     </div>
   ) : null;
 
+  const quickTilesBlock = (
+    <div className="ov-quick-tiles" role="group" aria-label="Quick tiles">
+      {OV_QUICK_TILES.map((t) => (
+        <button
+          key={t.key}
+          type="button"
+          className="ov-quick-tile"
+          onClick={
+            t.key === "chat"
+              ? onOpenChat
+              : t.key === "favorites"
+                ? onOpenFavorites
+                : t.key === "search"
+                  ? onOpenSearch
+                  : t.key === "history"
+                    ? onOpenHistory
+                    : undefined
+          }
+        >
+          {t.icon}
+          <span className="ov-quick-tile-label">{t.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+
+  const bottomAddButtons = (
+    <div className="ov-add-actions">
+      <button
+        type="button"
+        className="ov-add-btn ov-add-btn-primary"
+        onClick={openUploadCta}
+        disabled={upload.busy}
+        title="Upload documents (U)"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 16V4m0 0L7 9m5-5 5 5" />
+          <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />
+        </svg>
+        Upload files
+      </button>
+      <button
+        type="button"
+        className="ov-add-btn"
+        onClick={() => setScannerOpen(true)}
+        disabled={upload.busy}
+        title="Take photo / multi-page scan"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3" />
+          <line x1="3" y1="12" x2="21" y2="12" />
+        </svg>
+        Scan pages
+      </button>
+    </div>
+  );
+
+  const scannerOverlay = scannerOpen ? (
+    <PhoneScanner
+      onCancel={() => setScannerOpen(false)}
+      onUpload={(files) => {
+        setScannerOpen(false);
+        void upload.send(files);
+      }}
+    />
+  ) : null;
+
   if (mode === "simple") {
     return (
       <section aria-label="Overview" className="panel ov-simple-panel">
@@ -1116,380 +1119,294 @@ export function OverviewPanel({
           )}
 
           <div className={statsBusy ? "ov-values-wrap ov-values-dim" : "ov-values-wrap"}>
-          <div className="ov-hero">
-            <div className="ov-big-line">
-              {onShowDocumentsFilter ? (
+            <div className="ov-hero">
+              <div className="ov-big-line">
+                {onShowDocumentsFilter ? (
+                  <button
+                    type="button"
+                    className="ov-big-num-btn"
+                    aria-label={`All documents: ${fmtCount(stats?.documents ?? "-")} — open document list`}
+                    title="Show all documents"
+                    onClick={() => onShowDocumentsFilter({})}
+                  >
+                    <span className="ov-big-num">{fmtCount(stats?.documents ?? "-")}</span>
+                    <span className="ov-big-chev" aria-hidden="true">›</span>
+                  </button>
+                ) : (
+                  <span className="ov-big-num">{fmtCount(stats?.documents ?? "-")}</span>
+                )}
+                <span className="ov-big-unit">documents</span>
+              </div>
+              <div className="ov-hero-sub muted">
+                {fmtCount(stats?.entities ?? "-")} entities · {stats ? categories.length : "-"} categories
+              </div>
+            </div>
+
+            {(docsFailed > 0 || pendingFeatures > 0) &&
+              (onShowDocumentsFilter ? (
                 <button
                   type="button"
-                  className="ov-big-num-btn"
-                  aria-label={`All documents: ${fmtCount(stats?.documents ?? "-")} — open document list`}
-                  title="Show all documents"
-                  onClick={() => onShowDocumentsFilter({})}
+                  className="ov-warn-line"
+                  aria-label={`${warnText} — open filtered documents`}
+                  onClick={() => {
+                    if (docsFailed > 0 && pendingFeatures === 0) onShowDocumentsFilter({ statuses: ["failed"] });
+                    else onShowDocumentsFilter({ needsAttention: true });
+                  }}
                 >
-                  <span className="ov-big-num">{fmtCount(stats?.documents ?? "-")}</span>
-                  <span className="ov-big-chev" aria-hidden="true">›</span>
+                  <span className="ov-warn-left">
+                    <span
+                      className={`ov-dot ${docsFailed > 0 ? "ov-dot-danger" : "ov-dot-warn"}`}
+                      aria-hidden="true"
+                    />
+                    {warnText}
+                  </span>
+                  <span className="ov-chev" aria-hidden="true">›</span>
                 </button>
               ) : (
-                <span className="ov-big-num">{fmtCount(stats?.documents ?? "-")}</span>
-              )}
-              <span className="ov-big-unit">documents</span>
-            </div>
-            <div className="ov-hero-sub muted">
-              {fmtCount(stats?.entities ?? "-")} entities · {stats ? categories.length : "-"} categories
-            </div>
-          </div>
+                <div className="ov-warn-line">
+                  <span className="ov-warn-left">
+                    <span className="ov-dot ov-dot-warn" aria-hidden="true" />
+                    {warnText}
+                  </span>
+                </div>
+              ))}
 
-          {(docsFailed > 0 || pendingFeatures > 0) &&
-            (onShowDocumentsFilter ? (
-              <button
-                type="button"
-                className="ov-warn-line"
-                aria-label={`${warnText} — open filtered documents`}
-                onClick={() => {
-                  if (docsFailed > 0 && pendingFeatures === 0) onShowDocumentsFilter({ statuses: ["failed"] });
-                  else onShowDocumentsFilter({ needsAttention: true });
-                }}
-              >
-                <span className="ov-warn-left">
-                  <span
-                    className={`ov-dot ${docsFailed > 0 ? "ov-dot-danger" : "ov-dot-warn"}`}
-                    aria-hidden="true"
-                  />
-                  {warnText}
-                </span>
-                <span className="ov-chev" aria-hidden="true">›</span>
-              </button>
-            ) : (
-              <div className="ov-warn-line">
-                <span className="ov-warn-left">
-                  <span className="ov-dot ov-dot-warn" aria-hidden="true" />
-                  {warnText}
-                </span>
-              </div>
-            ))}
-
-          <div className="ov-live-block">
-            {upload.busy ? (
-              <div className="ov-upload-live">
-                <UploadProgressBlock upload={upload} />
-              </div>
-            ) : (
-              <>
+            <div className="ov-live-block">
+              {upload.busy ? (
+                <div className="ov-upload-live">
+                  <UploadProgressBlock upload={upload} />
+                </div>
+              ) : (
                 <div className="ov-p1-status ov-status-plain">
                   <span className="ov-status-left">
                     <span className={`ov-dot ${isActive ? "ov-dot-acc" : "ov-dot-ok"}`} aria-hidden="true" />
                     {isActive ? `Processing ${statusCount} ${statusCount === 1 ? "file" : "files"}` : "All caught up"}
                   </span>
                 </div>
-                <div className={`ov-p1-track${isActive ? " is-active" : ""}`} aria-hidden="true">
-                  <div className="ov-p1-fill" style={{ width: `${isActive ? progressPct : 100}%` }} />
-                </div>
-              </>
-            )}
-          </div>
+              )}
+            </div>
           </div>
 
           {pendingIngestBlock}
 
           {brokenJobs.length > 0 && (
-            <div className="ov-broken-section">
-              <div className="ov-mini-head muted">Needs a decision</div>
-              <InFlightList
-                jobs={brokenJobs}
-                docs={[]}
-                departed={[]}
-                onChanged={load}
-                compact
-              />
-            </div>
+            <button
+              type="button"
+              className="ov-decision-link"
+              onClick={() => setDecisionSheetOpen(true)}
+            >
+              <span className="ov-status-left">
+                <span className="ov-dot ov-dot-warn" aria-hidden="true" />
+                <span>
+                  {brokenJobs.length} intake {brokenJobs.length === 1 ? "job" : "jobs"} need
+                  {brokenJobs.length === 1 ? "s" : ""} a decision
+                </span>
+              </span>
+              <span className="ov-chev" aria-hidden="true">›</span>
+            </button>
           )}
 
           {metaFreshContent && <div className="ov-meta-row">{metaFreshContent}</div>}
 
-          <div className="ov-quick-tiles" role="group" aria-label="Quick tiles">
-            {OV_QUICK_TILES.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                className="ov-quick-tile"
-                onClick={
-                  t.key === "chat"
-                    ? onOpenChat
-                    : t.key === "favorites"
-                      ? onOpenFavorites
-                      : t.key === "search"
-                        ? onOpenSearch
-                        : t.key === "history"
-                          ? onOpenHistory
-                          : undefined
-                }
-              >
-                {t.icon}
-                <span className="ov-quick-tile-label">{t.label}</span>
-              </button>
-            ))}
-          </div>
+          {quickTilesBlock}
 
-          <UploadToast upload={upload} />
+          {!upload.busy && <UploadToast upload={upload} />}
 
-          <div className="ov-cta-wrap">
-            <button
-              type="button"
-              className="ov-cta-hairline"
-              onClick={openUploadCta}
-              disabled={upload.busy}
-              title="Upload documents (U)"
-            >
-              + Upload documents
-            </button>
-          </div>
+          <div className="ov-cta-wrap">{bottomAddButtons}</div>
 
-          {isPhone && sourceSheetOpen && (
+          {decisionSheetOpen && (
             <div
               className="ov-sheet-backdrop"
               onClick={(e) => {
-                if (e.target === e.currentTarget) setSourceSheetOpen(false);
+                if (e.target === e.currentTarget) setDecisionSheetOpen(false);
               }}
             >
-              <div className="ov-source-sheet" role="dialog" aria-modal="true" aria-label="Add documents">
+              <div className="ov-source-sheet ov-decision-sheet" role="dialog" aria-modal="true" aria-label="Needs a decision">
                 <div className="ov-grabber" aria-hidden="true" />
                 <div className="ov-sheet-head">
-                  <strong>Add documents</strong>
+                  <strong>Needs a decision</strong>
                   <button
                     type="button"
                     className="ov-sheet-close"
-                    aria-label="Close upload menu"
-                    onClick={() => setSourceSheetOpen(false)}
+                    aria-label="Close decision list"
+                    onClick={() => setDecisionSheetOpen(false)}
                   >
                     ✕
                   </button>
                 </div>
-                <button
-                  type="button"
-                  className="ov-src-opt"
-                  onClick={() => {
-                    setSourceSheetOpen(false);
-                    upload.openFiles();
-                  }}
-                >
-                  <span className="ov-src-title">Upload from Files</span>
-                  <span className="ov-src-sub muted">PDF, JPG, PNG, DOCX from device storage</span>
-                </button>
-                <button
-                  type="button"
-                  className="ov-src-opt"
-                  onClick={() => {
-                    setSourceSheetOpen(false);
-                    setScannerOpen(true);
-                  }}
-                >
-                  <span className="ov-src-title">Take photo / scan</span>
-                  <span className="ov-src-sub muted">Multi-page scanner — auto crop, order pages into one PDF</span>
-                </button>
+                <InFlightList
+                  jobs={brokenJobs}
+                  docs={[]}
+                  departed={[]}
+                  onChanged={load}
+                  compact
+                />
                 <button
                   type="button"
                   className="ov-src-cancel"
-                  onClick={() => setSourceSheetOpen(false)}
+                  onClick={() => setDecisionSheetOpen(false)}
                 >
-                  Cancel
+                  Close
                 </button>
               </div>
             </div>
           )}
-          {scannerOpen && (
-            <PhoneScanner
-              onCancel={() => setScannerOpen(false)}
-              onUpload={(files) => {
-                setScannerOpen(false);
-                void upload.send(files);
-              }}
-            />
-          )}
+          {scannerOverlay}
         </div>
       </section>
     );
   }
 
-  return (
-    <section aria-label="Overview" className="panel">
-      <UploadFileInputs upload={upload} />
-      <div className="result-head">
-        <h2>Overview</h2>
-        <button type="button" onClick={load}>
-          Refresh
-        </button>
-      </div>
-      {error && (
-        <p role="alert" className="status-error">
-          Could not load overview: {error}
-        </p>
-      )}
+  const inFlightCount = Math.max(activeCount, inFlight.length + inflightDocs.length);
 
-      <div className={statsBusy ? "stat-tiles t5 ov-kpi-tiles ov-values-dim" : "stat-tiles t5 ov-kpi-tiles"}>
-        {tiles.map(renderTile)}
-      </div>
+  const stageQueuesBody = (
+    <div className="pipeline-totals ov-pipeline-rows">
+      {stageQueues.map((q) => {
+        const blocked = q.blocked ?? 0;
+        const total = q.queued + q.running + q.failed + blocked;
+        const stageLabel = FEATURE_STAGE_LABELS[q.feature] ?? q.feature;
+        const runningCls = FEATURE_STAGE_ORDER.includes(q.feature)
+          ? `seg-f-${q.feature}`
+          : "seg-processing";
+        const items: { cls: string; title: string; isRunning?: boolean }[] = [
+          ...Array.from({ length: q.running }, () => ({
+            cls: runningCls,
+            title: `${stageLabel}: running`,
+            isRunning: true,
+          })),
+          ...Array.from({ length: q.queued }, () => ({
+            cls: `${runningCls} seg-queued`,
+            title: `${stageLabel}: queued`,
+          })),
+          ...Array.from({ length: q.failed }, () => ({
+            cls: "seg-failed",
+            title: `${stageLabel}: failed`,
+          })),
+          ...Array.from({ length: blocked }, () => ({
+            cls: "seg-blocked",
+            title: `${stageLabel}: upstream-blocked`,
+          })),
+        ];
+        const segments = sampleGroupedTicks(
+          [
+            items.slice(0, q.running),
+            items.slice(q.running, q.running + q.queued),
+            items.slice(q.running + q.queued, q.running + q.queued + q.failed),
+            items.slice(q.running + q.queued + q.failed),
+          ],
+          MAX_BAR_TICKS,
+        );
+        const summary = [
+          `${q.running} running`,
+          `${q.queued} queued`,
+          ...(q.failed > 0 ? [`${q.failed} failed`] : []),
+          ...(blocked > 0 ? [`+${blocked} upstream`] : []),
+        ].join(" · ");
+        return (
+          <div key={q.feature} className="pipeline-total-row">
+            <span className="pipeline-total-name muted">{stageLabel}</span>
+            <div
+              className="flow-bar queue-bar"
+              tabIndex={0}
+              role="region"
+              aria-label={`${stageLabel}: ${summary}`}
+            >
+              {segments.map((s, i) => (
+                <i
+                  key={i}
+                  className={`queue-seg ${s.cls}${s.isRunning ? " seg-running" : ""}`}
+                  title={s.title}
+                />
+              ))}
+            </div>
+            <strong title={summary}>{total}</strong>
+          </div>
+        );
+      })}
+    </div>
+  );
 
-      <div className="doc-section">
-        <div className="section-head">
-          <h3>In flight</h3>
-          <StatusLegend />
+  const summaryPanel = (
+    <div className="ov-adv-panel" role="tabpanel" aria-label="Summary">
+      <div className={statsBusy ? "ov-kpi-grid ov-values-dim" : "ov-kpi-grid"}>
+        <div className="ov-kpi-cell">
+          <span className="stat-value">{fmtCount(stats?.documents ?? "-")}</span>
+          <span className="stat-label">Documents</span>
         </div>
-        {pendingIngestBlock}
-        {inFlight.length === 0 && inflightDocs.length === 0 && departed.size === 0 && !hasPendingIngest ? (
-          <p className="muted">Pipeline idle - every document is fully processed.</p>
+        <div className="ov-kpi-cell">
+          <span className="stat-value">{fmtCount(stats?.entities ?? "-")}</span>
+          <span className="stat-label">Entities</span>
+        </div>
+        <div className="ov-kpi-cell">
+          <span className="stat-value">{stats ? categories.length : "-"}</span>
+          <span className="stat-label">Categories</span>
+        </div>
+        {onShowDocumentsFilter ? (
+          <button
+            type="button"
+            className={`ov-kpi-cell wide ${docsFailed > 0 ? "alert" : ""}`}
+            aria-label={`Failed: ${docsFailed} — open filtered documents`}
+            title="Show failed documents in Documents"
+            onClick={() => onShowDocumentsFilter({ statuses: ["failed"] })}
+          >
+            <span className="stat-value">{docsFailed}</span>
+            <span className="stat-label">Failed</span>
+          </button>
         ) : (
-          <InFlightList
-            jobs={inFlight}
-            docs={inflightDocs}
-            departed={[...departed.values()].map((e) => e.doc)}
-            onChanged={load}
-          />
+          <div className={`ov-kpi-cell wide ${docsFailed > 0 ? "alert" : ""}`}>
+            <span className="stat-value">{docsFailed}</span>
+            <span className="stat-label">Failed</span>
+          </div>
+        )}
+        {onShowDocumentsFilter ? (
+          <button
+            type="button"
+            className={`ov-kpi-cell wide ${pendingFeatures > 0 ? "warn" : ""}`}
+            aria-label={`Needs attention: ${pendingFeatures} — open filtered documents`}
+            title="Show documents needing attention"
+            onClick={() => onShowDocumentsFilter({ needsAttention: true })}
+          >
+            <span className="stat-value">{pendingFeatures}</span>
+            <span className="stat-label">Needs attention</span>
+          </button>
+        ) : (
+          <div className={`ov-kpi-cell wide ${pendingFeatures > 0 ? "warn" : ""}`}>
+            <span className="stat-value">{pendingFeatures}</span>
+            <span className="stat-label">Needs attention</span>
+          </div>
         )}
       </div>
+
+      {metaFreshContent && <div className="ov-meta-row">{metaFreshContent}</div>}
+
       {stageQueues.length > 0 && (
-        <div className="doc-section">
-          <h3>Stage queues</h3>
-          <div className="panel-box pipeline-totals">
-            {stageQueues.map((q) => {
-              // Adaptive ticks (#920): <=32 ticks (one per item on small queues, evenly sampled
-              // above that); exact counts stay in the total, summary label, and tooltips.
-              const blocked = q.blocked ?? 0;
-              const total = q.queued + q.running + q.failed + blocked;
-              const stageLabel = FEATURE_STAGE_LABELS[q.feature] ?? q.feature;
-              const runningCls = FEATURE_STAGE_ORDER.includes(q.feature)
-                ? `seg-f-${q.feature}`
-                : "seg-processing";
-              const items: { cls: string; title: string; isRunning?: boolean }[] = [
-                ...Array.from({ length: q.running }, () => ({
-                  cls: runningCls,
-                  title: `${stageLabel}: running`,
-                  isRunning: true,
-                })),
-                ...Array.from({ length: q.queued }, () => ({
-                  cls: `${runningCls} seg-queued`,
-                  title: `${stageLabel}: queued`,
-                })),
-                ...Array.from({ length: q.failed }, () => ({
-                  cls: "seg-failed",
-                  title: `${stageLabel}: failed`,
-                })),
-                ...Array.from({ length: blocked }, () => ({
-                  cls: "seg-blocked",
-                  title: `${stageLabel}: upstream-blocked`,
-                })),
-              ];
-              const segments = sampleGroupedTicks(
-                [
-                  items.slice(0, q.running),
-                  items.slice(q.running, q.running + q.queued),
-                  items.slice(q.running + q.queued, q.running + q.queued + q.failed),
-                  items.slice(q.running + q.queued + q.failed),
-                ],
-                MAX_BAR_TICKS,
-              );
-              const summary = [
-                `${q.running} running`,
-                `${q.queued} queued`,
-                ...(q.failed > 0 ? [`${q.failed} failed`] : []),
-                ...(blocked > 0 ? [`+${blocked} upstream`] : []),
-              ].join(" · ");
-              return (
-                <div key={q.feature} className="pipeline-total-row">
-                  <span className="pipeline-total-name muted">{stageLabel}</span>
-                  <div
-                    className="flow-bar queue-bar"
-                    tabIndex={0}
-                    role="region"
-                    aria-label={`${stageLabel}: ${summary}`}
-                  >
-                    {segments.map((s, i) => (
-                      <i
-                        key={i}
-                        className={`queue-seg ${s.cls}${s.isRunning ? " seg-running" : ""}`}
-                        title={s.title}
-                      />
-                    ))}
-                  </div>
-                  <strong title={summary}>{total}</strong>
-                </div>
-              );
-            })}
-          </div>
+        <div className="ov-adv-section">
+          <h3 className="ov-adv-h3">Stage queues</h3>
+          {stageQueuesBody}
         </div>
       )}
 
-      {(
-        <div className="doc-section">
-          <h3>Pipeline</h3>
-          <div className="panel-box pipeline-totals">
-            <div className="pipeline-subhead muted">Documents &amp; files</div>
-            <PipelineMetricRows rows={docPipelineRows} />
-            <div className="pipeline-subhead muted">Feature tasks</div>
-            <PipelineMetricRows rows={taskPipelineRows} />
-          </div>
-          {pendingFeatures > 0 && (
-            <button
-              type="button"
-              className="link-button"
-              onClick={onShowPendingFeatures}
-              disabled={!onShowPendingFeatures}
-              title="Show documents with a failed feature"
-            >
-              Show documents that need attention
-            </button>
-          )}
+      <div className="ov-adv-section">
+        <div className="pipeline-subhead muted">Feature tasks</div>
+        <div className="pipeline-totals ov-pipeline-rows">
+          <PipelineMetricRows rows={taskPipelineRows} />
         </div>
-      )}
+        {pendingFeatures > 0 && (
+          <button
+            type="button"
+            className="link-button"
+            onClick={onShowPendingFeatures}
+            disabled={!onShowPendingFeatures}
+            title="Show documents with a failed feature"
+          >
+            Show documents that need attention
+          </button>
+        )}
+      </div>
 
-      {(
-        <div className="doc-section">
-          <h3>Recent activity</h3>
-          {recent.length === 0 ? (
-            <p className="empty">No activity yet.</p>
-          ) : (
-            <ul className="timeline">
-              {recent.map((ev) => {
-                const label = activityLabel(ev);
-                const detail = activityDetail(ev);
-                // Tint error/warning rows with the SAME colors as the Activity tab (severity-*).
-                const sev = ev.severity ?? "info";
-                const sevClass =
-                  sev === "error"
-                    ? " timeline-entry--error"
-                    : sev === "warning"
-                      ? " timeline-entry--warning"
-                      : "";
-                return (
-                  <li key={ev.id}>
-                    <button
-                      type="button"
-                      className={`timeline-entry link-button${sevClass}`}
-                      onClick={() => onOpenActivity?.(ev.id)}
-                      disabled={!onOpenActivity}
-                      title="Open in the Activity tab"
-                    >
-                      <time className="muted timeline-time" dateTime={ev.timestamp}>
-                        {new Date(ev.timestamp).toLocaleString()}
-                      </time>
-                      <span className="badge">{ev.event_type}</span>
-                      {label && (
-                        <span className="timeline-doc" title={label}>
-                          {label}
-                        </span>
-                      )}
-                      {detail && <span className="muted timeline-detail">{detail}</span>}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
-
-      {mode === "advanced" && categories.length > 0 && (
-        <div className="doc-section">
-          <h3>Documents by category</h3>
+      {categories.length > 0 && (
+        <div className="ov-adv-section">
+          <h3 className="ov-adv-h3">Documents by category</h3>
           <ul className="entity-chips">
             {categories.map((c) => (
               <li key={c.name}>
@@ -1502,8 +1419,133 @@ export function OverviewPanel({
           </ul>
         </div>
       )}
+    </div>
+  );
 
-      <UploadDropZone upload={upload} />
+  const inflightPanel = (
+    <div className="ov-adv-panel" role="tabpanel" aria-label="In flight">
+      {pendingIngestBlock}
+      {inFlight.length === 0 && inflightDocs.length === 0 && departed.size === 0 && !hasPendingIngest ? (
+        <p className="muted">Pipeline idle - every document is fully processed.</p>
+      ) : (
+        <InFlightList
+          jobs={inFlight}
+          docs={inflightDocs}
+          departed={[...departed.values()].map((e) => e.doc)}
+          onChanged={load}
+        />
+      )}
+    </div>
+  );
+
+  const activityPanel = (
+    <div className="ov-adv-panel" role="tabpanel" aria-label="Activity">
+      <h3 className="ov-adv-h3">Recent activity</h3>
+      {recent.length === 0 ? (
+        <p className="empty">No activity yet.</p>
+      ) : (
+        <ul className="timeline">
+          {recent.map((ev) => {
+            const label = activityLabel(ev);
+            const detail = activityDetail(ev);
+            const sev = ev.severity ?? "info";
+            const sevClass =
+              sev === "error"
+                ? " timeline-entry--error"
+                : sev === "warning"
+                  ? " timeline-entry--warning"
+                  : "";
+            return (
+              <li key={ev.id}>
+                <button
+                  type="button"
+                  className={`timeline-entry link-button${sevClass}`}
+                  onClick={() => onOpenActivity?.(ev.id)}
+                  disabled={!onOpenActivity}
+                  title="Open in the Activity tab"
+                >
+                  <time className="muted timeline-time" dateTime={ev.timestamp}>
+                    {new Date(ev.timestamp).toLocaleString()}
+                  </time>
+                  <span className="badge">{ev.event_type}</span>
+                  {label && (
+                    <span className="timeline-doc" title={label}>
+                      {label}
+                    </span>
+                  )}
+                  {detail && <span className="muted timeline-detail">{detail}</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+
+  return (
+    <section aria-label="Overview" className="panel ov-adv-section-root">
+      <UploadFileInputs upload={upload} />
+
+      <div className="ov-adv-tabs" role="tablist" aria-label="Overview sections">
+        {(
+          [
+            ["summary", "Summary"],
+            ["inflight", inFlightCount > 0 ? `In flight (${inFlightCount})` : "In flight"],
+            ["activity", "Activity"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={advTab === key}
+            className={`kg-e-tab${advTab === key ? " active" : ""}`}
+            onClick={() => setAdvTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+        <span className="ov-adv-tabs-end">
+          <StatusLegend />
+          <button
+            type="button"
+            className="ov-adv-refresh"
+            aria-label="Refresh"
+            title="Refresh overview"
+            onClick={load}
+          >
+            ↻
+          </button>
+        </span>
+      </div>
+
+      {error && (
+        <p role="alert" className="status-error">
+          Could not load overview: {error}
+        </p>
+      )}
+
+      {advTab === "summary" ? summaryPanel : advTab === "inflight" ? inflightPanel : activityPanel}
+
+      <div className="ov-adv-bottom">
+        {quickTilesBlock}
+        {isPhone ? (
+          <>
+            {upload.busy && (
+              <div className="ov-upload-live" style={{ marginTop: 10 }}>
+                <UploadProgressBlock upload={upload} />
+              </div>
+            )}
+            {!upload.busy && <UploadToast upload={upload} />}
+          </>
+        ) : (
+          <UploadDropZone upload={upload} />
+        )}
+        {bottomAddButtons}
+      </div>
+
+      {scannerOverlay}
     </section>
   );
 }

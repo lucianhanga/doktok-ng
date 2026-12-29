@@ -27,7 +27,7 @@ import { ThemeToggle } from "./ThemeToggle";
 import { fetchHealth } from "./api";
 import { useInterval, useMediaQuery } from "./hooks";
 import { HairlineProgress } from "./HairlineProgress";
-import { BURNDOWN_DIM_COLOR, buildDuplicatesProgressProps, EMPTY_SCHEDULE_STATE, subscribeResolutionSchedule, type ResolutionScheduleState } from "./resolutionSchedule";
+import { buildDuplicatesProgressProps, EMPTY_SCHEDULE_STATE, subscribeResolutionSchedule, type ResolutionScheduleState } from "./resolutionSchedule";
 import { loadUiMode, saveUiMode, type UiMode } from "./mode";
 import { cloneAst as cloneSearchAst, isSearchGroup, type SearchGroup } from "./searchAst";
 
@@ -121,31 +121,6 @@ function hrefFor(view: View): string {
   return `#/${view}`;
 }
 
-function OverviewHeaderBurndown({ busy }: { busy: boolean }) {
-  const startRef = useRef(Date.now());
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (busy) startRef.current = Date.now();
-  }, [busy]);
-  useInterval(() => setNowMs(Date.now()), 250);
-  const elapsed = Math.max(0, nowMs - startRef.current);
-  const frac = Math.max(0, Math.min(1, 1 - elapsed / 5000));
-  const secs = Math.max(0, Math.ceil((5000 - elapsed) / 1000));
-  return (
-    <HairlineProgress
-      className="header-edge header-edge-right"
-      testId="overview-header-burndown"
-      frac={frac}
-      color={BURNDOWN_DIM_COLOR}
-      tooltip={
-        busy
-          ? "Updating stats now · next refresh in ~5s"
-          : `Next stats update in ${secs}s · auto-refresh every 5s`
-      }
-    />
-  );
-}
-
 export default function App() {
   const [view, setView] = useState<View>(() => {
     normalizeLegacyHash();
@@ -198,13 +173,11 @@ export default function App() {
   const [activityFocusId, setActivityFocusId] = useState<string | null>(null);
   const isPhone = useMediaQuery("(max-width: 640px)");
   const [schedState, setSchedState] = useState<ResolutionScheduleState>(EMPTY_SCHEDULE_STATE);
-  const [overviewStatsBusy, setOverviewStatsBusy] = useState(false);
   const [clockMs, setClockMs] = useState(() => Date.now());
-  // Header border hairline is contextual (#1069): auto-merge only on KG > Duplicates; Overview
-  // stats refresh only while Overview is visible and refreshing. Other tabs show plain border.
+  // Header border hairline is contextual (#1069): auto-merge only on KG > Duplicates.
+  // Overview has no top progress bar (#1313). Other tabs show plain border.
   const onDuplicates =
     view === "graph" && openDoc === null && kgInnerFromHash() === "duplicates";
-  const onOverview = view === "overview" && openDoc === null;
   useEffect(() => {
     if (!onDuplicates) return;
     return subscribeResolutionSchedule(setSchedState);
@@ -337,7 +310,6 @@ export default function App() {
         {onDuplicates && (
           <HairlineProgress className="header-edge header-edge-right" testId="app-header-progress" {...duplicatesProgress} />
         )}
-        {onOverview && <OverviewHeaderBurndown busy={overviewStatsBusy} />}
       </header>
 
       <main className="app-main" ref={mainRef}>
@@ -359,7 +331,6 @@ export default function App() {
               <OverviewPanel
                 mode={uiMode}
                 active={view === "overview"}
-                onStatsRefreshChange={setOverviewStatsBusy}
                 onOpenDocument={setOpenDoc}
                 onOpenChat={() => {
                   changeUiMode("simple");

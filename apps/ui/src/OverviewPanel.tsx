@@ -21,6 +21,7 @@ import {
 } from "./api";
 import { INGEST_FILES_EVENT } from "./GlobalDropOverlay";
 import { PhoneScanner } from "./PhoneScanner";
+import "./overviewActivity.css";
 import { currentUser } from "./session";
 import { useInterval, useMediaQuery } from "./hooks";
 import type { UiMode } from "./mode";

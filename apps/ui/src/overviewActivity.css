@@ -1,0 +1,93 @@
+/* Overview Advanced Activity tab rows (#1322): matches the approved Overview mockup instead of
+   global .badge (0.58rem unbordered) and single-line non-wrapping .timeline-entry. Scoped to Overview
+   Advanced panels so the full Activity tab's table/timeline styles are untouched. */
+
+.ov-adv-panel ul.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 6px 0 0;
+}
+
+.ov-adv-panel ul.timeline > li {
+  border-bottom: 1px solid var(--border);
+}
+.ov-adv-panel ul.timeline > li:last-child {
+  border-bottom: 0;
+}
+
+.ov-adv-panel .timeline-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  width: 100%;
+  padding: 10px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.35;
+  box-shadow: none;
+}
+
+.ov-adv-panel .timeline-entry:not(:disabled):hover {
+  background: var(--hover-fill);
+}
+
+.ov-adv-panel .timeline-time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ov-adv-panel .timeline-entry .badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.ov-adv-panel .timeline-entry--error .badge {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+}
+
+.ov-adv-panel .timeline-entry--warning .badge {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  background: color-mix(in srgb, var(--warning) 8%, var(--surface));
+}
+
+.ov-adv-panel .timeline-doc {
+  flex: 1 1 150px;
+  min-width: 0;
+  max-width: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-adv-panel .timeline-detail {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}

@@ -43,6 +43,7 @@ from doktok_core.chat.corpus_asr import (
     format_corpus_step_detail,
     resolve_corpus_hints,
 )
+from doktok_core.chat.doc_gate import run_doc_gate
 from doktok_core.chat.escalation import (
     cited_hits_for_answer,
     draft_gate_failure,
@@ -451,6 +452,7 @@ def run_auto_cascade_stream(
     enable_agentic: bool = True,
     corpus_hints_provider: Callable[[str, Sequence[str]], CorpusHints | None] | None = None,
     asr_alternatives: Sequence[str] = (),
+    doc_gate_model: ChatModelProvider | None = None,
 ) -> Iterator[ChatEvent]:
     question = question.strip()
     t0 = time.monotonic()
@@ -883,6 +885,21 @@ def run_auto_cascade_stream(
         rag_pool_raw = prioritize_recency_hits(
             rag_pool_raw, topic_text, entity_names=entities, max_newest_docs=3
         )
+    pre_gate_pool_count = len(rag_pool_raw)
+    gate_kept_docs = 0
+    if doc_gate_model is not None and rag_pool_raw:
+        try:
+            g6_gate = run_doc_gate(
+                rag_pool_raw,
+                question=standalone,
+                model=doc_gate_model,
+                entities=entities,
+            )
+            if g6_gate.applied:
+                rag_pool_raw = g6_gate.hits
+                gate_kept_docs = len(g6_gate.kept_doc_ids)
+        except Exception:  # noqa: BLE001 - gate fail-open invariant
+            pass
     if reranker is not None and rag_pool_raw:
         try:
             ranked6 = reranker.rerank(standalone, rag_pool_raw, top_k=max(limit, 10))
@@ -901,9 +918,16 @@ def run_auto_cascade_stream(
     rel6 = relevance_map(deep_hits if recency_intent else ranked6)
     deep_triples = _merge_triples(fast_triples, g6_triples)
 
-    s6_lines = [
-        f"RAG pool: {len(rag_pool_raw)} candidates → {len(deep_hits)} selected after rerank."
-    ] + _rag_lines(deep_hits)
+    gate_summary = (
+        f" (doc gate filtered {pre_gate_pool_count} chunks to {gate_kept_docs} relevant docs)"
+        if gate_kept_docs
+        else ""
+    )
+    pool_line = (
+        f"RAG pool: {len(rag_pool_raw)} candidates → "
+        f"{len(deep_hits)} selected after rerank.{gate_summary}"
+    )
+    s6_lines = [pool_line] + _rag_lines(deep_hits)
 
     prompt6 = (
         build_answer_prompt(

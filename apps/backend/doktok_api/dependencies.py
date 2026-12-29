@@ -924,6 +924,17 @@ def get_long_term_memory_service(request: Request) -> LongTermMemoryService:
     )
 
 
+def get_doc_gate_model(request: Request) -> ChatModelProvider | None:
+    """Fast LLM for pre-rerank document-level gating (#1306).
+
+    Returns None when a fake ChatModelProvider is registered in the app registry (unit tests) so
+    gate calls never interfere with scripted test models or require external services."""
+    registry = getattr(request.app.state, "registry", None)
+    if registry is not None and registry.is_registered(ChatModelProvider):
+        return None
+    return get_quick_model(request)
+
+
 def get_tool_registry(
     request: Request, *, enable_memory: bool = False, enable_web: bool = False
 ) -> ToolRegistry:
@@ -977,6 +988,7 @@ def get_tool_registry(
         stats=get_stats_repository(request),
         categories=get_category_repository(request),
         reranker=get_configured_reranker(request),
+        doc_gate_model=get_doc_gate_model(request),
         memory_recall=_memory_recall if enable_memory else None,
         web_searcher=web_searcher,
         document_enumerator=lambda tid, dt, ent: run_tool_type_enumeration(

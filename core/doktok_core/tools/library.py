@@ -16,6 +16,7 @@ from typing import Literal
 
 from doktok_contracts.ports import (
     CategoryRepository,
+    ChatModelProvider,
     DocumentRepository,
     EntityRepository,
     FileStorage,
@@ -37,6 +38,7 @@ from doktok_core.aggregation.query_executor import (
 )
 from doktok_core.aggregation.query_plan import AggregatePlan
 from doktok_core.aggregation.router import aggregation_answer
+from doktok_core.chat.doc_gate import run_doc_gate
 from doktok_core.chat.pipeline_common import merge_candidate_hits
 from doktok_core.chat.query_expansion import clean_entity_surface
 from doktok_core.knowledge_graph.retrieval import looks_relational
@@ -326,10 +328,12 @@ class RetrievePassagesTool:
         *,
         reranker: Reranker | None = None,
         graph_retriever: GraphRetriever | None = None,
+        doc_gate_model: ChatModelProvider | None = None,
     ) -> None:
         self._retriever = retriever
         self._reranker = reranker
         self._graph = graph_retriever
+        self._doc_gate_model = doc_gate_model
 
     def run(self, tenant_id: str, args: RetrieveArgs) -> ToolResult:
         # Combine hybrid vector search with title/summary-aware lexical phrase search (#1240
@@ -357,6 +361,15 @@ class RetrievePassagesTool:
         pool = merge_candidate_hits([primary, lex_hits, graph_hits], cap=max(wide, 48))
         if not pool:
             return ToolResult(self.name, summary=f"No passages found for '{args.query}'.")
+        if self._doc_gate_model is not None:
+            try:
+                gres = run_doc_gate(
+                    pool, question=args.query, model=self._doc_gate_model, keep_docs=12
+                )
+                if gres.applied:
+                    pool = gres.hits
+            except Exception:  # noqa: BLE001 - pre-rerank gate is additive and fail-open
+                logger.debug("doc gate failed in retrieve_passages; keeping pool", exc_info=True)
         reranked = (
             self._reranker.rerank(
                 args.query,
@@ -729,11 +742,17 @@ def build_default_registry(
     document_enumerator: Callable[[str, str, str | None], RagAnswer | None] | None = None,
     aggregate_query_runner: AggregateRunnerFn | None = None,
     web_searcher: Callable[[str, int], list[WebSearchHit]] | None = None,
+    doc_gate_model: ChatModelProvider | None = None,
 ) -> ToolRegistry:
     """Wire the standard read-only tool set with a tenant's repositories (from composition)."""
     tools: list[Tool] = [
         CountDocumentsTool(documents, entities, enumerator=document_enumerator),
-        RetrievePassagesTool(retriever, reranker=reranker, graph_retriever=graph_retriever),
+        RetrievePassagesTool(
+            retriever,
+            reranker=reranker,
+            graph_retriever=graph_retriever,
+            doc_gate_model=doc_gate_model,
+        ),
         ReadDocumentPagesTool(documents, read_bytes=read_bytes, files=files),
         AggregateTransactionsTool(records, documents),
         GraphLookupTool(graph_retriever),

@@ -12,7 +12,7 @@ from doktok_contracts.schemas import (
 )
 from doktok_core.chat.auto_cascade import run_auto_cascade_stream
 from doktok_core.chat.corpus_asr import (
-    CorpusCandidate,
+    CandidateName,
     CorpusHints,
     build_corpus_hints,
 )
@@ -80,11 +80,10 @@ class _Retriever:
 
 
 def _build_hints(question: str, alts: Sequence[str]) -> CorpusHints:
+    del question, alts
     return build_corpus_hints(
-        question,
-        {"hangar": 0},
-        [CorpusCandidate("hanga", "Hanga", 40, "kg_person", "Viviana Hanga")],
-        asr_alternatives=alts,
+        "Wo ist der hangar von Daniel?",
+        [CandidateName("hangar", "Hanga", "Lucian Hanga", 40)],
     )
 
 

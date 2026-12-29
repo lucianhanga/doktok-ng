@@ -40,9 +40,9 @@ Rules:
   (e.g. "bekame" -> "became") AND fix obvious misspellings of proper names using world knowledge
   and conversation context (e.g. "Vivana Cotirleaa" -> "Viviana Cotirlea", "Munchen" -> "München").
   Keep true names, numbers and dates exact. Do NOT translate `query` into another language.
-- Spelling hedge for uncertain proper names: when you corrected a name or a name looks unusual,
-  ALSO include the original uncorrected surface form in `entities` (after the corrected form) and
-  include the original uncorrected spelling in ONE of the secondary search_queries as a hedge.
+- Spelling hedge: when you corrected a name, use the corrected form in `query` and `entities`.
+  You may put the original raw spelling ONLY as an OR hedge in at most ONE secondary search_query —
+  NEVER put the uncorrected raw spelling into `entities` when you corrected it.
 - Coreference / ambiguity: resolve pronouns (she, her, he, they, it, er, sie, ea) and references
   ("that document", "dieser") to explicit person/entity names in `query` AND in EVERY search query
   (never leave pronouns in search_queries). Resolve ONLY the referent (who/which entity): NEVER
@@ -62,8 +62,8 @@ Rules:
   4. English variant with synonyms (and original raw name spelling hedge if applicable),
   5. Romanian with names + Romanian domain terms.
 - terms_en / terms_de / terms_ro: up to 4 short 1-4 word keywords/synonyms for CURRENT topic.
-- entities: relevant people/org names ONLY for the current resolved topic (corrected form first,
-  original misspelled surface form also included when corrected), max 8.
+- entities: relevant people/org names ONLY for the current resolved topic (use the best corrected
+  spelling ONLY — never include raw misspelled variants of corrected names), max 8.
 - category / date_from / date_to: ONLY when user explicitly restricts to a category or date range;
   otherwise null (never invent filters). No markdown fences.
 

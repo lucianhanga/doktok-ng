@@ -437,6 +437,30 @@ function AssignDialog({
   );
 }
 
+function TagBadges({
+  tags,
+  cap = 2,
+}: {
+  tags: { id: string; name: string; color: string }[];
+  cap?: number;
+}) {
+  if (!tags.length) return null;
+  const shown = tags.slice(0, cap);
+  const hidden = tags.slice(cap);
+  return (
+    <span className="tsp-tag-badges">
+      {shown.map((t) => (
+        <TagChip key={t.id} name={t.name} color={t.color} />
+      ))}
+      {hidden.length > 0 && (
+        <span className="tsp-tag-more" title={hidden.map((t) => t.name).join(", ")}>
+          +{hidden.length}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function DocThumb({ id, alt }: { id: string; alt: string }) {
   const [failed, setFailed] = useState(false);
   if (failed) return <span className="tsp-thumb-fallback" aria-hidden="true">▤</span>;
@@ -479,6 +503,7 @@ export function TagsPanel({
   const [assigning, setAssigning] = useState<TagOut[] | null>(null);
 
   const [docs, setDocs] = useState<DokDocument[]>([]);
+  const [docTags, setDocTags] = useState<Record<string, { id: string; name: string; color: string }[]>>({});
   const [docsTotal, setDocsTotal] = useState(0);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [docsLoading, setDocsLoading] = useState(false);
@@ -536,6 +561,7 @@ export function TagsPanel({
     const ids = contextKey ? contextKey.split("|").filter(Boolean) : [];
     if (ids.length === 0) {
       setDocs([]);
+      setDocTags({});
       setDocsTotal(0);
       setNextCursor(null);
       setDocsLoading(false);
@@ -556,6 +582,7 @@ export function TagsPanel({
     )
       .then((page) => {
         setDocs(page.items);
+        setDocTags(page.tags ?? {});
         setDocsTotal(page.total);
         setNextCursor(page.next_cursor);
         setDocsLoading(false);
@@ -583,6 +610,7 @@ export function TagsPanel({
       });
       if (filterKeyRef.current !== fk) return;
       setDocs((prev) => [...prev, ...page.items.filter((d) => !prev.some((p) => p.id === d.id))]);
+      setDocTags((prev) => ({ ...prev, ...(page.tags ?? {}) }));
       setDocsTotal(page.total);
       setNextCursor(page.next_cursor);
     } catch (e: unknown) {
@@ -759,6 +787,7 @@ export function TagsPanel({
                     {d.original_filename}
                     {d.document_date ? ` · ${d.document_date}` : ""}
                   </div>
+                  <TagBadges tags={docTags[d.id] ?? []} cap={3} />
                 </div>
                 {singleContextTag && (
                   <button
@@ -787,6 +816,7 @@ export function TagsPanel({
                   <DocThumb id={d.id} alt={d.title || d.original_filename} />
                 </span>
                 <span className="tsp-ellipsis tiny">{d.title || d.original_filename}</span>
+                <TagBadges tags={docTags[d.id] ?? []} cap={2} />
               </button>
             ))}
           </div>

@@ -440,15 +440,17 @@ function AssignDialog({
 function TagBadges({
   tags,
   cap = 2,
+  overlay = false,
 }: {
   tags: { id: string; name: string; color: string }[];
   cap?: number;
+  overlay?: boolean;
 }) {
   if (!tags.length) return null;
   const shown = tags.slice(0, cap);
   const hidden = tags.slice(cap);
   return (
-    <span className="tsp-tag-badges">
+    <span className={`tsp-tag-badges${overlay ? " tsp-tag-badges-overlay" : ""}`}>
       {shown.map((t) => (
         <TagChip key={t.id} name={t.name} color={t.color} />
       ))}
@@ -814,9 +816,9 @@ export function TagsPanel({
               >
                 <span className="tsp-tile-img">
                   <DocThumb id={d.id} alt={d.title || d.original_filename} />
+                  <TagBadges tags={docTags[d.id] ?? []} cap={2} overlay />
                 </span>
                 <span className="tsp-ellipsis tiny">{d.title || d.original_filename}</span>
-                <TagBadges tags={docTags[d.id] ?? []} cap={2} />
               </button>
             ))}
           </div>

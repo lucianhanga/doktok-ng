@@ -59,6 +59,8 @@ A manifest alone is not enough. Home-screen icons fall back to opening a normal 
 4. Launch **DokTok** from the launcher icon. Verify the Android task manager shows it as a separate
    window (no Chrome address bar).
 
+Long-press the installed DokTok home-screen icon on Android (Chrome PWA) to open the **Search** (`/#/search`) or **History** (`/#/history`) manifest shortcuts directly inside the standalone app window. iOS Safari does not surface PWA manifest shortcuts, so iPhone/iPad users open those views from the Overview tiles instead.
+
 ### iPhone / iPad (Safari)
 1. Open the HTTPS URL in **Safari** (not an in-app webview).
 2. Tap **Share** → **Add to Home Screen** (enable *Open as Web App* on newer iOS versions) → **Add**.

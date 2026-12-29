@@ -146,8 +146,8 @@ def test_viewer_crud_history_and_user_isolation() -> None:
     )
     assert client.get(f"/api/v1/chat/memories/{m1['id']}/history", headers=h2).status_code == 404
     assert (
-        client.delete(f"/api/v1/chat/memories/{m1['id']}", headers=h2).status_code == 204
-    )  # idempotent
+        client.delete(f"/api/v1/chat/memories/{m1['id']}", headers=h2).status_code == 404
+    )  # cross-user delete: 404, no existence leak (#1255)
     assert client.get("/api/v1/chat/memories", headers=h1).json()["total"] == 1  # not deleted!
 
     # Status endpoint is static and returns engine info.

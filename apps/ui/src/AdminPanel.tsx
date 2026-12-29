@@ -22,6 +22,7 @@ import {
   setAdminUserRole,
 } from "./api";
 import { UserHistoryPanel } from "./UserHistoryPanel";
+import { purgeAdminUserMemories } from "./memoryAdminApi";
 
 const ROLES = ["viewer", "editor", "admin"] as const;
 
@@ -412,6 +413,26 @@ export function AdminPanel() {
       "could not revoke sessions",
     );
 
+  const confirmPurgeMemories = (u: AdminUserRow) =>
+    setConfirm({
+      title: `Purge memories for ${u.email}?`,
+      message:
+        `This permanently deletes all long-term memories of ${u.email} without ever displaying them. ` +
+        "Their chats and documents are not deleted. This cannot be undone.",
+      confirmLabel: "Purge memories",
+      onConfirm: () => {
+        setConfirm(null);
+        run(
+          async () => {
+            const res = await purgeAdminUserMemories(u.id);
+            setAccountNotice(`Deleted ${res.deleted} memories for ${u.email}`);
+          },
+          setMembersErr,
+          "could not purge memories",
+        );
+      },
+    });
+
   const issueToken = () =>
     run(
       async () => {
@@ -677,6 +698,17 @@ export function AdminPanel() {
                       onClick={() => setHistoryFor((prev) => (prev?.id === u.id ? null : u))}
                     >
                       History
+                    </button>
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => {
+                        setAccountNotice(null);
+                        confirmPurgeMemories(u);
+                      }}
+                      disabled={busy}
+                    >
+                      Purge memories
                     </button>
                   </td>
                 </tr>

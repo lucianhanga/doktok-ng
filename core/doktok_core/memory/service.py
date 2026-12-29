@@ -724,6 +724,11 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
         )
         return out[offset : offset + limit], len(out)
 
+    def get_memory(self, tenant_id: str, user_id: str | None, memory_id: str) -> Memory | None:
+        _engine, principal = self._engine_for(tenant_id, user_id)
+        hit = self._owned_hit(tenant_id, principal, memory_id)
+        return self._to_memory(tenant_id, hit) if hit is not None else None
+
     def update_memory(
         self, tenant_id: str, user_id: str | None, memory_id: str, text: str
     ) -> Memory | None:

@@ -152,11 +152,18 @@ def test_memory_deletion_is_audited(tmp_path: Path) -> None:
     )
     client = TestClient(create_app(settings=settings, registry=registry))
 
-    assert client.delete("/api/v1/chat/memories/m1", headers=_bearer("u_edit")).status_code == 204
+    assert (
+        client.delete("/api/v1/chat/memories/missing", headers=_bearer("u_edit")).status_code == 404
+    )
+    created = msvc.add_explicit("tenant-a", "u_edit", "Rent is 900 EUR")
+    assert (
+        client.delete(f"/api/v1/chat/memories/{created.id}", headers=_bearer("u_edit")).status_code
+        == 204
+    )
     events = [e for e in audit2.list_events("tenant-a") if e.event_type == "chat.memory_deleted"]
     assert len(events) == 1
     assert events[0].actor == "u_edit"
-    assert events[0].metadata.get("memory_id") == "m1"
+    assert events[0].metadata.get("memory_id") == created.id
 
     assert client.delete("/api/v1/chat/memories", headers=_bearer("u_edit")).status_code == 204
     events = [e for e in audit2.list_events("tenant-a") if e.event_type == "chat.memory_deleted"]

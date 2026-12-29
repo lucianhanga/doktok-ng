@@ -325,6 +325,19 @@ def history_principal(tenant: TenantContext) -> str | None:
     return None
 
 
+def memory_principal(tenant: TenantContext) -> str:
+    """Principal key for personal long-term memory (#1255), matching ``preference_subject``:
+    ``tenant.user_id`` for named users (incl. user-bound tokens), ``token:<token_id>`` for a
+    specific DB API token without a user, and ``tenant.tenant_id`` only for operator/static
+    callers with neither. Pass this as ``user_id`` to ``LongTermMemoryService`` so every pool
+    (chat recall, auto-learn, Memory tab) resolves the same ``scope_user_id``."""
+    if tenant.user_id is not None:
+        return tenant.user_id
+    if tenant.token_id and tenant.via != "static":
+        return f"token:{tenant.token_id}"
+    return tenant.tenant_id
+
+
 def get_search_history_repository(request: Request) -> PostgresSearchHistoryRepository:
     from doktok_storage_postgres import PostgresSearchHistoryRepository
 
@@ -815,7 +828,7 @@ def _principal_memory_tracker(request: Request) -> tuple[Any, Any]:
     from doktok_core.memory.service import MemoryStatusTracker, principal_key
 
     tenant = require_tenant(request, request.headers.get("authorization"))
-    pkey = principal_key(tenant.tenant_id, tenant.user_id)
+    pkey = principal_key(tenant.tenant_id, memory_principal(tenant))
 
     delegate: Any | None = None
     mirror: Any = None
@@ -919,7 +932,7 @@ def get_tool_registry(
     def _memory_recall(tid: str, query: str, limit: int) -> list[str]:
         found = get_long_term_memory_service(request).recall(
             tid,
-            caller.user_id,
+            memory_principal(caller),
             query,
             limit=limit,
             min_score=settings.chat_memory_min_similarity,

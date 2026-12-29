@@ -12,6 +12,15 @@
 // into the render path - persistence is best-effort and degrades to local-only.
 
 import { fetchPreferences, putPreferences } from "./api";
+import { scopedUserKey } from "./userScope";
+
+export { scopedUserKey };
+
+/** Namespace a user-specific localStorage key by tenant_id + principal id (#1202). Pure visual
+ * keys (theme, ui-mode) intentionally keep plain keys. */
+export function scopedLocalStorageKey(base: string, tenantId: string, principalId: string): string {
+  return scopedUserKey(base, tenantId, principalId);
+}
 
 export function loadJSON<T>(key: string, fallback: T): T {
   try {

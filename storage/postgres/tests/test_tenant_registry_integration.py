@@ -101,7 +101,7 @@ def test_create_and_resolve_token(db: Database) -> None:
     assert reg.get_tenant(TENANT) is not None
     assert reg.get_user(TENANT, "u1") is not None
     assert reg.resolve_token(hash_token("plaintext-secret")) == TokenResolution(
-        tenant_id=TENANT, user_id="u1", role="admin"
+        tenant_id=TENANT, user_id="u1", role="admin", token_id="tok1"
     )
     # A wrong hash never resolves.
     assert reg.resolve_token(hash_token("wrong")) is None

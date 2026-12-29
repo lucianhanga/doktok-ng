@@ -2,7 +2,11 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { FavoritesPanel } from "./FavoritesPanel";
-import { updateFavoriteBucketDocs, type FavoriteBucket } from "./chatBucketPrefs";
+import {
+  bucketPrefsStorageKey,
+  updateFavoriteBucketDocs,
+  type FavoriteBucket,
+} from "./chatBucketPrefs";
 
 const SEED_FAVS: FavoriteBucket[] = [
   { key: "f1", title: "Driver licences", docIds: ["d1", "d2"], good: true, createdAt: Date.now() - 3600e3 },
@@ -11,10 +15,10 @@ const SEED_FAVS: FavoriteBucket[] = [
 
 function seedStore(favs = SEED_FAVS) {
   localStorage.setItem(
-    "doktok.favorites.v2.default.anon",
+    bucketPrefsStorageKey(),
     JSON.stringify({ good: {}, favorites: favs }),
   );
-  localStorage.setItem("doktok.favorites.v2.default.anon.migrated", "1");
+  localStorage.setItem(`${bucketPrefsStorageKey()}.migrated`, "1");
 }
 
 function stubFetch() {
@@ -119,7 +123,7 @@ test("Advanced + Add docs picker adds selected document and Undo removes it", as
   fireEvent.click(card);
   fireEvent.click(within(dialog).getByRole("button", { name: "Add selected (1)" }));
   expect(await screen.findByText(/Added 1 document/)).toBeInTheDocument();
-  const stored = JSON.parse(localStorage.getItem("doktok.favorites.v2.default.anon") || "{}") as {
+  const stored = JSON.parse(localStorage.getItem(bucketPrefsStorageKey()) || "{}") as {
     favorites: FavoriteBucket[];
   };
   expect(stored.favorites.find((f) => f.key === "f1")?.docIds).toContain("d9");
@@ -182,7 +186,7 @@ test("Favorites view shows clamped description, Show full answer toggle and Edit
   fireEvent.change(ta, { target: { value: "Shortened description" } });
   fireEvent.submit(ta.closest("form")!);
   expect(desktop.getByText("Shortened description")).toBeInTheDocument();
-  const raw = JSON.parse(localStorage.getItem("doktok.favorites.v2.default.anon") || "{}") as { favorites: FavoriteBucket[] };
+  const raw = JSON.parse(localStorage.getItem(bucketPrefsStorageKey()) || "{}") as { favorites: FavoriteBucket[] };
   expect(raw.favorites[0].description).toBe("Shortened description");
 });
 

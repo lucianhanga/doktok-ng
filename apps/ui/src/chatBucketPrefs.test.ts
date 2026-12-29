@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
+  bucketPrefsStorageKey,
   addDocsToFavoriteBucket,
   getFavoriteBuckets,
   isDocumentStarred,
@@ -34,7 +35,7 @@ describe("chatBucketPrefs v2 per-user store", () => {
     expect(favs[0]).toMatchObject({ key: "k1", title: "Old saved", docIds: ["d1", "d2"] });
     expect(getFavoriteBuckets()).toHaveLength(1);
     // v2 cache persisted
-    expect(localStorage.getItem("doktok.favorites.v2.default.anon")).toContain("Old saved");
+    expect(localStorage.getItem(bucketPrefsStorageKey())).toContain("Old saved");
   });
 
   test("rename, add docs, remove favorite with exact Undo restore, and doc-list edit", () => {
@@ -46,8 +47,8 @@ describe("chatBucketPrefs v2 per-user store", () => {
         { key: "b", title: "Beta", docIds: ["d2", "d3"], good: false, createdAt: 1 },
       ],
     };
-    localStorage.setItem("doktok.favorites.v2.default.anon", JSON.stringify(seed));
-    localStorage.setItem("doktok.favorites.v2.default.anon.migrated", "1");
+    localStorage.setItem(bucketPrefsStorageKey(), JSON.stringify(seed));
+    localStorage.setItem(`${bucketPrefsStorageKey()}.migrated`, "1");
 
     renameFavoriteBucket("b", "Renamed bucket");
     expect(getFavoriteBuckets().find((f) => f.key === "b")?.title).toBe("Renamed bucket");
@@ -81,7 +82,7 @@ describe("chatBucketPrefs v2 per-user store", () => {
       vi.fn(async () =>
         new Response(
           JSON.stringify({
-            "doktok.favorites.v2.default.anon": {
+            [bucketPrefsStorageKey()]: {
               good: {},
               favorites: [
                 { key: "srv", title: "From server", docIds: ["dx"], good: false, createdAt: 5 },

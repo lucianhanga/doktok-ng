@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { ChangePasswordModal } from "./ChangePasswordModal";
 import { InfoHint } from "./InfoHint";
 import {
   ApiError,
@@ -783,6 +784,7 @@ export function SettingsPanel() {
   const [ocrRec, setOcrRec] = useState<OcrRecommendation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"models" | "drp">("models");
+  const [changePwOpen, setChangePwOpen] = useState(false);
   // Editable draft of the tenant's stack: pickers mutate it; Save diffs it against the
   // tenant-effective settings and writes only genuine overrides (epic #708).
   const [draft, setDraft] = useState<AiSettings | null>(null);
@@ -1020,6 +1022,15 @@ export function SettingsPanel() {
         </nav>
         <div className="settings-pane">
           <h3 className="settings-pane-title">{paneTitle}</h3>
+          <div className="account-settings-trigger">
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => setChangePwOpen(true)}
+            >
+              Change password
+            </button>
+          </div>
           {error && (
             <p role="alert" className="status-error">
               {error}
@@ -1495,6 +1506,7 @@ export function SettingsPanel() {
           {tab === "drp" && <DrpSection />}
         </div>
       </div>
+      {changePwOpen && <ChangePasswordModal onClose={() => setChangePwOpen(false)} />}
     </section>
   );
 }

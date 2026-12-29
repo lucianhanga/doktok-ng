@@ -1,5 +1,5 @@
 import { currentUser } from "./session";
-import { flushPreferencesNow, hydratePreferences, loadJSON, saveJSON } from "./persist";
+import { flushPreferencesNow, hydratePreferences, loadJSON, saveJSON, scopedLocalStorageKey } from "./persist";
 
 export interface FavoriteBucket {
   key: string;
@@ -19,10 +19,19 @@ interface BucketPrefsState {
 const EVENT_NAME = "doktok:bucket-prefs-changed";
 const VIEW_KEY = "doktok.chat.bucketViewMode";
 
-/** Scope local cache by tenant+user AND use the same key in user_preferences (which is also
- * server-scoped by tenant_id + actor_identity). That prevents two users sharing a browser from
- * seeing each other's favorites, while giving real server per-user sync across devices (#1100 S2). */
-function v2Key(): string {
+/** Per-principal localStorage + server user_preferences cache key (#1202). Keyed by
+ * `tenant_id + principal id` so two users (or operator vs user) on one browser never read or
+ * overwrite each other's favorites. */
+export function bucketPrefsStorageKey(tenantId?: string, principalId?: string): string {
+  const u = currentUser();
+  const tid = tenantId ?? u?.tenant_id ?? "default";
+  const pid = principalId ?? u?.id ?? "anon";
+  return scopedLocalStorageKey("doktok.favorites.v3", tid, pid);
+}
+
+/** Previous per-user v2 key: still hydrated from server user_preferences on upgraded devices and
+ * merged one-time into `bucketPrefsStorageKey()` so existing users never lose favorites. */
+function legacyV2Key(): string {
   const u = currentUser();
   return `doktok.favorites.v2.${u?.tenant_id ?? "default"}.${u?.id ?? "anon"}`;
 }
@@ -32,7 +41,7 @@ function legacyKey(): string {
 }
 
 function migratedFlagKey(): string {
-  return `${v2Key()}.migrated`;
+  return `${bucketPrefsStorageKey()}.migrated`;
 }
 
 function sanitizeState(raw: unknown): BucketPrefsState {
@@ -68,36 +77,45 @@ function sanitizeState(raw: unknown): BucketPrefsState {
   return { good, notGood, favorites };
 }
 
-/** One-time merge of legacy per-tenant localStorage favorites into the per-user v2 store.
- * Server-hydrated v2 items win on matching keys (so remote edits/removals aren't overwritten by
- * stale local copies); legacy-only favorites are kept so nothing saved locally disappears. */
+/** One-time per-principal merge of the prior per-user v2 key (plus legacy tenant key for operator)
+ * into the scoped v3 store. The migration flag is namespaced per (tenant_id, principal id) so one
+ * user's migration never marks another user's bucket migrated on a shared browser. Scoped v3
+ * items win on matching keys so server-hydrated edits aren't overwritten by stale local copies. */
 function ensureMigrated(): void {
   const flag = migratedFlagKey();
+  const scopedKey = bucketPrefsStorageKey();
   try {
     if (localStorage.getItem(flag) === "1") return;
   } catch {
     return;
   }
-  const legacyRaw = loadJSON<unknown>(legacyKey(), null);
-  const hasV2 = (() => {
-    try {
-      return localStorage.getItem(v2Key()) !== null;
-    } catch {
-      return false;
+  const base = sanitizeState(loadJSON<unknown>(scopedKey, null));
+  const prevV2Raw = loadJSON<unknown>(legacyV2Key(), null);
+  const legacyV1Raw = loadJSON<unknown>(legacyKey(), null);
+  // Only pull per-tenant legacy v1 favorites into a user bucket when there was no prior per-user v2
+  // bucket for this principal; otherwise legacy per-tenant data could bleed across users.
+  const includeV1 = prevV2Raw === null && legacyV1Raw !== null && currentUser() === null;
+  const legacy = includeV1 ? sanitizeState(legacyV1Raw) : null;
+  const prevV2 = prevV2Raw !== null ? sanitizeState(prevV2Raw) : null;
+
+  const favs = [...base.favorites];
+  const keys = new Set(favs.map((f) => f.key));
+  for (const source of [prevV2, legacy]) {
+    if (!source) continue;
+    for (const f of source.favorites) {
+      if (!keys.has(f.key)) {
+        keys.add(f.key);
+        favs.push(f);
+      }
     }
-  })();
-  let next: BucketPrefsState;
-  if (!hasV2 && legacyRaw) {
-    next = sanitizeState(legacyRaw);
-  } else {
-    const base = sanitizeState(loadJSON<unknown>(v2Key(), null));
-    const legacy = sanitizeState(legacyRaw);
-    const keys = new Set(base.favorites.map((f) => f.key));
-    const mergedFavs = [...base.favorites, ...legacy.favorites.filter((f) => !keys.has(f.key))];
-    next = { favorites: mergedFavs, good: { ...legacy.good, ...base.good }, notGood: { ...legacy.notGood, ...base.notGood } };
   }
-  if (legacyRaw || !hasV2) {
-    saveJSON(v2Key(), next);
+  const next: BucketPrefsState = {
+    favorites: favs,
+    good: { ...(legacy?.good ?? {}), ...(prevV2?.good ?? {}), ...base.good },
+    notGood: { ...(legacy?.notGood ?? {}), ...(prevV2?.notGood ?? {}), ...base.notGood },
+  };
+  if (prevV2 || legacy || favs.length > 0) {
+    saveJSON(scopedKey, next);
   }
   try {
     localStorage.setItem(flag, "1");
@@ -108,11 +126,11 @@ function ensureMigrated(): void {
 
 function readState(): BucketPrefsState {
   ensureMigrated();
-  return sanitizeState(loadJSON<unknown>(v2Key(), null));
+  return sanitizeState(loadJSON<unknown>(bucketPrefsStorageKey(), null));
 }
 
 function writeState(s: BucketPrefsState): void {
-  saveJSON(v2Key(), s);
+  saveJSON(bucketPrefsStorageKey(), s);
   window.dispatchEvent(new CustomEvent(EVENT_NAME));
 }
 

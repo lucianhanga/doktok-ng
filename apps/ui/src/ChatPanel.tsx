@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import {
+  ApiError,
   chatStream,
   createChatThread,
   deleteChatThread,
@@ -48,7 +49,13 @@ import {
 } from "./chatNarration";
 import { Markdown } from "./Markdown";
 import { keyboardOffsetPx, useMediaQuery } from "./hooks";
-import { loadJSON, saveJSON } from "./persist";
+import { loadJSON, removeKey, saveJSON } from "./persist";
+import { currentUser } from "./session";
+import {
+  LEGACY_LAST_THREAD_KEY,
+  chatDraftStorageKey,
+  lastThreadStorageKey as buildLastThreadKey,
+} from "./userScope";
 import { speakAnswerAloud, stopSpeaking } from "./tts";
 import {
   VoiceDictationSession,
@@ -64,8 +71,6 @@ import {
 import type { UiMode } from "./mode";
 
 const SIDEBAR_KEY = "doktok.chat.sidebarCollapsed";
-// Remember the active thread so returning to Chat re-opens it instead of an empty panel.
-const LAST_THREAD_KEY = "doktok.chat.lastThread";
 // Chat level (Quick / Deep / Agentic); all stream. Persisted across sessions.
 const CHAT_MODE_KEY = "doktok.chat.mode";
 const VOICE_LANG_KEY = "doktok.voice.lang";
@@ -100,25 +105,37 @@ export function migrateChatMode(v: unknown): ChatMode {
   if (v === "agentic" || v === "agent" || v === "multi") return "agentic";
   return "deep";
 }
-// Composer draft: persist the unsent text in sessionStorage (tab-scoped, like personalAI's
-// DRAFT_KEY) so it survives remount/reload. Cleared on successful send.
-const DRAFT_KEY = "doktok.chat.composerDraft";
-
+// Composer draft: persist the unsent text in sessionStorage scoped by (tenant, principal, thread)
+// so a second user on a shared browser never inherits it. Cleared on send and on logout.
 let localKeySeq = 0;
 function makeLocalKey(): string {
   localKeySeq += 1;
   return `__local__:${Date.now().toString(36)}-${localKeySeq}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function loadDraft(): string {
-  try { return sessionStorage.getItem(DRAFT_KEY) ?? ""; } catch { return ""; }
+function loadDraft(key: string): string {
+  try { return sessionStorage.getItem(key) ?? ""; } catch { return ""; }
 }
 
-function saveDraft(v: string): void {
+function saveDraft(key: string, v: string): void {
   try {
-    if (v) sessionStorage.setItem(DRAFT_KEY, v);
-    else sessionStorage.removeItem(DRAFT_KEY);
+    if (v) sessionStorage.setItem(key, v);
+    else sessionStorage.removeItem(key);
   } catch { /* best-effort */ }
+}
+
+function loadInitialLastThread(scopedKey: string): string | null {
+  const scoped = loadJSON<string | null>(scopedKey, null);
+  if (typeof scoped === "string" && scoped) return scoped;
+  try {
+    const legacyRaw = localStorage.getItem(LEGACY_LAST_THREAD_KEY);
+    if (legacyRaw !== null) {
+      localStorage.removeItem(LEGACY_LAST_THREAD_KEY);
+      const parsed: unknown = JSON.parse(legacyRaw);
+      return typeof parsed === "string" && parsed ? parsed : null;
+    }
+  } catch { /* ignore */ }
+  return null;
 }
 
 /** The shared right rail: closed, a turn's sources, retrieve-only "explore" evidence, or a
@@ -1180,7 +1197,13 @@ export function ChatPanel({
   mode?: UiMode;
   newConversationNonce?: number; // increments to request a fresh conversation (#1118)
 }) {
-  const [question, setQuestion] = useState(() => loadDraft());
+  const sessionUser = currentUser();
+  const principalId = sessionUser?.id ?? "operator";
+  const tenantId = sessionUser?.tenant_id ?? "default";
+  const lastThreadScopedKey = buildLastThreadKey(tenantId, principalId);
+  const [question, setQuestion] = useState(() =>
+    loadDraft(chatDraftStorageKey(tenantId, principalId, null)),
+  );
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [streaming, setStreamingState] = useState<Streaming | null>(null);
   const streamingRef = useRef<Streaming | null>(null);
@@ -1196,10 +1219,6 @@ export function ChatPanel({
   useEffect(() => {
     saveJSON(CHAT_MODE_KEY, chatMode);
   }, [chatMode]);
-  // Persist the composer draft so it survives remount or page reload (clears on successful send).
-  useEffect(() => {
-    saveDraft(question);
-  }, [question]);
   // Long-term memory (ADR-0027): split recall vs auto-learn controls, persisted per user and
   // synced live with the Memory manager panel. Incognito overrides both off for this conversation.
   const [memoryRead, setMemoryRead] = useState(loadMemoryRead);
@@ -1338,7 +1357,20 @@ export function ChatPanel({
   }, []);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [threadsLoaded, setThreadsLoaded] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(null);
+  const activeDraftKey = chatDraftStorageKey(tenantId, principalId, threadId);
+  const draftKeyRef = useRef(activeDraftKey);
+  // Persist composer draft per (tenant, principal, thread); switch to that thread's own saved draft
+  // when the open thread changes without writing the previous thread's text into the new key.
+  useEffect(() => {
+    if (draftKeyRef.current !== activeDraftKey) {
+      draftKeyRef.current = activeDraftKey;
+      setQuestion(loadDraft(activeDraftKey));
+    } else {
+      saveDraft(activeDraftKey, question);
+    }
+  }, [activeDraftKey, question]);
   // Per-thread background streaming: a conversation keeps streaming (and persists) when you switch
   // to another one. These track which threads are mid-stream (sidebar spinner) and which finished
   // while you were away (sidebar unread dot, cleared when you open them).
@@ -1376,7 +1408,10 @@ export function ChatPanel({
 
   function refreshThreads() {
     listChatThreads()
-      .then(setThreads)
+      .then((list) => {
+        setThreads(list);
+        setThreadsLoaded(true);
+      })
       .catch(() => undefined); // the thread list is a convenience; never break chat on its failure
   }
 
@@ -1398,7 +1433,7 @@ export function ChatPanel({
   // Restore the last active thread on return so Chat doesn't come back to an empty panel. The id is
   // captured at mount (before the persist effect below can overwrite it) and resumed once the thread
   // list confirms it still exists. Runs at most once, and never overrides an already-open thread.
-  const lastThreadOnMount = useRef<string | null>(loadJSON<string | null>(LAST_THREAD_KEY, null));
+  const lastThreadOnMount = useRef<string | null>(loadInitialLastThread(lastThreadScopedKey));
   const didAutoResume = useRef(false);
   useEffect(() => {
     if (didAutoResume.current) return;
@@ -1407,15 +1442,23 @@ export function ChatPanel({
       didAutoResume.current = true;
       return;
     }
-    if (!threads.some((t) => t.id === last)) return; // wait for the list; skip if it was deleted
+    if (!threads.some((t) => t.id === last)) {
+      if (threadsLoaded) {
+        // Stale or cross-user thread id in lastThread: clear quietly once the list has loaded.
+        didAutoResume.current = true;
+        removeKey(lastThreadScopedKey);
+      }
+      return;
+    }
     didAutoResume.current = true;
-    resume(last);
-  }, [threads, threadId]);
+    resume(last, { silentOnMissing: true });
+  }, [threads, threadId, threadsLoaded, lastThreadScopedKey]);
 
-  // Persist the active thread id (stores null when starting a fresh chat).
+  // Persist the active thread id per (tenant, principal) (removes key on a fresh chat).
   useEffect(() => {
-    saveJSON(LAST_THREAD_KEY, threadId);
-  }, [threadId]);
+    if (threadId) saveJSON(lastThreadScopedKey, threadId);
+    else removeKey(lastThreadScopedKey);
+  }, [threadId, lastThreadScopedKey]);
 
   // Esc stops the in-flight turn (mirrors the Stop button). Only bound while streaming.
   useEffect(() => {
@@ -2265,7 +2308,7 @@ export function ChatPanel({
     });
   }
 
-  function resume(id: string) {
+  function resume(id: string, opts?: { silentOnMissing?: boolean }) {
     cancelVoiceCapture();
     stopSpeaking();
     clearVoiceLoopTimers();
@@ -2303,6 +2346,14 @@ export function ChatPanel({
       .catch((err: unknown) => {
         if (!mountedRef.current || navSeqRef.current !== seq || threadRef.current !== id) return;
         if (err instanceof Error && err.name === "AbortError") return;
+        if (opts?.silentOnMissing && err instanceof ApiError && err.status === 404) {
+          // Last thread belonged to another user or was deleted: reset quietly, no error banner.
+          threadRef.current = null;
+          setThreadId(null);
+          setExchanges([]);
+          removeKey(lastThreadScopedKey);
+          return;
+        }
         setErrorMsg(err instanceof Error ? err.message : "unknown error");
       });
   }

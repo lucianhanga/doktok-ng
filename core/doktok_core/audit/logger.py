@@ -74,6 +74,8 @@ _EVENT_DEFAULTS: dict[str, tuple[str, str, str]] = {
     AuditEventType.USER_CREATED.value: ("admin", "info", "User created"),
     AuditEventType.USER_ROLE_CHANGED.value: ("admin", "warning", "User role changed"),
     AuditEventType.USER_PASSWORD_RESET.value: ("admin", "warning", "User password reset"),
+    AuditEventType.USER_SESSIONS_REVOKED.value: ("admin", "warning", "User sessions revoked"),
+    AuditEventType.USER_PASSWORD_CHANGED.value: ("user", "warning", "Own password changed"),
     AuditEventType.API_TOKEN_ISSUED.value: ("admin", "warning", "API token issued"),
     AuditEventType.API_TOKEN_REVOKED.value: ("admin", "info", "API token revoked"),
     AuditEventType.USER_INVITED.value: ("admin", "info", "User invited"),

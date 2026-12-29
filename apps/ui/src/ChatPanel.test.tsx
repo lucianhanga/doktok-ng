@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { AnswerBlock, ChatPanel } from "./ChatPanel";
+import { chatDraftStorageKey } from "./userScope";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -1307,7 +1308,7 @@ test("inline context disclosure renders and toggles when metrics have context", 
 test("composer draft restores from sessionStorage on remount", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200 })));
   // Seed the draft before mounting.
-  sessionStorage.setItem("doktok.chat.composerDraft", "saved draft text");
+  sessionStorage.setItem(chatDraftStorageKey("default", "operator", null), "saved draft text");
 
   render(<ChatPanel />);
   // The textarea must be initialised with the persisted draft.
@@ -1329,14 +1330,15 @@ test("composer draft is cleared after a successful send", async () => {
   render(<ChatPanel />);
   await userEvent.type(screen.getByLabelText("Question"), "draft question");
   // Draft is persisted to sessionStorage as the user types.
-  expect(sessionStorage.getItem("doktok.chat.composerDraft")).toBe("draft question");
+  expect(sessionStorage.getItem(chatDraftStorageKey("default", "operator", null))).toBe("draft question");
 
   await userEvent.click(screen.getByRole("button", { name: "Ask" }));
   await waitFor(() => expect(screen.getByText("Reply.")).toBeInTheDocument());
 
   // After a successful send the textarea is cleared and the draft key is removed.
   expect(screen.getByLabelText("Question")).toHaveValue("");
-  expect(sessionStorage.getItem("doktok.chat.composerDraft")).toBeNull();
+  expect(sessionStorage.getItem(chatDraftStorageKey("default", "operator", null))).toBeNull();
+  expect(sessionStorage.getItem(chatDraftStorageKey("default", "operator", "thr-1"))).toBeNull();
 });
 
 // --- Multi-agent trace enrichments (issue #495) ---

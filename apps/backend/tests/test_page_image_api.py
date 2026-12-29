@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import fitz
 import pytest
@@ -16,6 +17,7 @@ from doktok_core.config import Settings
 from doktok_core.documents.inmemory import InMemoryDocumentRepository
 from doktok_core.registry import build_registry
 from fastapi.testclient import TestClient
+from httpx2 import Response
 
 TOKENS = {"tok-a": "tenant-a", "tok-b": "tenant-b"}
 
@@ -40,7 +42,7 @@ def _make_pdf(path: Path, pages: int = 2) -> None:
     doc.close()
 
 
-def _client(storage_path: str, metadata: dict | None = None) -> TestClient:
+def _client(storage_path: str, metadata: dict[str, Any] | None = None) -> TestClient:
     doc = Document(
         id="d1",
         tenant_id="tenant-a",
@@ -64,7 +66,7 @@ def _auth() -> dict[str, str]:
     return {"Authorization": "Bearer tok-a"}
 
 
-def _assert_png(resp, min_w: int = 100) -> None:
+def _assert_png(resp: Response, min_w: int = 100) -> None:
     assert resp.status_code == 200, resp.text
     assert resp.headers["content-type"] == "image/png"
     assert resp.headers["cache-control"] == "private, max-age=300"

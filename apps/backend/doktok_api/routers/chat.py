@@ -81,6 +81,7 @@ from doktok_api.dependencies import (
     get_agentic_model_bundle,
     get_aggregate_query_runner,
     get_audit_repository,
+    get_chat_context_limit,
     get_chat_model,
     get_chat_thread_repository,
     get_configured_graph_retriever,
@@ -678,7 +679,7 @@ def _agentic_events(
             memories=memories,
             history=history,
             reasoning=request.reasoning,
-            context_limit=settings.chat_num_ctx,
+            context_limit=get_chat_context_limit(http_request),
             budget=budget
             or AgenticBudget(
                 max_tool_rounds=settings.chat_agentic_max_tool_rounds,

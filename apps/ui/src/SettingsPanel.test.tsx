@@ -317,25 +317,69 @@ test("renders NER and KEG model selectors from the catalog and current settings"
   expect(screen.getByLabelText("Knowledge graph (relations) model")).toBeInTheDocument();
 });
 
-test("the Server defaults card shows the env defaults, not the saved values (#696)", async () => {
+test("Tenant defaults card shows the tenant inheritance baseline and aligns 1:1 with right column (#1300)", async () => {
+  mockApi();
+  const lunaOpt = {
+    provider: "openai",
+    model: "gpt-6-luna",
+    label: "OpenAI gpt-6-luna",
+    contexts: [128000, 256000, 512000],
+    supports_reasoning: true,
+    requires_egress: true,
+  };
+  catalogResponse = { ...CATALOG, pipeline: [...CATALOG.pipeline, lunaOpt] };
+  const tenantDefs = {
+    ...AI,
+    pipeline: { provider: "openai", model: "gpt-6-luna", num_ctx: 256000, reasoning: "low" },
+    quick: { provider: "openai", model: "gpt-6-luna", num_ctx: 256000, reasoning: "low" },
+  };
   aiResponse = {
     ...AI,
-    pipeline: { provider: "openai", model: "gpt-4o", num_ctx: 8192, reasoning: "off" },
-    defaults: {
-      ...AI,
-      pipeline: { provider: "ollama", model: "qwen3.6:27b", num_ctx: 8192, reasoning: "off" },
-    },
+    quick: tenantDefs.quick,
+    pipeline: { provider: "ollama", model: "qwen3.6:27b", num_ctx: 8192, reasoning: "off" },
+    defaults: AI,
+    tenant_defaults: tenantDefs,
   };
-  mockApi();
   render(<SettingsPanel />);
   await gotoModelStack();
-  const heading = await screen.findByText(/Server defaults/);
-  const card = heading.closest(".settings-card");
-  expect(card).not.toBeNull();
-  expect(
-    within(card as HTMLElement).getAllByText(/ollama · qwen3\.6:27b/).length,
-  ).toBeGreaterThan(0);
-  expect(within(card as HTMLElement).queryByText(/openai · gpt-4o/)).not.toBeInTheDocument();
+
+  const leftHead = await screen.findByText("Tenant defaults (read-only)");
+  const leftCard = leftHead.closest(".settings-card") as HTMLElement;
+  const rightHead = screen.getByText("Your tenant override", { selector: "h4" });
+  const rightCard = rightHead.closest(".settings-card") as HTMLElement;
+  expect(leftCard).not.toBeNull();
+  expect(rightCard).not.toBeNull();
+
+  expect(leftCard.children).toHaveLength(10);
+  expect(rightCard.children).toHaveLength(10);
+  expect(leftCard.querySelectorAll(".settings-purpose")).toHaveLength(9);
+
+  const titles = (card: HTMLElement) =>
+    Array.from(card.querySelectorAll(":scope > .settings-purpose > h4")).map(
+      (h) => (h.childNodes[0]?.textContent ?? "").trim(),
+    );
+  expect(titles(leftCard)).toEqual(titles(rightCard));
+
+  const leftBlocks = leftCard.querySelectorAll(":scope > .settings-purpose");
+  // Purpose block 0 = pipeline: tenantDefaults openai gpt-6-luna 256k, NOT env ollama or current right override.
+  expect(leftBlocks[0]).toHaveTextContent("openai · gpt-6-luna");
+  expect(leftBlocks[0]).toHaveTextContent("256,000 tokens");
+  // Purpose block 3 = Question understanding (quick), aligned with right block 3.
+  expect(leftBlocks[3]).toHaveTextContent("Question understanding (quick)");
+  expect(leftBlocks[3]).toHaveTextContent("openai · gpt-6-luna");
+  expect(within(leftBlocks[0] as HTMLElement).queryByText(/qwen3\.6:27b/)).toBeNull();
+
+  // Right pipeline picker shows current model's contexts (legacy value preserved if off-list),
+  // and after switching model to gpt-6-luna offers the larger luna contexts.
+  const ctxSelect = screen.getByLabelText("Data pipeline context") as HTMLSelectElement;
+  expect(ctxSelect.value).toBe("8192");
+  expect(within(ctxSelect).getByText("8,192 tokens")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Data pipeline model"), { target: { value: "openai:gpt-6-luna" } });
+  const lunaCtxSelect = screen.getByLabelText("Data pipeline context") as HTMLSelectElement;
+  expect(within(lunaCtxSelect).getByText("128,000 tokens")).toBeInTheDocument();
+  expect(within(lunaCtxSelect).getByText("256,000 tokens")).toBeInTheDocument();
+  fireEvent.change(lunaCtxSelect, { target: { value: "256000" } });
+  expect((screen.getByLabelText("Data pipeline context") as HTMLSelectElement).value).toBe("256000");
 });
 
 test("shows the device-aware OCR recommendation hint", async () => {

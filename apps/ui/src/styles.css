@@ -1857,7 +1857,7 @@ tr.row-selected {
 .model-stack {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  grid-template-rows: repeat(9, auto);
+  grid-template-rows: repeat(10, auto);
   gap: 0.4rem 1rem;
 }
 .model-stack .settings-purpose h4 {

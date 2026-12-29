@@ -41,8 +41,8 @@ Rules:
   and conversation context (e.g. "Vivana Cotirleaa" -> "Viviana Cotirlea", "Munchen" -> "München").
   Keep true names, numbers and dates exact. Do NOT translate `query` into another language.
 - Spelling hedge: when you corrected a name, use the corrected form in `query` and `entities`.
-  You may put the original raw spelling ONLY as an OR hedge in at most ONE secondary search_query —
-  NEVER put the uncorrected raw spelling into `entities` when you corrected it.
+  You may include the original uncorrected spelling ONLY as an OR hedge in at most ONE secondary
+  search_query — NEVER put the original uncorrected surface form into `entities` when corrected.
 - Coreference / ambiguity: resolve pronouns (she, her, he, they, it, er, sie, ea) and references
   ("that document", "dieser") to explicit person/entity names in `query` AND in EVERY search query
   (never leave pronouns in search_queries). Resolve ONLY the referent (who/which entity): NEVER

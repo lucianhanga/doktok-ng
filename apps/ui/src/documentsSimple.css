@@ -1,0 +1,296 @@
+/* Documents Simple — chosen Option E with sticky whole top block (#1317).
+   Scoped to .docs-simple-panel so Advanced Documents layout is untouched. */
+
+.docs-simple-panel {
+  position: relative;
+}
+
+.docs-simple-sticky-top {
+  position: sticky;
+  top: -1rem;
+  z-index: 30;
+  background: var(--bg);
+  padding: 0.6rem 0 0.55rem;
+  margin: -0.25rem 0 0.5rem;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.docs-simple-tabs-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.docs-simple-tabs-row .kg-e-tabs {
+  flex: 1 1 auto;
+  border-bottom: 0;
+  margin-bottom: 0;
+}
+.docs-simple-panel .docs-perrow-control {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+.docs-simple-panel .docs-perrow-control button {
+  width: 32px;
+  min-height: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0;
+  cursor: pointer;
+}
+.docs-simple-panel .docs-perrow-control button + button {
+  border-left: 1px solid var(--border);
+}
+.docs-simple-panel .docs-perrow-control button.active {
+  background: var(--selected-fill);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Search + Filters same height (40px) on phone and laptop */
+.docs-simple-panel .docs-filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+.docs-simple-panel .docs-filter-controls > .docs-query-combobox {
+  flex: 1 1 120px;
+  min-width: 0;
+  margin: 0;
+}
+.docs-simple-panel .docs-filter-controls .docs-query {
+  margin: 0;
+}
+.docs-simple-panel .docs-filter-controls .docs-query-control {
+  box-sizing: border-box;
+  height: 40px;
+  min-height: 40px;
+  border-radius: 8px;
+  border-color: var(--border-strong);
+}
+.docs-simple-panel .docs-filter-controls .docs-filter-disclosure {
+  flex: 0 0 auto;
+}
+.docs-simple-panel .docs-filter-disclosure > button {
+  box-sizing: border-box;
+  height: 40px;
+  min-height: 40px;
+  border-radius: 8px;
+  border-color: var(--border-strong);
+  background: transparent;
+}
+.docs-simple-panel .docs-filter-actions {
+  flex: 1 1 100%;
+}
+.docs-simple-panel .docs-applied-filters {
+  flex: 1 1 100%;
+}
+
+/* Statuses + Needs attention visible in two columns without hunting/scrolling */
+.docs-simple-panel .docs-status-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+}
+
+.docs-simple-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+}
+.docs-simple-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.docs-simple-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.docs-simple-sort-btn {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.docs-simple-sort-btn:hover {
+  border-color: var(--accent);
+}
+.docs-simple-view-seg {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.docs-simple-view-seg button {
+  width: 30px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.docs-simple-view-seg button + button {
+  border-left: 1px solid var(--border);
+}
+.docs-simple-view-seg button.active {
+  background: var(--selected-fill);
+  color: var(--accent);
+}
+
+/* Selection banner — Option E hairline style, inside sticky block */
+.docs-simple-sel-banner {
+  margin-top: 4px;
+  padding: 8px 0 6px;
+  border-top: 1px solid var(--border);
+}
+.docs-simple-sel-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  margin-bottom: 7px;
+}
+.docs-simple-sel-btns {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.docs-simple-act-btn {
+  min-height: 36px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.docs-simple-act-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--hover-fill);
+}
+.docs-simple-act-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.docs-simple-act-btn.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+}
+.docs-simple-sel-links {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+.docs-simple-sel-links .link-button {
+  font-size: 11.5px;
+}
+
+/* Checkboxes always visible in Simple so selection is discoverable */
+.docs-simple-panel .doc-card-check {
+  opacity: 1;
+}
+.doc-fav-star {
+  color: var(--warning);
+  font-size: 13px;
+  line-height: 1;
+  margin-bottom: 2px;
+}
+
+/* Sort bottom sheet dialog */
+.docs-simple-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: var(--overlay-scrim, rgba(0, 0, 0, 0.55));
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.docs-simple-sheet {
+  width: 100%;
+  max-width: 480px;
+  background: var(--surface);
+  color: var(--text);
+  border-top: 1px solid var(--border-strong);
+  border-radius: 14px 14px 0 0;
+  padding: 12px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+}
+.docs-simple-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+.docs-simple-sort-row {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.docs-simple-sort-row:hover {
+  background: var(--hover-fill);
+}
+.docs-simple-sort-row .tick {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  .docs-simple-panel {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
+
+.docs-below-controls {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.docs-adv-top-wrap {
+  display: contents;
+}

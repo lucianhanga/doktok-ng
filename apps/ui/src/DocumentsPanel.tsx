@@ -4,6 +4,8 @@ import { type ColumnDef, type SortingState } from "@tanstack/react-table";
 
 import {
   bulkUpdateDocumentTags,
+  bulkUpdateDocumentFavorites,
+  documentFileUrl,
   deleteDocument,
   uploadDocuments,
   documentThumbnailUrl,
@@ -53,6 +55,9 @@ import type { UiMode } from "./mode";
 import { loadJSON, saveJSON } from "./persist";
 import { TagChip } from "./TagsPanel";
 import { PhoneExpandButton, RowHoverActions, TileHoverActions } from "./TileHoverActions";
+import { downloadFile } from "./authMedia";
+import { ActionToast } from "./ActionToast";
+import "./documentsSimple.css";
 import { StatusMicroBadge } from "./StatusMicroBadge";
 import { ThumbTagStack } from "./ThumbTagStack";
 import { tagChipStyle, tagColor } from "./tagPalette";
@@ -68,6 +73,7 @@ type DocsState =
       stats: NonNullable<DocumentPage["stats"]>;
       // Per-document tags for the chips (#549; sidecar map from the list response).
       tags: Record<string, { id: string; name: string; color: string }[]>;
+      favorites: Set<string>;
       total: number;
       hasMore: boolean;
     }
@@ -921,6 +927,7 @@ function DocumentCard({
   tags,
   onClickTag,
   tagCounts,
+  favorite = false,
 }: {
   doc: DokDocument;
   features: DocumentFeature[];
@@ -945,6 +952,7 @@ function DocumentCard({
   tags: { id: string; name: string; color: string }[];
   onClickTag?: (tagId: string) => void;
   tagCounts?: Record<string, number>;
+  favorite?: boolean;
 }) {
   const thumbFeatureStatus = features.find((f) => f.feature === "thumbnail")?.status ?? "";
   const thumbCacheKey = `${doc.ingested_at ?? doc.created_at}:${doc.status}${thumbFeatureStatus ? `:${thumbFeatureStatus}` : ""}`;
@@ -1057,6 +1065,9 @@ function DocumentCard({
         </span>
       )}
       <div className="doc-card-body">
+        {favorite && (
+          <span className="doc-fav-star" title="Favorite" aria-label="Favorite">★</span>
+        )}
         <h3 className="doc-card-heading" id={titleId}>
           <button
             type="button"
@@ -1577,7 +1588,7 @@ export function DocumentsPanel({
   const [thumbsGridEl, setThumbsGridEl] = useState<HTMLDivElement | null>(null);
   const gridColumnCount = useGridColumnCount(thumbsGridEl, thumbSize);
   const tagCountsById = useMemo(() => Object.fromEntries((Array.isArray(tagCatalog) ? tagCatalog : []).map((t) => [t.id, t.document_count])), [tagCatalog]);
-  const effectiveGridCols = isPhone ? phonePerRow : gridColumnCount;
+  const effectiveGridCols = isPhone || mode === "simple" ? phonePerRow : gridColumnCount;
   const [selectionMode, setSelectionMode] = useState<SelectionMode>("manual");
   const [loading, setLoading] = useState(true);
   // When the snapshot was truncated at the cap, the banner must say "first N of total", not "all".
@@ -1717,6 +1728,7 @@ export function DocumentsPanel({
       const processing: Record<string, ProcessingSummary> = {};
       const stats: NonNullable<DocumentPage["stats"]> = {};
       const tagsMap: Record<string, { id: string; name: string; color: string }[]> = {};
+      const favSet = new Set<string>();
       do {
         const page = await fetchDocuments({ ...query, cursor, limit: PAGE_SIZE }, ctrl.signal);
         items = items.concat(page.items);
@@ -1726,6 +1738,7 @@ export function DocumentsPanel({
         Object.assign(processing, page.processing ?? {});
         Object.assign(stats, page.stats ?? {});
         Object.assign(tagsMap, page.tags ?? {});
+        for (const fid of page.favorites ?? []) favSet.add(fid);
       } while (next && items.length < windowSize);
       // Scope badges to the loaded documents, not the whole tenant (whose ledger is row-capped and
       // would silently drop the newest documents' badges once a tenant has many documents).
@@ -1744,6 +1757,7 @@ export function DocumentsPanel({
         processing,
         stats,
         tags: tagsMap,
+        favorites: favSet,
       });
     })()
       .catch((err: unknown) => {
@@ -2108,6 +2122,17 @@ export function DocumentsPanel({
   // Bulk tag update (#548): add/remove the picked tag set across the selection in ONE request
   // (not the per-document fan-out), then refresh and clear.
   const [bulkTagOpen, setBulkTagOpen] = useState(false);
+  const [simpleSortOpen, setSimpleSortOpen] = useState(false);
+  const [favToast, setFavToast] = useState<{ message: string; undo: () => Promise<void> } | null>(null);
+  const [favUndoBusy, setFavUndoBusy] = useState(false);
+  useEffect(() => {
+    if (!simpleSortOpen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setSimpleSortOpen(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [simpleSortOpen]);
   const [bulkTagApplying, setBulkTagApplying] = useState(false);
 
   function closeBulkTags() {
@@ -2648,6 +2673,9 @@ export function DocumentsPanel({
           const d = row.original;
           return (
             <div className="doc-name-cell">
+              {state.kind === "ok" && state.favorites.has(d.id) && (
+                <span className="doc-fav-star" title="Favorite" aria-label="Favorite">★</span>
+              )}
               <button
                 type="button"
                 className="link-button"
@@ -2732,9 +2760,349 @@ export function DocumentsPanel({
     [columns, simpleColumns],
   );
 
+  async function runFavoriteChunks(ids: string[], value: boolean) {
+    for (let i = 0; i < ids.length; i += 500) {
+      await bulkUpdateDocumentFavorites(ids.slice(i, i + 500), value);
+    }
+  }
+
+  async function applyBulkFavoritesSimple() {
+    if (busy || selected.size === 0 || state.kind !== "ok") return;
+    if (!beginBusy()) return;
+    const ids = [...selected];
+    const prevTrue = ids.filter((id) => state.favorites.has(id));
+    const prevFalse = ids.filter((id) => !state.favorites.has(id));
+    const nextVal = !ids.every((id) => state.favorites.has(id));
+    setBulkProgress({ label: nextVal ? "Adding favorites" : "Removing favorites", done: 0, total: ids.length });
+    try {
+      await runFavoriteChunks(ids, nextVal);
+      setState((prev) => {
+        if (prev.kind !== "ok") return prev;
+        const next = new Set(prev.favorites);
+        if (nextVal) for (const id of prevFalse) next.add(id);
+        else for (const id of prevTrue) next.delete(id);
+        return { ...prev, favorites: next };
+      });
+      setFavToast({
+        message: `${nextVal ? "Favorited" : "Removed favorite from"} ${ids.length} document${ids.length === 1 ? "" : "s"}`,
+        undo: async () => {
+          await runFavoriteChunks(prevTrue, true);
+          await runFavoriteChunks(prevFalse, false);
+          setState((prev) => {
+            if (prev.kind !== "ok") return prev;
+            const next = new Set(prev.favorites);
+            for (const id of prevTrue) next.add(id);
+            for (const id of prevFalse) next.delete(id);
+            return { ...prev, favorites: next };
+          });
+        },
+      });
+    } catch (err: unknown) {
+      setNotice(`Favorite update failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    } finally {
+      setBulkProgress(null);
+      endBusy();
+    }
+  }
+
+  function deleteSelectedSimple() {
+    if (busy || selected.size === 0) return;
+    if (window.confirm(`Delete ${selected.size} document(s)? This cannot be undone.`)) {
+      void runBulk(deleteDocument, "Delete");
+    }
+  }
+
+  async function downloadSelectedSimple() {
+    if (busy || selected.size === 0) return;
+    const targets = docs.filter((d) => selected.has(d.id));
+    if (targets.length === 0) {
+      setNotice("No loaded documents in selection to download.");
+      return;
+    }
+    setNotice(`Downloading ${targets.length} document${targets.length === 1 ? "" : "s"}…`);
+    for (const d of targets) {
+      downloadFile(
+        documentFileUrl(d.id, { disposition: "attachment" }),
+        d.original_filename || `${d.id}.pdf`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+  }
+
+  function selectAllLoadedSimple() {
+    setSelectionMode("manual");
+    setSelectAllTruncated(false);
+    setSelected(new Set(docs.map((d) => d.id)));
+  }
+
+  function simpleViewIcon(kind: "list" | "grid" | "rows") {
+    if (kind === "list") {
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+          <line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" />
+          <circle cx="3.5" cy="6" r="1" /><circle cx="3.5" cy="12" r="1" /><circle cx="3.5" cy="18" r="1" />
+        </svg>
+      );
+    }
+    if (kind === "grid") {
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <rect x="3" y="3" width="8" height="8" rx="1" /><rect x="13" y="3" width="8" height="8" rx="1" />
+          <rect x="3" y="13" width="8" height="8" rx="1" /><rect x="13" y="13" width="8" height="8" rx="1" />
+        </svg>
+      );
+    }
+    return (
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="6" rx="1" /><rect x="3" y="14" width="18" height="6" rx="1" />
+      </svg>
+    );
+  }
+
+  function simpleActIcon(kind: "tag" | "star" | "trash" | "download") {
+    if (kind === "star") {
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+          <polygon points="12 3 14.8 8.6 21 9.5 16.5 13.9 17.6 20.1 12 17.1 6.4 20.1 7.5 13.9 3 9.5 9.2 8.6 12 3" />
+        </svg>
+      );
+    }
+    if (kind === "tag") {
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M20.6 13.4 12 22 2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8z" /><circle cx="7" cy="7" r="1.3" />
+        </svg>
+      );
+    }
+    if (kind === "trash") {
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+          <path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15" />
+        </svg>
+      );
+    }
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 4v12m0 0 5-5m-5 5-5-5M4 19h16" />
+      </svg>
+    );
+  }
+
+  const currentOrderLabel = ORDER_OPTIONS.find((o) => o.value === orderFor(sort, dir))?.label ?? "Sort";
+  const simpleHeaderRow = (
+      <div className="docs-simple-tabs-row">
+        <div className="kg-e-tabs" role="tablist" aria-label="Document view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view !== "list"}
+            className={`kg-e-tab${view !== "list" ? " active" : ""}`}
+            onClick={() => setView("thumbnails")}
+          >
+            Tiles
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "list"}
+            className={`kg-e-tab${view === "list" ? " active" : ""}`}
+            onClick={() => setView("list")}
+          >
+            List
+          </button>
+        </div>
+        {view === "thumbnails" && (
+          <div className="docs-perrow-control" role="group" aria-label="Cards per row">
+            {([1, 2] as const).map((n) => (
+              <button
+                key={n}
+                type="button"
+                aria-label={`${n} per row`}
+                aria-pressed={phonePerRow === n}
+                className={phonePerRow === n ? "active" : ""}
+                onClick={() => setPhonePerRow(n)}
+              >
+                {n}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+  );
+
+  const simpleMetaAndSelection = (
+    <>
+      <div className="docs-simple-meta-row">
+        <span className="docs-simple-count">{total.toLocaleString()} document{total === 1 ? "" : "s"}</span>
+        <span className="docs-simple-meta-right">
+          <button
+            type="button"
+            className="docs-simple-sort-btn"
+            aria-label="Sort by"
+            title="Sort documents"
+            onClick={() => setSimpleSortOpen(true)}
+          >
+            <span aria-hidden="true">↕</span>
+            <span>{currentOrderLabel}</span>
+          </button>
+          <div className="docs-simple-view-seg" role="group" aria-label="View layout">
+            <button
+              type="button"
+              className={view === "list" ? "active" : ""}
+              aria-label="List view"
+              aria-pressed={view === "list"}
+              title="List view"
+              onClick={() => setView("list")}
+            >
+              {simpleViewIcon("list")}
+            </button>
+            <button
+              type="button"
+              className={view === "thumbnails" && phonePerRow === 2 ? "active" : ""}
+              aria-label="2 per row view"
+              title="2 per row"
+              onClick={() => {
+                setView("thumbnails");
+                setPhonePerRow(2);
+              }}
+            >
+              {simpleViewIcon("grid")}
+            </button>
+            <button
+              type="button"
+              className={view === "thumbnails" && phonePerRow === 1 ? "active" : ""}
+              aria-label="1 per row view"
+              title="1 per row"
+              onClick={() => {
+                setView("thumbnails");
+                setPhonePerRow(1);
+              }}
+            >
+              {simpleViewIcon("rows")}
+            </button>
+          </div>
+        </span>
+      </div>
+
+      {(selected.size > 0 || bulkProgress) && (
+        <div className="docs-simple-sel-banner" role="toolbar" aria-label="Actions for selected documents">
+          <div className="docs-simple-sel-top">
+            <strong aria-live="polite">
+              {bulkProgress
+                ? `${bulkProgress.label}: ${bulkProgress.done.toLocaleString()}/${bulkProgress.total.toLocaleString()}…`
+                : `${selected.size.toLocaleString()} selected`}
+            </strong>
+            <button type="button" className="link-button" onClick={clearSelection} disabled={busy}>
+              Unselect
+            </button>
+          </div>
+          <div className="docs-simple-sel-btns">
+            <button
+              type="button"
+              className="docs-simple-act-btn"
+              disabled={busy}
+              ref={bulkTagTriggerRef}
+              onClick={() => setBulkTagOpen(true)}
+            >
+              {simpleActIcon("tag")} Tag
+            </button>
+            <button
+              type="button"
+              className="docs-simple-act-btn"
+              disabled={busy}
+              onClick={() => void applyBulkFavoritesSimple()}
+            >
+              {simpleActIcon("star")} Favorite
+            </button>
+            <button
+              type="button"
+              className="docs-simple-act-btn danger"
+              disabled={busy}
+              onClick={deleteSelectedSimple}
+            >
+              {simpleActIcon("trash")} Delete
+            </button>
+            <button
+              type="button"
+              className="docs-simple-act-btn"
+              disabled={busy}
+              onClick={() => void downloadSelectedSimple()}
+            >
+              {simpleActIcon("download")} Download
+            </button>
+          </div>
+          <div className="docs-simple-sel-links">
+            <button type="button" className="link-button" onClick={selectAllLoadedSimple} disabled={busy}>
+              Select all on this page
+            </button>
+            {selectionMode === "all-matching" ? (
+              <span className="muted">
+                {selectAllTruncated
+                  ? `First ${selected.size.toLocaleString()} matching selected`
+                  : `All ${selected.size.toLocaleString()} matching selected`}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => void selectAllMatching()}
+                disabled={busy || total === 0}
+              >
+                Select all {total.toLocaleString()} matching
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  const simpleSortDialog = simpleSortOpen ? (
+    <div
+      className="docs-simple-sheet-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setSimpleSortOpen(false);
+      }}
+    >
+      <div className="docs-simple-sheet" role="dialog" aria-modal="true" aria-label="Sort documents">
+        <div className="docs-simple-sheet-head">
+          <strong>Sort by</strong>
+          <button
+            type="button"
+            className="link-button"
+            aria-label="Close sort menu"
+            onClick={() => setSimpleSortOpen(false)}
+          >
+            ✕
+          </button>
+        </div>
+        {ORDER_OPTIONS.map((option) => {
+          const active = orderFor(sort, dir) === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className="docs-simple-sort-row"
+              aria-pressed={active}
+              onClick={() => {
+                setOrder(option.value);
+                setSimpleSortOpen(false);
+              }}
+            >
+              <span>{option.label}</span>
+              {active && <span className="tick" aria-hidden="true">✓</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <section aria-label="Documents" className="panel" data-mode={mode}>
-      <div className="result-head">
+    <section aria-label="Documents" className={mode === "simple" ? "panel docs-simple-panel" : "panel"} data-mode={mode}>
+      <div className={mode === "simple" ? "docs-simple-sticky-top" : "docs-adv-top-wrap"}>
+        {mode === "simple" ? simpleHeaderRow : (
+<div className="result-head">
         <h2>Documents</h2>
         <nav className="tabs docs-subtabs" aria-label="Document view">
           <button
@@ -2758,8 +3126,11 @@ export function DocumentsPanel({
           Refresh
         </button>
       </div>
-
-      <DocumentsFilterControls
+        )}
+        <DocumentsFilterControls
+      key="docs-filter-controls"
+      inlineSearchOnMobile={mode === "simple"}
+      belowControls={mode === "simple" ? simpleMetaAndSelection : undefined}
         prefs={uiPrefs}
         categories={categories}
         tags={tagCatalog}
@@ -2767,7 +3138,8 @@ export function DocumentsPanel({
         onChange={commitFilters}
         onClearAll={clearAllFilters}
         count={countDocuments}
-        actions={(
+        actions={mode === "advanced" ? (
+(
           <>
             <SortControl order={orderFor(sort, dir)} onChange={setOrder} />
             {view === "thumbnails" && (
@@ -2834,9 +3206,13 @@ export function DocumentsPanel({
               </div>
             )}
           </>
-        )}
+        )
+          ) : undefined}
       />
+      </div>
 
+      {mode === "advanced" && (
+        <>
       {selected.size > 0 && (
         <div className="bulk-bar" role="toolbar" aria-label="Actions for selected documents">
           <span aria-live="polite">
@@ -2944,15 +3320,6 @@ export function DocumentsPanel({
         </div>
       )}
 
-      {mode === "advanced" && bulkTagOpen && (
-        <BulkTagDialog
-          count={selected.size}
-          applying={bulkTagApplying}
-          onApply={(add, remove) => void applyBulkTags(add, remove)}
-          onClose={closeBulkTags}
-        />
-      )}
-
       {mode === "advanced" && showSelectAllBanner && (
         <div
           className="bulk-bar select-all-banner"
@@ -2989,6 +3356,37 @@ export function DocumentsPanel({
         </div>
       )}
 
+        </>
+      )}
+      {bulkTagOpen && (
+        <BulkTagDialog
+          count={selected.size}
+          applying={bulkTagApplying}
+          onApply={(add, remove) => void applyBulkTags(add, remove)}
+          onClose={closeBulkTags}
+        />
+      )}
+      {simpleSortDialog}
+      <ActionToast
+        open={favToast !== null}
+        message={favToast?.message ?? ""}
+        actionLabel={favToast ? "Undo" : null}
+        actionBusy={favUndoBusy}
+        onAction={
+          favToast
+            ? async () => {
+                setFavUndoBusy(true);
+                try {
+                  await favToast.undo();
+                  setFavToast(null);
+                } finally {
+                  setFavUndoBusy(false);
+                }
+              }
+            : null
+        }
+        onClose={() => setFavToast(null)}
+      />
       <input
         ref={reuploadInputRef}
         type="file"
@@ -3104,6 +3502,7 @@ export function DocumentsPanel({
 
       {state.kind === "ok" && docs.length > 0 && view === "thumbnails" && (
         <>
+          {mode === "advanced" && (
           <div className="docs-select-all">
             <label>
               <input
@@ -3115,6 +3514,7 @@ export function DocumentsPanel({
               Select all loaded
             </label>
           </div>
+          )}
           <span id="docs-grid-keyboard-hint" className="visually-hidden">
             Use arrow keys between cards, Home and End for row edges, Ctrl plus Home or End for grid edges, Enter to open the focused card, and Tab to enter card controls. Press Escape inside card controls to return to card navigation.
           </span>
@@ -3194,6 +3594,7 @@ export function DocumentsPanel({
                         processing={state.processing[doc.id]}
                         category={state.stats[doc.id]?.category}
                         mode={mode}
+                        favorite={mode === "simple" && state.kind === "ok" && state.favorites.has(doc.id)}
                         selected={selected.has(doc.id)}
                         selectionEnabled={true}
                         onToggle={toggle}

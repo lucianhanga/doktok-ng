@@ -2038,3 +2038,16 @@ class LongTermMemoryService(Protocol):
     def memory_history(
         self, tenant_id: str, user_id: str | None, memory_id: str
     ) -> list[MemoryRevision] | None: ...
+
+
+@runtime_checkable
+class DocumentFavoriteRepository(Protocol):
+    """Per-user document favorite flags (#1317), scoped by (tenant_id, principal user_id)."""
+
+    def favorite_ids_for_documents(
+        self, tenant_id: str, user_id: str, document_ids: Sequence[str]
+    ) -> set[str]: ...
+
+    def set_favorites(
+        self, tenant_id: str, user_id: str, document_ids: Sequence[str], favorite: bool
+    ) -> int: ...

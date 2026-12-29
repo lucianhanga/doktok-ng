@@ -22,6 +22,7 @@ from doktok_contracts.ports import (
     ChatModelProvider,
     ChatThreadRepository,
     ChunkRepository,
+    DocumentFavoriteRepository,
     DocumentNoteRepository,
     DocumentRepository,
     EmbeddingProjectionRepository,
@@ -336,6 +337,28 @@ def memory_principal(tenant: TenantContext) -> str:
     if tenant.token_id and tenant.via != "static":
         return f"token:{tenant.token_id}"
     return tenant.tenant_id
+
+
+def get_document_favorite_repository(request: Request) -> DocumentFavoriteRepository:
+    registry = request.app.state.registry
+    if registry.is_registered(DocumentFavoriteRepository):
+        return cast(DocumentFavoriteRepository, registry.resolve(DocumentFavoriteRepository))
+
+    from doktok_core.documents.favorites_inmemory import InMemoryDocumentFavoriteRepository
+    from doktok_core.documents.inmemory import InMemoryDocumentRepository
+
+    if registry.is_registered(DocumentRepository) and isinstance(
+        registry.resolve(DocumentRepository), InMemoryDocumentRepository
+    ):
+        mem_repo = InMemoryDocumentFavoriteRepository()
+        registry.register(DocumentFavoriteRepository, mem_repo)
+        return mem_repo
+
+    from doktok_storage_postgres import PostgresDocumentFavoriteRepository
+
+    repository = PostgresDocumentFavoriteRepository(_get_database(request))
+    registry.register(DocumentFavoriteRepository, repository)
+    return repository
 
 
 def get_search_history_repository(request: Request) -> PostgresSearchHistoryRepository:

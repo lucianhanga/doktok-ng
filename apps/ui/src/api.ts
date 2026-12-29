@@ -114,6 +114,8 @@ export interface DocumentPage {
   >;
   // Per-document tags for the list/cards chips (#549); sidecar map, only on the list response.
   tags?: Record<string, { id: string; name: string; color: string }[]>;
+  /** Document ids favorited by the current user principal (sidecar on list response, #1317). */
+  favorites?: string[];
 }
 
 export type DocumentSort = "acquired" | "created" | "title" | "category";
@@ -1993,6 +1995,17 @@ export function bulkUpdateDocumentTags(
     document_ids: documentIds,
     add,
     remove,
+  });
+}
+
+/** Bulk set/unset per-user document favorite flags (#1317); returns {updated}. */
+export function bulkUpdateDocumentFavorites(
+  documentIds: string[],
+  favorite: boolean,
+): Promise<{ updated: number }> {
+  return sendJson<{ updated: number }>("/api/v1/documents/favorites:bulk", "POST", {
+    document_ids: documentIds,
+    favorite,
   });
 }
 

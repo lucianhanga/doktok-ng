@@ -368,6 +368,8 @@ class DocumentListPage(BaseModel):
     # Per-document tags for the list/cards tag chips (#549), keyed by document id (one batched
     # query over the page's ids, no N+1). Only populated on the list response.
     tags: dict[str, list[Tag]] = Field(default_factory=dict)
+    # Document ids favorited by the current caller principal (#1317), page ids subset (sidecar).
+    favorites: list[str] = Field(default_factory=list)
 
 
 class DocumentSort(StrEnum):

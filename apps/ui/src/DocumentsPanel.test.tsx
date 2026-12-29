@@ -51,6 +51,9 @@ function mockSelectAll(opts: {
       );
     }
     if (url.includes("/api/v1/features")) return new Response("[]", { status: 200 });
+    if (url.includes("/api/v1/documents/favorites:bulk")) {
+      return new Response(JSON.stringify({ updated: 1 }), { status: 200 });
+    }
     if (url.includes("/api/v1/categories") || url.includes("/api/v1/tags")) {
       return new Response("[]", { status: 200 });
     }
@@ -74,7 +77,7 @@ function mockDocs(
   catalog: unknown[] = [],
   groups: unknown[] = [],
   tagsMap: Record<string, unknown[]> = {},
-  page: Pick<DocumentPage, "processing" | "stats"> = {},
+  page: Pick<DocumentPage, "processing" | "stats" | "favorites"> = {},
 ) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -100,6 +103,7 @@ function mockDocs(
         tags: tagsMap,
         processing: page.processing,
         stats: page.stats,
+        favorites: page.favorites,
       }),
       { status: 200 },
     );
@@ -132,6 +136,7 @@ test("shows empty state when there are no documents", async () => {
   await waitFor(() => expect(screen.getByText(/No documents match this filter/i)).toBeInTheDocument());
 });
 
+
 test("renders documents", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf", detected_mime: "application/pdf" })]);
   render(<DocumentsPanel />);
@@ -141,6 +146,7 @@ test("renders documents", async () => {
   // Type column shows a friendly label; raw mime is in the cell title attribute
   expect(screen.getByText("PDF")).toBeInTheDocument();
 });
+
 
 test("shows the unidentifiable badge and filters by it", async () => {
   const fetchMock = mockDocs([
@@ -163,6 +169,7 @@ test("shows the unidentifiable badge and filters by it", async () => {
   );
 });
 
+
 test("shows per-feature processing chips per document", async () => {
   mockDocs(
     [doc({ id: "a", original_filename: "report.pdf" })],
@@ -179,6 +186,7 @@ test("shows per-feature processing chips per document", async () => {
   expect(screen.getByText("ents ✗")).toBeInTheDocument();
 });
 
+
 test("selecting a failed document shows reingest + delete bulk actions", async () => {
   mockDocs([doc({ id: "f1", status: "failed", original_filename: "broken.pdf" })]);
   render(<DocumentsPanel />);
@@ -189,6 +197,7 @@ test("selecting a failed document shows reingest + delete bulk actions", async (
   expect(screen.getByText("Delete selected")).toBeInTheDocument();
 });
 
+
 test("selecting an active document offers both reingest and delete", async () => {
   mockDocs([doc({ id: "a1", status: "active", original_filename: "ok.pdf" })]);
   render(<DocumentsPanel />);
@@ -197,6 +206,7 @@ test("selecting an active document offers both reingest and delete", async () =>
   expect(screen.getByText("Reingest selected")).toBeInTheDocument(); // any status, not just failed
   expect(screen.getByText("Delete selected")).toBeInTheDocument();
 });
+
 
 test("reprocess dropdown re-queues the chosen feature for selected documents", async () => {
   const fetchMock = mockDocs(
@@ -222,6 +232,7 @@ test("reprocess dropdown re-queues the chosen feature for selected documents", a
     ),
   );
 });
+
 
 test("preselects the failing feature when selecting documents that need attention", async () => {
   mockDocs(
@@ -254,6 +265,7 @@ test("preselects the failing feature when selecting documents that need attentio
   ).toBeInTheDocument();
 });
 
+
 test("clicking a feature badge re-queues that feature for that document", async () => {
   const fetchMock = mockDocs(
     [doc({ id: "a1", status: "active", original_filename: "stmt.pdf" })],
@@ -284,6 +296,7 @@ test("clicking a feature badge re-queues that feature for that document", async 
   );
 });
 
+
 test("shows an error when the request fails", async () => {
   vi.stubGlobal(
     "fetch",
@@ -292,6 +305,7 @@ test("shows an error when the request fails", async () => {
   render(<DocumentsPanel />);
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not load documents"));
 });
+
 
 
 test("shows a count line and sends needs_attention when the filter is toggled", async () => {
@@ -307,6 +321,7 @@ test("shows a count line and sends needs_attention when the filter is toggled", 
     ).toBe(true),
   );
 });
+
 
 test("Load more pages through the keyset cursor", async () => {
   const all = Array.from({ length: 60 }, (_, i) => doc({ id: `d${i}`, original_filename: `d${i}.pdf` }));
@@ -344,6 +359,7 @@ test("Load more pages through the keyset cursor", async () => {
   }
 });
 
+
 test("Thumbnails subtab shows a thumbnail grid for the same documents", async () => {
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "report.pdf", title: "Report" })]);
   render(<DocumentsPanel />);
@@ -359,6 +375,7 @@ test("Thumbnails subtab shows a thumbnail grid for the same documents", async ()
     ),
   ).toBe(true);
 });
+
 
 test("Advanced defaults show Everyday compact columns with Selection available for bulk actions", async () => {
   mockDocs(
@@ -389,6 +406,7 @@ test("Advanced defaults show Everyday compact columns with Selection available f
   expect(screen.getByText("1 selected")).toBeInTheDocument();
 });
 
+
 test("restores Selection visibility and leading order from a pre-#889 persisted table layout (#891)", async () => {
   localStorage.setItem("documents-table-v2", JSON.stringify({
     columnVisibility: { select: false, file: false, type: false, authored: false, tags: false, processing: false },
@@ -410,6 +428,7 @@ test("restores Selection visibility and leading order from a pre-#889 persisted 
   expect(saved.columnOrder[0]).toBe("select");
   expect(saved.columnSizing.select).toBeUndefined();
 });
+
 
 test("lets a user hide Selection after the layout migration and keeps it hidden (#891)", async () => {
   localStorage.setItem("documents-table-v2", JSON.stringify({
@@ -433,6 +452,7 @@ test("lets a user hide Selection after the layout migration and keeps it hidden 
   expect(saved.columnVisibility.select).toBe(false);
 });
 
+
 test("the inline selected-actions toolbar exposes every action in a stable order", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })], [], [{ name: "entities", version: 3, label: "Entities", description: "..." }]);
   render(<DocumentsPanel />);
@@ -445,6 +465,7 @@ test("the inline selected-actions toolbar exposes every action in a stable order
   expect(actions).toEqual(["Tags…", "Reingest selected", "Reprocess", "Delete selected", "Clear"]);
   expect(within(toolbar).getByLabelText("Group or feature to reprocess")).toBeInTheDocument();
 });
+
 
 test("partial bulk failures clear selection after completion and preserve the outcome", async () => {
   const base = mockDocs([doc({ id: "d0", original_filename: "d0.pdf" }), doc({ id: "d1", original_filename: "d1.pdf" })]);
@@ -467,6 +488,7 @@ test("partial bulk failures clear selection after completion and preserve the ou
   expect(screen.queryByText("2 selected")).not.toBeInTheDocument();
 });
 
+
 test("Category header sorting maps to the server category field", async () => {
   const fetchMock = mockDocs([
     doc({ id: "a", title: "Report", original_filename: "a.pdf" }),
@@ -480,6 +502,7 @@ test("Category header sorting maps to the server category field", async () => {
     return url.searchParams.get("sort") === "category" && url.searchParams.get("dir") === "asc";
   })).toBe(true));
 });
+
 
 test("one named sort select exposes all eight outcomes and maps them to the API", async () => {
   const cases = [
@@ -519,6 +542,7 @@ test("one named sort select exposes all eight outcomes and maps them to the API"
     });
   }
 });
+
 
 test("Advanced header clicks update the named selection and all table indicators", async () => {
   localStorage.setItem("documents-table-v2", JSON.stringify({ columnVisibility: { authored: true } }));
@@ -568,6 +592,7 @@ test("Advanced header clicks update the named selection and all table indicators
   );
 });
 
+
 test("named ordering persists across remounts and explicit URL state wins on return", async () => {
   window.location.hash = "#/documents";
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
@@ -599,6 +624,7 @@ test("named ordering persists across remounts and explicit URL state wins on ret
   );
 });
 
+
 test("changing named ordering aborts the superseded list request", async () => {
   let initialSignal: AbortSignal | undefined;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -626,6 +652,7 @@ test("changing named ordering aborts the superseded list request", async () => {
   })).toBe(true);
 });
 
+
 test("typing in the unified query narrows the documents request", async () => {
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "swm.pdf", title: "SWM Rechnung" })]);
   render(<DocumentsPanel />);
@@ -641,6 +668,7 @@ test("typing in the unified query narrows the documents request", async () => {
     expect(calledWithQuery).toBe(true);
   });
 });
+
 
 test("a restored legacy token still narrows the query without adding a token input", async () => {
   localStorage.setItem("doktok.docs.ui", JSON.stringify({ tokens: ["Acme"] }));
@@ -661,6 +689,7 @@ test("a restored legacy token still narrows the query without adding a token inp
 
 // --- Select all matching (cross-page bulk selection) ---------------------------------------------
 
+
 test("offers select-all-matching only when the page is full AND more match off-page", async () => {
   // Two loaded rows but five total: selecting the page reveals the cross-page affordance.
   mockSelectAll({
@@ -679,6 +708,7 @@ test("offers select-all-matching only when the page is full AND more match off-p
   expect(screen.getByRole("button", { name: "Select all 5 matching" })).toBeInTheDocument();
 });
 
+
 test("does not offer select-all-matching when total equals the loaded page", async () => {
   mockSelectAll({
     pageDocs: [doc({ id: "d0", original_filename: "d0.pdf" }), doc({ id: "d1", original_filename: "d1.pdf" })],
@@ -692,6 +722,7 @@ test("does not offer select-all-matching when total equals the loaded page", asy
   expect(screen.queryByText(/on this page are selected/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Select all .* matching/ })).not.toBeInTheDocument();
 });
+
 
 test("select-all-matching fetches ids, shows the count, and a bulk action targets all of them", async () => {
   const { fetchMock, deleted } = mockSelectAll({
@@ -719,6 +750,7 @@ test("select-all-matching fetches ids, shows the count, and a bulk action target
   await waitFor(() => expect(deleted.sort()).toEqual(["d0", "d1", "d2", "d3", "d4"]));
 });
 
+
 test("a truncated snapshot says 'first 10,000 of N' and never claims all", async () => {
   const { fetchMock } = mockSelectAll({
     pageDocs: [doc({ id: "d0", original_filename: "d0.pdf" }), doc({ id: "d1", original_filename: "d1.pdf" })],
@@ -741,6 +773,7 @@ test("a truncated snapshot says 'first 10,000 of N' and never claims all", async
   ).toBeInTheDocument();
   expect(screen.queryByText(/matching are selected/)).not.toBeInTheDocument();
 });
+
 
 test("deselecting a row exits all-matching; a bulk action then targets only the loaded selection", async () => {
   const { deleted } = mockSelectAll({
@@ -765,6 +798,7 @@ test("deselecting a row exits all-matching; a bulk action then targets only the 
   expect((window.confirm as ReturnType<typeof vi.fn>).mock.calls[0][0]).toContain("Delete 1 document(s)?");
   await waitFor(() => expect(deleted).toEqual(["d0"])); // cross-page ids were dropped on exit
 });
+
 
 test("a bulk action fans out to every selected id under a bounded concurrency cap", async () => {
   expect(BULK_CONCURRENCY).toBeGreaterThanOrEqual(6);
@@ -794,6 +828,7 @@ test("a bulk action fans out to every selected id under a bounded concurrency ca
 function feat(document_id: string, feature: string, status = "done") {
   return { document_id, feature, status, feature_version: 1, attempts: 1, max_attempts: 3 };
 }
+
 
 test("Rich inspection: chevron toggles inline details while document name opens document view", async () => {
   const onOpen = vi.fn();
@@ -848,6 +883,7 @@ test("Rich inspection: chevron toggles inline details while document name opens 
   expect(document.getElementById("document-inline-b")).toBeNull();
 });
 
+
 test("filtering away and restoring a document does not restore its stale expansion", async () => {
   const documents = [
     doc({ id: "a", title: "Report", original_filename: "a.pdf", summary: "A concise summary" }),
@@ -875,6 +911,7 @@ test("filtering away and restoring a document does not restore its stale expansi
   await screen.findByRole("button", { name: "Report" });
   expect(document.getElementById("document-inline-a")).toBeNull();
 });
+
 
 test("thumbnail +N overflow chip appears when features exceed the size cap for size M (cap=4) (#896)", async () => {
   // Eight features, M cap = 4 -> four hidden -> "+4" chip.
@@ -906,6 +943,7 @@ test("thumbnail +N overflow chip appears when features exceed the size cap for s
   expect(list.textContent).toContain("thumb");
 });
 
+
 test("thumbnail +N chip tooltip includes status for each hidden badge", async () => {
   const features = [
     feat("a", "chunk_embed"),
@@ -930,6 +968,7 @@ test("thumbnail +N chip tooltip includes status for each hidden badge", async ()
   expect(list.textContent).toContain("failed");
   expect(list.textContent).toContain("boom");
 });
+
 
 test("tile field chooser toggles Summary off and persists to localStorage", async () => {
   mockDocs([doc({ id: "a", original_filename: "a.pdf", summary: "A brief summary" })]);
@@ -960,6 +999,7 @@ test("tile field chooser toggles Summary off and persists to localStorage", asyn
   expect(parsed.summary).toBe(false);
 });
 
+
 test("tile field chooser enables Filename and shows it on the tile", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   render(<DocumentsPanel />);
@@ -982,6 +1022,7 @@ test("tile field chooser enables Filename and shows it on the tile", async () =>
   expect(JSON.parse(stored!).filename).toBe(true);
 });
 
+
 test("thumbnail preview and title open detail without a floating eye overlay (#896)", async () => {
   const onOpen = vi.fn();
   mockDocs([doc({ id: "doc-eye", original_filename: "eye.pdf" })]);
@@ -996,6 +1037,7 @@ test("thumbnail preview and title open detail without a floating eye overlay (#8
   expect(onOpen).toHaveBeenCalledWith("doc-eye");
 });
 
+
 test("thumbnail selection checkbox is present in the DOM for keyboard access (hover reveal is CSS)", async () => {
   mockDocs([doc({ id: "a", original_filename: "kbd.pdf" })]);
   render(<DocumentsPanel />);
@@ -1006,6 +1048,7 @@ test("thumbnail selection checkbox is present in the DOM for keyboard access (ho
   // The checkbox must be in the DOM (opacity:0 at rest does not remove it from keyboard order).
   expect(await screen.findByLabelText("Select kbd.pdf")).toBeInTheDocument();
 });
+
 
 test("thumbnail selection activates from the padded label area", async () => {
   mockDocs([doc({ id: "a", original_filename: "touch.pdf" })]);
@@ -1038,6 +1081,7 @@ const KG_GROUPS = [
   },
 ];
 
+
 test("grouped features render as 2 group chips not 4 individual chips", async () => {
   mockDocs(
     [doc({ id: "a", original_filename: "report.pdf" })],
@@ -1069,6 +1113,7 @@ test("grouped features render as 2 group chips not 4 individual chips", async ()
   expect(screen.getByText("rag ✓")).toBeInTheDocument();
 });
 
+
 test("clicking the Entities group chip auto-chains the graph (resets the full reprocess_set)", async () => {
   const fetchMock = mockDocs(
     [doc({ id: "a", original_filename: "report.pdf" })],
@@ -1094,6 +1139,7 @@ test("clicking the Entities group chip auto-chains the graph (resets the full re
   }
 });
 
+
 test("group chip shows worst-of member status and lists members in tooltip", async () => {
   mockDocs(
     [doc({ id: "a", original_filename: "report.pdf" })],
@@ -1118,6 +1164,7 @@ test("group chip shows worst-of member status and lists members in tooltip", asy
   expect(title).toContain("names ✗");
 });
 
+
 test("non-grouped features still render individually when no group member is present", async () => {
   mockDocs(
     [doc({ id: "a", original_filename: "report.pdf" })],
@@ -1137,6 +1184,7 @@ test("non-grouped features still render individually when no group member is pre
   expect(screen.queryByRole("button", { name: /^Entities/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Knowledge graph/ })).not.toBeInTheDocument();
 });
+
 
 test("toolbar reprocess-all runs a group via the dropdown + group endpoint", async () => {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1182,6 +1230,7 @@ test("toolbar reprocess-all runs a group via the dropdown + group endpoint", asy
   );
 });
 
+
 test("reprocess-all button confirms then calls endpoint and shows returned count", async () => {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -1226,6 +1275,7 @@ test("reprocess-all button confirms then calls endpoint and shows returned count
   );
 });
 
+
 test("a resized Processing column survives leaving and remounting the panel (#522)", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   const first = render(<DocumentsPanel />);
@@ -1248,6 +1298,7 @@ test("a resized Processing column survives leaving and remounting the panel (#52
   expect(remounted.style.width).toBe(widened);
 });
 
+
 test("the documents view mode persists across remounts (#522)", async () => {
   mockDocs([doc({ id: "a", original_filename: "note.txt" })]);
   const first = render(<DocumentsPanel />);
@@ -1267,6 +1318,7 @@ test("the documents view mode persists across remounts (#522)", async () => {
   expect(screen.queryByRole("columnheader", { name: /Processing/ })).not.toBeInTheDocument();
 });
 
+
 test("the status filter persists across remounts (#522)", async () => {
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "note.txt" })]);
   const first = render(<DocumentsPanel />);
@@ -1285,6 +1337,7 @@ test("the status filter persists across remounts (#522)", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
   expect(screen.getByRole("checkbox", { name: "Failed" })).toBeChecked();
 });
+
 
 test("an App deep-link (initialCategory) wins over the stored filter prefs (#522)", async () => {
   localStorage.setItem("doktok.docs.ui", JSON.stringify({ category: "stored-cat" }));
@@ -1320,6 +1373,7 @@ test("an App deep-link (initialCategory) wins over the stored filter prefs (#522
   fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
   expect(await screen.findByRole("checkbox", { name: "deep-cat 2" })).toBeChecked();
 });
+
 
 test("the bulk Tags dialog assigns the picked tags to the selection (#548)", async () => {
   const TAG_A = {
@@ -1400,6 +1454,7 @@ const TAG_A_549 = {
   document_count: 0,
 };
 
+
 test("tag chips render in the list and clicking one filters to that tag (#549)", async () => {
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "a.txt" })], [], [], [], {
     a: [{ id: "t1", name: "Rome Trip", color: "teal" }],
@@ -1418,6 +1473,7 @@ test("tag chips render in the list and clicking one filters to that tag (#549)",
   );
 });
 
+
 test("tag badges stack on the thumbnail image and filter by tag on click (#549, #1288)", async () => {
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "a.txt" })], [], [], [], {
     a: [{ id: "t1", name: "Rome Trip", color: "teal" }],
@@ -1433,6 +1489,7 @@ test("tag badges stack on the thumbnail image and filter by tag on click (#549, 
     ).toBe(true),
   );
 });
+
 
 test("the toolbar tag filter narrows the query with the match mode and persists (#549)", async () => {
   const calls: { url: string; method: string; body?: string }[] = [];
@@ -1469,6 +1526,7 @@ test("the toolbar tag filter narrows the query with the match mode and persists 
   expect(prefs.tagMatch).toBe("any");
 });
 
+
 test("the status filter offers Quarantined (audit F6)", async () => {
   mockDocs([]);
   render(<DocumentsPanel />);
@@ -1478,6 +1536,7 @@ test("the status filter offers Quarantined (audit F6)", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   expect(screen.getByRole("checkbox", { name: "Quarantined" })).toBeInTheDocument();
 });
+
 
 test("a failed document row offers Reprocess, which reingests it (audit F6)", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -1503,6 +1562,7 @@ test("a failed document row offers Reprocess, which reingests it (audit F6)", as
 });
 
 // ---- Simple / Advanced document views ----
+
 
 test("Simple lists Document, Category, Document date, and Status with document-level health", async () => {
   const onOpen = vi.fn();
@@ -1546,7 +1606,8 @@ test("Simple lists Document, Category, Document date, and Status with document-l
   expect(onOpen).toHaveBeenCalledWith("a");
 });
 
-test("Simple supports row selection and bulk actions without Advanced-only tools", async () => {
+
+test("Simple Option E: selection banner Tag/Favorite/Delete/Download without reingest/reprocess (#1317)", async () => {
   const fetchMock = mockDocs(
     [doc({ id: "a", original_filename: "report.pdf" })],
     [],
@@ -1555,36 +1616,38 @@ test("Simple supports row selection and bulk actions without Advanced-only tools
   render(<DocumentsPanel mode="simple" />);
   await screen.findByText("report.pdf");
 
-  // Selection is available in Simple (user choice for #1035).
+  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
+  expect(screen.getByRole("tab", { name: "Tiles" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "false");
+  expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+
   fireEvent.click(screen.getByLabelText("Select report.pdf"));
   const toolbar = screen.getByRole("toolbar", { name: "Actions for selected documents" });
   expect(toolbar).toHaveTextContent("1 selected");
-  expect(within(toolbar).getByRole("button", { name: "Reingest selected" })).toBeInTheDocument();
-  expect(within(toolbar).getByRole("button", { name: "Delete selected" })).toBeInTheDocument();
-  expect(within(toolbar).queryByRole("button", { name: "Tags…" })).not.toBeInTheDocument();
+  expect(within(toolbar).getByRole("button", { name: "Tag" })).toBeInTheDocument();
+  expect(within(toolbar).getByRole("button", { name: "Favorite" })).toBeInTheDocument();
+  expect(within(toolbar).getByRole("button", { name: "Delete" })).toBeInTheDocument();
+  expect(within(toolbar).getByRole("button", { name: "Download" })).toBeInTheDocument();
+  expect(within(toolbar).queryByRole("button", { name: "Reingest selected" })).toBeNull();
+  expect(within(toolbar).queryByRole("button", { name: "Reprocess" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Reprocess all documents" })).toBeNull();
 
-  // Advanced-only tools remain hidden in Simple.
-  expect(screen.queryByRole("region", { name: "Reprocess all documents" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Columns" })).not.toBeInTheDocument();
-  expect(document.querySelector(".chip-legend")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+  // Sticky whole top block wraps tabs, filter controls, meta row and selection banner
+  const sticky = document.querySelector(".docs-simple-sticky-top") as HTMLElement;
+  expect(sticky).not.toBeNull();
+  expect(sticky.contains(toolbar)).toBe(true);
+  expect(sticky.contains(screen.getByRole("tab", { name: "Tiles" }))).toBe(true);
 
-  // Bulk Delete works from Simple when confirmed.
   vi.spyOn(window, "confirm").mockReturnValue(true);
-  fireEvent.click(within(toolbar).getByRole("button", { name: "Delete selected" }));
+  fireEvent.click(within(toolbar).getByRole("button", { name: "Delete" }));
   await waitFor(() =>
-    expect((fetchMock.mock.calls as unknown as [RequestInfo | URL, RequestInit?][]).some(([, init]) => init?.method === "DELETE")).toBe(true),
+    expect(
+      (fetchMock.mock.calls as unknown as [RequestInfo | URL, RequestInit?][]).some(([, init]) => init?.method === "DELETE"),
+    ).toBe(true),
   );
-
-  fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
-  const preview = await screen.findByAltText("Preview of report.pdf");
-  await waitFor(() => expect(preview.getAttribute("src")).toMatch(/^blob:/));
-  expect(screen.getByLabelText("Select all loaded documents")).toBeInTheDocument();
-  expect(screen.getByLabelText("Select report.pdf")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
 });
 
-test("Simple sorts through the named select rather than the Document header", async () => {
+test("Simple sorts via Sort sheet dialog rather than the Document header", async () => {
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   const { container } = render(<DocumentsPanel mode="simple" />);
   await screen.findByText("report.pdf");
@@ -1596,15 +1659,14 @@ test("Simple sorts through the named select rather than the Document header", as
   const callCount = fetchMock.mock.calls.length;
   fireEvent.click(documentLabel!);
   expect(fetchMock.mock.calls.length).toBe(callCount);
-  expect(
-    fetchMock.mock.calls.some(([input]) => String(input).includes("sort=title")),
-  ).toBe(false);
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("sort=title"))).toBe(false);
 
-  fireEvent.change(screen.getByLabelText("Sort by"), { target: { value: "title-asc" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sort by" }));
+  const dialog = screen.getByRole("dialog", { name: "Sort documents" });
+  fireEvent.click(within(dialog).getByRole("button", { name: /Title A–Z/ }));
+  expect(screen.queryByRole("dialog", { name: "Sort documents" })).toBeNull();
   await waitFor(() =>
-    expect(
-      fetchMock.mock.calls.some(([input]) => String(input).includes("sort=title")),
-    ).toBe(true),
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("sort=title"))).toBe(true),
   );
 });
 
@@ -1655,7 +1717,8 @@ test("mode changes preserve query state and all loaded pages", async () => {
   expect(screen.getByText("d59.pdf")).toBeInTheDocument();
 });
 
-test("mode changes preserve selection and Simple keeps non-tag bulk actions", async () => {
+
+test("mode changes preserve selection and Simple keeps simple bulk actions (#1317)", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   const { rerender } = render(<DocumentsPanel mode="advanced" />);
   await waitFor(() =>
@@ -1664,14 +1727,16 @@ test("mode changes preserve selection and Simple keeps non-tag bulk actions", as
   fireEvent.click(await screen.findByLabelText("Select report.pdf"));
   expect(screen.getByText("1 selected")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Tags…" })).toBeInTheDocument();
+  expect(document.querySelector(".docs-simple-sticky-top")).toBeNull();
 
   rerender(<DocumentsPanel mode="simple" />);
   expect(screen.getByText("1 selected")).toBeInTheDocument();
-  expect(screen.getByRole("toolbar", { name: "Actions for selected documents" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Delete selected" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Reingest selected" })).toBeInTheDocument();
-  // Bulk tag editing stays an Advanced extra.
-  expect(screen.queryByRole("button", { name: "Tags…" })).not.toBeInTheDocument();
+  const toolbar = screen.getByRole("toolbar", { name: "Actions for selected documents" });
+  expect(within(toolbar).getByRole("button", { name: "Delete" })).toBeInTheDocument();
+  expect(within(toolbar).getByRole("button", { name: "Tag" })).toBeInTheDocument();
+  expect(within(toolbar).getByRole("button", { name: "Favorite" })).toBeInTheDocument();
+  expect(within(toolbar).queryByRole("button", { name: "Reingest selected" })).toBeNull();
+  expect(document.querySelector(".docs-simple-sticky-top")).not.toBeNull();
 
   rerender(<DocumentsPanel mode="advanced" />);
   expect(screen.getByText("1 selected")).toBeInTheDocument();
@@ -1705,13 +1770,14 @@ test.each([
     },
   );
   render(<DocumentsPanel mode="simple" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
 
   await waitFor(() =>
     expect(screen.getByText(health, { selector: ".status-micro" })).toBeVisible(),
   );
   expect(screen.queryByText(status, { selector: ".status-micro" })).not.toBeInTheDocument();
 });
+
 
 test("Simple thumbnail articles keep only essential fields and native open controls", async () => {
   const onOpen = vi.fn();
@@ -1732,7 +1798,7 @@ test("Simple thumbnail articles keep only essential fields and native open contr
     { stats: { a: { entity_count: 2, chunk_count: 3, category: "Invoices" } } },
   );
   render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
 
   const card = await screen.findByRole("article", { name: "Report" });
   expect(within(card).getByRole("heading", { name: "Report" })).toBeVisible();
@@ -1751,6 +1817,7 @@ test("Simple thumbnail articles keep only essential fields and native open contr
   expect(onOpen).toHaveBeenCalledWith("a");
 });
 
+
 test("Simple thumbnail image failure falls back to a native MIME button after 404 retries", async () => {
   vi.useFakeTimers();
   try {
@@ -1766,10 +1833,10 @@ test("Simple thumbnail image failure falls back to a native MIME button after 40
       }),
     );
     render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
-    for (let i = 0; i < 10 && !screen.queryByRole("button", { name: "Thumbnails" }); i++) {
+    for (let i = 0; i < 10 && !screen.queryByRole("tab", { name: "Tiles" }); i++) {
       await act(async () => { await vi.advanceTimersByTimeAsync(50); });
     }
-    fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
 
     // 404 retries at 2s/6s/15s (~23s total) before onError latches the fallback glyph.
     for (let i = 0; i < 50; i++) {
@@ -1786,6 +1853,7 @@ test("Simple thumbnail image failure falls back to a native MIME button after 40
     vi.useRealTimers();
   }
 });
+
 
 test("thumbnail fallback recovers automatically once doc status changes and thumbnail becomes available (#1085)", async () => {
   vi.useFakeTimers();
@@ -1820,10 +1888,10 @@ test("thumbnail fallback recovers automatically once doc status changes and thum
     vi.stubGlobal("fetch", fetchMock);
 
     render(<DocumentsPanel mode="simple" />);
-    for (let i = 0; i < 10 && !screen.queryByRole("button", { name: "Thumbnails" }); i++) {
+    for (let i = 0; i < 10 && !screen.queryByRole("tab", { name: "Tiles" }); i++) {
       await act(async () => { await vi.advanceTimersByTimeAsync(50); });
     }
-    fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
 
     for (let i = 0; i < 50; i++) {
       await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
@@ -1847,6 +1915,7 @@ test("thumbnail fallback recovers automatically once doc status changes and thum
     vi.useRealTimers();
   }
 });
+
 
 test("Load more reuses already loaded thumbnails from cache without re-downloading them (#1085)", async () => {
   const all = Array.from({ length: 60 }, (_, i) => doc({ id: `d${i}`, original_filename: `d${i}.pdf` }));
@@ -1891,21 +1960,21 @@ test("Load more reuses already loaded thumbnails from cache without re-downloadi
   }
 });
 
-test("Simple S/M/L selection persists without exposing Advanced field choices", async () => {
-  mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
-  const first = render(<DocumentsPanel mode="simple" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
-  fireEvent.click(screen.getByRole("radio", { name: "Large thumbnails" }));
 
-  await waitFor(() =>
-    expect(JSON.parse(localStorage.getItem("doktok.docs.thumbSize") ?? "null")).toBe("l"),
-  );
-  expect(document.querySelector(".docs-grid")).toHaveAttribute("data-size", "l");
-  first.unmount();
+test("Simple per-row choice persists without exposing Advanced field choices (#1317)", async () => {
+  mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
+  const { unmount } = render(<DocumentsPanel mode="simple" />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "1 per row" })[0]);
+  expect(localStorage.getItem("doktok.docs.phonePerRow")).toBe("1");
+  expect(screen.queryByRole("radio", { name: "Large thumbnails" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Fields" })).toBeNull();
+  unmount();
 
   render(<DocumentsPanel mode="simple" />);
-  expect(await screen.findByRole("radio", { name: "Large thumbnails" })).toBeChecked();
-  expect(screen.queryByLabelText("Choose tile fields")).not.toBeInTheDocument();
+  await screen.findByText("report.pdf");
+  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
+  expect(screen.getByRole("grid", { name: "Documents thumbnail grid" })).toHaveAttribute("aria-colcount", "1");
 });
 
 test("Advanced thumbnail articles retain selection, badges, actions, and tile fields", async () => {
@@ -1950,6 +2019,7 @@ test("Advanced thumbnail articles retain selection, badges, actions, and tile fi
 
 // ---- Filter disclosure, applied chips, and shared snapshots ----
 
+
 test("desktop filter changes retain current rows without a scroll jump while the replacement loads", async () => {
   const replacement = (() => {
     let resolve!: (page: DocumentPage) => void;
@@ -1992,6 +2062,7 @@ test("desktop filter changes retain current rows without a scroll jump while the
   replacement.resolve({ items: [], total: 0, next_cursor: null });
   await screen.findByText("No documents match this filter.");
 });
+
 
 test("Clear all preserves view and order while resetting selection, loaded window, and legacy filters", async () => {
   localStorage.setItem(
@@ -2062,6 +2133,7 @@ test("Clear all preserves view and order while resetting selection, loaded windo
   });
 });
 
+
 test("the list and select-all-matching requests use the same unified multi-value snapshot", async () => {
   localStorage.setItem(
     "doktok.docs.ui",
@@ -2109,6 +2181,7 @@ test("the list and select-all-matching requests use the same unified multi-value
   }
 });
 
+
 test("q and selected tokens compose in list and select-all requests", async () => {
   localStorage.setItem(
     "doktok.docs.ui",
@@ -2129,6 +2202,7 @@ test("q and selected tokens compose in list and select-all requests", async () =
   expect(calls.some((url) => url.includes("q=Ac") && url.includes("token=Acme") && url.includes("token_match=all"))).toBe(true);
   expect(calls.some((url) => url.includes("/documents/ids") && url.includes("q=Ac") && url.includes("token=Acme"))).toBe(true);
 });
+
 
 test("zero filtered results offer a working Clear filters recovery", async () => {
   localStorage.setItem("doktok.docs.ui", JSON.stringify({ query: "nothing-matches" }));
@@ -2185,6 +2259,7 @@ function mockControlledDeletes(pageDocs: DokDocument[], ids: string[]) {
   return { deleted, releases };
 }
 
+
 test("shift selection selects the inclusive loaded range", async () => {
   mockDocs([
     doc({ id: "d0", original_filename: "d0.pdf" }),
@@ -2207,6 +2282,7 @@ test("shift selection selects the inclusive loaded range", async () => {
   expect(screen.getByLabelText("Select d2.pdf")).toBeChecked();
 });
 
+
 test("bulk actions expose live progress and a final outcome", async () => {
   const pageDocs = [
     doc({ id: "d0", original_filename: "d0.pdf" }),
@@ -2226,6 +2302,7 @@ test("bulk actions expose live progress and a final outcome", async () => {
   releases.get("d1")!();
   await screen.findByText("Delete: 2 document(s) succeeded.");
 });
+
 
 test("switching to Simple keeps running selection bulk operations and reports completion", async () => {
   const ids = Array.from({ length: 8 }, (_, index) => `d${index}`);
@@ -2272,6 +2349,7 @@ test("switching to Simple keeps running selection bulk operations and reports co
   );
 });
 
+
 test("result announcements are polite and debounced without delaying the visible count", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   render(<DocumentsPanel />);
@@ -2285,6 +2363,7 @@ test("result announcements are polite and debounced without delaying the visible
   expect(announcement).toHaveTextContent("");
   await waitFor(() => expect(announcement).toHaveTextContent("Showing 1 of 1 document"));
 });
+
 
 test("Escape closes tile fields and restores focus to their trigger", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
@@ -2303,6 +2382,7 @@ test("Escape closes tile fields and restores focus to their trigger", async () =
   expect(trigger).toHaveFocus();
 });
 
+
 test("cancelling bulk tags restores focus to the Tags trigger", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   render(<DocumentsPanel mode="advanced" />);
@@ -2317,6 +2397,7 @@ test("cancelling bulk tags restores focus to the Tags trigger", async () => {
   expect(screen.queryByRole("dialog", { name: "Bulk tag update" })).not.toBeInTheDocument();
   expect(trigger).toHaveFocus();
 });
+
 
 
 test("an explicit hash change replaces an earlier App deep-link category", async () => {
@@ -2334,6 +2415,7 @@ test("an explicit hash change replaces an earlier App deep-link category", async
   expect(window.location.hash).toContain("category=Invoices");
 });
 
+
 test("Simple document-date explanations remain available without a tooltip", async () => {
   const explanation = "Document date is extracted from the document's content and may be inaccurate — it is not the system ingest time.";
   mockDocs([doc({ id: "a", original_filename: "report.pdf", document_date: "2026-01-15" })]);
@@ -2341,10 +2423,11 @@ test("Simple document-date explanations remain available without a tooltip", asy
   await screen.findByText("report.pdf");
   expect(screen.getByText(explanation, { selector: ".visually-hidden" })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
   await screen.findByRole("article", { name: "report.pdf" });
   expect(screen.getByText(explanation, { selector: ".visually-hidden" })).toBeInTheDocument();
 });
+
 
 test("Advanced thumbnails show one described Unidentifiable health label", async () => {
   mockDocs([doc({ id: "u", original_filename: "junk.jpg", unidentifiable: true })]);
@@ -2358,6 +2441,7 @@ test("Advanced thumbnails show one described Unidentifiable health label", async
     "Extraction succeeded but the content is not meaningful",
   );
 });
+
 
 test("result summaries and polite announcements distinguish search, filters, and both", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
@@ -2380,6 +2464,7 @@ test("result summaries and polite announcements distinguish search, filters, and
 });
 
 
+
 test("Processing status filter sends status=processing to the documents API (#894)", async () => {
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "a.pdf" })]);
   render(<DocumentsPanel />);
@@ -2394,6 +2479,7 @@ test("Processing status filter sends status=processing to the documents API (#89
     ).toBe(true),
   );
 });
+
 
 test("stale select-all-matching response cannot restore selection after filters change (#881)", async () => {
   let resolveIds!: (value: { ids: string[]; total: number; truncated: boolean }) => void;
@@ -2427,6 +2513,7 @@ test("stale select-all-matching response cannot restore selection after filters 
   expect(screen.queryByText("1 selected")).not.toBeInTheDocument();
 });
 
+
 test("changing filters after Load more does not double-fetch the first page (#881)", async () => {
   const all = Array.from({ length: 120 }, (_, i) => doc({ id: `d${i}`, original_filename: `d${i}.pdf` }));
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2457,6 +2544,7 @@ test("changing filters after Load more does not double-fetch the first page (#88
   expect(failedListCalls).toHaveLength(1);
 });
 
+
 test("background poll failure keeps current rows and offers retry instead of unmounting the table (#881)", async () => {
   let listCalls = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2476,6 +2564,7 @@ test("background poll failure keeps current rows and offers retry instead of unm
   expect(screen.getByText("keep.pdf")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Retry refresh" })).toBeInTheDocument();
 }, 12000);
+
 
 test("single feature reprocess confirms with an explicit count and blocks duplicate submission while busy (#883)", async () => {
   let resolveRetry!: () => void;
@@ -2509,6 +2598,7 @@ test("single feature reprocess confirms with an explicit count and blocks duplic
   await act(async () => { resolveRetry(); await retryGate; });
   await waitFor(() => expect(screen.getByRole("button", { name: /names/ })).not.toBeDisabled());
 });
+
 
 test("partial bulk reprocess failure offers Retry failed targeting only failed ids (#883)", async () => {
   const base = mockDocs(
@@ -2545,6 +2635,7 @@ test("partial bulk reprocess failure offers Retry failed targeting only failed i
   expect(screen.queryByRole("button", { name: /Retry failed/ })).not.toBeInTheDocument();
 });
 
+
 test("viewer role gets disabled reprocess controls with an explicit permission explanation (#883)", async () => {
   setSession("token", { id: "u1", email: "v@example.com", role: "viewer", tenant_id: "t1" });
   try {
@@ -2564,6 +2655,7 @@ test("viewer role gets disabled reprocess controls with an explicit permission e
   }
 });
 
+
 test("Columns menu closes on Escape and returns focus to the Columns button (#884)", async () => {
   mockDocs([doc({ id: "a1", original_filename: "report.pdf" })]);
   render(<DocumentsPanel />);
@@ -2575,6 +2667,7 @@ test("Columns menu closes on Escape and returns focus to the Columns button (#88
   expect(screen.queryByRole("dialog", { name: "Configure columns" })).not.toBeInTheDocument();
   expect(toggle).toHaveFocus();
 });
+
 
 test("drag handles are removed from keyboard Tab order and sort changes announce (#884)", async () => {
   mockDocs([doc({ id: "a1", original_filename: "report.pdf" })]);
@@ -2590,6 +2683,7 @@ test("drag handles are removed from keyboard Tab order and sort changes announce
   fireEvent.click(screen.getByRole("button", { name: "Category" }));
   await waitFor(() => expect(announcer.textContent).toMatch(/Category/));
 });
+
 
 test("S thumbnails use the stage meter and a bottom-left micro status badge on the image (#1290)", async () => {
   const features = [feat("a", "extract"), feat("a", "entities", "failed"), feat("a", "chunk_embed", "pending")];
@@ -2609,6 +2703,7 @@ test("S thumbnails use the stage meter and a bottom-left micro status badge on t
   expect(card.querySelector(".doc-card-thumb-wrap")?.contains(badge)).toBe(true);
 });
 
+
 test("S thumbnails without features show a quiet empty meter label (#896)", async () => {
   mockDocs([doc({ id: "a", title: "Fresh upload", original_filename: "fresh.pdf" })], []);
   render(<DocumentsPanel mode="advanced" />);
@@ -2618,6 +2713,7 @@ test("S thumbnails without features show a quiet empty meter label (#896)", asyn
   const card = await screen.findByRole("article", { name: "Fresh upload" });
   expect(card.querySelector(".doc-card-meter")).toHaveTextContent(/Not processed yet|0 stages/);
 });
+
 
 test("M thumbnails place tags and feature chips in the body flow below the preview (#896)", async () => {
   const features = [feat("a", "extract"), feat("a", "ner")];
@@ -2639,6 +2735,7 @@ test("M thumbnails place tags and feature chips in the body flow below the previ
   expect(card.querySelector(".doc-card-body")?.textContent).toContain("Flow report");
 });
 
+
 test("Fields chooser acquired toggle is visible independently of authored on M (#896)", async () => {
   mockDocs([
     doc({ id: "a", title: "Dated", original_filename: "dated.pdf", document_date: "2026-01-15", created_at: "2026-03-02T10:00:00Z" }),
@@ -2654,6 +2751,7 @@ test("Fields chooser acquired toggle is visible independently of authored on M (
   expect(within(card).getByText(/Ingested/)).toBeInTheDocument();
   expect(within(card).getByText(new Date("2026-03-02T10:00:00Z").toLocaleDateString())).toBeInTheDocument();
 });
+
 
 
 test("+N overflow popover toggles closed, closes on Escape with focus return, and closes via Close and outside click (#897)", async () => {
@@ -2685,6 +2783,7 @@ test("+N overflow popover toggles closed, closes on Escape with focus return, an
   expect(trigger).toHaveAttribute("aria-expanded", "false");
 });
 
+
 test("thumbnail selection label exposes idle, bulk, and selected state attributes (#897)", async () => {
   mockDocs([
     doc({ id: "a", title: "First", original_filename: "first.pdf" }),
@@ -2702,6 +2801,7 @@ test("thumbnail selection label exposes idle, bulk, and selected state attribute
   expect(first.closest("label")).toHaveAttribute("data-selection-state", "selected");
   expect(second.closest("label")).toHaveAttribute("data-selection-state", "bulk");
 });
+
 
 test("+N overflow uses native Popover API when available and stays in sync via toggle events (#897)", async () => {
   const proto = HTMLElement.prototype;
@@ -2758,6 +2858,7 @@ test("+N overflow uses native Popover API when available and stays in sync via t
     });
   }
 });
+
 
 test("mouse click on +N trigger closes popover even when light-dismiss fired before click (#897)", async () => {
   const proto = HTMLElement.prototype;
@@ -2829,6 +2930,7 @@ function mockCellRects(grid: HTMLElement, cols = 2, cellW = 180, cellH = 200, ga
   return cells;
 }
 
+
 test("Thumbnails grid supports roving tabindex, geometric arrow navigation, Home/End, and Enter to open (#898)", async () => {
   const docs = Array.from({ length: 5 }, (_, i) => doc({ id: `d${i}`, title: `Doc ${i}`, original_filename: `d${i}.pdf` }));
   const onOpen = vi.fn();
@@ -2872,6 +2974,7 @@ test("Thumbnails grid supports roving tabindex, geometric arrow navigation, Home
   expect(onOpen).toHaveBeenCalledWith("d0");
 });
 
+
 test("Thumbnails grid leaves inner-control arrow keys and Tab alone and Escape returns focus to gridcell (#898)", async () => {
   mockDocs([
     doc({ id: "d0", title: "Doc 0", original_filename: "d0.pdf" }),
@@ -2899,6 +3002,7 @@ test("Thumbnails grid leaves inner-control arrow keys and Tab alone and Escape r
   expect(document.activeElement).toBe(cells[0]);
 });
 
+
 test("Thumbnails open controls have distinct accessible names and one primary Tab stop (#898)", async () => {
   mockDocs([doc({ id: "d0", title: "Alpha report", original_filename: "alpha.pdf" })]);
   render(<DocumentsPanel mode="advanced" />);
@@ -2909,6 +3013,7 @@ test("Thumbnails open controls have distinct accessible names and one primary Ta
   expect(preview.getAttribute("aria-label")).toBe("Open Alpha report preview");
   expect(preview).toHaveProperty("tabIndex", -1);
 });
+
 
 test("S/M/L radio group supports ArrowRight/Down and ArrowLeft/Up wrapping and roving tabindex (#898)", async () => {
   mockDocs([doc({ id: "d0", title: "Doc 0", original_filename: "d0.pdf" })]);
@@ -2948,6 +3053,7 @@ test("S/M/L radio group supports ArrowRight/Down and ArrowLeft/Up wrapping and r
   expect(l).toHaveFocus();
 });
 
+
 test("Fields popover closes on focus moving outside without stealing focus, and Escape from trigger closes (#898)", async () => {
   mockDocs([doc({ id: "d0", title: "Doc 0", original_filename: "d0.pdf" })]);
   render(<DocumentsPanel mode="advanced" />);
@@ -2969,6 +3075,7 @@ test("Fields popover closes on focus moving outside without stealing focus, and 
   expect(screen.queryByRole("dialog", { name: "Tile fields" })).not.toBeInTheDocument();
   expect(trigger).toHaveFocus();
 });
+
 
 test("failed List rows show size, partial facts, summary, and failure label; unknown size is honest (#905)", async () => {
   const sized = doc({
@@ -3003,6 +3110,7 @@ test("failed List rows show size, partial facts, summary, and failure label; unk
   expect(document.querySelector(".doc-inline-details")?.textContent).toContain("2 KB");
 });
 
+
 test("failed rows render the same failed-info block in Simple list view (#905)", async () => {
   mockDocs([doc({
     id: "f1", title: "Simple failed", original_filename: "sf.pdf", status: "failed", detected_mime: "application/pdf",
@@ -3013,6 +3121,7 @@ test("failed rows render the same failed-info block in Simple list view (#905)",
   expect(screen.getByText(/1 MB/)).toBeInTheDocument();
   expect(screen.getAllByText(/Intake interrupted/).length).toBeGreaterThan(0);
 });
+
 
 test("failed thumbnail cards show size and failure reason on M and S sizes and summary on M (#905)", async () => {
   mockDocs([doc({
@@ -3034,6 +3143,7 @@ test("failed thumbnail cards show size and failure reason on M and S sizes and s
   // Healthy rows/cards do not render failed-info blocks
   expect(document.querySelectorAll(".failed-doc-info")).toHaveLength(0);
 });
+
 
 test("source_missing failed document offers Re-upload, uploads replacement and removes dead row", async () => {
   const { deleted, fetchMock } = mockSelectAll({
@@ -3075,6 +3185,7 @@ test("source_missing failed document offers Re-upload, uploads replacement and r
 });
 
 
+
 test("Simple list view also supports chevron inline expand and name opens document view", async () => {
   const onOpen = vi.fn();
   mockDocs(
@@ -3105,6 +3216,7 @@ test("Simple list view also supports chevron inline expand and name opens docume
 });
 
 
+
 test("Fresh visitors default to Thumbnails view when no prefs or URL view param exist (#1035)", async () => {
   localStorage.removeItem("doktok.docs.ui");
   window.location.hash = "";
@@ -3126,12 +3238,13 @@ function stubPhoneViewport() {
   }));
 }
 
+
 test("Phone tiles (#1292 P2): single bottom-right ⤢ button opens preview modal, tile tap opens Document View, no laptop hover layer", async () => {
   stubPhoneViewport();
   const onOpen = vi.fn();
   mockDocs([doc({ id: "a", original_filename: "phone.pdf", title: "Phone Doc" })]);
   render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
 
   const card = await screen.findByRole("article", { name: "Phone Doc" });
   expect(card.querySelector(".thumb-hover-layer")).toBeNull();
@@ -3151,6 +3264,7 @@ test("Phone tiles (#1292 P2): single bottom-right ⤢ button opens preview modal
   expect(onOpen).toHaveBeenCalledWith("a");
 });
 
+
 test("Phone thumbnails offer 1 per row and 2 per row choice and persist it (#1035)", async () => {
   stubPhoneViewport();
   mockDocs([
@@ -3158,7 +3272,7 @@ test("Phone thumbnails offer 1 per row and 2 per row choice and persist it (#103
     doc({ id: "b", original_filename: "b.pdf", title: "Doc B" }),
   ]);
   render(<DocumentsPanel mode="simple" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
   const group = await screen.findByRole("group", { name: "Cards per row" });
   const btn1 = within(group).getByRole("button", { name: "1 per row" });
   const btn2 = within(group).getByRole("button", { name: "2 per row" });
@@ -3180,6 +3294,7 @@ test("Phone thumbnails offer 1 per row and 2 per row choice and persist it (#103
   expect(screen.queryByRole("radio", { name: "Large thumbnails" })).not.toBeInTheDocument();
 });
 
+
 test("Status filter options render in a 2-column non-scrolling group (#1035)", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   render(<DocumentsPanel mode="simple" />);
@@ -3191,11 +3306,12 @@ test("Status filter options render in a 2-column non-scrolling group (#1035)", a
   expect(within(statusLegend.closest("fieldset") as HTMLElement).getByRole("checkbox", { name: "Processing" })).toBeInTheDocument();
 });
 
+
 test("Tile hover actions (#1292): Expand opens DocumentPreviewModal in place and Open view calls onOpenDocument", async () => {
   const onOpen = vi.fn();
   mockDocs([doc({ id: "a", original_filename: "report.pdf", title: "Report" })]);
   render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
 
   const card = await screen.findByRole("article", { name: "Report" });
   expect(card.querySelector(".thumb-hover-veil")).not.toBeNull();
@@ -3215,6 +3331,7 @@ test("Tile hover actions (#1292): Expand opens DocumentPreviewModal in place and
   expect(screen.queryByRole("dialog", { name: "Mock document preview modal" })).not.toBeInTheDocument();
 });
 
+
 test("List rows (#1292 listRowsToo) expose row hover Expand and Open view actions", async () => {
   const onOpen = vi.fn();
   mockDocs([doc({ id: "a", original_filename: "report.pdf", title: "List Report" })]);
@@ -3233,4 +3350,54 @@ test("List rows (#1292 listRowsToo) expose row hover Expand and Open view action
 
   fireEvent.click(screen.getByRole("button", { name: "Open document view for List Report" }));
   expect(onOpen).toHaveBeenCalledWith("a");
+});
+
+
+test("Simple bulk Favorite posts per-user favorite flag, shows star and supports Undo (#1317)", async () => {
+  const fetchMock = mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
+  render(<DocumentsPanel mode="simple" />);
+  await screen.findByText("report.pdf");
+
+  fireEvent.click(screen.getByLabelText("Select report.pdf"));
+  const toolbar = screen.getByRole("toolbar", { name: "Actions for selected documents" });
+  fireEvent.click(within(toolbar).getByRole("button", { name: "Favorite" }));
+
+  await waitFor(() =>
+    expect(
+      (fetchMock.mock.calls as unknown as [RequestInfo | URL, RequestInit?][]).some(([u, init]) =>
+        String(u).includes("/api/v1/documents/favorites:bulk") &&
+        init?.method === "POST" &&
+        String(init.body).includes('"favorite":true'),
+      ),
+    ).toBe(true),
+  );
+  await waitFor(() => expect(document.querySelectorAll(".doc-fav-star").length).toBe(1));
+
+  // Standard 5s ActionToast with Undo button -> POST favorite:false
+  const undoBtn = await screen.findByRole("button", { name: "Undo" });
+  fireEvent.click(undoBtn);
+  await waitFor(() =>
+    expect(
+      (fetchMock.mock.calls as unknown as [RequestInfo | URL, RequestInit?][]).some(([u, init]) =>
+        String(u).includes("/api/v1/documents/favorites:bulk") &&
+        String(init?.body).includes('"favorite":false'),
+      ),
+    ).toBe(true),
+  );
+});
+
+test("Simple shows server favorite stars from list sidecar and Select all on this page works", async () => {
+  mockDocs([doc({ id: "a", original_filename: "a.pdf" }), doc({ id: "b", original_filename: "b.pdf" })], [], [], [], {}, { favorites: ["a"] });
+  render(<DocumentsPanel mode="simple" />);
+  await screen.findByText("a.pdf");
+  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
+  await waitFor(() => expect(document.querySelectorAll(".doc-fav-star").length).toBe(1));
+
+  fireEvent.click(screen.getByRole("tab", { name: "List" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
+  fireEvent.click(screen.getByLabelText("Select a.pdf"));
+  fireEvent.click(screen.getByRole("button", { name: "Select all on this page" }));
+  expect(screen.getByText("2 selected")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Unselect" }));
+  expect(screen.queryByRole("toolbar", { name: "Actions for selected documents" })).toBeNull();
 });

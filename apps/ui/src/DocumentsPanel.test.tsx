@@ -5,6 +5,14 @@ import { BULK_CONCURRENCY, DocumentsPanel } from "./DocumentsPanel";
 import type { DocumentPage, DokDocument } from "./api";
 import { clearSession, setSession } from "./session";
 
+vi.mock("./DocumentPreviewModal", () => ({
+  DocumentPreviewModal: ({ doc, onClose }: { doc: { id: string }; onClose: () => void }) => (
+    <div role="dialog" aria-label="Mock document preview modal" data-doc-id={doc.id}>
+      <button type="button" onClick={onClose}>Close preview modal</button>
+    </div>
+  ),
+}));
+
 // Legacy tests in this file exercise List view explicitly; fresh-state Tiles default has its own test.
 beforeEach(() => {
   localStorage.setItem("doktok.docs.ui", JSON.stringify({ version: 2, view: "list" }));
@@ -3118,6 +3126,31 @@ function stubPhoneViewport() {
   }));
 }
 
+test("Phone tiles (#1292 P2): single bottom-right ⤢ button opens preview modal, tile tap opens Document View, no laptop hover layer", async () => {
+  stubPhoneViewport();
+  const onOpen = vi.fn();
+  mockDocs([doc({ id: "a", original_filename: "phone.pdf", title: "Phone Doc" })]);
+  render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+
+  const card = await screen.findByRole("article", { name: "Phone Doc" });
+  expect(card.querySelector(".thumb-hover-layer")).toBeNull();
+  expect(card.querySelectorAll(".phone-mini-expand")).toHaveLength(1);
+
+  fireEvent.click(within(card).getByRole("button", { name: "Expand preview of Phone Doc" }));
+  const modal = await screen.findByRole("dialog", { name: "Mock document preview modal" });
+  expect(modal).toHaveAttribute("data-doc-id", "a");
+  expect(onOpen).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Close preview modal" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Mock document preview modal" })).not.toBeInTheDocument(),
+  );
+
+  fireEvent.click(within(card).getByRole("button", { name: "Open Phone Doc preview" }));
+  expect(onOpen).toHaveBeenCalledWith("a");
+});
+
 test("Phone thumbnails offer 1 per row and 2 per row choice and persist it (#1035)", async () => {
   stubPhoneViewport();
   mockDocs([
@@ -3156,4 +3189,48 @@ test("Status filter options render in a 2-column non-scrolling group (#1035)", a
   expect(list.classList.contains("docs-status-options")).toBe(true);
   expect(within(statusLegend.closest("fieldset") as HTMLElement).getByRole("checkbox", { name: "Needs attention" })).toBeInTheDocument();
   expect(within(statusLegend.closest("fieldset") as HTMLElement).getByRole("checkbox", { name: "Processing" })).toBeInTheDocument();
+});
+
+test("Tile hover actions (#1292): Expand opens DocumentPreviewModal in place and Open view calls onOpenDocument", async () => {
+  const onOpen = vi.fn();
+  mockDocs([doc({ id: "a", original_filename: "report.pdf", title: "Report" })]);
+  render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+
+  const card = await screen.findByRole("article", { name: "Report" });
+  expect(card.querySelector(".thumb-hover-veil")).not.toBeNull();
+
+  fireEvent.click(within(card).getByRole("button", { name: "Expand preview of Report" }));
+  const modal = await screen.findByRole("dialog", { name: "Mock document preview modal" });
+  expect(modal).toHaveAttribute("data-doc-id", "a");
+  expect(onOpen).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Close preview modal" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Mock document preview modal" })).not.toBeInTheDocument(),
+  );
+
+  fireEvent.click(within(card).getByRole("button", { name: "Open document view for Report" }));
+  expect(onOpen).toHaveBeenCalledWith("a");
+  expect(screen.queryByRole("dialog", { name: "Mock document preview modal" })).not.toBeInTheDocument();
+});
+
+test("List rows (#1292 listRowsToo) expose row hover Expand and Open view actions", async () => {
+  const onOpen = vi.fn();
+  mockDocs([doc({ id: "a", original_filename: "report.pdf", title: "List Report" })]);
+  render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
+  await screen.findByText("List Report");
+
+  fireEvent.click(screen.getByRole("button", { name: "Expand preview of List Report" }));
+  const modal = await screen.findByRole("dialog", { name: "Mock document preview modal" });
+  expect(modal).toHaveAttribute("data-doc-id", "a");
+  expect(onOpen).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Close preview modal" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Mock document preview modal" })).not.toBeInTheDocument(),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Open document view for List Report" }));
+  expect(onOpen).toHaveBeenCalledWith("a");
 });

@@ -126,6 +126,60 @@ test("no platform badge on members and no cross-tenant picker in direct-create (
   expect(screen.queryByLabelText("Target tenant")).not.toBeInTheDocument();
 });
 
+test("purge memories confirm flow calls admin purge and shows count-only notice (#1255)", async () => {
+  const calls: Array<{ url: string; method: string }> = [];
+  stub((url, method) => {
+    calls.push({ url, method });
+    if (method === "DELETE" && url.endsWith("/api/v1/admin/users/u1/memories")) {
+      return { deleted: 4 };
+    }
+    return undefined;
+  });
+  render(<AdminPanel />);
+  await waitFor(() =>
+    expect(screen.getByRole("cell", { name: /alice@x\.com/ })).toBeInTheDocument(),
+  );
+  // Lazy: zero memory endpoints touched on mount.
+  expect(calls.some((c) => c.url.includes("/memories"))).toBe(false);
+
+  const aliceRow = screen.getByRole("cell", { name: /alice@x\.com/ }).closest("tr")!;
+  await userEvent.click(
+    within(aliceRow).getByRole("button", { name: "Purge memories" }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText(/permanently deletes all long-term memories/i)).toBeInTheDocument();
+  expect(within(dialog).getByText(/without ever displaying them/i)).toBeInTheDocument();
+
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Purge memories" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("status")).toHaveTextContent("Deleted 4 memories for alice@x.com"),
+  );
+  expect(
+    calls.filter((c) => c.method === "DELETE" && c.url.endsWith("/api/v1/admin/users/u1/memories")),
+  ).toHaveLength(1);
+  // Never renders any memory content.
+  expect(document.body.textContent).not.toContain("CANARY_");
+});
+
+test("purge memories cancel flow makes no purge request (#1255)", async () => {
+  const calls: Array<{ url: string; method: string }> = [];
+  stub((url, method) => {
+    calls.push({ url, method });
+    return undefined;
+  });
+  render(<AdminPanel />);
+  await waitFor(() =>
+    expect(screen.getByRole("cell", { name: /alice@x\.com/ })).toBeInTheDocument(),
+  );
+  await userEvent.click(screen.getAllByRole("button", { name: "Purge memories" })[0]);
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+});
+
 test("issuing a tenant-scoped token defaults to viewer and warns on admin (#645)", async () => {
   let posted: unknown;
   stub((url, method, body) => {

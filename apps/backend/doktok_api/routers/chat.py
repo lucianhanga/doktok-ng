@@ -92,6 +92,7 @@ from doktok_api.dependencies import (
     get_record_repository,
     get_retriever,
     get_tool_registry,
+    memory_principal,
     resolve_caller_role,
 )
 from doktok_api.orchestration import gather_evidence
@@ -858,7 +859,7 @@ def chat(
         explicit_text, saved_sources = _save_explicit_command(
             http_request,
             tenant_id,
-            tenant.user_id,
+            memory_principal(tenant),
             question,
             request.thread_id,
             incognito=request.incognito,
@@ -895,7 +896,9 @@ def chat(
                 update={"memories": recalled, "saved_memories": saved_sources}
             )
         else:
-            recall_fn = _recall_fn_for(http_request, tenant_id, tenant.user_id, read_mem, recalled)
+            recall_fn = _recall_fn_for(
+                http_request, tenant_id, memory_principal(tenant), read_mem, recalled
+            )
             answer = drain_answer(
                 _level_events(
                     level,
@@ -918,7 +921,7 @@ def chat(
             _schedule_learning(
                 http_request,
                 tenant_id,
-                tenant.user_id,
+                memory_principal(tenant),
                 question,
                 answer.answer,
                 request.thread_id,
@@ -1109,14 +1112,14 @@ def chat_stream(
             explicit_text, saved_sources = _save_explicit_command(
                 http_request,
                 tenant_id,
-                tenant.user_id,
+                memory_principal(tenant),
                 question,
                 request.thread_id,
                 incognito=request.incognito,
             )
         captured_memories: list[MemorySource] = []
         recall_fn = _recall_fn_for(
-            http_request, tenant_id, tenant.user_id, read_mem, captured_memories
+            http_request, tenant_id, memory_principal(tenant), read_mem, captured_memories
         )
         answer_language = _auto_answer_language(request, question)
         structured = (
@@ -1247,7 +1250,7 @@ def chat_stream(
                         _schedule_learning(
                             http_request,
                             tenant_id,
-                            tenant.user_id,
+                            memory_principal(tenant),
                             question,
                             answer_text,
                             request.thread_id,

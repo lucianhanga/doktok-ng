@@ -104,6 +104,16 @@ levers:
   (`POST /api/v1/admin/users/{id}/deactivate`, or the Admin tab). Enforcement is in the request
   path, not at login: the user's session JWTs **and** API tokens stop working on their next
   request, regardless of TTL. Self-deactivation is blocked so an admin cannot lock themselves out.
+  Stored long-term memories are **preserved** on deactivation and restored on reactivate.
+- **Personal memory isolation & purge (#1255)**: memories are scoped to `scope_user_id` derived from
+  the caller principal (`user_id` for named users incl. user-bound tokens, `token:<token_id>` for
+  user-less DB tokens, `tenant_id` only for static operator tokens). Cross-user read/update/delete
+  returns 404, and admins cannot read another user's memory text through any endpoint. To retire a
+  user's memories explicitly, an admin runs `DELETE /api/v1/admin/users/{id}/memories` (Admin tab →
+  **Purge memories**, with confirm): it deletes only that user's personal scope pool (plus its
+  memory history/session rows), returns `{"deleted": n}` without reading text, and writes a
+  `chat.memory_deleted` audit event with actor, target user id and count only. Users self-clear with
+  `DELETE /api/v1/chat/memories` (Memory tab → **Forget everything**).
 - **Revoke one DB API token**: `DELETE /api/v1/admin/tokens/{id}` (or the Admin tab) - effective
   immediately, no restart. Only a token's sha256 is stored; the plaintext is shown exactly once at
   issue time.

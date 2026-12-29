@@ -624,6 +624,9 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     # Self-scoped personal chat memory (#997): any authenticated user manages ONLY their own
     # memories, so no editor write-guard (same trust model as user preferences).
     app.include_router(memory_router.router)
+    app.include_router(
+        memory_router.admin_router, prefix="/api/v1", dependencies=[Depends(require_admin)]
+    )
     app.include_router(ingestion.router, dependencies=editor_writes)
     app.include_router(documents.router, dependencies=editor_writes)
     app.include_router(audit.router, dependencies=editor_writes)

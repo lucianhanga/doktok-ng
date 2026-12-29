@@ -129,8 +129,8 @@ def test_memory_management_endpoints() -> None:
         llm_factory=_DummyLLM,
         embedder=_DummyEmbedder(),
     )
-    svc.add_explicit("tenant-a", None, "Rent is 900 EUR")
-    svc.add_explicit("tenant-a", None, "Insured by Allianz")
+    svc.add_explicit("tenant-a", "tenant-a", "Rent is 900 EUR")
+    svc.add_explicit("tenant-a", "tenant-a", "Insured by Allianz")
 
     _ANSWERER_HOLDER["ans"] = FakeRagAnswerer()
     registry = build_registry()

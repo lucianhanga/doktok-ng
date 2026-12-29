@@ -172,6 +172,22 @@ test("deletes one memory and forgets all with confirmation", async () => {
   expect(confirmSpy).toHaveBeenCalled();
 });
 
+test("self-service clear all cancel keeps memories and makes no DELETE call", async () => {
+  const calls = makeStub([M1, { ...M1, id: "m2", text: "Second fact" }]);
+  const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<MemoryPanel />);
+  await waitFor(() => expect(screen.getByText("Prefers answers in German")).toBeInTheDocument());
+
+  await userEvent.click(screen.getByRole("button", { name: "Forget everything" }));
+  expect(confirmSpy).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Prefers answers in German")).toBeInTheDocument();
+  expect(screen.getByText("Second fact")).toBeInTheDocument();
+  expect(
+    calls.some((c) => c.method === "DELETE" && c.url.endsWith("/api/v1/chat/memories")),
+  ).toBe(false);
+  confirmSpy.mockRestore();
+});
+
 test("shows memory search/category filter and background status error banner", async () => {
   makeStub([M1, { ...M1, id: "m2", text: "Lives in Berlin", category: "profile" }], {
     lastError: "ollama timeout",

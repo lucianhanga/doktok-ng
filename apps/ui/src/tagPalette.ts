@@ -53,8 +53,12 @@ export function tagColor(token: string): TagColor {
   return map[token] ?? map.slate;
 }
 
-/** Chip style for a tag badge (rounded pill + dot + tint), theme-aware. */
+/** Unified tag badge surface (#1290): neutral surface + neutral border; the colored dot carries hue. */
 export function tagChipStyle(token: string): CSSProperties {
-  const c = tagColor(token);
-  return { backgroundColor: c.bg, color: c.text, borderColor: c.border };
+  void token;
+  return {
+    backgroundColor: "var(--surface)",
+    color: "var(--text)",
+    borderColor: "var(--border-strong)",
+  };
 }

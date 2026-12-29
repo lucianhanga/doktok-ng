@@ -17,6 +17,8 @@ import {
 } from "./api";
 import { ActionToast } from "./ActionToast";
 import { useMediaQuery } from "./hooks";
+import { documentHealth } from "./documentsHealth";
+import { StatusMicroBadge } from "./StatusMicroBadge";
 import { type DocumentsFilterPreset } from "./documentsState";
 import { ThumbTagStack } from "./ThumbTagStack";
 import { type UiMode } from "./mode";
@@ -32,7 +34,7 @@ function tokenJaccard(a: string, b: string): number {
   return inter / (ta.size + tb.size - inter);
 }
 
-/** A tag badge: rounded pill + colored dot + low-alpha tint (#547 design, distinct from category chips). */
+/** Unified tag badge (#1290): soft-square neutral chip + colored dot. */
 export function TagChip({ name, color }: { name: string; color: string }) {
   return (
     <span className="tag-chip" style={tagChipStyle(color)}>
@@ -832,10 +834,11 @@ export function TagsPanel({
                   <ThumbTagStack
                     tags={docTags[d.id] ?? []}
                     docCounts={tagCountsById}
-                    maxOnSmall={2}
+                    maxOnSmall={3}
                     forceAll={thumbGridSize === "l"}
                     onTagClick={handleThumbTagFilter}
                   />
+                  <StatusMicroBadge label={documentHealth(d).label} tone={documentHealth(d).tone} />
                 </div>
                 <button
                   type="button"

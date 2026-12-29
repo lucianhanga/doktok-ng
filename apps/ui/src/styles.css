@@ -19133,3 +19133,24 @@ button.ov-kpi-cell:hover {
   font-size: 12px;
   padding: 12px 0;
 }
+
+/* Overview phone full-width alignment (#1317 follow-up): .app-main .app-inner otherwise keeps
+   90% width + 24px side padding on <=640px, squeezing panels to ~283px and misaligning them from
+   header and sticky bottom bar. Apply ONLY while Overview mount is visible (not on other tabs). */
+@media (max-width: 640px) {
+  .app-main:has(> .app-inner > .app-content > .app-overview-mount:not([hidden])) > .app-inner {
+    width: 100%;
+    max-width: none;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .app-main .app-overview-mount:not([hidden]) > .ov-adv-section-root,
+  .app-main .app-overview-mount:not([hidden]) > .ov-simple-panel {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .ov-adv-sticky-slot {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}

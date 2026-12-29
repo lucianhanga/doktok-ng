@@ -18406,3 +18406,65 @@ input[type="date"].dv-edit-input {
   border-color: var(--accent);
   color: var(--accent);
 }
+
+/* Judge & verdict badges (#1266): spartan pills, red revise/fail, rose live judge, green pass */
+.csl-badge-judge-live {
+  background: rgba(194, 24, 91, 0.14) !important;
+  color: #f472b6;
+  border-color: rgba(244, 114, 182, 0.6);
+  font-weight: 700;
+}
+.csl-badge-verdict-revise,
+.csl-badge-verdict-fail {
+  background: rgba(220, 38, 38, 0.18) !important;
+  color: #f87171;
+  border-color: rgba(220, 38, 38, 0.65);
+  font-weight: 700;
+}
+.csl-badge-verdict-pass {
+  background: rgba(26, 127, 55, 0.16) !important;
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.5);
+  font-weight: 700;
+}
+[data-theme="light"] .csl-badge-judge-live { color: #be185d; border-color: rgba(190, 24, 93, 0.45); }
+[data-theme="light"] .csl-badge-verdict-revise,
+[data-theme="light"] .csl-badge-verdict-fail { color: #b91c1c; border-color: rgba(185, 28, 28, 0.45); }
+[data-theme="light"] .csl-badge-verdict-pass { color: #15803d; border-color: rgba(21, 128, 61, 0.4); }
+
+.timeline-verdict-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.64rem;
+  line-height: 1.3;
+  padding: 1px 7px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.timeline-verdict-revise,
+.timeline-verdict-fail {
+  background: rgba(220, 38, 38, 0.18);
+  border-color: rgba(220, 38, 38, 0.55);
+  color: #f87171 !important;
+}
+.timeline-verdict-pass {
+  background: rgba(26, 127, 55, 0.16);
+  border-color: rgba(74, 222, 128, 0.45);
+}
+.timeline-verdict-judge-live {
+  background: rgba(194, 24, 91, 0.14);
+  border-color: rgba(244, 114, 182, 0.55);
+  color: #f472b6;
+  font-weight: 600;
+  margin-left: 0.3rem;
+}
+[data-theme="light"] .timeline-verdict-revise,
+[data-theme="light"] .timeline-verdict-fail { color: #b91c1c !important; }
+[data-theme="light"] .timeline-verdict-judge-live { color: #be185d; }
+.timeline-turn-head .timeline-verdict-pill {
+  margin-left: 0.4rem;
+  margin-right: 0.3rem;
+}
+.timeline-verdict-pass { color: #4ade80; }
+[data-theme="light"] .timeline-verdict-pass { color: #15803d; }

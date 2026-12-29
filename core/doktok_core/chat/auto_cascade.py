@@ -346,8 +346,8 @@ def _stream_agentic_stage(
         final_inner_text = fallback_text
         yield from _yield_text_tokens(final_inner_text)
         inner_grounded = False
-    if not inner_grounded:
-        inner_cits = []
+    # Keep consulted/cited agentic sources even when judge grounding fails: users must be able to
+    # open and verify sources of answers that cite [N] instead of getting an empty source list.
     s7_detail = (
         "\n".join(f"Tool/judge: {n[:140]}" for n in inner_notes[-5:])
         if inner_notes

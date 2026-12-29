@@ -36,6 +36,7 @@ import { DocumentDetail } from "./DocumentDetail";
 import { aggregateCitations } from "./DocumentsUsedBar";
 import { ChatNarrationStream } from "./ChatNarrationStream";
 import { NarrationToggleButton } from "./NarrationToggleButton";
+import { CopyAnswerButton } from "./CopyAnswerButton";
 import { ChatSpineLadder } from "./ChatSpineLadder";
 import { DocumentBucket } from "./DocumentBucket";
 import { PhoneConversationsFull } from "./PhoneConversationsFull";
@@ -664,7 +665,7 @@ export function AnswerBlock({
   const citeMap = new Map(turn.citations.map((c) => [c.index, c.document_id]));
   const citationIndices = new Set(turn.citations.map((c) => c.index));
   const isFailed = Boolean(turn.failed) && !turn.streaming;
-  const ungrounded = !turn.grounded && turn.citations.length === 0;
+  const ungrounded = !turn.grounded && turn.citations.length === 0 && turn.ranking.length === 0;
   const onCitationClick =
     onOpenDocument && citeMap.size > 0
       ? (index: number) => {
@@ -836,6 +837,11 @@ export function AnswerBlock({
               <span className="chat-caret" aria-hidden="true" />
             )}
           </div>
+          {!turn.streaming && !isFailed && turn.answer.trim().length > 0 && (
+            <div className="chat-answer-actions">
+              <CopyAnswerButton text={turn.answer} />
+            </div>
+          )}
           {isFailed && (
             <p role="alert" className="chat-turn-error status-error">
               {turn.errorMessage || "Answer failed or was interrupted"}

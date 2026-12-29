@@ -109,8 +109,42 @@ describe("ChatSpineLadder persisted Agentic steps & badges (#1192)", () => {
     expect(bodies[1].querySelectorAll(".csl-line")).toHaveLength(1);
     expect(bodies[2].textContent).toContain("SELECT * FROM documents");
     expect(container.querySelector('[data-step-id="a1"] .csl-meta')?.textContent).toContain("12 hits");
-    expect(container.querySelector('[data-step-id="a2"] .csl-meta')?.textContent).toContain("pass");
+    expect(container.querySelector('[data-step-id="a2"] [data-testid="judge-verdict-badge"]')?.textContent).toContain("pass");
     expect(container.querySelector('[data-step-id="a1"] .csl-badges')?.textContent).toContain("RAG");
     expect(container.querySelector('[data-step-id="a3"] .csl-badges')?.textContent).toContain("Tools");
+  });
+});
+
+
+describe("Judge & verdict badges (#1266)", () => {
+  test("shows Judge analyzing badge on running verification step without expanding row", () => {
+    render(
+      <ChatSpineLadder
+        streaming={true}
+        steps={[{ id: "j1", kind: "verification", label: "Checking answer against sources", status: "running" }]}
+      />,
+    );
+    expect(screen.getByTestId("judge-analyzing-badge")).toHaveTextContent("Judge analyzing");
+    expect(screen.queryByTestId("judge-verdict-badge")).toBeNull();
+  });
+
+  test("shows red revise pill and green pass pill and removes plain verdict from meta text", () => {
+    const { rerender } = render(
+      <ChatSpineLadder
+        steps={[{ id: "v1", kind: "verification", label: "Checking answer against sources", status: "done", verdict: "revise", duration_ms: 1200 }]}
+      />,
+    );
+    const rev = screen.getByTestId("judge-verdict-badge");
+    expect(rev).toHaveTextContent("revise");
+    expect(rev).toHaveClass("csl-badge-verdict-revise");
+    expect(screen.queryByTestId("judge-analyzing-badge")).toBeNull();
+    expect(document.querySelector(".csl-meta")?.textContent).not.toContain("revise");
+
+    rerender(
+      <ChatSpineLadder
+        steps={[{ id: "v2", kind: "verification", label: "Checking answer against sources", status: "done", verdict: "pass", duration_ms: 900 }]}
+      />,
+    );
+    expect(screen.getByTestId("judge-verdict-badge")).toHaveClass("csl-badge-verdict-pass");
   });
 });

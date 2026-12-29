@@ -130,8 +130,10 @@ export function ChatSpineLadder({
         const dur = step.duration_ms != null ? formatStepMs(step.duration_ms) : null;
         const tok = fmtTokensCount(step);
         const verdict = step.verdict?.trim() || null;
+        const verdictBadge = verdict && ["pass", "revise", "fail"].includes(verdict) ? verdict : null;
+        const isJudgeRunning = step.kind === "verification" && isRunning;
         const hits = step.hit_count != null ? `${step.hit_count} hits` : null;
-        const metaText = [verdict, dur, tok, hits].filter(Boolean).join(" · ");
+        const metaText = [dur, tok, hits].filter(Boolean).join(" · ");
         const badges = stepSourceBadges(step);
 
         return (
@@ -146,8 +148,8 @@ export function ChatSpineLadder({
                 <span className="csl-chev" aria-hidden="true">{isOpen ? "▾" : "▸"}</span>
                 <span className="csl-title">{`${idx + 1}. ${step.label}`}</span>
               </button>
-              {badges.length > 0 && (
-                <span className="csl-badges" aria-label="Sources used in step">
+              {(badges.length > 0 || isJudgeRunning || verdictBadge) && (
+                <span className="csl-badges" aria-label="Sources and verification in step">
                   {badges.map((kind) => {
                     const meta = STEP_BADGE_META[kind];
                     return (
@@ -160,6 +162,19 @@ export function ChatSpineLadder({
                       </span>
                     );
                   })}
+                  {isJudgeRunning && (
+                    <span className="src-badge csl-badge csl-badge-judge-live" data-testid="judge-analyzing-badge">
+                      Judge analyzing
+                    </span>
+                  )}
+                  {verdictBadge && (
+                    <span
+                      className={`src-badge csl-badge csl-badge-verdict-${verdictBadge}`}
+                      data-testid="judge-verdict-badge"
+                    >
+                      {verdictBadge}
+                    </span>
+                  )}
                 </span>
               )}
               <span className="csl-meta muted">

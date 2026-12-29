@@ -1,0 +1,37 @@
+.chat-answer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+
+.copy-answer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.copy-answer-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.copy-answer-btn.is-copied {
+  border-color: rgba(26, 127, 55, 0.55);
+  color: #4ade80;
+}
+
+[data-theme="light"] .copy-answer-btn.is-copied {
+  color: #15803d;
+}

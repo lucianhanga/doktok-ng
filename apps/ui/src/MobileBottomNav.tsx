@@ -13,6 +13,7 @@ export type SectionId =
   | "documents"
   | "graph"
   | "memory"
+  | "tags"
   | "insights"
   | "chat"
   | "activity"
@@ -32,6 +33,7 @@ const MAIN_ITEMS: { id: SectionId; label: string }[] = [
 
 const MORE_ITEMS: { id: SectionId; label: string }[] = [
   { id: "favorites", label: "Favorites" },
+  { id: "tags", label: "Tags" },
   { id: "graph", label: "Knowledge Graph" },
   { id: "memory", label: "Memory" },
   { id: "insights", label: "Insights" },
@@ -83,6 +85,13 @@ function NavIcon({ id }: { id: SectionId | "more" }) {
       return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
           <polygon points="12 3 14.8 8.6 21 9.5 16.5 13.9 17.6 20.1 12 17.1 6.4 20.1 7.5 13.9 3 9.5 9.2 8.6 12 3" />
+        </svg>
+      );
+    case "tags":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M20.6 13.4 12.8 5.6A2 2 0 0 0 11.4 5H5a1 1 0 0 0-1 1v6.4a2 2 0 0 0 .6 1.4l7.8 7.8a2 2 0 0 0 2.8 0l5.4-5.4a2 2 0 0 0 0-2.8z" />
+          <circle cx="8" cy="8" r="1.3" />
         </svg>
       );
     case "memory":

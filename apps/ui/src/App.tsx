@@ -7,6 +7,7 @@ import { ConversationalSearchPanel } from "./ConversationalSearchPanel";
 import { DocumentDetail } from "./DocumentDetail";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { FavoritesPanel } from "./FavoritesPanel";
+import { TagsPanel } from "./TagsPanel";
 import { GlobalDropOverlay } from "./GlobalDropOverlay";
 import { HistoryPanel } from "./HistoryPanel";
 import { InsightsPanel } from "./InsightsPanel";
@@ -65,7 +66,7 @@ function BackendDot() {
   );
 }
 
-type View = "overview" | "documents" | "chat" | "graph" | "memory" | "insights" | "activity" | "settings" | "admin" | "favorites" | "history" | "search";
+type View = "overview" | "documents" | "chat" | "graph" | "memory" | "tags" | "insights" | "activity" | "settings" | "admin" | "favorites" | "history" | "search";
 
 const TABS: { id: View; label: string }[] = [
   { id: "overview", label: "Overview" },
@@ -73,6 +74,7 @@ const TABS: { id: View; label: string }[] = [
   { id: "chat", label: "Chat" },
   { id: "graph", label: "Knowledge Graph" },
   { id: "memory", label: "Memory" },
+  { id: "tags", label: "Tags" },
   { id: "insights", label: "Insights" },
   { id: "activity", label: "Activity" },
   { id: "settings", label: "Settings" },
@@ -91,8 +93,9 @@ function viewFromHash(): View {
   return TAB_IDS.has(first) ? (first as View) : "overview";
 }
 
-/** Redirect pre-#1054 hashes (#/insights/graph, /memory, /duplicates, /family) to top-level routes. */
+/** Redirect legacy Insights sub-routes to top-level main-menu routes. */
 const LEGACY_HASH_REDIRECTS: Record<string, string> = {
+  "#/insights/tags": "#/tags",
   "#/insights/graph": "#/graph",
   "#/insights/duplicates": "#/graph/duplicates",
   "#/insights/family": "#/graph/family",
@@ -387,6 +390,11 @@ export default function App() {
             {view === "memory" && (
               <div className="panel insights-page">
                 <MemoryPanel mode={uiMode} />
+              </div>
+            )}
+            {view === "tags" && (
+              <div className="panel insights-page">
+                <TagsPanel />
               </div>
             )}
             {view === "insights" && (

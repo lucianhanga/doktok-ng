@@ -1,130 +1,17 @@
-"""Manual vehicle-to-person link helpers and InMemory KG behavior (#1156)."""
+"""Document re-extract duplicate guard and error-reset regression tests."""
 
 from __future__ import annotations
 
-import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
 from doktok_contracts.errors import DuplicateActiveDocumentError
-from doktok_contracts.schemas import Document, DocumentEntity, DocumentStatus, EntityType
+from doktok_contracts.schemas import Document, DocumentStatus
 from doktok_core.documents.inmemory import InMemoryDocumentRepository
-from doktok_core.entities.inmemory import InMemoryEntityRepository
 from doktok_core.extraction.service import ExtractionResult
 from doktok_core.ingestion.extract_stage import ExtractStage
 from doktok_core.ingestion.layout import FilesystemLayout
-from doktok_core.knowledge_graph.inmemory import InMemoryKnowledgeGraphRepository
-from doktok_core.knowledge_graph.manual_links import (
-    MANUAL_DOC_PREDICATES,
-    normalize_plate_display,
-    plate_alias_keys,
-    plate_alias_variants,
-)
-from doktok_core.knowledge_graph.predicates import ALLOWED_PREDICATES, PREDICATE_TYPE_PAIRS
-from doktok_core.knowledge_graph.resolve import KG_NODE_TYPES
-from doktok_core.knowledge_graph.retrieval import DefaultGraphRetriever
 from doktok_storage_filesystem import LocalFileStorage
-
-
-def test_vehicle_entity_in_kg_node_types_and_manual_predicates_curated() -> None:
-    assert "VEHICLE" in KG_NODE_TYPES
-    assert MANUAL_DOC_PREDICATES == {"OWNS": "owns", "USES": "uses"}
-    assert "OWNS" not in PREDICATE_TYPE_PAIRS and "OWNS" not in ALLOWED_PREDICATES
-    assert "USES" not in PREDICATE_TYPE_PAIRS and "USES" not in ALLOWED_PREDICATES
-
-
-def test_normalize_plate_display() -> None:
-    assert normalize_plate_display("m-dh2008e") == "M DH 2008 E"
-    assert normalize_plate_display("  M   DH2008E ") == "M DH 2008 E"
-    assert normalize_plate_display("MDH2008E") == "MDH 2008 E"
-
-
-def test_plate_alias_variants_cover_spacing_hyphen_and_no_e_forms() -> None:
-    variants = plate_alias_variants("M DH 2008 E")
-    for expected in (
-        "M DH 2008 E",
-        "M DH 2008E",
-        "M DH2008 E",
-        "M DH2008E",
-        "MDH2008E",
-        "M-DH2008E",
-        "M-DH 2008 E",
-        "M DH 2008",
-        "MDH2008",
-    ):
-        assert expected in variants, (expected, variants)
-    assert len(variants) == len(set(variants))
-    keys = plate_alias_keys("M DH 2008 E")
-    assert "m dh2008e" in keys and "mdh2008e" in keys
-
-
-def test_inmemory_manual_link_lifecycle_and_survival() -> None:
-    kg = InMemoryKnowledgeGraphRepository()
-    link = kg.create_manual_doc_link(
-        "t1",
-        "d1",
-        person_label="Lucian Hanga",
-        plate="M-DH2008E",
-        vehicle_label="BMW i4",
-        predicate="owns",
-    )
-    assert link.predicate == "OWNS" and link.predicate_label == "owns"
-    assert link.plate == "M DH 2008 E" and link.vehicle_label == "BMW i4 · M DH 2008 E"
-    again = kg.create_manual_doc_link(
-        "t1",
-        "d1",
-        person_label="Lucian Hanga",
-        plate="M DH2008E",
-        predicate="OWNS",
-    )
-    assert again.id == link.id
-    assert len(kg.list_manual_doc_links("t1", "d1")) == 1
-    assert kg.list_manual_doc_links("t2", "d1") == []
-
-    rel = kg.relations_for_document("t1", "d1")
-    assert {e.entity_type for e in rel.entities} == {"PERSON", "VEHICLE"}
-
-    kg.replace_mentions_for_document("t1", "d1", [])
-    kg.replace_edges_for_document("t1", "d1", [], [])
-    assert len(kg.list_manual_doc_links("t1", "d1")) == 1
-
-    retriever = DefaultGraphRetriever(kg)
-    out = retriever.retrieve("t1", "Which car has plate MDH2008E?")
-    assert any(t.predicate == "OWNS" for t in out.triples)
-
-    assert kg.delete_manual_doc_link("t1", "d1", link.id) is True
-    assert kg.delete_manual_doc_link("t1", "d1", link.id) is False
-    assert kg.list_manual_doc_links("t1", "d1") == []
-    assert kg.edge_count("t1") == 0
-
-
-def test_inmemory_entity_repo_preserves_manual_rows() -> None:
-    ents = InMemoryEntityRepository()
-    auto = DocumentEntity(
-        id=uuid.uuid4().hex,
-        tenant_id="t1",
-        document_id="d1",
-        version_id="v1",
-        entity_text="x",
-        entity_type=EntityType.PERSON,
-        normalized_value="x",
-    )
-    manual = DocumentEntity(
-        id=uuid.uuid4().hex,
-        tenant_id="t1",
-        document_id="d1",
-        version_id="v1",
-        entity_text="M DH 2008 E",
-        entity_type=EntityType.VEHICLE,
-        normalized_value="m dh 2008 e",
-        metadata={"origin": "manual", "manual_link_id": "l1"},
-    )
-    ents.add_entities([auto, manual])
-    ents.delete_for_document("t1", "d1")
-    assert [e.id for e in ents.entities] == [manual.id]
-    ents.add_entities([auto])
-    ents.delete_for_document_types("t1", "d1", ["VEHICLE", "PERSON"])
-    assert [e.id for e in ents.entities] == [manual.id]
 
 
 def test_extract_stage_inplace_duplicate_fails_without_deleting(tmp_path: Path) -> None:

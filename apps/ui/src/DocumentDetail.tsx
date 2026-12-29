@@ -46,7 +46,6 @@ import { AuthImg } from "./AuthImg";
 import { downloadFile, openInNewTab } from "./authMedia";
 import { isDocumentStarred, subscribeBucketPrefs, toggleDocumentFavorite } from "./chatBucketPrefs";
 import { DocumentActivityTimeline } from "./DocumentActivityTimeline";
-import { DocumentKgLinksPanel } from "./DocumentKgLinksPanel";
 import { DocumentPreviewModal, hasNormalizedPdf } from "./DocumentPreviewModal";
 import { useBackLayer } from "./backLayers";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";
@@ -961,7 +960,7 @@ export function DocumentDetail({
   const [inlineBoxes, setInlineBoxes] = useState(false);
   const [inlineImgFailed, setInlineImgFailed] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
-  const [infoAcc, setInfoAcc] = useState({ kg: true, sim: false, pipeline: false });
+  const [infoAcc, setInfoAcc] = useState({ sim: false, pipeline: false });
   const [moreOpen, setMoreOpen] = useState(false);
   const moreWrapRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
@@ -1006,7 +1005,7 @@ export function DocumentDetail({
     setInlineBoxes(false);
     setInlineImgFailed(false);
     setPreviewExpanded(false);
-    setInfoAcc({ kg: true, sim: false, pipeline: false });
+    setInfoAcc({ sim: false, pipeline: false });
     setMoreOpen(false);
     setLayoutPages([]);
     setRenaming(false);
@@ -1435,7 +1434,7 @@ export function DocumentDetail({
     );
   }
 
-  function toggleAcc(key: "kg" | "sim" | "pipeline") {
+  function toggleAcc(key: "sim" | "pipeline") {
     setInfoAcc((cur) => ({ ...cur, [key]: !cur[key] }));
   }
 
@@ -2325,25 +2324,6 @@ export function DocumentDetail({
         </dl>
 
         <div className="dv-acc-list">
-          <div className="dv-acc-item">
-            <button
-              type="button"
-              className="dv-acc-head"
-              aria-expanded={infoAcc.kg}
-              onClick={() => toggleAcc("kg")}
-            >
-              <span>Knowledge links</span>
-              <span className="dv-acc-chev muted" aria-hidden="true">
-                {infoAcc.kg ? "▾" : "›"}
-              </span>
-            </button>
-            {infoAcc.kg && (
-              <div className="dv-acc-body">
-                <DocumentKgLinksPanel documentId={id} canWrite={canWrite} />
-              </div>
-            )}
-          </div>
-
           {similar !== null && similar.length > 0 && (
             <div className="dv-acc-item">
               <button
@@ -2400,11 +2380,6 @@ export function DocumentDetail({
         return (
           <div className="dv-content-panel">
             {renderTextBlock()}
-            {doc && (
-              <div className="dv-phone-kg">
-                <DocumentKgLinksPanel documentId={id} canWrite={canWrite} />
-              </div>
-            )}
             {similar !== null && similar.length > 0 && (
               <section className="dv-sim-section" aria-label="Similar documents">
                 <h3 className="dv-sect-h">Similar documents</h3>

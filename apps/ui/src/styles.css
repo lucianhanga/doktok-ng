@@ -17087,73 +17087,6 @@ button.ov-warn-line:hover {
   gap: 4px;
 }
 
-/* Document knowledge links (#1156): thin native grid/rows on app tokens only. */
-.doc-kg-link-form {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem 0.75rem;
-  margin-bottom: 0.75rem;
-}
-.doc-kg-link-field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  min-width: 0;
-}
-.doc-kg-link-field input,
-.doc-kg-link-field select {
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-}
-.doc-kg-link-field .kg-fam-focus-chips {
-  margin: 0;
-}
-.doc-kg-link-form-actions {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-.doc-kg-link-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-}
-.doc-kg-link-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.4rem 0.75rem;
-}
-.doc-kg-link-summary {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.doc-kg-links .kg-merge-btn {
-  min-height: 36px;
-}
-.doc-kg-link-form .kg-fam-focus-suggest-item {
-  min-height: 36px;
-}
-@media (max-width: 640px) {
-  .doc-kg-link-form {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-@media (pointer: coarse) {
-  .doc-kg-links .kg-merge-btn,
-  .doc-kg-link-form .kg-fam-focus-suggest-item,
-  .doc-kg-link-form select {
-    min-height: 44px;
-  }
-}
-
 /* ================= Document view rework (#1095 #1096 #1097): Phone A / Laptop C ================= */
 .dv-root {
   --dv-orange: #e8893a;
@@ -18029,11 +17962,6 @@ input[type="date"].dv-edit-input {
 .dv-acc-body {
   padding: 2px 0 10px;
   min-width: 0;
-}
-.dv-acc-body .entity-group.doc-kg-links {
-  margin-top: 0;
-  border: 0;
-  padding: 0;
 }
 .dv-simple-hint {
   font-size: 11.5px;

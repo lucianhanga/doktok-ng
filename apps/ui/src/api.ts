@@ -2023,58 +2023,6 @@ export function deleteDocumentNote(id: string, noteId: string): Promise<void> {
   );
 }
 
-/** A manual person-to-vehicle link attached to a document (#1156). */
-export interface DocumentKgLink {
-  id: string;
-  document_id: string;
-  person_id: string;
-  person_label: string;
-  vehicle_id: string;
-  vehicle_label: string;
-  plate: string;
-  vin?: string | null;
-  predicate: string;
-  predicate_label: string;
-}
-
-export interface AddDocumentKgLinkInput {
-  person_id?: string | null;
-  person_label?: string | null;
-  vehicle_id?: string | null;
-  plate?: string | null;
-  vehicle_label?: string | null;
-  vin?: string | null;
-  predicate: "OWNS" | "USES";
-}
-
-export function fetchDocumentKgLinks(
-  documentId: string,
-  signal?: AbortSignal,
-): Promise<DocumentKgLink[]> {
-  return getJson<DocumentKgLink[]>(
-    `/api/v1/documents/${encodeURIComponent(documentId)}/kg-links`,
-    signal,
-  );
-}
-
-export function addDocumentKgLink(
-  documentId: string,
-  body: AddDocumentKgLinkInput,
-): Promise<DocumentKgLink> {
-  return sendJson<DocumentKgLink>(
-    `/api/v1/documents/${encodeURIComponent(documentId)}/kg-links`,
-    "POST",
-    body,
-  );
-}
-
-export function removeDocumentKgLink(documentId: string, linkId: string): Promise<void> {
-  return sendJson<void>(
-    `/api/v1/documents/${encodeURIComponent(documentId)}/kg-links/${encodeURIComponent(linkId)}`,
-    "DELETE",
-  );
-}
-
 /** Delete a document and its files. */
 export async function deleteDocument(id: string): Promise<void> {
   const response = await fetch(`/api/v1/documents/${encodeURIComponent(id)}`, { method: "DELETE" });

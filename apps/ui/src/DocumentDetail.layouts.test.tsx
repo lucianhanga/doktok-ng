@@ -124,7 +124,6 @@ function setupDocView({
         );
       }
       if (url.endsWith("/relations")) return new Response('{"entities":[],"relations":[]}', { status: 200 });
-      if (url.endsWith("/kg-links")) return new Response("[]", { status: 200 });
       if (url.endsWith("/notes")) return new Response("[]", { status: 200 });
       if (url.includes("/records")) {
         return new Response(JSON.stringify({ items: [], total: 0, next_offset: null }), { status: 200 });
@@ -281,13 +280,12 @@ describe("Phone Option A (#1097)", () => {
     expect(screen.getByRole("button", { name: "Re-OCR enhanced" })).toBeInTheDocument();
   });
 
-  test("Content tab keeps KG links, similar documents and Entities keeps KG footprint", async () => {
+  test("Content tab shows similar documents on phone", async () => {
     const onOpen = vi.fn();
     setupDocView({ phone: true });
     render(<DocumentDetail id="d1" mode="simple" onClose={() => {}} onOpenDocument={onOpen} />);
     await screen.findByText("ZULASSUNGSBESCHEINIGUNG TEIL II excerpt");
 
-    expect(await screen.findByRole("heading", { name: "Knowledge links" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: /Anmeldung VW Golf/ }));
     expect(onOpen).toHaveBeenCalledWith("d2");
   });
@@ -323,12 +321,9 @@ describe("Laptop Option C (#1097)", () => {
     expect(screen.getByRole("tab", { name: /Records \(2\)/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Activity" })).toBeInTheDocument();
 
-    // Info ledger & Knowledge links / Similar documents / Pipeline accordions.
+    // Info ledger & Similar documents / Pipeline accordions.
     expect(screen.getByText("Source file")).toBeInTheDocument();
     expect(screen.getByText("zulassung.pdf")).toBeInTheDocument();
-    const kgHead = screen.getByRole("button", { name: /Knowledge links/ });
-    expect(kgHead).toHaveAttribute("aria-expanded", "true");
-    expect(await screen.findByRole("heading", { name: "Knowledge links" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Similar documents/ }));
     expect(await screen.findByRole("button", { name: "Anmeldung VW Golf" })).toBeInTheDocument();

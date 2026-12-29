@@ -242,8 +242,6 @@ function mockDetail(
         return new Response(JSON.stringify(similar), { status: 200 });
       if (url.endsWith("/relations"))
         return new Response(JSON.stringify(relations), { status: 200 });
-      if (url.endsWith("/kg-links"))
-        return new Response("[]", { status: 200 });
       if (url.endsWith("/detail")) return new Response(JSON.stringify(detail), { status: 200 });
       if (url.includes("/records"))
         return new Response(JSON.stringify(recordsPage), { status: 200 });
@@ -303,7 +301,7 @@ async function openPipelineAccordion() {
 
 async function openEntitiesTab(name: RegExp) {
   fireEvent.click(screen.getByRole("tab", { name }));
-  await screen.findByText("No knowledge links yet.");
+  await screen.findByRole("heading", { name: "Named entities" });
 }
 
 test("entities tab shows a summary and loads the full list on demand", async () => {
@@ -1050,17 +1048,11 @@ test("a viewer reads notes but gets no composer (#736)", async () => {
   expect(screen.queryByLabelText("New note")).not.toBeInTheDocument();
 });
 
-test("Entities tab shows Knowledge links panel and Notes tab shows indexed hint (#1156, #1155)", async () => {
+test("Notes tab shows indexed hint (#1155)", async () => {
   mockDetail();
   setSession("tok", { id: "u1", email: "e@x.com", role: "editor", tenant_id: "t1" });
   render(<DocumentDetail id="d1" onClose={() => {}} />);
   await waitFor(() => expect(screen.getByText("the excerpt text")).toBeInTheDocument());
-
-  expect(await screen.findByRole("heading", { name: "Knowledge links" })).toBeInTheDocument();
-  expect(screen.getByLabelText("Link person")).toBeInTheDocument();
-  await waitFor(() =>
-    expect(screen.queryByText(/Loading knowledge links/)).not.toBeInTheDocument(),
-  );
 
   openNotesTab();
   expect(

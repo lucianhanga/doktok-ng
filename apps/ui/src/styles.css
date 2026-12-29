@@ -18475,3 +18475,110 @@ input[type="date"].dv-edit-input {
 [data-theme="light"] .csl-badge-corpus { color: #0f766e; border-color: rgba(15, 118, 110, 0.4); }
 [data-theme="light"] .csl-badge-agent { color: #c2410c; border-color: rgba(194, 65, 12, 0.4); }
 [data-theme="light"] .csl-badge-judge { color: #1d4ed8; border-color: rgba(29, 78, 216, 0.4); }
+
+/* Tags management workbench — Option A (#1105): rail + docs pane, phone drill-in */
+.tsp-panel { max-width: 1200px; }
+.tsp-small { font-size: 0.8rem; }
+.tsp-btn {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  padding: 0.3rem 0.65rem; min-height: 32px;
+  border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--surface-2); color: var(--text); font-size: 0.84rem; cursor: pointer;
+}
+.tsp-btn:hover { background: var(--hover-fill); }
+.tsp-btn.tsp-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); font-weight: 600; }
+.tsp-ghost {
+  border: none; background: none; color: var(--muted); cursor: pointer;
+  font-size: 0.8rem; padding: 0.2rem 0.4rem; min-height: 28px;
+}
+.tsp-ghost:hover { color: var(--text); }
+.tsp-input, .tsp-select {
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 6px;
+  padding: 0.35rem 0.55rem; font-size: 0.84rem; min-height: 32px; box-sizing: border-box;
+}
+.tsp-input:focus, .tsp-select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+.tsp-input { width: 100%; min-width: 0; }
+.tsp-select { width: 100%; }
+.tsp-split { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 0.85rem; margin-top: 0.65rem; align-items: start; }
+.tsp-rail {
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+  padding: 0.5rem; min-width: 0;
+}
+.tsp-rail-controls { display: flex; flex-direction: column; gap: 0.4rem; margin-bottom: 0.4rem; }
+.tsp-rail-top { display: flex; gap: 0.35rem; align-items: center; }
+.tsp-rail-top .tsp-input { flex: 1; }
+.tsp-tag-rows, .tsp-drill-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 460px; overflow-y: auto; }
+.tsp-drill-list { max-height: none; }
+.tsp-tag-btn, .tsp-drill-row {
+  width: 100%; display: flex; align-items: center; gap: 0.45rem; text-align: left;
+  padding: 0.35rem 0.5rem; min-height: 34px; border: 1px solid transparent; border-radius: 6px;
+  background: none; color: var(--text); font-size: 0.86rem; cursor: pointer; min-width: 0;
+}
+.tsp-tag-btn:hover, .tsp-drill-row:hover { background: var(--hover-fill); }
+.tsp-tag-btn.selected { background: var(--selected-fill); border-color: var(--accent); }
+.tsp-tag-btn .tag-dot, .tsp-drill-row .tag-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+.tsp-count {
+  font-size: 0.72rem; color: var(--muted); background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 999px; padding: 0 0.42rem; flex-shrink: 0;
+}
+.tsp-drill-row .tsp-count { font-size: 0.75rem; }
+.tsp-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grow { flex: 1; min-width: 0; }
+.tsp-rail-bulk { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; margin-top: 0.5rem; padding-top: 0.45rem; border-top: 1px solid var(--border); }
+.tsp-pane { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 0.7rem; min-width: 0; }
+.tsp-sel-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; margin-bottom: 0.55rem; }
+.tsp-chip-remove { display: inline-flex; align-items: center; gap: 0.15rem; }
+.tsp-x { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 0.95rem; padding: 0 0.25rem; }
+.tsp-x:hover { color: var(--danger); }
+.tsp-actions-inline { display: inline-flex; flex-wrap: wrap; gap: 0.3rem; margin-left: 0.3rem; }
+.tsp-actions-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.35rem 0; }
+.tsp-workbench-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.4rem; }
+.tsp-doc-toolbar { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-bottom: 0.5rem; }
+.tsp-seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; }
+.tsp-seg button {
+  border: none; background: var(--surface); color: var(--text);
+  padding: 0.28rem 0.6rem; font-size: 0.8rem; min-height: 30px; cursor: pointer;
+}
+.tsp-seg button.active { background: var(--accent); color: var(--accent-contrast); font-weight: 600; }
+.tsp-doc-list { list-style: none; margin: 0; padding: 0; }
+.tsp-doc-row { display: flex; align-items: center; gap: 0.55rem; padding: 0.4rem 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.tsp-doc-row:last-child { border-bottom: none; }
+.tsp-thumb-btn { border: none; background: none; padding: 0; cursor: pointer; flex-shrink: 0; }
+.tsp-thumb { width: 34px; height: 44px; object-fit: cover; background: #fff; border: 1px solid var(--border-strong); border-radius: 3px; display: block; }
+.tsp-thumb-fallback { width: 34px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border-strong); border-radius: 3px; color: var(--muted); background: var(--surface-2); }
+.tsp-doc-meta { flex: 1; min-width: 0; }
+.tsp-link-title { border: none; background: none; color: var(--text); font-weight: 600; font-size: 0.86rem; padding: 0; text-align: left; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.tsp-link-title:hover { color: var(--accent); }
+.tsp-thumb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 0.6rem; }
+.tsp-tile { display: flex; flex-direction: column; gap: 0.3rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); padding: 0.35rem; cursor: pointer; color: var(--text); text-align: left; min-width: 0; }
+.tsp-tile:hover { border-color: var(--accent); }
+.tsp-tile-img { display: flex; align-items: center; justify-content: center; background: var(--surface); border-radius: 4px; padding: 0.3rem; }
+.tsp-tile-img .tsp-thumb, .tsp-tile-img .tsp-thumb-fallback { width: 100%; height: auto; aspect-ratio: 3 / 4; }
+.tsp-load-more { display: flex; justify-content: center; margin-top: 0.6rem; }
+.tsp-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.35rem 0.5rem; margin-bottom: 0.4rem; border: 1px solid var(--accent); border-radius: 6px; background: var(--selected-fill); font-size: 0.8rem; }
+.tsp-placeholder { padding: 1.5rem 0.5rem; text-align: center; }
+.tsp-editor { max-width: none; margin: 0.4rem 0 0.5rem; padding: 0.6rem; }
+.tsp-editor label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.8rem; color: var(--muted); }
+.tsp-editor input[type="text"], .tsp-editor input:not([type]) { border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface); color: var(--text); padding: 0.32rem 0.5rem; font-size: 0.84rem; }
+.tsp-dialog-card { border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-2); padding: 0.7rem; margin: 0.5rem 0; }
+.tsp-row-between { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.4rem; }
+.tsp-assign-list { list-style: none; padding: 0; margin: 0.4rem 0; max-height: 230px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
+.tsp-assign-list li { padding: 0.2rem 0.4rem; border-bottom: 1px solid var(--border); }
+.tsp-assign-list li:last-child { border-bottom: none; }
+.tsp-assign-list label { display: flex; align-items: center; gap: 0.45rem; font-size: 0.8rem; cursor: pointer; min-width: 0; }
+.tiny { font-size: 0.75rem; }
+.small { font-size: 0.84rem; }
+
+@media (max-width: 640px) {
+  .tsp-split { grid-template-columns: minmax(0, 1fr); }
+  .tsp-pane { padding: 0.5rem; }
+  .tsp-tag-rows { max-height: 200px; }
+  .tsp-doc-row { flex-wrap: wrap; }
+  .tsp-doc-row .tsp-btn { margin-left: auto; }
+  .tsp-thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.45rem; }
+}
+@media (pointer: coarse) {
+  .tsp-btn, .tsp-input, .tsp-select { min-height: 40px; }
+  .tsp-tag-btn, .tsp-drill-row { min-height: 44px; }
+}

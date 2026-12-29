@@ -42,6 +42,8 @@ export interface DocumentsFilterPreset {
   needsAttention?: boolean;
   category?: string;
   statuses?: string[];
+  tags?: string[];
+  tagMatch?: TokenMatch;
 }
 
 /** Apply an external deep-link filter (e.g. Overview Failed / Needs attention tiles): resets
@@ -58,8 +60,8 @@ export function applyDocumentsPreset(
     categories: preset.category ? [preset.category] : [],
     needsAttention: Boolean(preset.needsAttention),
     unidentifiable: false,
-    tags: [],
-    tagMatch: "all",
+    tags: preset.tags ? [...preset.tags] : [],
+    tagMatch: preset.tags && preset.tags.length > 0 ? (preset.tagMatch ?? "any") : "all",
     tokens: [],
     tokenMatch: "all",
   };

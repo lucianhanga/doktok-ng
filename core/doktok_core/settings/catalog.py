@@ -11,6 +11,11 @@ from doktok_contracts.schemas import ModelCatalog, ModelOption
 
 REASONING_LEVELS = ["off", "low", "medium", "high"]
 
+# gpt-6-luna: official 1,050,000-token window and 128,000 max output. Prompts above 272K input
+# tokens are billed at 2x input/cache and 1.5x output, so 256k (contexts[0]) is the sweet spot:
+# 2x the old 128k default yet safely below the 272K pricing cliff with room to spare.
+GPT_6_LUNA_CONTEXTS = [256000, 128000, 200000, 512000, 900000]
+
 MODEL_CATALOG = ModelCatalog(
     pipeline=[
         ModelOption(
@@ -24,7 +29,7 @@ MODEL_CATALOG = ModelCatalog(
             provider="openai",
             model="gpt-6-luna",
             label="OpenAI gpt-6-luna - cheapest latest-tier remote",
-            contexts=[128000],
+            contexts=GPT_6_LUNA_CONTEXTS,
             supports_reasoning=True,
         ),
         ModelOption(
@@ -47,7 +52,7 @@ MODEL_CATALOG = ModelCatalog(
             provider="openai",
             model="gpt-6-luna",
             label="OpenAI gpt-6-luna - cheapest latest-tier remote",
-            contexts=[128000],
+            contexts=GPT_6_LUNA_CONTEXTS,
             supports_reasoning=True,
         ),
         ModelOption(
@@ -65,14 +70,14 @@ MODEL_CATALOG = ModelCatalog(
             provider="openai",
             model="gpt-6-luna",
             label="OpenAI gpt-6-luna - remote",
-            contexts=[128000],
+            contexts=GPT_6_LUNA_CONTEXTS,
             supports_reasoning=True,
         ),
         ModelOption(
             provider="openai",
             model="gpt-6-luna",
             label="OpenAI gpt-6-luna - remote",
-            contexts=[128000],
+            contexts=GPT_6_LUNA_CONTEXTS,
             supports_reasoning=True,
         ),
         ModelOption(
@@ -96,7 +101,7 @@ MODEL_CATALOG = ModelCatalog(
             provider="openai",
             model="gpt-6-luna",
             label="OpenAI gpt-6-luna - remote",
-            contexts=[128000],
+            contexts=GPT_6_LUNA_CONTEXTS,
             supports_reasoning=True,
         ),
     ],
@@ -113,7 +118,7 @@ MODEL_CATALOG = ModelCatalog(
             provider="openai",
             model="gpt-6-luna",
             label="OpenAI gpt-6-luna - remote (recommended)",
-            contexts=[128000],
+            contexts=GPT_6_LUNA_CONTEXTS,
             supports_reasoning=True,
         ),
     ],

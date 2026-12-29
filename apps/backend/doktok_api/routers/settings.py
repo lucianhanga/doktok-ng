@@ -229,8 +229,12 @@ def _response(
     )
     env_defaults = env_default_ai_settings(settings)
     # The tenant's default layer (#721): console-global saved settings over env, WITHOUT the
-    # tenant's override - the per-purpose "Use default" target.
-    tenant_defaults = (repo.get_ai_settings() if repo.has_ai_settings() else None) or env_defaults
+    # tenant's override - the per-purpose "Use default" target. Keep legacy rows saved before the
+    # explicit `quick` field in sync with effective_ai_settings (quick inherits rag when unset).
+    global_saved = repo.get_ai_settings() if repo.has_ai_settings() else None
+    tenant_defaults = global_saved or env_defaults
+    if global_saved is not None and "quick" not in global_saved.model_fields_set:
+        tenant_defaults = tenant_defaults.model_copy(update={"quick": tenant_defaults.rag})
     return AiSettingsResponse(
         **ai.model_dump(),
         openai_api_key_set=bool(repo.get_openai_api_key()),

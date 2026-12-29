@@ -76,6 +76,8 @@ const SIDEBAR_KEY = "doktok.chat.sidebarCollapsed";
 const CHAT_MODE_KEY = "doktok.chat.mode";
 const VOICE_LANG_KEY = "doktok.voice.lang";
 const VOICE_AUTOSEND_KEY = "doktok.voice.autosend";
+// End-of-dictation silence pause (#1301): 5s thinking room instead of 2s (which cut longer texts).
+const VOICE_SILENCE_AUTOSTOP_MS = 5000;
 const VOICE_ONDEVICE_KEY = "doktok.voice.ondevice";
 const VOICE_TTS_KEY = "doktok.voice.tts";
 const VOICE_HF_KEY = "doktok.voice.handsfree";
@@ -1989,7 +1991,7 @@ export function ChatPanel({
         preferOnDevice,
         continuous: true,
         autoRestart: true,
-        silenceAutoStopMs: 2000,
+        silenceAutoStopMs: VOICE_SILENCE_AUTOSTOP_MS,
         ctor: Ctor,
       },
       {

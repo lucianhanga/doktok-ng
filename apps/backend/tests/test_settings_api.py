@@ -1,4 +1,5 @@
 import os
+import time
 
 import pytest
 from doktok_api.main import create_app
@@ -606,3 +607,103 @@ def test_ocr_settings_default_follows_env_concurrency_until_saved() -> None:
     resp = client.put("/api/v1/settings/ocr", json={"ocr_concurrency": 3}, headers=AUTH)
     assert resp.status_code == 200
     assert client.get("/api/v1/settings/ocr", headers=AUTH).json()["ocr_concurrency"] == 3
+
+
+# ---------------------------------------------------------------------------
+# #1300: tenant_defaults sync (console-global over env) and gpt-6-luna context budgets
+# ---------------------------------------------------------------------------
+
+
+def test_luna_catalog_exposes_larger_contexts_with_256k_default() -> None:
+    body = _client().get("/api/v1/settings/ai/catalog", headers=AUTH).json()
+    expected = [256000, 128000, 200000, 512000, 900000]
+    for purpose in ("pipeline", "rag", "quick", "keg"):
+        luna = next(o for o in body[purpose] if o["model"] == "gpt-6-luna")
+        assert luna["contexts"] == expected
+
+
+def test_tenant_defaults_is_global_over_env_and_legacy_quick_inherits_rag() -> None:
+    from doktok_contracts.schemas import AiPurposeSettings, AiSettings
+
+    repo = InMemoryAppSettingsRepository()
+    registry = build_registry()
+    registry.register(AppSettingsRepository, repo)  # type: ignore[type-abstract]
+    registry.register(AuditLogRepository, InMemoryAuditLogRepository())  # type: ignore[type-abstract]
+    settings = Settings(env="test", tenant_tokens=TOKENS, _env_file=None)  # type: ignore[call-arg]
+    client = TestClient(create_app(settings=settings, registry=registry))
+
+    rag_global = AiPurposeSettings(
+        provider="openai", model="gpt-6-luna", num_ctx=256000, reasoning="low"
+    )
+    # Construct WITHOUT quick so model_fields_set omits it (legacy stored row shape).
+    saved = AiSettings(rag=rag_global, pipeline=rag_global)
+    assert "quick" not in saved.model_fields_set
+    repo.set_ai_settings(saved)
+
+    body = client.get("/api/v1/settings/ai", headers=AUTH).json()
+    # Env defaults remain the raw env layer.
+    assert body["defaults"]["rag"]["provider"] == "ollama"
+    # Tenant defaults reflect the console-global layer and quick inherits rag when never set.
+    assert body["tenant_defaults"]["rag"]["model"] == "gpt-6-luna"
+    assert body["tenant_defaults"]["rag"]["num_ctx"] == 256000
+    assert body["tenant_defaults"]["quick"]["model"] == "gpt-6-luna"
+    assert body["tenant_defaults"]["quick"]["num_ctx"] == 256000
+    assert body["quick"]["num_ctx"] == 256000
+
+
+def test_chat_context_limit_follows_effective_rag_num_ctx() -> None:
+    from doktok_api.dependencies import get_chat_context_limit
+    from starlette.requests import Request
+
+    registry = build_registry()
+    repo = InMemoryAppSettingsRepository()
+    registry.register(AppSettingsRepository, repo)  # type: ignore[type-abstract]
+    registry.register(AuditLogRepository, InMemoryAuditLogRepository())  # type: ignore[type-abstract]
+    settings = Settings(env="test", tenant_tokens=TOKENS, _env_file=None)  # type: ignore[call-arg]
+    client = TestClient(create_app(settings=settings, registry=registry))
+
+    def limit() -> int:
+        scope = {
+            "type": "http",
+            "app": client.app,
+            "headers": [(b"authorization", b"Bearer tok-a")],
+            "method": "GET",
+            "path": "/",
+            "query_string": b"",
+            "server": ("testserver", 80),
+            "client": ("testclient", 50000),
+            "scheme": "http",
+        }
+        return get_chat_context_limit(Request(scope))
+
+    assert limit() == settings.chat_num_ctx
+    # Registry-injected fake ChatModelProvider (no DB / stripped DOKTOK_DATABASE_URL): must not open
+    # any Postgres connection even when database_url points at a dead port (CI #1302 regression).
+    from doktok_contracts.ports import ChatModelProvider
+
+    class _FakeModel:
+        def complete(self, prompt: str) -> str:
+            return "{}"
+
+    registry.register(ChatModelProvider, _FakeModel())  # type: ignore[type-abstract]
+    settings.database_url = "postgresql://127.0.0.1:54999/nope"
+    t0 = time.monotonic()
+    assert limit() == settings.chat_num_ctx
+    assert time.monotonic() - t0 < 2.0
+
+    # Remove fake so effective rag.num_ctx is read from registry AppSettingsRepository below.
+    registry.unregister(ChatModelProvider)
+    client.put(
+        "/api/v1/settings/ai/override",
+        json={
+            "no_egress": False,
+            "rag": {
+                "provider": "openai",
+                "model": "gpt-6-luna",
+                "num_ctx": 512000,
+                "reasoning": "low",
+            },
+        },
+        headers=AUTH,
+    )
+    assert limit() == 512000

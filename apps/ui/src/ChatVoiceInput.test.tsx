@@ -251,7 +251,7 @@ describe("ChatPanel Write/Speak composer (Epic #848 Variant 1)", () => {
     expect(FakeChromeSpeech.instances[0].processLocally).toBe(true);
   });
 
-  it("auto-sends dictated question after 2s speech pause without manual stop", async () => {
+  it("auto-sends dictated question only after 5s speech pause (#1301), not on shorter thinking pauses", async () => {
     vi.useFakeTimers();
     render(<ChatPanel />);
     enterSpeak();
@@ -260,11 +260,14 @@ describe("ChatPanel Write/Speak composer (Epic #848 Variant 1)", () => {
     const rec = FakeChromeSpeech.instances[0];
 
     act(() => rec.emit([{ t: "Wann ist der nächste Termin?", final: true }]));
-    act(() => { vi.advanceTimersByTime(1500); });
+    act(() => { vi.advanceTimersByTime(2100); });
+    expect(streamBodies).toHaveLength(0);
+    expect(rec.stopped).toBe(0);
+    act(() => { vi.advanceTimersByTime(2000); });
     expect(streamBodies).toHaveLength(0);
     expect(rec.stopped).toBe(0);
 
-    act(() => { vi.advanceTimersByTime(600); });
+    act(() => { vi.advanceTimersByTime(1000); });
     expect(rec.stopped).toBe(1);
     await act(async () => {
       vi.advanceTimersByTime(20);
@@ -283,7 +286,7 @@ describe("ChatPanel Write/Speak composer (Epic #848 Variant 1)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Start voice dictation" }));
     act(() => FakeChromeSpeech.instances[0].emit([{ t: "Wo ist mein Pass?", final: true }]));
-    act(() => { vi.advanceTimersByTime(2100); });
+    act(() => { vi.advanceTimersByTime(5200); });
     await act(async () => {
       vi.advanceTimersByTime(20);
     });

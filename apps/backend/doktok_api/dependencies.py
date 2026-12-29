@@ -496,6 +496,23 @@ def _build_rag_chat_model(request: Request) -> ChatModelProvider:
     return _build_chat_model_for_purpose(request, rag, "Document interrogation")
 
 
+def get_chat_context_limit(request: Request) -> int:
+    """Token context budget for chat history/tool packing on the tenant's effective chat model.
+
+    Uses effective rag.num_ctx rather than env chat_num_ctx (32,768), which ignored a larger
+    num_ctx chosen for gpt-6-luna (or any larger-window model) in Model Stack (#1300)."""
+    settings = request.app.state.settings
+    registry = request.app.state.registry
+    # Same rule as get_quick_model: tests injecting a fake ChatModelProvider have no Postgres DB
+    # (and often strip DOKTOK_DATABASE_URL, leaving default localhost:5433) -> never open a DB pool.
+    if registry.is_registered(ChatModelProvider):
+        return int(settings.chat_num_ctx)
+    app_settings = get_app_settings_repository(request)
+    tenant = require_tenant(request, request.headers.get("authorization"))
+    rag = effective_ai_settings(app_settings, tenant.tenant_id, settings).rag
+    return rag.num_ctx if rag.num_ctx > 0 else settings.chat_num_ctx
+
+
 def get_quick_model(request: Request) -> ChatModelProvider:
     """Fast model for question understanding and quick chat (``ai_settings.quick`` purpose).
 

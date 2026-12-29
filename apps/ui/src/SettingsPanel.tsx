@@ -650,7 +650,7 @@ function PurposeEditor({
               if (!opt) return;
               const num_ctx = opt.contexts.includes(value.num_ctx)
                 ? value.num_ctx
-                : opt.contexts[opt.contexts.length - 1];
+                : opt.contexts[0];
               onChange({ ...value, provider, model, num_ctx });
             }}
           >
@@ -708,6 +708,29 @@ function PurposeEditor({
           </select>
         </label>
       </div>
+      {selected.contexts.length > 0 && (
+        <div className="settings-row">
+          <label title="Token context budget for prompts, history, and packed context (also Ollama num_ctx)">
+            Context{" "}
+            <select
+              aria-label={`${title} context`}
+              value={value.num_ctx}
+              onChange={(e) => onChange({ ...value, num_ctx: Number(e.target.value) })}
+            >
+              {(selected.contexts.includes(value.num_ctx)
+                ? [...selected.contexts]
+                : [...selected.contexts, value.num_ctx]
+              )
+                .sort((a, b) => a - b)
+                .map((ctx) => (
+                  <option key={ctx} value={ctx}>
+                    {ctx.toLocaleString("en-US")} tokens
+                  </option>
+                ))}
+            </select>
+          </label>
+        </div>
+      )}
       {value.provider === "ollama" && (
         <OllamaUrlField
           label={`${title} Ollama URL`}
@@ -777,11 +800,7 @@ export function SettingsPanel() {
   // (Server defaults card, read-only) and the global stack + OCR (console-only).
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [ai, setAi] = useState<AiSettings | null>(null);
-  // Env-resolved "original system values" for the read-only Server defaults card (#696).
-  const [serverDefaults, setServerDefaults] = useState<AiSettings | null>(null);
   const [ocr, setOcr] = useState<OcrSettings | null>(null);
-  // Snapshot of the loaded OCR settings = the server default shown in the read-only card.
-  const [serverDefaultsOcr, setServerDefaultsOcr] = useState<OcrSettings | null>(null);
   const [ocrRec, setOcrRec] = useState<OcrRecommendation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"models" | "drp">("models");
@@ -822,9 +841,7 @@ export function SettingsPanel() {
         setCatalog(cat);
         setAi(s);
         setDraft(s);
-        setServerDefaults(s.defaults ?? s);
         setOcr(o);
-        setServerDefaultsOcr(o.defaults ?? o);
       })
       .catch((err: unknown) => {
         if (c.signal.aborted) return;
@@ -951,7 +968,6 @@ export function SettingsPanel() {
       const saved = await putTenantAiOverride(body);
       setAi(saved);
       setDraft(saved);
-      setServerDefaults(saved.defaults ?? saved);
       setPurposeViolations({});
       setKeyInput("");
       setKeyClear(false);
@@ -983,7 +999,6 @@ export function SettingsPanel() {
       const saved = await deleteTenantAiOverride();
       setAi(saved);
       setDraft(saved);
-      setServerDefaults(saved.defaults ?? saved);
       setKeyInput("");
       setKeyClear(false);
       setKeyTest(null);
@@ -1110,11 +1125,12 @@ export function SettingsPanel() {
                   pushes the other card's stages below it; #659 regression, fixed in #718). */}
               <div className="settings-card model-stack-card">
                 <h4 className="model-stack-head">
-                  Server defaults (read-only){" "}
-                  <InfoHint label="Server defaults">
-                    What the deployment is configured to use for each stage (from the server
-                    environment). These apply whenever you have not set an override. Change them in
-                    the server configuration, not here.
+                  Tenant defaults (read-only){" "}
+                  <InfoHint label="Tenant defaults">
+                    What a stage on the right uses when set to <strong>Use default</strong>. These come
+                    from the console-global model settings when saved, otherwise from the server
+                    environment defaults — and stay in sync with the right column&apos;s defaults for
+                    your tenant. Your tenant&apos;s saved overrides win over these defaults.
                   </InfoHint>
                 </h4>
                 <div className="settings-purpose">
@@ -1127,17 +1143,20 @@ export function SettingsPanel() {
                     <label>
                       Model{" "}
                       <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).pipeline.provider} ·{" "}
-                        {(serverDefaults ?? ai).pipeline.model}
+                        {tenantDefaults.pipeline.provider} · {tenantDefaults.pipeline.model}
                       </span>
                     </label>
                   </div>
                   <div className="settings-row">
                     <label>
                       Reasoning{" "}
-                      <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).pipeline.reasoning}
-                      </span>
+                      <span className="model-stack-readonly">{tenantDefaults.pipeline.reasoning}</span>
+                    </label>
+                  </div>
+                  <div className="settings-row">
+                    <label>
+                      Context{" "}
+                      <span className="model-stack-readonly">{tenantDefaults.pipeline.num_ctx.toLocaleString("en-US")} tokens</span>
                     </label>
                   </div>
                 </div>
@@ -1151,16 +1170,20 @@ export function SettingsPanel() {
                     <label>
                       Model{" "}
                       <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).rag.provider} · {(serverDefaults ?? ai).rag.model}
+                        {tenantDefaults.rag.provider} · {tenantDefaults.rag.model}
                       </span>
                     </label>
                   </div>
                   <div className="settings-row">
                     <label>
                       Reasoning{" "}
-                      <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).rag.reasoning}
-                      </span>
+                      <span className="model-stack-readonly">{tenantDefaults.rag.reasoning}</span>
+                    </label>
+                  </div>
+                  <div className="settings-row">
+                    <label>
+                      Context{" "}
+                      <span className="model-stack-readonly">{tenantDefaults.rag.num_ctx.toLocaleString("en-US")} tokens</span>
                     </label>
                   </div>
                 </div>
@@ -1174,16 +1197,47 @@ export function SettingsPanel() {
                     <label>
                       Model{" "}
                       <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).ner.provider} · {(serverDefaults ?? ai).ner.model}
+                        {tenantDefaults.ner.provider} · {tenantDefaults.ner.model}
                       </span>
                     </label>
                   </div>
                   <div className="settings-row">
                     <label>
                       Reasoning{" "}
+                      <span className="model-stack-readonly">{tenantDefaults.ner.reasoning}</span>
+                    </label>
+                  </div>
+                  <div className="settings-row">
+                    <label>
+                      Context{" "}
+                      <span className="model-stack-readonly">{tenantDefaults.ner.num_ctx.toLocaleString("en-US")} tokens</span>
+                    </label>
+                  </div>
+                </div>
+                <div className="settings-purpose">
+                  <h4>
+                    Question understanding (quick){" "}
+                    <InfoHint label="Question understanding (quick)">{STAGE_INFO.quick}</InfoHint>
+                    <HealthDot status={health?.quick} />
+                  </h4>
+                  <div className="settings-row">
+                    <label>
+                      Model{" "}
                       <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).ner.reasoning}
+                        {tenantDefaults.quick.provider} · {tenantDefaults.quick.model}
                       </span>
+                    </label>
+                  </div>
+                  <div className="settings-row">
+                    <label>
+                      Reasoning{" "}
+                      <span className="model-stack-readonly">{tenantDefaults.quick.reasoning}</span>
+                    </label>
+                  </div>
+                  <div className="settings-row">
+                    <label>
+                      Context{" "}
+                      <span className="model-stack-readonly">{tenantDefaults.quick.num_ctx.toLocaleString("en-US")} tokens</span>
                     </label>
                   </div>
                 </div>
@@ -1197,16 +1251,20 @@ export function SettingsPanel() {
                     <label>
                       Model{" "}
                       <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).keg.provider} · {(serverDefaults ?? ai).keg.model}
+                        {tenantDefaults.keg.provider} · {tenantDefaults.keg.model}
                       </span>
                     </label>
                   </div>
                   <div className="settings-row">
                     <label>
                       Reasoning{" "}
-                      <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).keg.reasoning}
-                      </span>
+                      <span className="model-stack-readonly">{tenantDefaults.keg.reasoning}</span>
+                    </label>
+                  </div>
+                  <div className="settings-row">
+                    <label>
+                      Context{" "}
+                      <span className="model-stack-readonly">{tenantDefaults.keg.num_ctx.toLocaleString("en-US")} tokens</span>
                     </label>
                   </div>
                 </div>
@@ -1219,45 +1277,54 @@ export function SettingsPanel() {
                   <div className="settings-row">
                     <label>
                       Model{" "}
-                      <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).embedding_model ?? "—"}
-                      </span>
+                      <span className="model-stack-readonly">{ai.embedding_model ?? "—"}</span>
                     </label>
                   </div>
                 </div>
                 <div className="settings-purpose">
                   <h4>
-                    Reranker <InfoHint label="Reranker">{STAGE_INFO.rerank}</InfoHint>
+                    Reranker{" "}
+                    <InfoHint label="Reranker">{STAGE_INFO.rerank}</InfoHint>
                     <HealthDot status={health?.rerank} />
                   </h4>
                   <div className="settings-row">
                     <label>
                       Model{" "}
                       <span className="model-stack-readonly">
-                        {(serverDefaults ?? ai).rerank.provider} ·{" "}
-                        {(serverDefaults ?? ai).rerank.model}
+                        {tenantDefaults.rerank.provider} · {tenantDefaults.rerank.model}
                       </span>
+                    </label>
+                  </div>
+                  <div className="settings-row">
+                    <label>
+                      Reasoning{" "}
+                      <span className="model-stack-readonly">{tenantDefaults.rerank.reasoning}</span>
+                    </label>
+                  </div>
+                  <div className="settings-row">
+                    <label>
+                      Context{" "}
+                      <span className="model-stack-readonly">{tenantDefaults.rerank.num_ctx.toLocaleString("en-US")} tokens</span>
                     </label>
                   </div>
                 </div>
                 <div className="settings-purpose">
                   <h4>
-                    OCR <InfoHint label="OCR">{STAGE_INFO.ocr}</InfoHint>
+                    OCR{" "}
+                    <InfoHint label="OCR">{STAGE_INFO.ocr}</InfoHint>
                   </h4>
                   <div className="settings-row">
                     <label>
                       Engine{" "}
                       <span className="model-stack-readonly">
-                        {(serverDefaultsOcr ?? ocr).engine || ocrRec?.engine || "—"}
+                        {ocr.engine || ocrRec?.engine || "—"}
                       </span>
                     </label>
                   </div>
                   <div className="settings-row">
                     <label>
                       Parallelism{" "}
-                      <span className="model-stack-readonly">
-                        {(serverDefaultsOcr ?? ocr).ocr_concurrency}
-                      </span>
+                      <span className="model-stack-readonly">{ocr.ocr_concurrency}</span>
                     </label>
                   </div>
                 </div>
@@ -1265,14 +1332,13 @@ export function SettingsPanel() {
                   <h4>
                     OpenAI API key{" "}
                     <InfoHint label="OpenAI API key">
-                      Needed only when a stage uses an OpenAI model. The deployment key is managed
-                      on the host console and applies to every tenant without its own key. It is
-                      write-only and never shown.
+                      The default key a tenant uses when it has not set its own key (console-global
+                      key over server environment key).
                     </InfoHint>
                   </h4>
                   <div className="settings-row">
                     <label>
-                      Deployment key{" "}
+                      Default key{" "}
                       <span className="model-stack-readonly">
                         {ai.openai_api_key_set ? "configured (host console)" : "not configured"}
                       </span>
@@ -1280,12 +1346,12 @@ export function SettingsPanel() {
                   </div>
                 </div>
               </div>
-              <div className="settings-card model-stack-card">
+                            <div className="settings-card model-stack-card">
                 <h4 className="model-stack-head">
                   Your tenant override{" "}
                   <InfoHint label="Your tenant override">
                     The model used for each AI purpose in <strong>your tenant</strong>. A stage left
-                    at "Use default" follows the deployment defaults on the left; anything you pick
+                    at "Use default" follows the tenant defaults on the left; anything you pick
                     here overrides them for your tenant only. <strong>Save</strong> writes the
                     override; <strong>Reset to defaults</strong> drops it entirely. Embedding and
                     OCR are deployment-global and cannot be overridden per tenant.

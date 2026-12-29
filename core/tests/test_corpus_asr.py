@@ -153,3 +153,62 @@ def test_deterministic_phrase_and_word_fixes_apply_even_when_llm_keeps_raw() -> 
         "Wo ist hangar?", [], [], ["hangar"], soft_only
     )
     assert s2 == "Wo ist hangar?" and ent2 == ["hangar"] and app2 == {}
+
+
+def test_tightened_asr_score_rejects_common_words_and_compound_substrings() -> None:
+    from doktok_core.chat.corpus_asr import asr_token_score
+
+    assert asr_token_score("passport", "passau", 50) == 0.0
+    assert asr_token_score("rechnung", "verrechnungssysteme", 50) == 0.0
+    assert asr_token_score("luchean", "lucian", 1700) > 0
+    assert asr_token_score("hunger", "hanga", 1700) > 0
+
+
+def test_compute_entity_token_fixes_context_single_and_place_protection() -> None:
+    from doktok_core.chat.corpus_asr import (
+        EntityLabelCandidate,
+        apply_post_llm_entity_fixes,
+        compute_entity_token_fixes,
+    )
+
+    labels = [
+        EntityLabelCandidate(
+            "Viviana Cotirlea", ("viviana", "cotirlea"), ("Viviana", "Cotirlea"), 2494
+        ),
+        EntityLabelCandidate("Lucian Hanga", ("lucian", "hanga"), ("Lucian", "Hanga"), 1749),
+        EntityLabelCandidate("Daniel Hanga", ("daniel", "hanga"), ("Daniel", "Hanga"), 1176),
+    ]
+    prot = {"viviana": "Viviana", "honolulu": "Honolulu"}
+    fixes = compute_entity_token_fixes(
+        ["Viviana Cortirlea", "luchean hunger", "Honolulu"], labels, prot
+    )
+    assert fixes.get("cortirlea") == "Cotirlea"
+    assert fixes.get("luchean") == "Lucian"
+    assert fixes.get("hunger") == "Hanga"
+    assert "honolulu" not in fixes and "viviana" not in fixes
+
+    s, _ph, _q, ent, applied = apply_post_llm_entity_fixes(
+        "When was Viviana Cortirlea last with Honolulu?",
+        ["Viviana Cortirlea"],
+        ["Viviana Cortirlea Honolulu"],
+        ["Viviana Cortirlea", "Honolulu"],
+        fixes,
+        prot,
+        "when was Viviana in Honolulu",
+    )
+    assert "Cotirlea" in s and "cortirlea" not in s.lower()
+    assert "Honolulu" in s
+    assert ent[0] == "Viviana Cotirlea" and "Honolulu" in ent
+    assert applied.get("cortirlea") == "Cotirlea"
+
+
+def test_enforce_protected_repairs_llm_mutated_user_token() -> None:
+    from doktok_core.chat.corpus_asr import enforce_protected_tokens
+
+    out, applied = enforce_protected_tokens(
+        "Wann wurde Viviana Cortirlea geboren?",
+        {"cotirlea": "Cotirlea", "viviana": "Viviana"},
+        "Wann wurde Viviana Cotirlea geboren?",
+    )
+    assert out == "Wann wurde Viviana Cotirlea geboren?"
+    assert applied == {"cortirlea": "Cotirlea"}

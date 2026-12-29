@@ -146,9 +146,9 @@ const PIPELINES = {
         desc: "Checks name-like words against real spellings already in your documents — catches microphone errors like 'Hangar' or 'hunger' for 'Hanga' early.",
         exit: "Runs before understanding when non-stopword candidate words exist (~150 ms); skips common question words like 'much' or 'letzte'.",
         detail: [
-          "Matches clean confirmed display names (trigram index + 3-letter prefix + phonetic consonant-skeleton matching for ASR vowel errors like 'hunger' ≈ 'Hanga'), prioritizing names with more mention documents.",
-          "Adjacent words work together: 'luchean' suggests 'Lucian', which anchors neighbor 'hunger' to 'Hanga'; joint pair match confirms phrase 'luchean hunger' -> 'Lucian Hanga'. Exact confirmed names (5+ docs, e.g. 'Cotarlea') are protected from changes.",
-          "Output in step detail: 'Phrases: luchean hunger -> Lucian Hanga; Candidates: hangar -> Hanga'. UI shows a cyan Corpus badge."
+          "Matches only name-like words (capitalized or next to a confirmed name) against canonical spellings chosen by majority of real mention spellings — ignores ordinary words like 'time' or 'passport' and never suggests surnames for places like 'Honolulu' (GPE protected).",
+          "Adjacent name-like words work together ('luchean hunger' -> phrase 'Lucian Hanga'); confirmed exact PERSON and place names with 5+ document mentions are protected.",
+          "Output in step detail: 'Phrases: luchean hunger -> Lucian Hanga; Candidates: hangar -> Hanga' (or 'no close name candidates' for clean questions). UI shows a cyan Corpus badge."
         ],
         terms: ["pg_trgm", "EditDistance", "ASR", "CorpusASR"]
       },
@@ -160,7 +160,8 @@ const PIPELINES = {
           "Uses get_quick_model — Settings → AI purpose 'quick' (decoupled from 'keg' KG relations in #1278).",
           "Generates DE/EN/RO search phrases and umlaut variants (ü → ue and u, ä → ae and a) so German or English spellings both match.",
           "Outputs cleaned entities (possessive 's removed, e.g. 'Hangas' → 'Hanga'), search_queries and optional date/category filters.",
-          "Safety net (#1314): after the LLM answers, high-confidence phrase/word corpus fixes are applied deterministically in Simple auto, Quick AND Deep — even if the LLM left the wrong spelling, standalone query, search phrases and entities are rewritten and step detail shows 'Corpus ASR fix: luchean hunger → Lucian Hanga'."
+          "Entity linking safety net (#1325): after the LLM answers, its extracted entity spans are linked against canonical corpus names in Simple auto, Quick AND Deep (fixes 'Viviana Cortirlea' -> 'Viviana Cotirlea' in standalone, search terms and entities even when the LLM keeps the wrong spelling).",
+          "Protected-name guard (#1325): if the user typed a confirmed name (like 'Cotirlea') and the LLM respelled it using outside knowledge, a deterministic check restores the exact confirmed spelling and reports it in 'Corpus ASR fix'."
         ],
         terms: ["Purposes", "Umlaut", "Entities", "MultiHop"]
       },

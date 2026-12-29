@@ -170,3 +170,102 @@ def test_verb_next_to_protected_name_does_not_get_surname(db: Database) -> None:
     assert "finde" not in h.top_suggestions
     assert h.top_suggestions.get("hanger") == "Hanga"
     assert "finde" not in h.entity_fixes
+
+
+def _kg_person_with_custom_mentions(
+    db: Database,
+    tenant_id: str,
+    entity_type: str,
+    display_name: str,
+    normalized: str,
+    mention_text: str,
+    mention_doc_ids: list[str],
+) -> str:
+    kg_id = uuid.uuid4().hex
+    with db.connection() as conn:
+        conn.execute(
+            "INSERT INTO kg_entities (id, tenant_id, entity_type, normalized_value, display_name) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (kg_id, tenant_id, entity_type, normalized, display_name),
+        )
+        for did in mention_doc_ids:
+            rid = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO document_entities "
+                "(id, tenant_id, document_id, entity_text, entity_type, normalized_value) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (rid, tenant_id, did, mention_text, entity_type, mention_text),
+            )
+            conn.execute(
+                "INSERT INTO kg_entity_mentions "
+                "(mention_id, tenant_id, canonical_entity_id, document_id, "
+                "entity_type, normalized_value) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (rid, tenant_id, kg_id, did, entity_type, mention_text),
+            )
+    return kg_id
+
+
+def test_dominant_mention_spelling_overrides_typo_display_name_and_links_entities(
+    db: Database,
+) -> None:
+    from doktok_core.chat.corpus_asr import apply_post_llm_entity_fixes
+    from doktok_storage_postgres.corpus_lexicon import lookup_entity_link_fixes
+
+    docs = [f"doc-dom-{i}" for i in range(40)]
+    for d in docs:
+        _doc(db, TENANT_A, d)
+    # display_name carries typo 'Cortirlea' but dominant mention text is 'viviana cotirlea'
+    _kg_person_with_custom_mentions(
+        db, TENANT_A, "PERSON", "Viviana Cortirlea", "viviana cotirlea", "Viviana Cotirlea", docs
+    )
+    h = lookup_corpus_hints_for_query(db, TENANT_A, "Wann ist Viviana Cotirlea geboren?")
+    assert h.protected_exact.get("cotirlea") == "Cotirlea"
+    assert "cortirlea" not in h.protected_exact
+
+    fixes, prot_extra = lookup_entity_link_fixes(
+        db, TENANT_A, "when was Viviana last on a cruise", ["Viviana Cortirlea"]
+    )
+    assert fixes.get("cortirlea") == "Cotirlea", (fixes, prot_extra)
+    prot_all = {**h.protected_exact, **prot_extra}
+    s, _ph, _q, ent, _app = apply_post_llm_entity_fixes(
+        "When was Viviana Cortirlea on a cruise?",
+        ["Viviana Cortirlea"],
+        ["Viviana Cortirlea"],
+        ["Viviana Cortirlea"],
+        fixes,
+        prot_all,
+        "when was Viviana last on a cruise",
+    )
+    assert s == "When was Viviana Cotirlea on a cruise?"
+    assert ent == ["Viviana Cotirlea"]
+
+
+def test_gpe_protection_and_no_common_word_candidates(db: Database) -> None:
+    docs_g = [f"doc-gpe-{i}" for i in range(30)]
+    for d in docs_g:
+        _doc(db, TENANT_A, d)
+    _kg_person_with_custom_mentions(db, TENANT_A, "GPE", "Honolulu", "honolulu", "Honolulu", docs_g)
+    for q in (
+        "when was the last time viviana have been in Honolulu",
+        "when was viviana last time in a cruise",
+        "how many passports are registered",
+        "zeig mir die letzte Rechnung von der Werkstatt",
+    ):
+        h = lookup_corpus_hints_for_query(db, TENANT_A, q)
+        for common in (
+            "time",
+            "last",
+            "cruise",
+            "passports",
+            "passport",
+            "registered",
+            "werkstatt",
+        ):
+            assert common not in h.top_suggestions, (q, common, h.prompt_text)
+        assert "honolulu" not in h.top_suggestions
+        assert (
+            h.protected_exact.get("honolulu") == "Honolulu"
+            or "Honolulu" in h.prompt_text
+            or "honolulu" not in q.lower()
+        )

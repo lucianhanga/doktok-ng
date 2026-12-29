@@ -36,10 +36,12 @@ Rules:
   "id_card", "driving_license"), otherwise null. country_or_issuer: explicit country/issuer
   qualifier (e.g. "Romanian", "German") or null. recency: explicit ordering hint (e.g. "last",
   "latest", "oldest") or null.
-- query: standalone natural-language question in the user's language. Fix misspelled words
-  (e.g. "bekame" -> "became") AND fix obvious misspellings of proper names using world knowledge
-  and conversation context (e.g. "Vivana Cotirleaa" -> "Viviana Cotirlea", "Munchen" -> "München").
-  Keep true names, numbers and dates exact. Do NOT translate `query` into another language.
+- query: standalone natural-language question in the user's language. Fix misspelled ordinary words
+  (e.g. "bekame" -> "became") and clearly distorted proper names ONLY from corpus-confirmed hints or
+  conversation context (e.g. "Vivana Cotirleaa" -> "Viviana Cotirlea" when hinted) — NEVER use world
+  knowledge to respell a plausible name into a different variant (never turn Cotirlea into Cortirlea
+  or Cotarlea) and never change place names (e.g. keep Honolulu exact). Keep true names, numbers and
+  dates exact. Do NOT translate `query` into another language.
 - Spelling hedge: when you corrected a name, use the corrected form in `query` and `entities`.
   You may include the original uncorrected spelling ONLY as an OR hedge in at most ONE secondary
   search_query — NEVER put the original uncorrected surface form into `entities` when corrected.
@@ -62,9 +64,11 @@ Rules:
   4. English variant with synonyms (and original raw name spelling hedge if applicable),
   5. Romanian with names + Romanian domain terms.
 - terms_en / terms_de / terms_ro: up to 4 short 1-4 word keywords/synonyms for CURRENT topic.
-- entities: relevant people/org names ONLY for the current resolved topic (use the best corrected
-  spelling ONLY — never include raw misspelled variants of corrected names; strip possessive 's
-  and surname-genitive -s suffixes so bare entity names remain), max 8.
+- entities: relevant people/org names ONLY for the current resolved topic (never places, document
+  types or ordinary nouns). Copy the user name spelling unless clearly ASR-misspelled or hinted;
+  do NOT add unmentioned surnames to a partial first name unless resolving a pronoun (she/er/ea).
+  Use best corrected spelling only (never raw misspelled variants); strip possessive 's
+  and surname-genitive -s suffixes so bare entity names remain, max 8.
 - category / date_from / date_to: ONLY when user explicitly restricts to a category or date range;
   otherwise null (never invent filters). No markdown fences.
 

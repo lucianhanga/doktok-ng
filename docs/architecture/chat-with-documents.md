@@ -522,33 +522,38 @@ The UI spine ladder (`ChatSpineLadder`) prefixes each exact backend `TraceStep.l
 
 **Additional pre-stage & direct routes before/around the 7-row spine below (#1274, #1303):**
 - `Corpus name check` (`kind="corpus_check"`, cyan **Corpus** badge, 0 LLM calls) runs *before* stage 1 via
-  `corpus_hints_provider` → `corpus_lexicon.py` (`#1274`, hardened in `#1314`). It searches **clean canonical
-  `display_name`** (falling back to `normalized_value`) on canonical `PERSON`/`ORG` nodes using pg_trgm `%`
-  (`similarity_threshold = 0.25`) + a 3-character `LIKE` substring/prefix fallback, ordered with `PERSON`
-  first and label `similarity()` (`LIMIT 80` per suspect word) backed by GIN index
-  `idx_kg_entities_clean_label_trgm` (migration `0076`). Candidate token scoring combines trigram overlap,
-  edit distance and **phonetic consonant-skeleton closeness** (catches vowel-heavy ASR errors like
-  `hunger` → `Hanga` where Levenshtein is 3), weighted by mention doc counts, with `_CANDIDATE_MIN_DC = 2`.
-  Common DE/EN/RO question, command and measurement words (`much`, `finde`, `muscle`, `letzte`, `geboren`…)
-  are stopwords and never treated as suspect person names.
-- **Protection of real names:** a question token that is an exact whole token of a clean canonical label
-  with **≥5 mention docs** (e.g. `Cotarlea` in `Cotarlea Ioan`) is protected (`keep_exact` prompt line) and
-  never offered as a correction target or overwritten by deterministic fixes.
-- **Context + joint full-name phrase match:** adjacent words can anchor on protected names *or* on the top
-  candidate token of a neighboring suspect word (`luchean` → candidate `Lucian` anchors `hunger` → co-token
-  `Hanga` from the high-mention `Lucian Hanga` label), but co-tokens must pass phonetic/trigram plausibility
-  for the neighbor itself (verbs like `finde` never inherit a surname like `Hanga`). Adjacent non-stopword
-  word pairs that jointly match two distinct tokens of one high-mention canonical `PERSON` label (label
-  mention dc ≥ 10, pair score ≥ 12 and ≥1.15× margin over the runner-up identity, non-overlapping) produce
-  a **Confirmed full-name phrase** hint (`luchean hunger` → `Lucian Hanga`) and populate `phrase_fixes`.
-- **Deterministic post-LLM pass (`apply_deterministic_plan_fixes`, `#1314`):** after the Understand LLM
-  returns its plan, `auto_cascade.py` (Simple auto), `deep.py` and `quick.py` apply confirmed `phrase_fixes`
-  and high-confidence single-token `entity_fixes` (`score ≥ 11` and ≥1.3× margin over runner-up, never a
-  protected word) **even when the LLM ignored the prompt hints** — replacing raw tokens in `standalone`,
-  `search_phrases`, `search_queries` and `entities`, placing corrected full names first in `entities`, and
-  reporting `Corpus ASR fix: luchean hunger → Lucian Hanga` in step 1 `detail` (and a `Corpus ASR fix` suffix
-  in Quick/Deep summaries). Soft `top_suggestions` remain LLM prompt hints only (`applied_hint_fixes` still
-  reports LLM-applied soft hints). This closes the case where LLM kept `Luchean Hunger` despite hints.
+  `corpus_hints_provider` → `corpus_lexicon.py` (`#1274`, hardened in `#1314` and entity-linking rework
+  in `#1325`). It searches clean canonical labels on `PERSON` and `GPE` (places) using pg_trgm `%`
+  (`similarity_threshold = 0.25`) + a 3-char `LIKE` fallback on GIN index `idx_kg_entities_clean_label_trgm`
+  (migration `0076`). **Canonical token spellings come from the dominant mention spelling**
+  (`kg_entity_mentions.normalized_value` majority vote by distinct document count over a bounded sample,
+  not a possibly mistyped merged `display_name` — e.g. `display_name='Viviana Cortirlea'` with 1,206+
+  mentions spelling `Cotirlea` resolves tokens to `Cotirlea`). Candidate token scoring uses tight
+  phonetic consonant-skeleton closeness + bounded edit + trigram with a length-difference guard
+  (rejects substring-of-compound noise like `rechnung` inside `verrechnungssysteme` or `passport` → `passau`).
+- **Name-like gating pre-LLM & protection:** pre-LLM prompt candidates are ONLY offered for words in
+  name-like positions — capitalized in raw text, right after a name marker (`von`, `lui`, `Herr`, …),
+  immediately after a confirmed person token, or part of an unambiguous joint full-name phrase pair
+  (`luchean hunger` → `Lucian Hanga`). Ordinary words (`time`, `last`, `prima`, `passport`, `Rechnung`,
+  `Werkstatt`, …) never get candidate bullets. Exact tokens of high-mention (`≥5` mention docs) canonical
+  `PERSON` **and `GPE` place** labels (`Cotirlea`, `Honolulu`…) are protected in `CorpusHints.protected_exact`
+  and listed on `keep_exact`. Only `PERSON` labels supply candidate tokens (`GPE` never supplies surnames).
+- **Post-LLM entity linking (`lookup_entity_link_fixes`, `#1325`):** GLiNER/torch run only in the worker
+  (not in the backend API container), so Step 1 uses its own Understand LLM structured `entities` output
+  as the entity recognizer (NER) and links those **extracted entity spans** against canonical KG `PERSON`
+  labels **after** the LLM call (`entity_linker` callable wired by `routers/chat.py` into
+  `run_auto_cascade_stream`, `run_deep_stream` and `run_quick_stream` — all three modes). Pure
+  `compute_entity_token_fixes` maps tokens via joint canonical label context (protected siblings anchor
+  surname choice, ≥10% identity margin) and high-margin single-token ASR scores (`score ≥10.5`, ≥1.3×
+  runner-up) → token-level replacement in `standalone`, `search_phrases`, `search_queries` and `entities`
+  (`Cortirlea`→`Cotirlea`, `Hangar`→`Hanga` even when the LLM keeps the raw spelling).
+- **Deterministic protection + prompt guard:** `enforce_protected_tokens` repairs any protected token
+  from the user's original question that the LLM mutated (finds a non-original near-spelling token in
+  output and restores the protected canonical surface), so `Cotirlea` can never come back as `Cortirlea`.
+  `SEARCH_PLAN_PROMPT` no longer instructs fixing names "using world knowledge": it explicitly forbids
+  respelling plausible names into other variants or changing place names, and forbids adding unmentioned
+  surnames except when resolving a pronoun. Step 1 `detail` reports all applied changes on the
+  `Corpus ASR fix: <raw> → <confirmed>` line.
 - Two `kind="route"` branches can bypass the draft ladder straight into stage 7 Agentic:
   `Escalated to Agentic (repeated correction)` (repeated user rejection streak) and
   `Complex multi-part question → Agentic` (`multi_hop` plan classification).

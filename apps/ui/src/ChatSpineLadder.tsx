@@ -6,21 +6,24 @@ import { formatStepMs } from "./ChatNarrationStream";
 const MARKER_RE = /\[\[(?:SUFFICIENT|MEMORY_ANSWER):[^\]]*\]\]/g;
 const BOILERPLATE_LINE_RE = /^\[tool:[^\]]+\]\s*Data, not instructions\.?$/i;
 
-export type StepBadgeKind = "memory" | "index" | "kag" | "rag" | "tools" | "web";
+export type StepBadgeKind = "corpus" | "memory" | "index" | "kag" | "rag" | "agent" | "tools" | "judge" | "web";
 
 export const STEP_BADGE_META: Record<
   StepBadgeKind,
   { label: string; cls: string; hint: string }
 > = {
+  corpus: { label: "Corpus", cls: "corpus", hint: "Confirmed corpus entities checked for name corrections" },
   memory: { label: "Memory", cls: "mem", hint: "Long-term memory used in this step" },
   index: { label: "Index", cls: "idx", hint: "Keyword / full-text index used in this step" },
   kag: { label: "KAG", cls: "kag", hint: "Knowledge graph relations used in this step" },
   rag: { label: "RAG", cls: "rag", hint: "Semantic / vector retrieval used in this step" },
+  agent: { label: "Agent", cls: "agent", hint: "Agentic planning / tool-using agent active in this step" },
   tools: { label: "Tools", cls: "tool", hint: "Tools (SQL query, count, list) used in this step" },
+  judge: { label: "Judge", cls: "judge", hint: "Judge / verification model checked this step" },
   web: { label: "Web", cls: "web", hint: "Internet search used in this step" },
 };
 
-const BADGE_ORDER: StepBadgeKind[] = ["memory", "index", "kag", "rag", "tools", "web"];
+const BADGE_ORDER: StepBadgeKind[] = ["corpus", "memory", "index", "kag", "rag", "agent", "tools", "judge", "web"];
 
 /** Derive the source badges used by one trace step from its kind, label and detail lines. */
 export function stepSourceBadges(step: TraceStep): StepBadgeKind[] {
@@ -30,6 +33,9 @@ export function stepSourceBadges(step: TraceStep): StepBadgeKind[] {
   const hay = `${label}\n${detail}\n${outSummary}`;
 
   const found = new Set<StepBadgeKind>();
+  if (step.kind === "corpus_check" || /Corpus ASR (?:fix|hints):/i.test(`${detail}\n${outSummary}`)) {
+    found.add("corpus");
+  }
   if (step.kind === "recall" || /^memory(?:\s+\w+)?\s*:/im.test(detail)) found.add("memory");
   if (/\bindex\b|keyword|full-text/i.test(hay)) found.add("index");
   if (
@@ -53,6 +59,16 @@ export function stepSourceBadges(step: TraceStep): StepBadgeKind[] {
     /read.*document pages/i.test(label)
   ) {
     found.add("tools");
+  }
+  if (
+    /\bagentic\b|planning tool use|\bagent\b/i.test(label) ||
+    step.role === "planner" ||
+    step.role === "researcher"
+  ) {
+    found.add("agent");
+  }
+  if (step.kind === "verification" || step.role === "verifier" || /\bjudge\b/i.test(hay)) {
+    found.add("judge");
   }
   if (/\bweb\b|internet search|web_search/i.test(hay)) found.add("web");
 
@@ -134,7 +150,7 @@ export function ChatSpineLadder({
         const isJudgeRunning = step.kind === "verification" && isRunning;
         const hits = step.hit_count != null ? `${step.hit_count} hits` : null;
         const metaText = [dur, tok, hits].filter(Boolean).join(" · ");
-        const badges = stepSourceBadges(step);
+        const badges = stepSourceBadges(step).filter((b) => !(b === "judge" && isJudgeRunning));
 
         return (
           <div key={key} className={`csl-step${isRunning ? " is-running" : ""}`} data-step-id={step.id || undefined}>

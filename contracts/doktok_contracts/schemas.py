@@ -1426,8 +1426,8 @@ class TraceStep(BaseModel):
 
     ``kind`` drives the per-step icon/colour.
 
-    Single-agent loop kinds: understand | recall | retrieve | graph | count | aggregate | stats |
-    categories | tool | compose.
+    Single-agent loop kinds: understand | corpus_check | recall | retrieve | graph | count |
+    aggregate | stats | categories | tool | compose.
 
     Multi-agent graph kinds:
       stage       - transient node-entry heartbeat (label: "Planning", "Gathering evidence", etc.)

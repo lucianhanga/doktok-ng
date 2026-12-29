@@ -91,12 +91,12 @@ def _build_hints(question: str, alts: Sequence[str]) -> CorpusHints:
 def _raw_plan() -> str:
     return json.dumps(
         {
-            "query": "Wo ist der hangar von Daniel?",
-            "search_queries": ["hangar Dokument", "hangar Einbürgerung"],
-            "terms_en": ["hangar document"],
-            "terms_de": ["hangar Dokument"],
-            "terms_ro": ["document hangar"],
-            "entities": ["hangar", "Daniel"],
+            "query": "Wo ist der Hanga von Daniel?",
+            "search_queries": ["Hanga Dokument", "Hanga Einbürgerung"],
+            "terms_en": ["Hanga document"],
+            "terms_de": ["Hanga Dokument"],
+            "terms_ro": ["document Hanga"],
+            "entities": ["Hanga", "Daniel"],
             "intent_kind": "fact_qa",
         }
     )
@@ -138,6 +138,8 @@ def test_auto_cascade_prompt_hints_and_entity_fix_and_detail() -> None:
     assert "hangar" not in meta.rewritten_query.lower()
 
     steps = [e.trace_step for e in events if e.type == "step" and e.trace_step]
+    cc_steps = [s for s in steps if s.kind == "corpus_check"]
+    assert len(cc_steps) == 1 and "Hanga" in (cc_steps[0].detail or "")
     u_step = next(s for s in steps if s.kind == "understand")
     detail = u_step.detail or u_step.output_summary or ""
     assert "Corpus ASR fix" in detail and "Hanga" in detail
@@ -184,6 +186,13 @@ def test_quick_stream_and_non_stream_receive_hints_and_fixes() -> None:
             assert meta.rewritten_query is not None and "Hanga" in meta.rewritten_query
         assert "Corpus-checked hints" in u.prompts[0]
         assert "Wo ist der Hanga von Daniel?" in u.prompts[0]
+        if not use_non_stream:
+            cc = [
+                e.trace_step
+                for e in events
+                if e.type == "step" and e.trace_step and e.trace_step.kind == "corpus_check"
+            ]
+            assert len(cc) == 1
 
 
 def test_deep_stream_and_non_stream_receive_hints_and_fixes() -> None:

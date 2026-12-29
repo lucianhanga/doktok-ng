@@ -20,9 +20,10 @@ from doktok_contracts.schemas import (
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.chat.corpus_asr import (
     CorpusHints,
-    apply_fixes_to_entities,
+    applied_hint_fixes,
     build_understand_prompt,
-    replace_whole_words,
+    clean_entities_for_applied_fixes,
+    format_corpus_step_detail,
     resolve_corpus_hints,
 )
 from doktok_core.chat.language import is_refusal_text, refusal_for_language
@@ -76,23 +77,6 @@ def parse_quick_understanding(raw: str, question: str) -> QuickQueryPlan:
         entities=p.entities,
         filters=p.filters,
         search_queries=p.search_queries,
-    )
-
-
-def refine_quick_plan_with_hints(plan: QuickQueryPlan, hints: CorpusHints | None) -> QuickQueryPlan:
-    if hints is None or not hints.entity_fixes:
-        return plan
-    fixes = hints.entity_fixes
-    return replace(
-        plan,
-        standalone=replace_whole_words(plan.standalone, fixes),
-        search_phrases=list(
-            dict.fromkeys(replace_whole_words(p, fixes) for p in plan.search_phrases)
-        ),
-        search_queries=list(
-            dict.fromkeys(replace_whole_words(q, fixes) for q in plan.search_queries)
-        ),
-        entities=apply_fixes_to_entities(plan.entities, fixes),
     )
 
 
@@ -152,9 +136,15 @@ def run_quick_stream(
         yield ChatEvent(type="done", grounded=True)
         return
 
+    hints: CorpusHints | None = None
+    if corpus_hints_provider is not None:
+        cc = tr.begin("corpus_check", "Corpus name check", input_summary=question)
+        yield step_start_event(cc)
+        hints = resolve_corpus_hints(corpus_hints_provider, question, asr_alternatives)
+        yield step_event(tr.end(cc, detail=format_corpus_step_detail(hints)))
+
     u_s = tr.begin("understand", "Understanding & translating query", input_summary=question)
     yield step_start_event(u_s)
-    hints = resolve_corpus_hints(corpus_hints_provider, question, asr_alternatives)
     base_prompt = _UNDERSTAND_PROMPT.format(
         question=question, history=format_history_labeled(history, max_turns=4)
     )
@@ -164,11 +154,20 @@ def run_quick_stream(
     except Exception:  # noqa: BLE001 - understanding degrades to original query
         raw = ""
     u_usage = get_usage(understand_model)
-    plan = refine_quick_plan_with_hints(parse_quick_understanding(raw, question), hints)
+    plan = parse_quick_understanding(raw, question)
+    applied = applied_hint_fixes(plan.standalone, plan.entities, hints)
+    if applied:
+        plan = replace(plan, entities=clean_entities_for_applied_fixes(plan.entities, applied))
     summary = f"Terms: {', '.join(plan.search_phrases[1:4]) or 'original'}"
-    if hints is not None and hints.entity_fixes:
-        fixes_text = ", ".join(f"{k} → {v}" for k, v in hints.entity_fixes.items())
+    if applied:
+        fixes_text = ", ".join(f"{k} → {v}" for k, v in applied.items())
         summary += f" (Corpus ASR fix: {fixes_text})"
+    elif hints is not None and hints.hint_count:
+        summary += (
+            f" (Corpus ASR hints: {hints.hint_count})"
+            if hints.hint_count
+            else " (Corpus ASR hints: attested words)"
+        )
     yield step_event(
         tr.end(
             u_s,

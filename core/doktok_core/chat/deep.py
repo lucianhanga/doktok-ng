@@ -6,6 +6,7 @@ import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 from doktok_contracts.ports import ChatModelProvider, GraphRetriever, Reranker, Retriever
 from doktok_contracts.schemas import (
@@ -21,8 +22,10 @@ from doktok_contracts.schemas import (
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.chat.corpus_asr import (
     CorpusHints,
+    applied_hint_fixes,
     build_understand_prompt,
-    refine_plan_with_hints,
+    clean_entities_for_applied_fixes,
+    format_corpus_step_detail,
     resolve_corpus_hints,
 )
 from doktok_core.chat.language import is_refusal_text, refusal_for_language
@@ -152,10 +155,16 @@ def run_deep_stream(
         yield ChatEvent(type="done", grounded=True)
         return
 
+    hints: CorpusHints | None = None
+    if corpus_hints_provider is not None:
+        cc = tr.begin("corpus_check", "Corpus name check", input_summary=question)
+        yield step_start_event(cc)
+        hints = resolve_corpus_hints(corpus_hints_provider, question, asr_alternatives)
+        yield step_event(tr.end(cc, detail=format_corpus_step_detail(hints)))
+
     u_s = tr.begin("understand", "Understanding your question", input_summary=question)
     yield step_start_event(u_s)
     do_rewrite = needs_query_rewrite(question, history)
-    hints = resolve_corpus_hints(corpus_hints_provider, question, asr_alternatives)
     base_prompt = _REWRITE_PROMPT.format(
         question=question, history=format_history_labeled(history, max_turns=6)
     )
@@ -165,20 +174,28 @@ def run_deep_stream(
     except Exception:  # noqa: BLE001 - degrade to original query
         raw = ""
     u_usage = get_usage(understand_model)
-    plan = refine_plan_with_hints(
-        parse_search_plan(raw, question, keep_standalone=not do_rewrite), hints
-    )
-    standalone = plan.standalone if do_rewrite else question
+    plan = parse_search_plan(raw, question)
+    raw_standalone = plan.standalone or question
+    applied = applied_hint_fixes(raw_standalone, plan.entities, hints)
+    if applied:
+        plan = replace(plan, entities=clean_entities_for_applied_fixes(plan.entities, applied))
+    standalone = raw_standalone if (do_rewrite or applied) else question
     phrases = plan.search_phrases or [question]
     filters = plan.filters
     summary = (
         f"Standalone query: {standalone}"
-        if do_rewrite
+        if standalone != question
         else "Self-contained question — multilingual terms added for search"
     )
-    if hints is not None and hints.entity_fixes:
-        fixes_text = ", ".join(f"{k} → {v}" for k, v in hints.entity_fixes.items())
+    if applied:
+        fixes_text = ", ".join(f"{k} → {v}" for k, v in applied.items())
         summary += f" (Corpus ASR fix: {fixes_text})"
+    elif hints is not None and hints.hint_count:
+        summary += (
+            f" (Corpus ASR hints: {hints.hint_count})"
+            if hints.hint_count
+            else " (Corpus ASR hints: attested words)"
+        )
     yield step_event(tr.end(u_s, usage=u_usage, output_summary=summary))
     rewritten = standalone if standalone != question else None
     yield ChatEvent(type="meta", rewritten_query=rewritten, filters=filters)

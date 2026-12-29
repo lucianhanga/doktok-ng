@@ -111,7 +111,7 @@ test("rail lists tags with counts and selecting one loads matching documents wit
   expect(screen.getByRole("button", { name: "List" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
   await waitFor(() => expect(screen.getAllByRole("button", { name: /Open Rome Hotel/ }).length).toBe(1));
-  const badges = Array.from(document.querySelectorAll(".tsp-tile-img .tsp-tag-badges-overlay")).map((el) => el.textContent);
+  const badges = Array.from(document.querySelectorAll(".tsp-tile-img .thumb-tstack")).map((el) => el.textContent);
   expect(badges.some((b) => b?.includes("Rome Trip"))).toBe(true);
   expect(badges.some((b) => b?.includes("Receipts"))).toBe(true);
 });
@@ -298,5 +298,32 @@ test("phone Simple mode drills into tag documents and back", async () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "‹ Tags" })).toBeNull());
   } finally {
     window.matchMedia = orig;
+  }
+});
+
+test("thumbnails Option D: badges filter docs on click and Large size shows all stacked without +N", async () => {
+  const calls = mockFetchTags({ list: [TAG1, TAG3] });
+  render(<TagsPanel mode="advanced" />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Rome Trip" })).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: "Rome Trip" }));
+  await waitFor(() => expect(screen.getByText("Rome Hotel")).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: "Thumbnails" }));
+  await waitFor(() => expect(document.querySelector(".tsp-tile-img .thumb-tstack")).not.toBeNull());
+
+  const stack = document.querySelector(".tsp-tile-img .thumb-tstack") as HTMLElement;
+  const chip = within(stack).getAllByRole("button", { name: /Filter by tag/ })[0];
+  const tagName = chip.textContent || "";
+  expect(tagName).toContain("Rome Trip");
+  fireEvent.click(chip);
+  await waitFor(() =>
+    expect(calls.some((c) => c.url.includes("/api/v1/documents?") && c.url.includes("tag=t1"))).toBe(true),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Large thumbnails" }));
+  await waitFor(() =>
+    expect(document.querySelectorAll(".tsp-tile-img .thumb-tstack-all").length).toBeGreaterThan(0),
+  );
+  for (const st of document.querySelectorAll(".tsp-tile-img .thumb-tstack-all")) {
+    expect(st.querySelector(".tbs-more-btn")).toBeNull();
   }
 });

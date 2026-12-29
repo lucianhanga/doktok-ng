@@ -18,6 +18,7 @@ import {
 import { ActionToast } from "./ActionToast";
 import { useMediaQuery } from "./hooks";
 import { type DocumentsFilterPreset } from "./documentsState";
+import { ThumbTagStack } from "./ThumbTagStack";
 import { type UiMode } from "./mode";
 import { TAG_PALETTE_TOKENS, tagChipStyle, tagColor } from "./tagPalette";
 
@@ -439,18 +440,16 @@ function AssignDialog({
 
 function TagBadges({
   tags,
-  cap = 2,
-  overlay = false,
+  cap = 3,
 }: {
   tags: { id: string; name: string; color: string }[];
   cap?: number;
-  overlay?: boolean;
 }) {
   if (!tags.length) return null;
   const shown = tags.slice(0, cap);
   const hidden = tags.slice(cap);
   return (
-    <span className={`tsp-tag-badges${overlay ? " tsp-tag-badges-overlay" : ""}`}>
+    <span className="tsp-tag-badges">
       {shown.map((t) => (
         <TagChip key={t.id} name={t.name} color={t.color} />
       ))}
@@ -497,6 +496,7 @@ export function TagsPanel({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [tagMatch, setTagMatch] = useState<TokenMatch>("any");
   const [view, setView] = useState<"list" | "thumbnails">("list");
+  const [thumbGridSize, setThumbGridSize] = useState<"s" | "m" | "l">("m");
   const [drillId, setDrillId] = useState<string | null>(null);
 
   const [editor, setEditor] = useState<"create" | TagOut | null>(null);
@@ -729,6 +729,18 @@ export function TagsPanel({
     }
   }
 
+  const tagCountsById = useMemo(
+    () => Object.fromEntries((tags ?? []).map((t) => [t.id, t.document_count])),
+    [tags],
+  );
+
+  function handleThumbTagFilter(tagId: string) {
+    setEditor(null);
+    setTagMatch("all");
+    if (isDrill) setDrillId(tagId);
+    setSelectedIds([tagId]);
+  }
+
   function renderEditorInline() {
     if (editor === null) return null;
     return (
@@ -805,21 +817,35 @@ export function TagsPanel({
             ))}
           </ul>
         ) : (
-          <div className="tsp-thumb-grid">
+          <div className={`tsp-thumb-grid tsp-grid-${thumbGridSize}`}>
             {docs.map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                className="tsp-tile"
-                onClick={() => onOpenDocument?.(d.id)}
-                aria-label={`Open ${d.title || d.original_filename}`}
-              >
-                <span className="tsp-tile-img">
-                  <DocThumb id={d.id} alt={d.title || d.original_filename} />
-                  <TagBadges tags={docTags[d.id] ?? []} cap={2} overlay />
-                </span>
-                <span className="tsp-ellipsis tiny">{d.title || d.original_filename}</span>
-              </button>
+              <div key={d.id} className="tsp-tile">
+                <div className="tsp-tile-img">
+                  <button
+                    type="button"
+                    className="tsp-tile-open-btn"
+                    onClick={() => onOpenDocument?.(d.id)}
+                    aria-label={`Open ${d.title || d.original_filename}`}
+                  >
+                    <DocThumb id={d.id} alt={d.title || d.original_filename} />
+                  </button>
+                  <ThumbTagStack
+                    tags={docTags[d.id] ?? []}
+                    docCounts={tagCountsById}
+                    maxOnSmall={2}
+                    forceAll={thumbGridSize === "l"}
+                    onTagClick={handleThumbTagFilter}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="tsp-link-title tiny"
+                  onClick={() => onOpenDocument?.(d.id)}
+                  title={d.title || d.original_filename}
+                >
+                  {d.title || d.original_filename}
+                </button>
+              </div>
             ))}
           </div>
         )}
@@ -852,6 +878,13 @@ export function TagsPanel({
           <button type="button" aria-pressed={view === "list"} className={view === "list" ? "active" : ""} onClick={() => setView("list")}>List</button>
           <button type="button" aria-pressed={view === "thumbnails"} className={view === "thumbnails" ? "active" : ""} onClick={() => setView("thumbnails")}>Thumbnails</button>
         </div>
+        {view === "thumbnails" && (
+          <div className="tsp-seg" role="group" aria-label="Thumbnail size">
+            <button type="button" aria-label="Small thumbnails" aria-pressed={thumbGridSize === "s"} className={thumbGridSize === "s" ? "active" : ""} onClick={() => setThumbGridSize("s")}>S</button>
+            <button type="button" aria-label="Medium thumbnails" aria-pressed={thumbGridSize === "m"} className={thumbGridSize === "m" ? "active" : ""} onClick={() => setThumbGridSize("m")}>M</button>
+            <button type="button" aria-label="Large thumbnails" aria-pressed={thumbGridSize === "l"} className={thumbGridSize === "l" ? "active" : ""} onClick={() => setThumbGridSize("l")}>L</button>
+          </div>
+        )}
         <button
           type="button"
           className="tsp-btn tsp-small"

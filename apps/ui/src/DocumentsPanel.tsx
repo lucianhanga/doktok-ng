@@ -50,6 +50,7 @@ import { currentUser } from "./session";
 import type { UiMode } from "./mode";
 import { loadJSON, saveJSON } from "./persist";
 import { TagChip } from "./TagsPanel";
+import { ThumbTagStack } from "./ThumbTagStack";
 import { tagChipStyle, tagColor } from "./tagPalette";
 
 type DocsState =
@@ -913,6 +914,7 @@ function DocumentCard({
   anySelected,
   tags,
   onClickTag,
+  tagCounts,
 }: {
   doc: DokDocument;
   features: DocumentFeature[];
@@ -934,6 +936,7 @@ function DocumentCard({
   anySelected: boolean;
   tags: { id: string; name: string; color: string }[];
   onClickTag?: (tagId: string) => void;
+  tagCounts?: Record<string, number>;
 }) {
   const thumbFeatureStatus = features.find((f) => f.feature === "thumbnail")?.status ?? "";
   const thumbCacheKey = `${doc.ingested_at ?? doc.created_at}:${doc.status}${thumbFeatureStatus ? `:${thumbFeatureStatus}` : ""}`;
@@ -1024,6 +1027,14 @@ function DocumentCard({
           </label>
         )}
         {thumbSize !== "s" && healthBadge}
+        <ThumbTagStack
+          tags={tags}
+          docCounts={tagCounts}
+          maxOnSmall={2}
+          forceAll={thumbSize === "l"}
+          onTagClick={onClickTag}
+          docsTopOffset
+        />
       </div>
       {health.label === "Unidentifiable" && (
         <span id={unidentifiableDescriptionId} className="visually-hidden">
@@ -1087,11 +1098,6 @@ function DocumentCard({
             )}
             {tileFields.summary && (thumbSize === "l" || (doc.status === "failed" && thumbSize === "m")) && doc.summary && (
               <p className="doc-card-summary">{doc.summary}</p>
-            )}
-            {tags.length > 0 && (
-              <p className="doc-card-tags">
-                <TagChipList tags={tags} onClickTag={onClickTag} cap={thumbSize === "l" ? 3 : 2} />
-              </p>
             )}
             {features.length > 0 && (
               <div className="doc-card-badges">
@@ -1546,6 +1552,7 @@ export function DocumentsPanel({
   const [activeCellDocId, setActiveCellDocId] = useState<string | null>(null);
   const [thumbsGridEl, setThumbsGridEl] = useState<HTMLDivElement | null>(null);
   const gridColumnCount = useGridColumnCount(thumbsGridEl, thumbSize);
+  const tagCountsById = useMemo(() => Object.fromEntries((Array.isArray(tagCatalog) ? tagCatalog : []).map((t) => [t.id, t.document_count])), [tagCatalog]);
   const effectiveGridCols = isPhone ? phonePerRow : gridColumnCount;
   const [selectionMode, setSelectionMode] = useState<SelectionMode>("manual");
   const [loading, setLoading] = useState(true);
@@ -3167,6 +3174,7 @@ export function DocumentsPanel({
                         anySelected={selected.size > 0}
                         tags={state.tags[doc.id] ?? []}
                         onClickTag={filterByTag}
+                        tagCounts={tagCountsById}
                       />
                     </div>
                   );

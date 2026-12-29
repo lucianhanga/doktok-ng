@@ -1,6 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { RankedChunk, TraceStep, TurnMetrics } from "./api";
+import { STEP_BADGE_META, stepSourceBadges } from "./ChatSpineLadder";
+
+
+function StepMiniBadges({ kinds }: { kinds: ReturnType<typeof stepSourceBadges> }) {
+  if (!kinds.length) return null;
+  return (
+    <span style={{ display: "inline-flex", gap: "0.25rem", marginLeft: "0.35rem" }}>
+      {kinds.map((k) => {
+        const meta = STEP_BADGE_META[k];
+        return (
+          <span key={k} className={`src-badge csl-badge csl-badge-${meta.cls}`} title={meta.hint}>
+            {meta.label}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
 
 /** Reasoning in a fixed-height (~12-row) window that auto-tails to the newest lines as it streams
  * (personalAI MessageDetails parity): it follows the stream while the user is at the bottom, stops
@@ -446,6 +465,9 @@ function renderTimelineSteps(steps: TraceStep[]): React.ReactElement {
                 {verdict}
               </span>
             )}
+            <StepMiniBadges
+              kinds={stepSourceBadges(step).filter((b) => !(b === "judge" && step.status === "running"))}
+            />
             {step.detail && (
               <span className="chat-timeline-node-detail muted"> &middot; {step.detail}</span>
             )}
@@ -472,6 +494,7 @@ function renderTimelineSteps(steps: TraceStep[]): React.ReactElement {
           <span className={`chat-timeline-step-label chat-timeline-step-${step.kind}`}>
             {step.label}
           </span>
+          <StepMiniBadges kinds={stepSourceBadges(step)} />
           {step.detail && (
             <span className="chat-timeline-node-detail muted"> &middot; {step.detail}</span>
           )}

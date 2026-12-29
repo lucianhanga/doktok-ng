@@ -121,6 +121,7 @@ def test_stream_agent_mode_auto_emits_spine_steps_and_clean_answer(
     assistant = [m for m in msgs if m["role"] == "assistant"][-1]
     labels = [s["label"] for s in assistant["steps"]]
     assert labels == [
+        "Corpus name check",
         "Understand, correct & translate",
         "Check memory for a direct answer",
         "Build context from memory",

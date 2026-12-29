@@ -18468,3 +18468,10 @@ input[type="date"].dv-edit-input {
 }
 .timeline-verdict-pass { color: #4ade80; }
 [data-theme="light"] .timeline-verdict-pass { color: #15803d; }
+
+.csl-badge-corpus { color: #5eead4; border-color: rgba(45, 212, 191, 0.5); }
+.csl-badge-agent { color: #fdba74; border-color: rgba(251, 146, 60, 0.5); }
+.csl-badge-judge { color: #93c5fd; border-color: rgba(147, 197, 253, 0.5); }
+[data-theme="light"] .csl-badge-corpus { color: #0f766e; border-color: rgba(15, 118, 110, 0.4); }
+[data-theme="light"] .csl-badge-agent { color: #c2410c; border-color: rgba(194, 65, 12, 0.4); }
+[data-theme="light"] .csl-badge-judge { color: #1d4ed8; border-color: rgba(29, 78, 216, 0.4); }

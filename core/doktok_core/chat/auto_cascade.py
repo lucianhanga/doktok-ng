@@ -36,8 +36,10 @@ from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.aggregation.query_plan import passes_aggregate_gate
 from doktok_core.chat.corpus_asr import (
     CorpusHints,
+    applied_hint_fixes,
     build_understand_prompt,
-    refine_plan_with_hints,
+    clean_entities_for_applied_fixes,
+    format_corpus_step_detail,
     resolve_corpus_hints,
 )
 from doktok_core.chat.escalation import (
@@ -416,14 +418,20 @@ def run_auto_cascade_stream(
         yield ChatEvent(type="done", grounded=True)
         return
 
-    # ---- Stage 1: understand, correct & translate ----
+    # ---- Stage 1: corpus name check + understand, correct & translate ----
+    hints: CorpusHints | None = None
+    if corpus_hints_provider is not None:
+        cc = tr.begin("corpus_check", "Corpus name check", input_summary=question)
+        yield step_start_event(cc)
+        hints = resolve_corpus_hints(corpus_hints_provider, question, asr_alternatives)
+        yield step_event(tr.end(cc, detail=format_corpus_step_detail(hints)))
+
     u1 = tr.begin(
         "understand",
         "Understand, correct & translate",
         detail="Correcting & expanding across DE/EN/RO…",
     )
     yield step_start_event(u1)
-    hints = resolve_corpus_hints(corpus_hints_provider, question, asr_alternatives)
     base_prompt = SEARCH_PLAN_PROMPT.format(
         question=question, history=format_history_labeled(history, max_turns=6)
     )
@@ -433,18 +441,25 @@ def run_auto_cascade_stream(
     except Exception:  # noqa: BLE001 - understanding degrades to original query
         raw_plan = ""
     u1_usage = get_usage(understand_model)
-    plan = refine_plan_with_hints(parse_search_plan(raw_plan, question), hints)
+    plan = parse_search_plan(raw_plan, question)
     standalone = plan.standalone or question
     phrases = plan.search_phrases or [question]
-    entities = list(plan.entities or [])[:6]
+    applied = applied_hint_fixes(standalone, plan.entities, hints)
+    entities = clean_entities_for_applied_fixes(list(plan.entities or []), applied)[:6]
     s1_lines = [
         f"Standalone: {standalone}",
         f"Search phrases: {', '.join(phrases[:5])}",
         f"Entities: {', '.join(entities)}" if entities else "Entities: none explicit",
     ]
-    if hints is not None and hints.entity_fixes:
-        fixes_text = ", ".join(f"{k} → {v}" for k, v in hints.entity_fixes.items())
+    if applied:
+        fixes_text = ", ".join(f"{k} → {v}" for k, v in applied.items())
         s1_lines.append(f"Corpus ASR fix: {fixes_text}")
+    elif hints is not None and hints.hint_count:
+        s1_lines.append(
+            f"Corpus ASR hints: {hints.hint_count} candidate(s) offered to understand"
+            if hints.hint_count
+            else "Corpus ASR hints: attested corpus words listed"
+        )
     s1_detail = "\n".join(s1_lines)
     yield step_event(tr.end(u1, detail=s1_detail, usage=u1_usage))
     rewritten = standalone if standalone != question else None

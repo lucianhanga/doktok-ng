@@ -91,18 +91,20 @@ def test_corpus_lexicon_attestation_hanga_fix_and_tenant_isolation(db: Database)
     )
     elapsed = time.monotonic() - t0
 
-    assert hints.entity_fixes.get("hangar") == "Hanga", hints.prompt_text
+    assert hints.top_suggestions.get("hangar") == "Hanga", hints.prompt_text
+    assert hints.entity_fixes == {}
     assert "Hanga" in hints.prompt_text and "5" in hints.prompt_text
     # Cotarlea has 6 docs (>= min_docs=3) so never overwritten by 12-doc Cotirlea.
-    assert "cotarlea" not in hints.entity_fixes
-    assert "cotarlea" not in hints.prompt_text
+    assert "cotarlea" not in hints.top_suggestions
+    assert "cotirlea" not in hints.prompt_text
+    assert "cotarlea" in hints.prompt_text  # listed in attested words
     assert "Banga" not in hints.prompt_text
-    assert "Banga" not in str(hints.entity_fixes.values())
+    assert "Banga" not in str(hints.top_suggestions.values())
     assert elapsed < 1.5
 
     # Querying Hanga itself: surname attested in 5 docs -> protected from any rewrite.
     h_hints = lookup_corpus_hints_for_query(db, TENANT_A, "Wann kommt Hanga?")
-    assert "hanga" not in h_hints.entity_fixes
+    assert "hanga" not in h_hints.top_suggestions
 
 
 def test_corpus_lexicon_perf_3k_entities_and_alternatives(db: Database) -> None:
@@ -141,3 +143,56 @@ def test_corpus_lexicon_empty_or_stopword_only(db: Database, q: str) -> None:
     hints = lookup_corpus_hints_for_query(db, TENANT_A, q)
     assert hints.prompt_text == ""
     assert hints.entity_fixes == {}
+
+
+def test_corpus_lexicon_one_doc_ocr_noise_person_fixed_and_verb_not_fixed(db: Database) -> None:
+    tenant = "test-asr-noise"
+    noise_docs = [f"noise-luciano-{i}" for i in range(1)]
+    main_docs = [f"noise-lucian-{i}" for i in range(40)]
+    all_docs = noise_docs + main_docs
+    for did in all_docs:
+        _doc(db, tenant, did)
+    noise_row_ids = _insert_entity_rows(db, tenant, "Luciano", "Luciano", noise_docs)
+    _insert_entity_rows(db, tenant, "Luciano Cosmin", "Luciano Cosmin", noise_docs)
+    main_row_ids = _insert_entity_rows(db, tenant, "Lucian", "Lucian", main_docs)
+    _insert_entity_rows(db, tenant, "Pavel", "Pavel", main_docs[:20])
+
+    lucian_kg = uuid.uuid4().hex
+    luciano_kg = uuid.uuid4().hex
+    with db.connection() as conn:
+        for kg_id, etype, norm, disp in [
+            (lucian_kg, "PERSON", "lucian", "Lucian Hanga"),
+            (luciano_kg, "PERSON", "lucianocosmin", "Luciano Cosmin"),
+        ]:
+            conn.execute(
+                "INSERT INTO kg_entities "
+                "(id, tenant_id, entity_type, normalized_value, display_name) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (kg_id, tenant, etype, norm, disp),
+            )
+        for rid, did in zip(main_row_ids, main_docs, strict=True):
+            conn.execute(
+                "INSERT INTO kg_entity_mentions "
+                "(mention_id, tenant_id, canonical_entity_id, document_id, "
+                "entity_type, normalized_value) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (rid, tenant, lucian_kg, did, "PERSON", "Lucian"),
+            )
+        conn.execute(
+            "INSERT INTO kg_entity_mentions "
+            "(mention_id, tenant_id, canonical_entity_id, document_id, "
+            "entity_type, normalized_value) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (noise_row_ids[0], tenant, luciano_kg, noise_docs[0], "PERSON", "Luciano"),
+        )
+
+    t0 = time.monotonic()
+    hints = lookup_corpus_hints_for_query(
+        db, tenant, "how much does Luciano pave for the medical insurance"
+    )
+    elapsed = time.monotonic() - t0
+
+    assert hints.top_suggestions.get("luciano") == "Lucian", hints.prompt_text
+    assert hints.entity_fixes == {}
+    assert "pave" not in hints.top_suggestions
+    assert elapsed < 1.5, f"lookup took {elapsed:.3f}s"

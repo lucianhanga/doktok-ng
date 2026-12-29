@@ -21,12 +21,16 @@ describe("stepSourceBadges", () => {
     expect(stepSourceBadges(STEPS[2])).toEqual(["index", "kag"]);
     expect(stepSourceBadges(STEPS[3])).toEqual([]);
     expect(stepSourceBadges(STEPS[4])).toEqual(["rag"]);
-    expect(stepSourceBadges(STEPS[5])).toEqual(["tools", "web"]);
+    expect(stepSourceBadges(STEPS[5])).toEqual(["agent", "tools", "judge", "web"]);
   });
 
   test("covers quick/deep/structured-query labels and agent tool kinds", () => {
     expect(stepSourceBadges({ kind: "retrieve", label: "Searching documents, graph and memory", detail: "12 passages, 3 relations" })).toEqual(["kag", "rag"]);
     expect(stepSourceBadges({ kind: "graph", label: "Looking up the knowledge graph" })).toEqual(["kag"]);
+    expect(stepSourceBadges({ kind: "corpus_check", label: "Corpus name check" })).toEqual(["corpus"]);
+    expect(stepSourceBadges({ kind: "verification", label: "Checking answer against sources" })).toEqual(["judge"]);
+    expect(stepSourceBadges({ kind: "tool", label: "Agentic investigation (tools · web · judge)" })).toEqual(["agent", "tools", "judge", "web"]);
+    expect(stepSourceBadges({ kind: "understand", label: "Understand, correct & translate", detail: "Corpus ASR fix: hangar → Hanga" })).toEqual(["corpus"]);
     expect(stepSourceBadges({ kind: "step", label: "Exact document query (SQL)" })).toEqual(["tools"]);
     expect(stepSourceBadges({ kind: "count", label: "Counting matching documents" })).toEqual(["tools"]);
   });
@@ -70,7 +74,7 @@ describe("ChatSpineLadder persisted Agentic steps & badges (#1192)", () => {
     expect(stepSourceBadges({ kind: "tool", label: "Reading document pages" })).toEqual(["tools"]);
     expect(stepSourceBadges({ kind: "retrieve", label: "Reading document pages" })).toEqual(["tools"]);
     expect(stepSourceBadges({ kind: "tool", label: "Using query_documents" })).toEqual(["tools"]);
-    expect(stepSourceBadges({ kind: "understand", label: "Planning tool use" })).toEqual([]);
+    expect(stepSourceBadges({ kind: "understand", label: "Planning tool use" })).toEqual(["agent"]);
   });
 
   test("expands persisted steps with detail: null from output_summary, strips tool boilerplate and dedupes lines", () => {

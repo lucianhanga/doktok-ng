@@ -4,12 +4,14 @@ import { ActionToast } from "./ActionToast";
 import type { UiMode } from "./mode";
 import "./history.css";
 import {
+  type RestoreSearchItem,
   type SearchHistoryItem,
   type UserHistoryResponse,
   clearMySearches,
   deleteMySearch,
   fetchMyHistory,
   formatRelativeTime,
+  restoreMySearches,
 } from "./historyApi";
 
 type HistoryTab = "searches" | "chats" | "documents";
@@ -19,6 +21,22 @@ const TABS: Array<{ key: HistoryTab; label: string }> = [
   { key: "chats", label: "Chats" },
   { key: "documents", label: "Viewed documents" },
 ];
+
+export function parseHistoryHash(hash: string): { tab: HistoryTab; filter: string } {
+  const raw = hash.replace(/^#\/?/, "");
+  const [pathPart = "", queryPart = ""] = raw.split("?");
+  const defaultValue = { tab: "searches" as HistoryTab, filter: "" };
+  if (pathPart.split("/")[0] !== "history") return defaultValue;
+  const params = new URLSearchParams(queryPart);
+  const rawTab = params.get("tab");
+  const tab: HistoryTab =
+    rawTab === "chats"
+      ? "chats"
+      : rawTab === "documents" || rawTab === "viewed" || rawTab === "docs"
+        ? "documents"
+        : "searches";
+  return { tab, filter: params.get("q") ?? "" };
+}
 
 const EMPTY_HISTORY: UserHistoryResponse = {
   searches: [],
@@ -39,15 +57,16 @@ export function HistoryPanel({
   onOpenChat,
   onRerunSearch,
 }: HistoryPanelProps) {
-  const [tab, setTab] = useState<HistoryTab>("searches");
+  const [tab, setTab] = useState<HistoryTab>(() => parseHistoryHash(window.location.hash).tab);
   const [data, setData] = useState<UserHistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(() => parseHistoryHash(window.location.hash).filter);
   const [confirmClear, setConfirmClear] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [undoSnapshot, setUndoSnapshot] = useState<RestoreSearchItem[] | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -67,8 +86,41 @@ export function HistoryPanel({
     load();
   }, [load]);
 
+  useEffect(() => {
+    function syncFromHash() {
+      const parsed = parseHistoryHash(window.location.hash);
+      setTab(parsed.tab);
+      setFilter(parsed.filter);
+    }
+    window.addEventListener("hashchange", syncFromHash);
+    window.addEventListener("popstate", syncFromHash);
+    return () => {
+      window.removeEventListener("hashchange", syncFromHash);
+      window.removeEventListener("popstate", syncFromHash);
+    };
+  }, []);
+
+  function selectTab(next: HistoryTab) {
+    setTab(next);
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${window.location.search}#/history?tab=${next}`,
+    );
+  }
+
+  function snapshotItems(items: SearchHistoryItem[]): RestoreSearchItem[] {
+    return items.map((s) => ({
+      query: s.query,
+      filters: s.filters,
+      result_count: s.result_count,
+      created_at: s.created_at,
+    }));
+  }
+
   async function handleDeleteOne(id: string) {
     if (busy) return;
+    const target = data?.searches.find((s) => s.id === id);
     setBusy(true);
     setActionError(null);
     try {
@@ -76,6 +128,7 @@ export function HistoryPanel({
       setData((prev) =>
         prev ? { ...prev, searches: prev.searches.filter((s) => s.id !== id) } : prev,
       );
+      setUndoSnapshot(target ? snapshotItems([target]) : null);
       setToast("Search deleted");
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Could not delete search");
@@ -86,17 +139,31 @@ export function HistoryPanel({
 
   async function handleClearAll() {
     if (busy) return;
+    const snapshot = snapshotItems(data?.searches ?? []);
     setBusy(true);
     setActionError(null);
     try {
       const res = await clearMySearches();
       setData((prev) => (prev ? { ...prev, searches: [] } : prev));
       setConfirmClear(false);
+      setUndoSnapshot(snapshot.length > 0 ? snapshot : null);
       setToast(res.deleted === 1 ? "Cleared 1 search" : `Cleared ${res.deleted} searches`);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Could not clear searches");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleUndo() {
+    if (!undoSnapshot || undoSnapshot.length === 0) return;
+    try {
+      await restoreMySearches(undoSnapshot);
+      setUndoSnapshot(null);
+      load();
+    } catch (e) {
+      setActionError("Could not undo deletion");
+      throw e;
     }
   }
 
@@ -149,7 +216,7 @@ export function HistoryPanel({
             role="tab"
             aria-selected={tab === t.key}
             className={`hist-tab${tab === t.key ? " active" : ""}`}
-            onClick={() => setTab(t.key)}
+            onClick={() => selectTab(t.key)}
           >
             {t.label}
           </button>
@@ -167,6 +234,25 @@ export function HistoryPanel({
             onChange={(e) => setFilter(e.target.value)}
           />
         </div>
+      )}
+      {mode !== "advanced" && tab === "searches" && filter.trim() && (
+        <p className="hist-muted">
+          <span>Filtered by “{filter.trim()}”</span>{" "}
+          <button
+            type="button"
+            className="hist-link-btn"
+            onClick={() => {
+              setFilter("");
+              window.history.replaceState(
+                window.history.state,
+                "",
+                `${window.location.pathname}${window.location.search}#/history?tab=${tab}`,
+              );
+            }}
+          >
+            Clear filter
+          </button>
+        </p>
       )}
 
       {loading && <p className="hist-muted">Loading history…</p>}
@@ -288,8 +374,8 @@ export function HistoryPanel({
           >
             <p className="hist-subhead">Clear search history</p>
             <p className="hist-muted">
-              Clear all your search history? Viewed documents and chats are not changed. This cannot
-              be undone.
+              Clear all your search history? Viewed documents and chats are not changed. You can
+              undo right after clearing.
             </p>
             <div className="hist-confirm-actions">
               <button
@@ -316,8 +402,13 @@ export function HistoryPanel({
       <ActionToast
         open={toast !== null}
         message={toast ?? ""}
+        actionLabel={undoSnapshot ? "Undo" : null}
+        onAction={undoSnapshot ? handleUndo : null}
         durationMs={4000}
-        onClose={() => setToast(null)}
+        onClose={() => {
+          setToast(null);
+          setUndoSnapshot(null);
+        }}
       />
     </section>
   );

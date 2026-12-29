@@ -13,19 +13,25 @@ confirmed first name such as ``Lucian`` -> ``Lucian Hanga``) for the Understand 
 from __future__ import annotations
 
 import logging
+import math
 import re
+from collections import Counter
 from collections.abc import Sequence
+from typing import Any
 
 from doktok_core.caching import BoundedTtlCache
 from doktok_core.chat.corpus_asr import (
     CandidateName,
     CorpusHints,
+    EntityLabelCandidate,
     asr_token_score,
     build_corpus_hints,
+    compute_entity_token_fixes,
     extract_suspect_words,
     is_stopword,
 )
 from doktok_core.search_fold import fold_search_text
+from psycopg import Cursor
 from psycopg.rows import dict_row
 
 from doktok_storage_postgres.db import Database
@@ -33,6 +39,9 @@ from doktok_storage_postgres.db import Database
 logger = logging.getLogger(__name__)
 
 _LOOKUP_RESULT_CACHE: BoundedTtlCache[CorpusHints] = BoundedTtlCache(20.0, max_entries=256)
+_LINK_CACHE: BoundedTtlCache[tuple[dict[str, str], dict[str, str]]] = BoundedTtlCache(
+    20.0, max_entries=256
+)
 _ALPHA_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+", re.UNICODE)
 _BAD_LABEL_WORDS = {"und", "and", "cu", "si", "sau"}
 _NAME_TOKEN_MIN_DC = 5
@@ -78,11 +87,106 @@ def _label_score_pair(
 ) -> float:
     dc1 = tok_best.get(t1, (1, "", ""))[0]
     dc2 = tok_best.get(t2, (1, "", ""))[0]
-    s1 = asr_token_score(w1, t1, dc1)
-    s2 = asr_token_score(w2, t2, dc2)
+    s1 = (7.5 + math.log10(dc1 + 1)) if w1 == t1 else asr_token_score(w1, t1, dc1)
+    s2 = (7.5 + math.log10(dc2 + 1)) if w2 == t2 else asr_token_score(w2, t2, dc2)
     if s1 <= 0 or s2 <= 0:
         return 0.0
     return s1 + s2
+
+
+_PERSON_MARKERS = frozenset({"von", "herr", "herrn", "frau", "dr", "lui", "numele"})
+
+
+def _pretty_person_label(label: str) -> str:
+    if not label:
+        return label
+    if label.islower():
+        return " ".join(w[:1].upper() + w[1:] if w else w for w in label.split())
+    return label
+
+
+def _cap_person_word(disp: str, kind: str) -> str:
+    if kind == "kg_person" and disp.islower():
+        return disp[:1].upper() + disp[1:]
+    return disp
+
+
+def _fetch_dominant_mention_labels(
+    cur: Cursor[Any], tenant_id: str, eids: list[str]
+) -> dict[str, str]:
+    """Dominant clean mention label per canonical entity (majority by doc count).
+
+    A merged canonical display_name can carry a typo (e.g. 'Viviana Cortirlea' while >1,200 mention
+    documents spell 'viviana cotirlea'); majority mention spelling is the attested name (#1325).
+    """
+    if not eids:
+        return {}
+    rows = cur.execute(
+        "SELECT canonical_entity_id AS eid, norm, doc_id FROM ("
+        "  SELECT canonical_entity_id, lower(trim(normalized_value)) AS norm,"
+        " document_id AS doc_id,"
+        "         ROW_NUMBER() OVER (PARTITION BY canonical_entity_id ORDER BY document_id) AS rn"
+        "  FROM kg_entity_mentions WHERE tenant_id = %s AND canonical_entity_id = ANY(%s)"
+        ") sub WHERE rn <= 600",
+        (tenant_id, eids),
+    ).fetchall()
+    counts: dict[str, Counter[str]] = {}
+    seen_docs: dict[tuple[str, str], set[str]] = {}
+    for r in rows:
+        eid = str(r["eid"])
+        norm = str(r["norm"] or "")
+        cleaned = _clean_entity_label(norm)
+        if cleaned is None:
+            continue
+        did = str(r["doc_id"])
+        pair = (eid, cleaned.lower())
+        s_docs = seen_docs.setdefault(pair, set())
+        if did in s_docs:
+            continue
+        s_docs.add(did)
+        counts.setdefault(eid, Counter())[cleaned.lower()] += 1
+    best_norm: dict[str, str] = {}
+    for eid, cnt in counts.items():
+        if cnt:
+            best_norm[eid] = cnt.most_common(1)[0][0]
+    # Reconstruct clean display casing from the chosen lower label
+    out: dict[str, str] = {}
+    for eid, low in best_norm.items():
+        # Find a cleaned label whose lower() matches (preserves umlaut casing if present)
+        chosen = None
+        for r in rows:
+            if str(r["eid"]) == eid:
+                c = _clean_entity_label(str(r["norm"] or ""))
+                if c and c.lower() == low:
+                    chosen = c
+                    break
+        out[eid] = _pretty_person_label(chosen or low)
+    return out
+
+
+def _is_capitalized_raw_tokens(question: str) -> dict[str, bool]:
+    out: dict[str, bool] = {}
+    for m in _ALPHA_RE.finditer(question or ""):
+        surf = m.group()
+        f = fold_search_text(surf)
+        if f not in out:
+            out[f] = bool(surf[:1].isupper())
+    return out
+
+
+def _next_to_protected_person(
+    seq: Sequence[str], w: str, protected_words: set[str], person_tokens: set[str]
+) -> bool:
+    """Lowercase surname-position neighbor: immediately AFTER a confirmed person token."""
+    anchors = protected_words & person_tokens
+    return any(tok == w and idx > 0 and seq[idx - 1] in anchors for idx, tok in enumerate(seq))
+
+
+def _after_person_marker(seq: Sequence[str], w: str) -> bool:
+    for idx, tok in enumerate(seq):
+        if tok == w and idx > 0 and seq[idx - 1] in _PERSON_MARKERS:
+            return True
+    return False
 
 
 def _best_label_pair_score(
@@ -185,12 +289,12 @@ def _lookup_uncached(
 
         search_words = [w for w in q_words if len(w) >= 3][:8]
         rows_by_id: dict[str, tuple[str, str, list[tuple[str, str]]]] = {}
-        word_matched_toks: dict[str, set[str]] = {w: set() for w in search_words}
+        matched_eids_by_word: dict[str, list[str]] = {w: [] for w in search_words}
 
         for w in search_words:
             rows = cur.execute(
                 "SELECT id, entity_type, display_name, normalized_value FROM kg_entities "
-                "WHERE tenant_id = %s AND entity_type IN ('PERSON', 'ORG') "
+                "WHERE tenant_id = %s AND entity_type IN ('PERSON', 'GPE') "
                 "AND (canonical_id IS NULL OR canonical_id = id) "
                 "AND (%s %% doktok_fold(COALESCE(NULLIF(display_name, ''), normalized_value)) "
                 "OR doktok_fold(COALESCE(NULLIF(display_name, ''), normalized_value)) LIKE %s) "
@@ -201,20 +305,23 @@ def _lookup_uncached(
                 (tenant_id, w, f"%{w[:3]}%", w),
             ).fetchall()
             for r in rows:
-                label = _clean_entity_label(str(r["display_name"] or "")) or _clean_entity_label(
-                    str(r["normalized_value"] or "")
-                )
-                if label is None:
-                    continue
-                kind = "kg_person" if str(r["entity_type"]).upper() == "PERSON" else "kg_org"
-                pairs = _label_tok_pairs(label)
                 eid = str(r["id"])
-                rows_by_id.setdefault(eid, (label, kind, pairs))
-                for ft, _disp in pairs:
-                    if ft != w:
-                        word_matched_toks[w].add(ft)
+                if eid in rows_by_id:
+                    continue
+                disp_label = _clean_entity_label(
+                    str(r["display_name"] or "")
+                ) or _clean_entity_label(str(r["normalized_value"] or ""))
+                if disp_label is None:
+                    continue
+                etype = str(r["entity_type"]).upper()
+                kind = (
+                    "kg_person" if etype == "PERSON" else ("kg_gpe" if etype == "GPE" else "kg_org")
+                )
+                rows_by_id[eid] = (disp_label, kind, _label_tok_pairs(disp_label))
+                matched_eids_by_word[w].append(eid)
 
         mention_dc: dict[str, int] = {}
+        mention_labels: dict[str, str] = {}
         if rows_by_id:
             m_rows = cur.execute(
                 "SELECT canonical_entity_id AS eid, COUNT(DISTINCT document_id) AS dc "
@@ -223,6 +330,25 @@ def _lookup_uncached(
                 (tenant_id, list(rows_by_id.keys())),
             ).fetchall()
             mention_dc = {str(r["eid"]): int(r["dc"]) for r in m_rows}
+            mention_labels = _fetch_dominant_mention_labels(cur, tenant_id, list(rows_by_id.keys()))
+
+    # Prefer dominant mention label & its tokens over a possibly mistyped display_name (#1325)
+    clean_rows: dict[str, tuple[str, str, list[tuple[str, str]]]] = {}
+    for eid, (disp_label, kind, _pairs) in rows_by_id.items():
+        label = mention_labels.get(eid) or disp_label
+        if kind == "kg_person":
+            label = _pretty_person_label(label)
+        clean_rows[eid] = (label, kind, _label_tok_pairs(label))
+    rows_by_id = clean_rows
+    word_matched_toks: dict[str, set[str]] = {
+        w: {
+            ft
+            for eid in matched_eids_by_word.get(w, [])
+            for ft, _d in rows_by_id[eid][2]
+            if ft != w
+        }
+        for w in search_words
+    }
 
     # Token stats across matched confirmed canonical labels (max mention dc per token).
     tok_best: dict[str, tuple[int, str, str]] = {}
@@ -231,67 +357,97 @@ def _lookup_uncached(
         if dc < 1:
             continue
         for ft, disp in pairs:
-            clean_disp = (
-                disp[:1].upper() + disp[1:] if kind == "kg_person" and disp.islower() else disp
-            )
+            clean_disp = _cap_person_word(disp, kind)
             prev = tok_best.get(ft)
             if prev is None or dc > prev[0]:
                 tok_best[ft] = (dc, clean_disp, label)
 
     protected_words: set[str] = set()
+    protected_exact: dict[str, str] = {}
     for w in q_words:
         info = tok_best.get(w)
         if info is not None and info[0] >= _NAME_TOKEN_MIN_DC:
             protected_words.add(w)
+            protected_exact[w] = info[1]
             keep_exact.append((w, info[2]))
+
+    person_token_fts = {
+        ft
+        for _label, kind, pairs in rows_by_id.values()
+        if kind == "kg_person"
+        for ft, _disp in pairs
+    }
+    raw_cap = _is_capitalized_raw_tokens(question)
+    seq = [fold_search_text(t) for t in _ALPHA_RE.findall(question or "")]
+
+    # Compute joint phrase matches FIRST so joint phrase tokens are always considered name-like
+    phrase_matches = _find_joint_phrase_matches(
+        question, rows_by_id, mention_dc, tok_best, protected_words
+    )
+    phrase_raw_words = {
+        tok for raw_p, _lbl, _dc in phrase_matches for tok in fold_search_text(raw_p).split()
+    }
+
+    # Pre-LLM candidate gating: ONLY name-like words (capitalized in raw text, adjacent to a person
+    # title marker, or part of a joint phrase match). Ordinary lowercase verbs/nouns/time words are
+    # never offered as name replacements (#1325).
+    suspect_pre = {
+        w
+        for w in search_words
+        if w not in protected_words
+        and (
+            raw_cap.get(w, False)
+            or w in phrase_raw_words
+            or _after_person_marker(seq, w)
+            or _next_to_protected_person(seq, w, protected_words, person_token_fts)
+        )
+    }
 
     cand_toks_by_word: dict[str, set[str]] = {}
     for w in search_words:
-        if w in protected_words:
-            continue
         pool: set[str] = set()
-        for ft in word_matched_toks.get(w, set()):
-            if ft not in tok_best or tok_best[ft][0] < _CANDIDATE_MIN_DC:
-                continue
-            if asr_token_score(w, ft, tok_best[ft][0]) > 0:
-                pool.add(ft)
+        if w in suspect_pre:
+            for ft in word_matched_toks.get(w, set()):
+                if ft not in person_token_fts:
+                    continue
+                if ft not in tok_best or tok_best[ft][0] < _CANDIDATE_MIN_DC:
+                    continue
+                if asr_token_score(w, ft, tok_best[ft][0]) > 0:
+                    pool.add(ft)
         cand_toks_by_word[w] = pool
 
-    # Context-anchor propagation: neighbor anchor can be a protected exact name OR the top
-    # candidate token of an adjacent suspect word (e.g. "luchean" -> candidate "lucian" anchors
-    # neighbor "hunger" toward "hanga"). Co-tokens must still be phonetically/fuzzy plausible for
-    # the neighbor word so verbs like "finde" never inherit a surname.
-    seq = [fold_search_text(t) for t in _ALPHA_RE.findall(question or "")]
-    for w in search_words:
-        if w in protected_words or w not in seq:
+    # Context-anchor propagation restricted to name-like suspect words only, and anchors from
+    # PERSON labels only (places/GPE labels never contribute surname candidates).
+    for w in suspect_pre:
+        if w not in seq:
             continue
         idx = seq.index(w)
-        pool = cand_toks_by_word.setdefault(w, set())
+        pool = cand_toks_by_word[w]
         for nidx in (idx - 1, idx + 1):
             if not (0 <= nidx < len(seq)):
                 continue
             anchor_w = seq[nidx]
-            if anchor_w in protected_words:
+            if anchor_w in protected_words and anchor_w in person_token_fts:
                 anchor_toks = {anchor_w}
-            else:
+            elif anchor_w in suspect_pre:
                 cand_scored = sorted(
                     (
-                        (
-                            asr_token_score(anchor_w, ft, tok_best[ft][0]),
-                            ft,
-                        )
+                        (asr_token_score(anchor_w, ft, tok_best[ft][0]), ft)
                         for ft in cand_toks_by_word.get(anchor_w, set())
-                        if ft in tok_best
+                        if ft in tok_best and ft in person_token_fts
                     ),
                     key=lambda item: (-item[0], item[1]),
                 )
                 anchor_toks = {ft for _s, ft in cand_scored[:2]}
+            else:
+                continue
             if not anchor_toks:
                 continue
             anchor_labels = [
                 (mention_dc.get(eid, 0), pairs)
-                for eid, (_label, _kind, pairs) in rows_by_id.items()
-                if mention_dc.get(eid, 0) >= _PHRASE_MIN_LABEL_DC
+                for eid, (_label, kind, pairs) in rows_by_id.items()
+                if kind == "kg_person"
+                and mention_dc.get(eid, 0) >= _PHRASE_MIN_LABEL_DC
                 and any(ft in anchor_toks for ft, _ in pairs)
             ]
             anchor_labels.sort(key=lambda item: -item[0])
@@ -301,21 +457,16 @@ def _lookup_uncached(
                         ft not in anchor_toks
                         and ft not in q_words
                         and ft not in protected_words
+                        and ft in person_token_fts
                         and ft in tok_best
                         and tok_best[ft][0] >= _CANDIDATE_MIN_DC
                         and asr_token_score(w, ft, tok_best[ft][0]) > 0
                     ):
                         pool.add(ft)
 
-    phrase_matches = _find_joint_phrase_matches(
-        question, rows_by_id, mention_dc, tok_best, protected_words
-    )
-    phrase_raw_words = {
-        tok for raw_p, _lbl, _dc in phrase_matches for tok in fold_search_text(raw_p).split()
-    }
-
     word_fixes: dict[str, str] = {}
-    for w, tok_set in cand_toks_by_word.items():
+    for w in suspect_pre:
+        tok_set = cand_toks_by_word.get(w, set())
         scored = sorted(
             ((asr_token_score(w, ft, tok_best[ft][0]), ft) for ft in tok_set),
             key=lambda item: (-item[0], item[1]),
@@ -336,6 +487,7 @@ def _lookup_uncached(
         keep_exact=keep_exact,
         phrase_matches=phrase_matches,
         word_fixes=word_fixes,
+        protected_exact=protected_exact,
     )
 
 
@@ -354,4 +506,101 @@ def lookup_corpus_hints_for_query(
     key = (tenant_id, tuple(q_words), question.strip().casefold())
     return _LOOKUP_RESULT_CACHE.get_or_compute(
         key, lambda: _lookup_uncached(db, tenant_id, question, q_words)
+    )
+
+
+def _lookup_entity_link_uncached(
+    db: Database, tenant_id: str, question: str, entities: tuple[str, ...]
+) -> tuple[dict[str, str], dict[str, str]]:
+    del (
+        question
+    )  # context anchors come from entities themselves + protected_exact passed separately
+    ent_words: list[str] = []
+    for ent in entities:
+        for t in _ALPHA_RE.findall(ent):
+            ft = fold_search_text(t)
+            if len(ft) >= 3 and not is_stopword(ft) and ft not in ent_words:
+                ent_words.append(ft)
+    ent_words = ent_words[:20]
+    if not ent_words:
+        return {}, {}
+
+    rows_by_id: dict[str, tuple[str, str, list[tuple[str, str]]]] = {}
+    with db.connection() as conn, conn.transaction():
+        cur = conn.cursor(row_factory=dict_row)
+        cur.execute("SELECT set_config('statement_timeout', '1200', true)")
+        cur.execute("SELECT set_config('pg_trgm.similarity_threshold', '0.25', true)")
+        for w in ent_words:
+            rows = cur.execute(
+                "SELECT id, entity_type, display_name, normalized_value FROM kg_entities "
+                "WHERE tenant_id = %s AND entity_type IN ('PERSON', 'GPE') "
+                "AND (canonical_id IS NULL OR canonical_id = id) "
+                "AND %s %% doktok_fold(COALESCE(NULLIF(display_name, ''), normalized_value)) "
+                "ORDER BY similarity("
+                "doktok_fold(COALESCE(NULLIF(display_name, ''), normalized_value)), %s"
+                ") DESC "
+                "LIMIT 40",
+                (tenant_id, w, w),
+            ).fetchall()
+            for r in rows:
+                eid = str(r["id"])
+                if eid in rows_by_id:
+                    continue
+                disp_label = _clean_entity_label(
+                    str(r["display_name"] or "")
+                ) or _clean_entity_label(str(r["normalized_value"] or ""))
+                if disp_label is None:
+                    continue
+                etype = str(r["entity_type"]).upper()
+                kind = "kg_person" if etype == "PERSON" else "kg_gpe"
+                rows_by_id[eid] = (disp_label, kind, _label_tok_pairs(disp_label))
+
+        mention_dc: dict[str, int] = {}
+        mention_labels: dict[str, str] = {}
+        if rows_by_id:
+            m_rows = cur.execute(
+                "SELECT canonical_entity_id AS eid, COUNT(DISTINCT document_id) AS dc "
+                "FROM kg_entity_mentions "
+                "WHERE tenant_id = %s AND canonical_entity_id = ANY(%s) GROUP BY 1",
+                (tenant_id, list(rows_by_id.keys())),
+            ).fetchall()
+            mention_dc = {str(r["eid"]): int(r["dc"]) for r in m_rows}
+            mention_labels = _fetch_dominant_mention_labels(cur, tenant_id, list(rows_by_id.keys()))
+
+    label_cands: list[EntityLabelCandidate] = []
+    protected_exact: dict[str, str] = {}
+    for eid, (disp_label, kind, _p) in rows_by_id.items():
+        label = mention_labels.get(eid) or disp_label
+        if kind == "kg_person":
+            label = _pretty_person_label(label)
+        pairs = _label_tok_pairs(label)
+        dc = mention_dc.get(eid, 0)
+        if kind == "kg_person":
+            label_cands.append(
+                EntityLabelCandidate(
+                    label=label,
+                    tokens=tuple(ft for ft, _ in pairs),
+                    displays=tuple(_cap_person_word(disp, kind) for _ft, disp in pairs),
+                    doc_count=dc,
+                )
+            )
+        # Exact protection on tokens of high-mention labels (PERSON or GPE places like Honolulu)
+        if dc >= _NAME_TOKEN_MIN_DC:
+            for ft, disp in pairs:
+                if ft in ent_words and ft not in protected_exact:
+                    protected_exact[ft] = _cap_person_word(disp, kind)
+
+    fixes = compute_entity_token_fixes(entities, label_cands, protected_exact)
+    return fixes, protected_exact
+
+
+def lookup_entity_link_fixes(
+    db: Database, tenant_id: str, question: str, entities: Sequence[str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    ent_tuple = tuple(e.strip() for e in entities if e and e.strip())[:12]
+    if not ent_tuple:
+        return {}, {}
+    key = (tenant_id, ent_tuple)
+    return _LINK_CACHE.get_or_compute(
+        key, lambda: _lookup_entity_link_uncached(db, tenant_id, question, ent_tuple)
     )

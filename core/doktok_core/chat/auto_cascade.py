@@ -37,12 +37,15 @@ from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.aggregation.query_plan import passes_aggregate_gate
 from doktok_core.chat.corpus_asr import (
     CorpusHints,
+    EntityLinker,
     applied_hint_fixes,
     apply_deterministic_plan_fixes,
+    apply_post_llm_entity_fixes,
     build_understand_prompt,
     clean_entities_for_applied_fixes,
     format_corpus_step_detail,
     resolve_corpus_hints,
+    resolve_entity_link,
 )
 from doktok_core.chat.doc_gate import run_doc_gate
 from doktok_core.chat.escalation import (
@@ -452,6 +455,7 @@ def run_auto_cascade_stream(
     feedback_notes: Sequence[str] = (),
     enable_agentic: bool = True,
     corpus_hints_provider: Callable[[str, Sequence[str]], CorpusHints | None] | None = None,
+    entity_linker: EntityLinker | None = None,
     asr_alternatives: Sequence[str] = (),
     doc_gate_model: ChatModelProvider | None = None,
 ) -> Iterator[ChatEvent]:
@@ -501,6 +505,14 @@ def run_auto_cascade_stream(
         k: v for k, v in llm_applied.items() if not any(k in rk.split() for rk in det_applied)
     }
     applied.update(det_applied)
+    tok_fix, prot_extra = resolve_entity_link(entity_linker, question, entities)
+    prot_all = {**(hints.protected_exact if hints else {}), **prot_extra}
+    if tok_fix or prot_all:
+        standalone, phrases, search_queries, entities, link_applied = apply_post_llm_entity_fixes(
+            standalone, phrases, search_queries, entities, tok_fix, prot_all, question
+        )
+        for k, v in link_applied.items():
+            applied.setdefault(k, v)
     entities = clean_entities_for_applied_fixes(entities, applied)[:6]
     entities = list(
         dict.fromkeys(clean_entity_surface(e) for e in entities if clean_entity_surface(e))

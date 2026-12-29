@@ -189,6 +189,21 @@ _STOPWORDS = frozenset(
         "eingeburgert",
         "eingebürgert",
         "staatsburgerschaft",
+        "passport",
+        "passports",
+        "reisepass",
+        "rechnung",
+        "rechnungen",
+        "invoice",
+        "invoices",
+        "vertrag",
+        "bescheid",
+        "urkunde",
+        "ausweis",
+        "prima",
+        "cruise",
+        "kreuzfahrt",
+        "croaziera",
     }
 )
 
@@ -215,6 +230,7 @@ class CorpusHints:
     top_suggestions: dict[str, str] = field(default_factory=dict)
     entity_names: tuple[str, ...] = ()
     phrase_fixes: dict[str, str] = field(default_factory=dict)
+    protected_exact: dict[str, str] = field(default_factory=dict)
 
 
 def _clean_label(value: str, max_len: int = 80) -> str:
@@ -310,13 +326,19 @@ def phonetic_close(w: str, c: str) -> bool:
 
 
 def asr_token_score(w: str, ft: str, dc: int) -> float:
-    """ASR score (0 = rejected): trigram/phonetic/edit plausibility + mention support."""
+    """ASR score (0 = rejected): phonetic/close-edit plausibility + length guard + mention support.
+
+    Length guard rejects substring-of-compound matches (e.g. rechnung inside verrechnungssysteme);
+    loose trigram overlap alone no longer qualifies words like passport -> passau (#1325).
+    """
     if not w or not ft or w == ft or dc < 1:
+        return 0.0
+    if abs(len(w) - len(ft)) > max(2, len(w) // 3):
         return 0.0
     lev_ok = edit_distance_within_budget(w, ft) is not None
     dice = trigram_dice(w, ft)
     phon = phonetic_close(w, ft)
-    if not (lev_ok or dice >= 0.38 or phon):
+    if not (lev_ok or phon or (dice >= 0.50 and abs(len(w) - len(ft)) <= 1)):
         return 0.0
     base = max(0.9 if lev_ok else 0.0, dice, 0.55 if phon else 0.0)
     return base * 10.0 + 1.2 * math.log10(dc + 1)
@@ -330,6 +352,7 @@ def build_corpus_hints(
     max_lines: int = 6,
     phrase_matches: Sequence[tuple[str, str, int]] = (),
     word_fixes: Mapping[str, str] | None = None,
+    protected_exact: Mapping[str, str] | None = None,
 ) -> CorpusHints:
     """Present targeted confirmed candidates to the Understand LLM to fix question entities."""
     del question
@@ -410,6 +433,10 @@ def build_corpus_hints(
         "variant into `entities`, no right-first-name + wrong-surname mixes).",
         "- Keep exact words listed as confirmed exact names unchanged. Ordinary verbs/common "
         "words stay words (fix grammar/spelling only, e.g. 'pave' -> 'pay', not a person name).",
+        "- Names listed as confirmed exact (or exact confirmed in question) must be "
+        "copied character-for-character: never respell a correct name into a variant (e.g. "
+        "do NOT turn Cotirlea into Cortirlea). Never turn places, document types or ordinary nouns "
+        "into person surnames.",
         "- Users may mix languages (e.g. English words spoken inside a German session, or Romanian "
         "words in German): do NOT treat foreign document terms/names as ASR errors when they are "
         "valid foreign words, and still provide terms_de, terms_en, terms_ro keywords covering "
@@ -464,6 +491,7 @@ def build_corpus_hints(
         top_suggestions,
         tuple(chosen_names[:max_lines]),
         kept_phrase_fixes,
+        {k: _clean_label(v, max_len=40) for k, v in (protected_exact or {}).items() if k and v},
     )
 
 
@@ -576,6 +604,279 @@ def apply_deterministic_plan_fixes(
         if not any(f_lbl in fold_search_text(e) for e in cleaned_ent):
             cleaned_ent.insert(0, lbl)
     return s, ph, q, cleaned_ent, applied
+
+
+EntityLinker = Callable[[str, Sequence[str]], tuple[dict[str, str], dict[str, str]]]
+
+
+@dataclass(frozen=True)
+class EntityLabelCandidate:
+    """Canonical label with dominant mention-verified tokens for entity linking."""
+
+    label: str
+    tokens: tuple[str, ...]
+    displays: tuple[str, ...]
+    doc_count: int
+
+
+def _match_anchor_or_fuzzy(w: str, ft: str, dc: int) -> float:
+    if w == ft:
+        return 7.5 + math.log10(dc + 1)
+    return asr_token_score(w, ft, dc)
+
+
+def _cap_name(display: str) -> str:
+    d = display.strip()
+    return d[:1].upper() + d[1:] if d and d.islower() else d
+
+
+def _best_injection_scores(
+    etoks: Sequence[str], label: EntityLabelCandidate, protected_exact: Mapping[str, str]
+) -> tuple[float, list[int]] | None:
+    """Best injection of etoks into distinct label tokens respecting protected_exact."""
+    n_l = len(label.tokens)
+    if not etoks or len(etoks) > n_l:
+        return None
+    best: tuple[float, list[int]] | None = None
+
+    def rec(i: int, used: frozenset[int], acc: float, picks: list[int]) -> None:
+        nonlocal best
+        if i == len(etoks):
+            if best is None or acc > best[0]:
+                best = (acc, list(picks))
+            return
+        w = etoks[i]
+        for j in range(n_l):
+            if j in used:
+                continue
+            ft = label.tokens[j]
+            if w in protected_exact and w != ft:
+                continue
+            sc = _match_anchor_or_fuzzy(w, ft, label.doc_count)
+            if sc <= 0:
+                continue
+            # Fuzzy (non-exact) tokens must meet a solid ASR score floor so weak words never attach
+            if w != ft and sc < 9.0:
+                continue
+            rec(i + 1, used | {j}, acc + sc + (0.3 if i == j else 0.0), [*picks, j])
+
+    rec(0, frozenset(), 0.0, [])
+    return best
+
+
+def compute_entity_token_fixes(
+    entities: Sequence[str],
+    labels: Sequence[EntityLabelCandidate],
+    protected_exact: Mapping[str, str],
+) -> dict[str, str]:
+    """Link LLM-extracted entity name tokens to canonical corpus spellings (token replacements).
+
+    Multi-token entity strings (e.g. 'Viviana Cortirlea', 'luchean hunger') use joint label context
+    (protected sibling tokens anchor which surname/token variant is right); single leftover entity
+    tokens use high-margin direct ASR matches only. Tokens in protected_exact are never changed.
+    """
+    labels = [lb for lb in labels if lb.doc_count >= 5 and lb.tokens]
+    if not labels or not entities:
+        return {}
+
+    token_info: dict[str, tuple[int, str]] = {}
+    for lb in labels:
+        for ft, disp in zip(lb.tokens, lb.displays, strict=False):
+            cd = _cap_name(disp)
+            prev = token_info.get(ft)
+            if prev is None or lb.doc_count > prev[0]:
+                token_info[ft] = (lb.doc_count, cd)
+
+    fixes: dict[str, str] = {}
+    handled_words: set[str] = set()
+
+    # 1) Multi-token entity context: map whole entity string to one canonical label
+    for ent in entities:
+        etoks: list[str] = []
+        for t in re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+", ent or ""):
+            ft = fold_search_text(t)
+            if len(ft) >= 3 and not is_stopword(ft) and ft not in etoks:
+                etoks.append(ft)
+        if len(etoks) < 2 or all(w in protected_exact for w in etoks):
+            continue
+        by_ident: dict[str, tuple[float, list[int], EntityLabelCandidate]] = {}
+        for lb in labels:
+            if lb.doc_count < 10:
+                continue
+            got = _best_injection_scores(etoks, lb, protected_exact)
+            if got is None:
+                continue
+            sc, picks = got
+            ident = fold_search_text(lb.label)
+            prev_lb = by_ident.get(ident)
+            if prev_lb is None or sc > prev_lb[0]:
+                by_ident[ident] = (sc, picks, lb)
+        ranked = sorted(by_ident.values(), key=lambda item: -item[0])
+        if not ranked:
+            continue
+        best_sc, best_picks, best_lb = ranked[0]
+        runner_sc = ranked[1][0] if len(ranked) > 1 else 0.0
+        # Require at least 10% margin OR exact/single strong label to avoid ambiguous surname choice
+        if (
+            best_sc < _ENTITY_PAIR_MIN_SCORE * len(etoks)
+            or best_sc < _ENTITY_PAIR_MARGIN * runner_sc
+        ):
+            continue
+        for w, j in zip(etoks, best_picks, strict=False):
+            ft = best_lb.tokens[j]
+            if w == ft or w in protected_exact:
+                continue
+            fixes[w] = _cap_name(best_lb.displays[j])
+            handled_words.add(w)
+
+    # 2) Single entity tokens (not already fixed via context): high-margin direct match only
+    single_words: list[str] = []
+    for ent in entities:
+        for t in re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+", ent or ""):
+            ft = fold_search_text(t)
+            if len(ft) >= 3 and not is_stopword(ft) and ft not in single_words:
+                single_words.append(ft)
+    for w in single_words:
+        if w in protected_exact or w in handled_words:
+            continue
+        scored: list[tuple[float, str]] = []
+        for ft, (dc, _disp) in token_info.items():
+            if ft in protected_exact and w != ft:
+                continue
+            sc = asr_token_score(w, ft, dc)
+            if sc > 0:
+                scored.append((sc, ft))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        if not scored:
+            continue
+        s1, ft1 = scored[0]
+        s2 = scored[1][0] if len(scored) > 1 else 0.0
+        if s1 >= _SINGLE_LINK_MIN_SCORE and s1 >= _SINGLE_LINK_MARGIN * s2:
+            fixes[w] = token_info[ft1][1]
+    return fixes
+
+
+_ENTITY_PAIR_MIN_SCORE = 9.0
+_ENTITY_PAIR_MARGIN = 1.1
+_SINGLE_LINK_MIN_SCORE = 10.5
+_SINGLE_LINK_MARGIN = 1.3
+
+_ALPHA_TOKEN_SUB_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+")
+
+
+def replace_mapped_tokens(text: str, token_fixes: Mapping[str, str]) -> tuple[str, dict[str, str]]:
+    """Replace whole words by folded token key, preserving punctuation/spacing."""
+    if not text or not token_fixes:
+        return text, {}
+    applied: dict[str, str] = {}
+
+    def repl(m: re.Match[str]) -> str:
+        surf = m.group(0)
+        key = fold_search_text(surf)
+        rep = token_fixes.get(key)
+        if rep and surf != rep:
+            applied[key] = rep
+        return rep if rep else surf
+
+    return _ALPHA_TOKEN_SUB_RE.sub(repl, text), applied
+
+
+def enforce_protected_tokens(
+    text: str, protected_exact: Mapping[str, str], original_question: str
+) -> tuple[str, dict[str, str]]:
+    """Repair LLM-mutated spellings of protected tokens that were present in the user's question.
+
+    E.g. user typed a confirmed token, LLM rewrote it to a near-spelling variant: find a token in
+    output that was NOT in the original question and is close to the protected token, and restore
+    the protected canonical surface. Never appends tokens that were not in the user's question.
+    """
+    if not text or not protected_exact:
+        return text, {}
+    orig_words = _folded_words(original_question)
+    present_words = _folded_words(text)
+    out = text
+    applied: dict[str, str] = {}
+    for fw, surface in protected_exact.items():
+        if len(fw) < 4 or fw in present_words or fw not in orig_words:
+            continue
+        best_bad: tuple[float, str] | None = None
+        for tok in _ALPHA_TOKEN_SUB_RE.findall(out):
+            ct = fold_search_text(tok)
+            if len(ct) < 4 or ct in orig_words or ct == fw:
+                continue
+            d = levenshtein_bounded(fw, ct, 2)
+            sim_score = 0.0
+            if d <= 2 and d / max(len(fw), len(ct)) <= 0.3:
+                sim_score = 2.0 - d
+            else:
+                dice = trigram_dice(fw, ct)
+                if dice >= 0.45:
+                    sim_score = 0.5 + dice
+            if sim_score > 0 and (best_bad is None or sim_score > best_bad[0]):
+                best_bad = (sim_score, tok)
+        if best_bad is not None:
+            bad_surf = best_bad[1]
+            out, _ = _raw_replace(out, bad_surf, surface)
+            present_words = _folded_words(out)
+            applied[fold_search_text(bad_surf)] = surface
+    return out, applied
+
+
+def apply_post_llm_entity_fixes(
+    standalone: str,
+    search_phrases: Sequence[str],
+    search_queries: Sequence[str],
+    entities: Sequence[str],
+    token_fixes: Mapping[str, str],
+    protected_exact: Mapping[str, str],
+    original_question: str,
+) -> tuple[str, list[str], list[str], list[str], dict[str, str]]:
+    """Apply linked entity token fixes and protected-name guard to the Understand plan fields."""
+    s, a1 = replace_mapped_tokens(standalone, token_fixes)
+    ph, ap = [], {}
+    for item in search_phrases:
+        v, aa = replace_mapped_tokens(item, token_fixes)
+        ph.append(v)
+        ap.update(aa)
+    q, aq = [], {}
+    for item in search_queries:
+        v, aa = replace_mapped_tokens(item, token_fixes)
+        q.append(v)
+        aq.update(aa)
+    ent, ae = [], {}
+    for item in entities:
+        v, aa = replace_mapped_tokens(item, token_fixes)
+        if v.strip() and v not in ent:
+            ent.append(v)
+        ae.update(aa)
+
+    s, prot_a1 = enforce_protected_tokens(s, protected_exact, original_question)
+    ph = [enforce_protected_tokens(p, protected_exact, original_question)[0] for p in ph]
+    q = [enforce_protected_tokens(p, protected_exact, original_question)[0] for p in q]
+    ent2 = [enforce_protected_tokens(e, protected_exact, original_question)[0] for e in ent]
+
+    applied = dict(a1)
+    for d in (ap, aq, ae):
+        for k, v in d.items():
+            applied.setdefault(k, v)
+    for k, v in prot_a1.items():
+        applied.setdefault(k, v)
+    return s, ph, q, ent2, applied
+
+
+def resolve_entity_link(
+    linker: EntityLinker | None, question: str, entities: Sequence[str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    if linker is None:
+        return {}, {}
+    try:
+        res = linker(question, list(entities))
+        if isinstance(res, tuple) and len(res) == 2:
+            return dict(res[0] or {}), dict(res[1] or {})
+        return {}, {}
+    except Exception:  # noqa: BLE001 - entity linking is additive; never break chat
+        logger.warning("post-LLM entity link lookup failed; continuing", exc_info=True)
+        return {}, {}
 
 
 def format_asr_alternatives_block(asr_alternatives: Sequence[str]) -> str:

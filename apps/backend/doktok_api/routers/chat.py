@@ -522,6 +522,19 @@ def _corpus_hints_provider_for(
     return _provide, clean_alts
 
 
+def _entity_linker_for(
+    http_request: Request, tenant_id: str
+) -> Callable[[str, Sequence[str]], tuple[dict[str, str], dict[str, str]]]:
+    def _link(q: str, entities: Sequence[str]) -> tuple[dict[str, str], dict[str, str]]:
+        from doktok_storage_postgres.corpus_lexicon import lookup_entity_link_fixes
+
+        from doktok_api.dependencies import _get_database
+
+        return lookup_entity_link_fixes(_get_database(http_request), tenant_id, q, list(entities))
+
+    return _link
+
+
 def _deep_events(
     request: ChatRequest,
     http_request: Request,
@@ -549,6 +562,7 @@ def _deep_events(
         cr_min_score=settings.chat_deep_cr_min_score,
         answer_language=resolve_answer_language(question, request.query_language),
         corpus_hints_provider=hints_provider,
+        entity_linker=_entity_linker_for(http_request, tenant_id),
         asr_alternatives=clean_alts,
     )
 
@@ -586,6 +600,7 @@ def _level_events(
             reasoning=request.reasoning,
             answer_language=resolve_answer_language(question, request.query_language),
             corpus_hints_provider=hints_provider,
+            entity_linker=_entity_linker_for(http_request, tenant_id),
             asr_alternatives=clean_alts,
         )
         return
@@ -621,6 +636,7 @@ def _level_events(
             exclude_document_ids=exclude_document_ids,
             feedback_notes=feedback_notes,
             corpus_hints_provider=hints_provider,
+            entity_linker=_entity_linker_for(http_request, tenant_id),
             asr_alternatives=clean_alts,
         )
         return

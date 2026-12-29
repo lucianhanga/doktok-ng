@@ -22,12 +22,15 @@ from doktok_contracts.schemas import (
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.chat.corpus_asr import (
     CorpusHints,
+    EntityLinker,
     applied_hint_fixes,
     apply_deterministic_plan_fixes,
+    apply_post_llm_entity_fixes,
     build_understand_prompt,
     clean_entities_for_applied_fixes,
     format_corpus_step_detail,
     resolve_corpus_hints,
+    resolve_entity_link,
 )
 from doktok_core.chat.language import is_refusal_text, refusal_for_language
 from doktok_core.chat.pipeline_common import (
@@ -145,6 +148,7 @@ def run_deep_stream(
     cr_min_score: float = 0.25,
     answer_language: str | None = None,
     corpus_hints_provider: Callable[[str, Sequence[str]], CorpusHints | None] | None = None,
+    entity_linker: EntityLinker | None = None,
     asr_alternatives: Sequence[str] = (),
 ) -> Iterator[ChatEvent]:
     question = question.strip()
@@ -192,6 +196,14 @@ def run_deep_stream(
         k: v for k, v in llm_applied.items() if not any(k in rk.split() for rk in det_applied)
     }
     applied.update(det_applied)
+    tok_fix, prot_extra = resolve_entity_link(entity_linker, question, entities)
+    prot_all = {**(hints.protected_exact if hints else {}), **prot_extra}
+    if tok_fix or prot_all:
+        standalone, phrases, search_queries, entities, link_applied = apply_post_llm_entity_fixes(
+            standalone, phrases, search_queries, entities, tok_fix, prot_all, question
+        )
+        for k, v in link_applied.items():
+            applied.setdefault(k, v)
     if applied:
         entities = clean_entities_for_applied_fixes(entities, applied)
     plan = replace(
@@ -409,6 +421,7 @@ def run_deep(
     cr_min_score: float = 0.25,
     answer_language: str | None = None,
     corpus_hints_provider: Callable[[str, Sequence[str]], CorpusHints | None] | None = None,
+    entity_linker: EntityLinker | None = None,
     asr_alternatives: Sequence[str] = (),
 ) -> RagAnswer:
     return drain_answer(
@@ -429,6 +442,7 @@ def run_deep(
             retrieve_k=retrieve_k,
             cr_min_score=cr_min_score,
             corpus_hints_provider=corpus_hints_provider,
+            entity_linker=entity_linker,
             asr_alternatives=asr_alternatives,
         )
     )

@@ -1,10 +1,18 @@
 import { type ColumnDef } from "@tanstack/react-table";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { fetchActivity, type ActivitySeverity, type AuditEvent } from "./api";
+import {
+  fetchActivity,
+  fetchAdminUsers,
+  type ActivitySeverity,
+  type AdminUser,
+  type AuditEvent,
+} from "./api";
 import { DataTable } from "./DataTable";
 import { useInterval } from "./hooks";
 import { loadJSON, removeKey, saveJSON } from "./persist";
+import { currentUser } from "./session";
+import { useCallerInfo } from "./useCallerInfo";
 
 const PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 500;
@@ -48,6 +56,10 @@ function describe(e: AuditEvent): string {
 
 function docLabel(e: AuditEvent): string {
   return e.doc_title || e.doc_filename || (e.document_id ? e.document_id.slice(0, 8) : "-");
+}
+
+function actorFromHash(hash = window.location.hash): string {
+  return new URLSearchParams(hash.split("?")[1] ?? "").get("actor") ?? "";
 }
 
 function ActivityDetail({ event }: { event: AuditEvent }) {
@@ -119,6 +131,11 @@ export function ActivityPanel({
     initialFilters.severity ?? "all",
   );
   const [phase, setPhase] = useState<string>(initialFilters.phase ?? "all");
+  const [actor, setActor] = useState<string>(() => actorFromHash());
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const sessionUser = currentUser();
+  const callerInfo = useCallerInfo(sessionUser === null);
+  const isAdmin = (sessionUser?.role ?? callerInfo?.role) === "admin";
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [resetNonce, setResetNonce] = useState(0);
@@ -134,8 +151,18 @@ export function ActivityPanel({
     setSearch("");
     setSeverity("all");
     setPhase("all");
+    setActor("");
+    window.history.replaceState(null, "", "#/activity");
     removeKey(FILTERS_KEY);
     setResetNonce((n) => n + 1); // resets the table layout (sorting/sizing/visibility)
+  }, []);
+  const changeActor = useCallback((next: string) => {
+    setActor(next);
+    window.history.replaceState(
+      null,
+      "",
+      next ? `#/activity?actor=${encodeURIComponent(next)}` : "#/activity",
+    );
   }, []);
   // How many rows are currently loaded; the live refresh re-fetches exactly this window so paging
   // position is preserved while new events still appear at the top.
@@ -143,26 +170,67 @@ export function ActivityPanel({
   const eventsRef = useRef<AuditEvent[]>([]);
   const loadedOnceRef = useRef(false);
   const inFlightRef = useRef(false);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const actorRef = useRef(actor);
+  actorRef.current = actor;
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      refreshAbortRef.current?.abort();
     };
   }, []);
 
+  // Tenant user list is fetched ONLY for admins (non-admins get 403 from /admin/users).
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+    fetchAdminUsers()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setUsers(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
+
+  // Follow deep-link changes to #/activity?actor=<id> while the panel stays mounted.
+  useEffect(() => {
+    const onHashChange = () => setActor(actorFromHash());
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  // Changing actor resets the loaded page window back to offset 0 (page 1).
+  useEffect(() => {
+    loadedCount.current = PAGE_SIZE;
+    eventsRef.current = [];
+    loadedOnceRef.current = false;
+    setHasMore(false);
+  }, [actor]);
+
   const refresh = useCallback(() => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
+    refreshAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    refreshAbortRef.current = ctrl;
     const count = Math.max(PAGE_SIZE, loadedCount.current);
     const requests: Promise<AuditEvent[]>[] = [];
     for (let offset = 0; offset < count; offset += MAX_PAGE_SIZE) {
-      requests.push(fetchActivity({ limit: Math.min(MAX_PAGE_SIZE, count - offset), offset }));
+      requests.push(
+        fetchActivity({
+          limit: Math.min(MAX_PAGE_SIZE, count - offset),
+          offset,
+          actor: actor || undefined,
+          signal: ctrl.signal,
+        }),
+      );
     }
     Promise.all(requests)
       .then((pages) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || ctrl.signal.aborted || actorRef.current !== actor) return;
         const seen = new Set<string>();
         const merged: AuditEvent[] = [];
         for (const page of pages) {
@@ -181,27 +249,28 @@ export function ActivityPanel({
         setState({ kind: "ok", events: merged });
       })
       .catch((err: unknown) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || ctrl.signal.aborted || actorRef.current !== actor) return;
         const message = err instanceof Error ? err.message : "unknown error";
         if (loadedOnceRef.current) {
           setRefreshError(message);
         } else {
           setState({ kind: "error", message });
         }
-      })
-      .finally(() => {
-        inFlightRef.current = false;
       });
-  }, []);
+  }, [actor]);
 
   const loadMore = useCallback(() => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     setLoadingMore(true);
     setMoreError(null);
-    fetchActivity({ limit: PAGE_SIZE, offset: eventsRef.current.length })
+    fetchActivity({
+      limit: PAGE_SIZE,
+      offset: eventsRef.current.length,
+      actor: actor || undefined,
+    })
       .then((next) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || actorRef.current !== actor) return;
         const existing = eventsRef.current;
         const seen = new Set(existing.map((e) => e.id));
         const merged = [...existing, ...next.filter((e) => !seen.has(e.id))];
@@ -212,14 +281,14 @@ export function ActivityPanel({
         setHasMore(next.length === PAGE_SIZE);
       })
       .catch((err: unknown) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || actorRef.current !== actor) return;
         setMoreError(err instanceof Error ? err.message : "unknown error");
       })
       .finally(() => {
         inFlightRef.current = false;
         if (mountedRef.current) setLoadingMore(false);
       });
-  }, []);
+  }, [actor]);
 
   useEffect(refresh, [refresh]);
   useInterval(refresh, 5000);
@@ -366,6 +435,32 @@ export function ActivityPanel({
             ))}
           </select>
         </label>
+        {isAdmin && (
+          <label>
+            User
+            <select value={actor} onChange={(ev) => changeActor(ev.target.value)}>
+              <option value="">All users</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.display_name || u.email}
+                </option>
+              ))}
+              {actor && !users.some((u) => u.id === actor) && (
+                <option value={actor}>{actor}</option>
+              )}
+            </select>
+          </label>
+        )}
+        {!isAdmin && actor && (
+          <button
+            type="button"
+            className="linklike"
+            onClick={() => changeActor("")}
+            title="Clear user filter"
+          >
+            User: {actor} ×
+          </button>
+        )}
       </div>
 
       {state.kind === "loading" && <p role="status">Loading activity...</p>}

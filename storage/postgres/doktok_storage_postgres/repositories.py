@@ -1081,12 +1081,16 @@ class PostgresAuditLogRepository:
         limit: int = 50,
         offset: int = 0,
         event_type_prefixes: tuple[str, ...] | None = None,
+        actor: str | None = None,
     ) -> list[AuditEvent]:
         clause = "WHERE tenant_id=%s"
         params: list[object] = [tenant_id]
         if document_id is not None:
             clause += " AND document_id=%s"
             params.append(document_id)
+        if actor is not None:
+            clause += " AND actor=%s"
+            params.append(actor)
         if event_type_prefixes:
             alternatives = " OR ".join("event_type LIKE %s" for _ in event_type_prefixes)
             clause += f" AND ({alternatives})"

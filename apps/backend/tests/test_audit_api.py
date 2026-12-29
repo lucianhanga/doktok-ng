@@ -72,3 +72,22 @@ def test_filter_by_document() -> None:
     rows = client.get("/api/v1/audit?document_id=doc-a", headers=_auth("tok-a")).json()
     assert len(rows) == 2
     assert all(r["document_id"] == "doc-a" for r in rows)
+
+
+def test_filter_by_actor_and_pagination() -> None:
+    events = []
+    for i in range(4):
+        e = _event("tenant-a", "document.viewed", f"doc-{i}")
+        e.actor = "u-1" if i % 2 == 0 else "u-2"
+        events.append(e)
+    client = _client(*events)
+    rows = client.get("/api/v1/audit?actor=u-1", headers=_auth("tok-a")).json()
+    assert len(rows) == 2
+    assert all(r["actor"] == "u-1" for r in rows)
+    page1 = client.get("/api/v1/audit?actor=u-1&limit=1&offset=0", headers=_auth("tok-a")).json()
+    page2 = client.get("/api/v1/audit?actor=u-1&limit=1&offset=1", headers=_auth("tok-a")).json()
+    assert len(page1) == 1 and len(page2) == 1
+    assert page1[0]["id"] != page2[0]["id"]
+    assert {page1[0]["id"], page2[0]["id"]} == {r["id"] for r in rows}
+    assert client.get("/api/v1/audit?actor=", headers=_auth("tok-a")).status_code == 422
+    assert client.get("/api/v1/audit?actor=" + "x" * 129, headers=_auth("tok-a")).status_code == 422

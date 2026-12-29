@@ -212,3 +212,20 @@ test("AdminPanel History button lazy-loads only the selected user's history and 
   await waitFor(() => expect(within(dialog).queryByText("bob second query")).toBeNull());
   expect(deleteUrls.some((u) => u.endsWith("/api/v1/admin/users/u2/history/searches"))).toBe(true);
 });
+
+test("View activity deep-links to the Activity hash pre-filtered to that user", async () => {
+  const previousHash = window.location.hash;
+  try {
+    window.location.hash = "#/admin";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(USER_HISTORY), { status: 200 })),
+    );
+    render(<UserHistoryPanel userId="u 1/2" userLabel="Alice" />);
+    const btn = await screen.findByRole("button", { name: "View activity" });
+    btn.click();
+    expect(window.location.hash).toBe(`#/activity?actor=${encodeURIComponent("u 1/2")}`);
+  } finally {
+    window.location.hash = previousHash;
+  }
+});

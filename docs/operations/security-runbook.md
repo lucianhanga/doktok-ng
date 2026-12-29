@@ -67,6 +67,18 @@ levers:
   Keep members at viewer unless they ingest/edit; keep admins to a minimum. A tenant-scoped static
   token (`DOKTOK_TENANT_TOKENS`, including the Caddy edge token) has **no user identity and acts as
   admin** - treat every static token as an admin credential.
+- **Audit feed and chat/memory privacy boundary (#1205).** `GET /api/v1/audit` is readable by every
+  authenticated tenant role, but non-admin callers (viewer/editor) only receive `document.*`,
+  `feature.*` and `entity.*` events (auth, user-admin, settings, backup and `chat.*` lifecycle rows
+  are admin-only, #633/F-19). Optional `actor` (user id, 1..128 chars, bound parameter) only narrows
+  that same visible set; it never widens non-admin prefixes. `document_activity.detail` records
+  metadata only for chat/memory lifecycle (`thread_id`, `memory_id`, counts) and metadata edits
+  (field diffs, location <=200 chars / ISO date), never chat message bodies or memory text. Notes
+  are tenant-shared: `note_added` logs only `note_id`, while `note_deleted` intentionally keeps a
+  note body snapshot (#736, capped to 500 chars in `bound_details` on document activity).
+  `/api/v1/me/history` returns only the caller's own rows; `/api/v1/admin/users/{id}/history` is
+  admin-only and returns thread title/count metadata, never message bodies or memories.
+
 - **The console admin (ADR-0025, epic #700).** Deployment-spanning surfaces - portable backup
   export/restore, the DRP drill, console-global model-stack writes (`PUT /settings/ai`,
   `PUT /settings/ocr`), and tenant provisioning - accept ONLY the static host token

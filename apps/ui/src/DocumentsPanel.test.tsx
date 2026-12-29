@@ -1700,9 +1700,9 @@ test.each([
   fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
 
   await waitFor(() =>
-    expect(screen.getByText(health, { selector: ".doc-card-status" })).toBeVisible(),
+    expect(screen.getByText(health, { selector: ".status-micro" })).toBeVisible(),
   );
-  expect(screen.queryByText(status, { selector: ".doc-card-status" })).not.toBeInTheDocument();
+  expect(screen.queryByText(status, { selector: ".status-micro" })).not.toBeInTheDocument();
 });
 
 test("Simple thumbnail articles keep only essential fields and native open controls", async () => {
@@ -1730,7 +1730,7 @@ test("Simple thumbnail articles keep only essential fields and native open contr
   expect(within(card).getByRole("heading", { name: "Report" })).toBeVisible();
   expect(within(card).getByText("Invoices")).toBeVisible();
   expect(within(card).getByText(new Date("2026-01-15").toLocaleDateString())).toBeVisible();
-  expect(within(card).getByText("Ready", { selector: ".doc-health" })).toBeVisible();
+  expect(within(card).getByText("Ready", { selector: ".status-micro" })).toBeVisible();
   expect(within(card).queryByText("Operational summary")).not.toBeInTheDocument();
   expect(within(card).queryByRole("button", { name: "Rome Trip" })).not.toBeInTheDocument();
   expect(card.querySelector(".feature-chips")).not.toBeInTheDocument();
@@ -2344,8 +2344,8 @@ test("Advanced thumbnails show one described Unidentifiable health label", async
   fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
   const card = await screen.findByRole("article", { name: "junk.jpg" });
 
-  expect(card.querySelectorAll(".doc-card-status, .doc-card-unidentifiable")).toHaveLength(1);
-  const health = within(card).getByText("Unidentifiable", { selector: ".doc-card-status" });
+  expect(card.querySelectorAll(".status-micro, .doc-card-unidentifiable")).toHaveLength(1);
+  const health = within(card).getByText("Unidentifiable", { selector: ".status-micro" });
   expect(health).toHaveAccessibleDescription(
     "Extraction succeeded but the content is not meaningful",
   );
@@ -2583,7 +2583,7 @@ test("drag handles are removed from keyboard Tab order and sort changes announce
   await waitFor(() => expect(announcer.textContent).toMatch(/Category/));
 });
 
-test("S thumbnails use the stage meter and an inline health badge instead of chips or image overlays (#896)", async () => {
+test("S thumbnails use the stage meter and a bottom-left micro status badge on the image (#1290)", async () => {
   const features = [feat("a", "extract"), feat("a", "entities", "failed"), feat("a", "chunk_embed", "pending")];
   mockDocs([doc({ id: "a", title: "Metered report", original_filename: "metered.pdf", status: "active" })], features);
   render(<DocumentsPanel mode="advanced" />);
@@ -2594,10 +2594,11 @@ test("S thumbnails use the stage meter and an inline health badge instead of chi
   expect(card.querySelector(".doc-card-meter")).not.toBeNull();
   expect(card.querySelector(".doc-card-meter")).toHaveTextContent("1 failed");
   expect(card.querySelector(".feature-chips")).toBeNull();
-  expect(card.querySelectorAll(".doc-card-status")).toHaveLength(1);
-  const badge = card.querySelector(".doc-card-status") as HTMLElement;
-  expect(card.querySelector(".doc-card-body")?.contains(badge)).toBe(true);
-  expect(card.querySelector(".doc-card-thumb-wrap")?.contains(badge)).toBe(false);
+  expect(card.querySelectorAll(".status-micro")).toHaveLength(1);
+  expect(card.querySelectorAll(".doc-card-status")).toHaveLength(0);
+  const badge = card.querySelector(".status-micro") as HTMLElement;
+  expect(card.querySelector(".doc-card-body")?.contains(badge)).toBe(false);
+  expect(card.querySelector(".doc-card-thumb-wrap")?.contains(badge)).toBe(true);
 });
 
 test("S thumbnails without features show a quiet empty meter label (#896)", async () => {

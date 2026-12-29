@@ -50,6 +50,7 @@ import { currentUser } from "./session";
 import type { UiMode } from "./mode";
 import { loadJSON, saveJSON } from "./persist";
 import { TagChip } from "./TagsPanel";
+import { StatusMicroBadge } from "./StatusMicroBadge";
 import { ThumbTagStack } from "./ThumbTagStack";
 import { tagChipStyle, tagColor } from "./tagPalette";
 
@@ -958,12 +959,11 @@ function DocumentCard({
     .join(" ");
 
   const healthBadge = (
-    <span
-      className={`badge status-${doc.status} doc-card-status${thumbSize === "s" ? " doc-card-status-inline" : ""} doc-health ${health.tone}`}
-      aria-describedby={health.label === "Unidentifiable" ? unidentifiableDescriptionId : undefined}
-    >
-      {health.label}
-    </span>
+    <StatusMicroBadge
+      label={health.label}
+      tone={health.tone}
+      describedBy={health.label === "Unidentifiable" ? unidentifiableDescriptionId : undefined}
+    />
   );
   const secondaryUnidentifiable = isAdvanced && doc.unidentifiable && health.label !== "Unidentifiable" ? (
     <span className="badge badge-unidentifiable doc-card-unidentifiable" title={`Unidentifiable: ${UNIDENTIFIABLE_EXPLANATION}`}>
@@ -1026,11 +1026,11 @@ function DocumentCard({
             />
           </label>
         )}
-        {thumbSize !== "s" && healthBadge}
+        {healthBadge}
         <ThumbTagStack
           tags={tags}
           docCounts={tagCounts}
-          maxOnSmall={2}
+          maxOnSmall={3}
           forceAll={thumbSize === "l"}
           onTagClick={onClickTag}
           docsTopOffset
@@ -1066,7 +1066,9 @@ function DocumentCard({
         )}
         {thumbSize === "s" ? (
           <>
-            <div className="doc-card-status-row">{healthBadge}{secondaryUnidentifiable}</div>
+            {secondaryUnidentifiable && (
+              <div className="doc-card-status-row">{secondaryUnidentifiable}</div>
+            )}
             {isAdvanced ? (
               <StageMeter features={features} />
             ) : (

@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from "react";
 
-import { tagColor } from "./tagPalette";
+import { tagChipStyle, tagColor } from "./tagPalette";
 
 export interface StackTag {
   id: string;
@@ -20,14 +20,14 @@ export function sortSpecificFirst(
   });
 }
 
-/** Option D tag stack (#1288): solid pills stacked vertically at top-right ON the thumbnail image.
- * Small/medium thumbnails show up to `maxOnSmall` badges + a `+N` popover button (with all tags).
+/** Option D tag stack (#1288, unified badges #1290): soft-square badges stacked top-right ON the thumbnail.
+ * Small/medium thumbnails show up to `maxOnSmall` (default 3) badges + a `+N` popover button (with all tags).
  * Large thumbnails (`forceAll`) show ALL tags stacked one under the other (no cap / no `+N`).
  * Clicking any badge filters by that tag via `onTagClick`; clicks never bubble to open the document. */
 export function ThumbTagStack({
   tags,
   docCounts,
-  maxOnSmall = 2,
+  maxOnSmall = 3,
   forceAll = false,
   onTagClick,
   docsTopOffset = false,
@@ -45,15 +45,6 @@ export function ThumbTagStack({
   const ordered = sortSpecificFirst(tags, docCounts);
   const cap = Math.max(1, Math.min(3, maxOnSmall));
   const hiddenCount = Math.max(0, ordered.length - cap);
-
-  function solidChipStyle(color: string) {
-    const c = tagColor(color);
-    return {
-      backgroundColor: "var(--surface)",
-      color: "var(--text)",
-      borderColor: c.dot,
-    };
-  }
 
   function pick(e: MouseEvent, tagId: string) {
     e.stopPropagation();
@@ -75,7 +66,7 @@ export function ThumbTagStack({
             key={t.id}
             type="button"
             className="tbs-slot tag-chip"
-            style={solidChipStyle(t.color)}
+            style={tagChipStyle(t.color)}
             title={`Filter by tag ${t.name}`}
             aria-label={`Filter by tag ${t.name}`}
             onClick={(e) => pick(e, t.id)}
@@ -134,7 +125,7 @@ export function ThumbTagStack({
                 key={t.id}
                 type="button"
                 className="tbs-pop-chip tag-chip"
-                style={solidChipStyle(t.color)}
+                style={tagChipStyle(t.color)}
                 aria-label={`Filter by tag ${t.name}`}
                 onClick={(e) => pick(e, t.id)}
               >

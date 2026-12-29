@@ -18,6 +18,17 @@ test("sortSpecificFirst orders by fewest docs ascending then name", () => {
   expect(out).toEqual(["lohn luci", "steuer 2024", "allianz", "lucian"]);
 });
 
+test("default small/medium cap is 3 tags and badges use the unified neutral soft-square style", () => {
+  render(<ThumbTagStack tags={TAGS} docCounts={COUNTS} />);
+  const stack = screen.getByTestId("thumb-tag-stack");
+  expect(stack.getAttribute("data-max")).toBe("3");
+  expect(screen.getByRole("button", { name: "Show 1 more tags" })).toBeInTheDocument();
+  const chip = within(stack).getAllByRole("button", { name: /Filter by tag/ })[0] as HTMLElement;
+  expect(chip.className).toContain("tag-chip");
+  expect(chip.style.borderColor).toBe("var(--border-strong)");
+  expect(chip.style.backgroundColor).toBe("var(--surface)");
+});
+
 test("small/medium thumbnail stack: data-max cap, +N opens popover with all tags, +N hidden when forceAll (large)", () => {
   const { rerender } = render(<ThumbTagStack tags={TAGS} docCounts={COUNTS} maxOnSmall={2} />);
   const stack = screen.getByTestId("thumb-tag-stack");
@@ -43,7 +54,7 @@ test("clicking a badge filters by that tag and never bubbles to card open", () =
   const onCardOpen = vi.fn();
   render(
     <div onClick={onCardOpen}>
-      <ThumbTagStack tags={TAGS} docCounts={COUNTS} onTagClick={onTagClick} />
+      <ThumbTagStack tags={TAGS} docCounts={COUNTS} maxOnSmall={2} onTagClick={onTagClick} />
     </div>,
   );
   fireEvent.click(screen.getByRole("button", { name: "Filter by tag lohn luci" }));

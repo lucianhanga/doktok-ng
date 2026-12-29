@@ -3438,18 +3438,47 @@ tr.row-selected {
   margin: 0;
   accent-color: var(--accent);
 }
-.doc-card-thumb-wrap > .doc-card-status {
+.status-micro {
   position: absolute;
-  z-index: 2;
-  top: 0.35rem;
-  right: 0.35rem;
-  padding: 0.28rem 0.45rem;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  border: 1px solid var(--border);
-  font-size: 0.68rem;
+  bottom: 6px;
+  left: 6px;
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  line-height: 1.3;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+}
+.status-micro-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.status-micro-bubble {
+  position: absolute;
+  bottom: calc(100% + 5px);
+  left: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  white-space: nowrap;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.tsp-tile-img .status-micro {
+  bottom: 9px;
+  left: 9px;
 }
 
 /* Layout A: title and metadata body below the unobstructed preview. */
@@ -3475,15 +3504,7 @@ tr.row-selected {
   align-items: center;
   gap: 0.35rem;
 }
-.doc-card-body .doc-card-status-inline {
-  position: static;
-  align-self: flex-start;
-  background: var(--surface-2);
-  border-color: var(--border);
-  box-shadow: none;
-  padding: 0.2rem 0.45rem;
-  font-size: 0.7rem;
-}
+
 .doc-card-meta-line {
   margin: 0;
   display: flex;
@@ -8488,20 +8509,23 @@ tr.row-selected {
   word-break: break-word;
 }
 
-/* Tags (#547): the tag chip (rounded pill + dot + tint) and the Tags management panel. */
+/* Unified tag chip (#1290): soft-square neutral surface, neutral border, colored dot. */
 .tag-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: 5px;
   border: 1px solid;
-  border-radius: 999px;
-  padding: 0.08rem 0.55rem 0.08rem 0.35rem;
-  font-size: 0.78rem;
+  border-radius: 7px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
   white-space: nowrap;
+  max-width: 100%;
 }
 .tag-dot {
-  width: 0.5rem;
-  height: 0.5rem;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   flex: 0 0 auto;
 }
@@ -18583,12 +18607,11 @@ input[type="date"].dv-edit-input {
   .tsp-tag-btn, .tsp-drill-row { min-height: 44px; }
 }
 
-.tsp-tag-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-top: 3px; }
-.tsp-tag-badges .tag-chip { font-size: 0.67rem; line-height: 1.35; padding-top: 0; padding-bottom: 0; }
+.tsp-tag-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 3px; }
 .tsp-tag-more { font-size: 0.67rem; color: var(--muted); cursor: help; }
 
 
-/* Option D tag stack on thumbnails (#1288): solid pills, top-right stack on image */
+/* Tag stack on thumbnails (#1288, unified soft-square chips #1290): top-right stack on image */
 .thumb-tstack {
   position: absolute; top: 0.4rem; right: 0.4rem; z-index: 5;
   display: flex; flex-direction: column; align-items: flex-end; gap: 3px;
@@ -18597,12 +18620,9 @@ input[type="date"].dv-edit-input {
 .thumb-tstack-docs { top: 2.35rem; right: 0.4rem; }
 .doc-card-size-s .thumb-tstack-docs { top: 0.45rem; }
 .thumb-tstack .tbs-slot {
-  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
-  padding: 1px 7px 1px 5px; border-radius: 999px; border: 1px solid;
-  font-size: 0.67rem; font-weight: 600; line-height: 1.35; white-space: nowrap; cursor: pointer;
+  min-width: 0; max-width: 100%; cursor: pointer;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
 }
-.thumb-tstack .tbs-slot .tag-dot { width: 6px; height: 6px; flex-shrink: 0; }
 .thumb-tstack .tbs-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .thumb-tstack[data-max="1"] > .tbs-slot:nth-child(n+2) { display: none; }
 .thumb-tstack[data-max="2"] > .tbs-slot:nth-child(n+3) { display: none; }
@@ -18610,7 +18630,7 @@ input[type="date"].dv-edit-input {
 .thumb-tstack-all > .tbs-slot { display: inline-flex !important; }
 .thumb-tstack-all .tbs-more-btn { display: none !important; }
 .tbs-more-btn {
-  font-size: 0.68rem; font-weight: 700; line-height: 1.35; padding: 1px 7px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; line-height: 1.25; padding: 2px 7px; border-radius: 7px;
   background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); cursor: pointer;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
 }
@@ -18622,9 +18642,8 @@ input[type="date"].dv-edit-input {
 }
 .tbs-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 0.72rem; font-weight: 600; margin-bottom: 5px; }
 .tbs-pop-close { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 0.95rem; padding: 0 4px; line-height: 1; }
-.tbs-pop-chips { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
-.tbs-pop-chip { font-size: 0.7rem; padding: 2px 7px; border-radius: 999px; border: 1px solid; cursor: pointer; max-width: 100%; display: inline-flex; align-items: center; gap: 4px; }
-.tbs-pop-chip .tag-dot { width: 6px; height: 6px; flex-shrink: 0; }
+.tbs-pop-chips { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.tbs-pop-chip { cursor: pointer; max-width: 100%; }
 
 .tsp-tile { text-align: left; }
 .tsp-tile-img { position: relative; }

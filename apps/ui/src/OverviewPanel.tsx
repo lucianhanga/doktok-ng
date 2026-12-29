@@ -1277,7 +1277,7 @@ export function OverviewPanel({
             onClick={() => onShowDocumentsFilter({ statuses: ["failed"] })}
           >
             <span className="stat-value">{docsFailed}</span>
-            <span className="stat-label">Failed ›</span>
+            <span className="stat-label">Failed</span>
           </button>
         ) : (
           <div className={`ov-kpi-cell ${docsFailed > 0 ? "alert" : ""}`}>
@@ -1294,7 +1294,7 @@ export function OverviewPanel({
             onClick={() => onShowDocumentsFilter({ needsAttention: true })}
           >
             <span className="stat-value">{pendingFeatures}</span>
-            <span className="stat-label">Needs attention ›</span>
+            <span className="stat-label">Needs attention</span>
           </button>
         ) : (
           <div className={`ov-kpi-cell ${pendingFeatures > 0 ? "warn" : ""}`}>

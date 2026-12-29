@@ -170,7 +170,7 @@ test("in-flight rows are only jobs without a document; pre-intake failures stay 
 });
 
 
-test("advanced mode: KPI tiles, two-group Pipeline from real counts, activity, categories, dropzone", async () => {
+test("advanced Summary tab: big count hero, 4 hairline tiles below, conditional Stage queues, no Feature tasks/Categories (#1318)", async () => {
   stubApi({
     stats: {
       documents: 3,
@@ -202,40 +202,25 @@ test("advanced mode: KPI tiles, two-group Pipeline from real counts, activity, c
     categories: [{ name: "Finance", document_count: 12 }],
   });
   const onOpenActivity = vi.fn();
-  render(<OverviewPanel mode="advanced" onOpenActivity={onOpenActivity} />);
+  const { container } = render(<OverviewPanel mode="advanced" onOpenActivity={onOpenActivity} onShowDocumentsFilter={() => {}} />);
   await waitFor(() => expect(screen.getByText("Extract / OCR")).toBeInTheDocument());
-  // New Summary tab (#1313): KPI grid, Stage queues, Feature tasks, categories — no Documents & files pipeline.
-  const kpiFailed = screen.getByText("Failed", { selector: ".stat-label" }).closest(".ov-kpi-cell")!;
-  expect(kpiFailed.querySelector(".stat-value")).toHaveTextContent("2");
-  expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tab", { name: /^In flight/ })).toHaveAttribute("aria-selected", "false");
-  expect(screen.getByRole("tab", { name: "Activity" })).toBeInTheDocument();
-  expect(screen.queryByRole("tab", { name: "Queues" })).toBeNull();
-  expect(screen.queryByText("Pipeline")).toBeNull();
+  expect(container.querySelector(".ov-big-num")).toHaveTextContent("3");
+  const tiles = container.querySelector(".ov-sum-tiles")!;
+  expect(tiles.querySelectorAll(".ov-kpi-cell")).toHaveLength(4);
+  expect(container.querySelector(".ov-hero")!.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Failed: 2/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Needs attention: 5/ })).toBeInTheDocument();
+  expect(screen.queryByText("Feature tasks")).toBeNull();
+  expect(screen.queryByText("Documents by category")).toBeNull();
+  expect(screen.queryByText("Finance")).toBeNull();
   expect(screen.queryByText("Documents & files")).toBeNull();
-  expect(screen.queryByText("Files waiting intake")).toBeNull();
-  expect(screen.queryByText("Failed (docs)")).toBeNull();
   expect(screen.getByText("Stage queues")).toBeInTheDocument();
-  expect(screen.getByText("Feature tasks")).toBeInTheDocument();
+  expect(within(container.querySelector("section")!).getByRole("group", { name: "Quick tiles" })).toBeInTheDocument();
 
-  const row = (label: string) =>
-    screen.getByText(label, { selector: ".pipeline-total-name" }).closest(".pipeline-total-row")!;
-  expect(row("Running tasks").querySelectorAll(".queue-seg.seg-processing")).toHaveLength(2);
-  expect(row("Queued now").querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(8);
-  expect(row("Blocked upstream").querySelectorAll(".queue-seg.seg-blocked")).toHaveLength(4);
-  expect(row("Failed tasks").querySelectorAll(".queue-seg.seg-failed")).toHaveLength(1);
-  expect(row("Running tasks").querySelector(".queue-bar")).toHaveAccessibleName("Running tasks: 2");
-
-  expect(screen.getByText("Finance")).toBeInTheDocument();
   openAdvTab("Activity");
   await screen.findByText("report.pdf");
   fireEvent.click(screen.getByText("report.pdf"));
   expect(onOpenActivity).toHaveBeenCalledWith("ev9");
-
-  // Action zone at bottom on every tab: quick tiles + direct Upload/Scan buttons last; laptop dropzone kept.
-  expect(screen.getByRole("button", { name: "Upload files" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Scan pages" })).toBeInTheDocument();
-  expect(screen.getByText("Drag documents here to ingest")).toBeInTheDocument();
 });
 
 test("recent-activity error/warning rows are tinted (same colors as the Activity tab)", async () => {
@@ -579,7 +564,7 @@ test("processing documents show 10 stage-hue segments matching Stage queues and 
   const pendingSeg = container.querySelector('[title="Entities (patterns): pending"]')!;
   expect(pendingSeg.className).toBe("stage-seg");
   expect(container.querySelectorAll(".stage-grad").length).toBe(0);
-  expect(screen.getByText(/colored by stage hue/)).toBeInTheDocument();
+  expect(container.querySelector(".ov-inflight-oneline")).toHaveTextContent("1 in flight");
 });
 
 
@@ -1017,12 +1002,7 @@ test("Stage queues and Feature tasks cap ticks at 32 while keeping exact totals 
   expect(extract.querySelectorAll(".queue-seg.seg-f-extract").length).toBeGreaterThan(0);
   expect(extract.querySelectorAll(".queue-seg.seg-failed").length).toBeGreaterThan(0);
 
-  const queued = screen
-    .getByText("Queued now", { selector: ".pipeline-total-name" })
-    .closest(".pipeline-total-row")!;
-  expect(queued.querySelectorAll(".queue-seg")).toHaveLength(32);
-  expect(queued.querySelector("strong")).toHaveTextContent("500");
-  expect(queued.querySelector(".queue-bar")).toHaveAccessibleName("Queued now: 500");
+  expect(screen.queryByText("Queued now", { selector: ".pipeline-total-name" })).toBeNull();
 });
 
 
@@ -1447,15 +1427,33 @@ test("Simple bottom buttons act directly: Upload files opens picker (no sheet), 
   expect(screen.getByTestId("phone-scanner")).toBeInTheDocument();
 });
 
-test("Advanced bottom Upload/Scan buttons and quick tiles stay at bottom on every tab (#1313)", () => {
+test("Advanced sticky bottom bar portals outside the scroll section and stays on every tab (#1318)", () => {
   stubApi();
-  const { container } = render(<OverviewPanel mode="advanced" />);
-  for (const tab of ["Summary", "In flight", "Activity"] as const) {
-    openAdvTab(tab);
-    const bottom = container.querySelector(".ov-adv-bottom") as HTMLElement;
-    expect(bottom).not.toBeNull();
-    const last = bottom.lastElementChild as HTMLElement;
-    expect(last).toHaveClass("ov-add-actions");
-    expect(within(bottom).getByRole("group", { name: "Quick tiles" })).toBeInTheDocument();
+  const slot = document.createElement("div");
+  slot.className = "ov-adv-sticky-slot";
+  document.body.appendChild(slot);
+  try {
+    const { container, unmount } = render(<OverviewPanel mode="advanced" stickySlotEl={slot} />);
+    for (const tab of ["Summary", "In flight", "Activity"] as const) {
+      openAdvTab(tab);
+      expect(slot.querySelector(".ov-add-actions")).not.toBeNull();
+      expect(within(slot).getByRole("button", { name: "Upload files" })).toBeEnabled();
+      expect(within(slot).getByRole("button", { name: "Scan pages" })).toBeEnabled();
+      expect(container.querySelector(".ov-adv-sticky-inner")).toBeNull();
+    }
+    unmount();
+    expect(slot.childNodes.length).toBe(0);
+  } finally {
+    slot.remove();
   }
+});
+
+test("Advanced Stage queues hidden when all queues are empty; In flight idle text centered (#1318)", async () => {
+  stubApi({ stats: { ...EMPTY_STATS } });
+  const { container } = render(<OverviewPanel mode="advanced" />);
+  await waitFor(() => expect(container.querySelector(".ov-big-num")).toHaveTextContent("0"));
+  expect(screen.queryByText("Stage queues")).toBeNull();
+  openAdvTab("In flight");
+  const idle = await screen.findByText("Pipeline idle - every document is fully processed.");
+  expect(idle).toHaveClass("ov-inflight-empty-center");
 });

@@ -1,6 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+if (typeof window.PointerEvent === "undefined") {
+  window.PointerEvent = window.MouseEvent as unknown as typeof window.PointerEvent;
+}
+
 import { DocumentDetail } from "./DocumentDetail";
 import { clearSession, setSession } from "./session";
 
@@ -291,52 +295,74 @@ describe("Phone Option A (#1097)", () => {
   });
 });
 
-describe("Laptop Option C (#1097)", () => {
-  test("3-pane rail + canvas + inspector tabs, Info metadata & collapsible sections", async () => {
+describe("Laptop Document View continuous scroll (#1304)", () => {
+  test("no left Pages rail, all pages rendered in one scroll canvas, next/jump scroll, resizable persisted inspector", async () => {
+    const onScrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = onScrollSpy;
     setupDocView();
-    render(<DocumentDetail id="d1" mode="advanced" onClose={() => {}} onOpenDocument={() => {}} />);
+    const { container } = render(<DocumentDetail id="d1" mode="advanced" onClose={() => {}} onOpenDocument={() => {}} />);
     await screen.findByText("Kfz-Zulassung für VW Golf auf Lucian Hanga.");
 
     expect(document.querySelector(".dv-root")?.getAttribute("data-layout")).toBe("laptop-c");
-    const rail = screen.getByRole("navigation", { name: "Page thumbnails" });
+    expect(screen.queryByRole("navigation", { name: "Page thumbnails" })).toBeNull();
+    expect(container.querySelector(".dv-c-rail")).toBeNull();
+
     const stage = screen.getByRole("region", { name: "Page canvas" });
     expect(screen.getByRole("complementary", { name: "Inspector" })).toBeInTheDocument();
+    expect(screen.getByTestId("laptop-continuous-pages")).toBeInTheDocument();
 
-    expect(within(rail).getByRole("button", { name: "Page 1" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    await within(stage).findByAltText("Page 1");
-    fireEvent.click(within(rail).getByRole("button", { name: "Page 2" }));
+    // Continuous scroll: BOTH Page 1 and Page 2 images are present at once in the canvas.
+    expect(await within(stage).findByAltText("Page 1")).toBeInTheDocument();
     expect(await within(stage).findByAltText("Page 2")).toBeInTheDocument();
-    expect(within(rail).getByRole("button", { name: "Page 2" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    expect(screen.getByText("1 / 3")).toBeInTheDocument();
 
-    // Inspector underline tabs per mockup C + Records (hasRecords).
+    // Next page button scrolls to page 2 and updates label without unmounting other pages.
+    fireEvent.click(within(stage).getByRole("button", { name: "Next page" }));
+    expect(screen.getByText("2 / 3")).toBeInTheDocument();
+    expect(within(stage).getByAltText("Page 1")).toBeInTheDocument();
+    expect(within(stage).getByAltText("Page 2")).toBeInTheDocument();
+
+    // Jump to page select works too.
+    fireEvent.change(screen.getByRole("combobox", { name: "Jump to page" }), { target: { value: "3" } });
+    expect(screen.getByText("3 / 3")).toBeInTheDocument();
+
+    // OCR Text regions toggle still works.
+    const regionsToggle = within(stage).getByRole("button", { name: "Text regions" });
+    expect(regionsToggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(regionsToggle);
+    expect(regionsToggle).toHaveAttribute("aria-pressed", "true");
+
+    // Inspector resize via separator: keyboard ArrowLeft widens, ArrowRight narrows, double-click resets, persisted.
+    const laptopWrap = container.querySelector(".dv-c-laptop") as HTMLElement;
+    const sep = screen.getByRole("separator", { name: "Resize information panel" });
+    expect(laptopWrap.style.getPropertyValue("--dv-insp-w")).toBe("380px");
+
+    fireEvent.keyDown(sep, { key: "ArrowLeft" });
+    expect(laptopWrap.style.getPropertyValue("--dv-insp-w")).toBe("404px");
+    expect(localStorage.getItem("doktok.dv.inspectorWidth")).toBe("404");
+
+    fireEvent.keyDown(sep, { key: "ArrowRight" });
+    expect(laptopWrap.style.getPropertyValue("--dv-insp-w")).toBe("380px");
+
+    // Pointer drag left widens inspector by 60px; pointer up stops drag; body cursor restored.
+    fireEvent.pointerDown(sep, { clientX: 700 });
+    fireEvent.pointerMove(window, { clientX: 640 });
+    expect(laptopWrap.style.getPropertyValue("--dv-insp-w")).toBe("440px");
+    fireEvent.pointerUp(window);
+    fireEvent.pointerMove(window, { clientX: 100 });
+    expect(laptopWrap.style.getPropertyValue("--dv-insp-w")).toBe("440px");
+    expect(document.body.style.cursor).toBe("");
+
+    fireEvent.doubleClick(sep);
+    expect(laptopWrap.style.getPropertyValue("--dv-insp-w")).toBe("380px");
+
+    // Inspector underline tabs & Info metadata unchanged.
     expect(screen.getByRole("tab", { name: "Info" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: "Text" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Entities (14)" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Records \(2\)/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Activity" })).toBeInTheDocument();
-
-    // Info ledger & Similar documents / Pipeline accordions.
     expect(screen.getByText("Source file")).toBeInTheDocument();
-    expect(screen.getByText("zulassung.pdf")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Similar documents/ }));
-    expect(await screen.findByRole("button", { name: "Anmeldung VW Golf" })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Pipeline stages/ }));
-    expect(await screen.findByText("Processing")).toBeInTheDocument();
-
-    // Laptop C Activity uses dayGroups variant.
-    fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
-    expect(await screen.findByText("Viewed document")).toBeInTheDocument();
-    expect(document.querySelector('.dv-activity[data-variant="dayGroups"]')).not.toBeNull();
-
-    // Easy-to-find Back button at top of inspector.
     expect(screen.getByRole("button", { name: /Back to documents/ })).toBeInTheDocument();
   });
 

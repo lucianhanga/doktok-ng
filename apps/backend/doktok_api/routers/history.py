@@ -10,6 +10,7 @@ memory text).
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -18,7 +19,7 @@ from doktok_contracts.schemas import AuditEventType, TenantContext
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_storage_postgres import PostgresSearchHistoryRepository
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from doktok_api.dependencies import (
     AdminUser,
@@ -66,6 +67,38 @@ class HistoryView(BaseModel):
 
 class DeletedCountView(BaseModel):
     deleted: int
+
+
+class RestoreSearchItem(BaseModel):
+    query: str
+    filters: dict[str, Any] | None = None
+    result_count: int | None = Field(default=None, ge=0)
+    created_at: datetime | None = None
+
+    @field_validator("query")
+    @classmethod
+    def _validate_query(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed or len(trimmed) > 300:
+            raise ValueError("query must be non-empty and at most 300 characters")
+        return trimmed
+
+    @field_validator("filters")
+    @classmethod
+    def _validate_filters(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            if len(encoded) > 4000:
+                raise ValueError("filters must serialize to at most 4000 characters")
+        return value
+
+
+class RestoreSearchesBody(BaseModel):
+    items: list[RestoreSearchItem] = Field(min_length=1, max_length=250)
+
+
+class RestoredCountView(BaseModel):
+    restored: int
 
 
 def _build_history(
@@ -141,6 +174,22 @@ def clear_my_searches(caller: AuthenticatedUser, repo: HistoryRepo) -> DeletedCo
     assert caller.user_id is not None
     deleted = repo.clear_searches(caller.tenant_id, caller.user_id)
     return DeletedCountView(deleted=deleted)
+
+
+@router.post("/me/history/searches/restore", response_model=RestoredCountView)
+def restore_my_searches(
+    body: RestoreSearchesBody, caller: AuthenticatedUser, repo: HistoryRepo
+) -> RestoredCountView:
+    assert caller.user_id is not None
+    for item in body.items:
+        repo.record_search(
+            caller.tenant_id,
+            caller.user_id,
+            item.query,
+            filters=item.filters,
+            result_count=item.result_count,
+        )
+    return RestoredCountView(restored=len(body.items))
 
 
 def _target_user_id(tenant_id: str, user_id: str, registry: TenantRegistry) -> str:

@@ -33,6 +33,17 @@ export interface DeletedCountResponse {
   deleted: number;
 }
 
+export interface RestoreSearchItem {
+  query: string;
+  filters?: Record<string, unknown> | null;
+  result_count?: number | null;
+  created_at?: string | null;
+}
+
+export interface RestoredCountResponse {
+  restored: number;
+}
+
 function normalizeHistory(raw: unknown): UserHistoryResponse {
   const data = (raw && typeof raw === "object" ? raw : {}) as Partial<UserHistoryResponse>;
   return {
@@ -81,6 +92,14 @@ export function deleteMySearch(id: string): Promise<DeletedCountResponse> {
 
 export function clearMySearches(): Promise<DeletedCountResponse> {
   return requestJson<DeletedCountResponse>("/api/v1/me/history/searches", { method: "DELETE" });
+}
+
+export function restoreMySearches(items: RestoreSearchItem[]): Promise<RestoredCountResponse> {
+  return requestJson<RestoredCountResponse>("/api/v1/me/history/searches/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
 }
 
 export async function fetchAdminUserHistory(

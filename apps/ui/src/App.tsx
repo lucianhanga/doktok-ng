@@ -16,6 +16,8 @@ import { KgWindowStandalone } from "./KgWindowStandalone";
 import { KnowledgeGraphBottomNav, MobileBottomNav } from "./MobileBottomNav";
 import { kgInnerFromHash } from "./KnowledgeGraphSection";
 import { OverviewPanel } from "./OverviewPanel";
+import { QuickSearchPalette } from "./QuickSearchPalette";
+import { useQuickSearchShortcut } from "./useQuickSearchShortcut";
 import { useBackLayer } from "./backLayers";
 import { SettingsPanel } from "./SettingsPanel";
 import { StatusBar } from "./StatusBar";
@@ -154,6 +156,8 @@ export default function App() {
   const [openDoc, setOpenDoc] = useState<string | null>(null);
   const [pendingSearchAst, setPendingSearchAst] = useState<SearchGroup | null>(null);
   const [searchAstNonce, setSearchAstNonce] = useState(0);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  useQuickSearchShortcut(quickSearchOpen, () => setQuickSearchOpen((prev) => !prev));
   const mainRef = useRef<HTMLElement | null>(null);
   const savedListScrollRef = useRef(0);
   // Hardware/system Back closes an open document detail before changing tabs or leaving the app (#1120).
@@ -263,6 +267,20 @@ export default function App() {
   function changeUiMode(next: UiMode) {
     saveUiMode(next);
     setUiMode(next);
+  }
+
+  function handleRerunSearch(query: string, filters?: Record<string, unknown>) {
+    if (filters?.kind === "boolean_query" && isSearchGroup(filters.ast)) {
+      setPendingSearchAst(cloneSearchAst(filters.ast));
+      setSearchAstNonce((n) => n + 1);
+      if (viewFromHash() === "search") setView("search");
+      else window.location.hash = hrefFor("search");
+      return;
+    }
+    const params = new URLSearchParams({ q: query });
+    const category = filters?.category;
+    if (typeof category === "string" && category) params.set("category", category);
+    window.location.hash = `#/documents?${params.toString()}`;
   }
 
   if (kgWindow) return <KgWindowStandalone />;
@@ -392,19 +410,7 @@ export default function App() {
                 onOpenChat={(threadId) => {
                   window.location.hash = `#/chat?thread=${encodeURIComponent(threadId)}`;
                 }}
-                onRerunSearch={(query, filters) => {
-                  if (filters?.kind === "boolean_query" && isSearchGroup(filters.ast)) {
-                    setPendingSearchAst(cloneSearchAst(filters.ast));
-                    setSearchAstNonce((n) => n + 1);
-                    if (viewFromHash() === "search") setView("search");
-                    else window.location.hash = hrefFor("search");
-                    return;
-                  }
-                  const params = new URLSearchParams({ q: query });
-                  const category = filters?.category;
-                  if (typeof category === "string" && category) params.set("category", category);
-                  window.location.hash = `#/documents?${params.toString()}`;
-                }}
+                onRerunSearch={handleRerunSearch}
               />
             )}
             {/* Chat stays MOUNTED across tab switches (hidden when inactive) so a streamed answer
@@ -443,6 +449,16 @@ export default function App() {
         />
       ) : null}
       <GlobalDropOverlay />
+      <QuickSearchPalette
+        open={quickSearchOpen}
+        onClose={() => setQuickSearchOpen(false)}
+        onOpenDocument={(id) => setOpenDoc(id)}
+        onRerunSavedSearch={(item) => handleRerunSearch(item.query, item.filters)}
+        onNavigate={(next) => {
+          if (viewFromHash() === next) setView(next);
+          else navigate(next);
+        }}
+      />
     </div>
   );
 }

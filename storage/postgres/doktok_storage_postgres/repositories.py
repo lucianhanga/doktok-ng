@@ -449,6 +449,11 @@ class PostgresDocumentRepository:
     def __init__(self, db: Database) -> None:
         self._db = db
 
+    @property
+    def db(self) -> Database:
+        """Shared Database handle for co-located per-document stores (e.g. favorites)."""
+        return self._db
+
     def add(self, document: Document) -> None:
         try:
             with self._db.connection() as conn:

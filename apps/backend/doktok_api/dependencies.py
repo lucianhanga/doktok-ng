@@ -347,16 +347,21 @@ def get_document_favorite_repository(request: Request) -> DocumentFavoriteReposi
     from doktok_core.documents.favorites_inmemory import InMemoryDocumentFavoriteRepository
     from doktok_core.documents.inmemory import InMemoryDocumentRepository
 
-    if registry.is_registered(DocumentRepository) and isinstance(
-        registry.resolve(DocumentRepository), InMemoryDocumentRepository
-    ):
+    doc_repo = (
+        registry.resolve(DocumentRepository) if registry.is_registered(DocumentRepository) else None
+    )
+    if isinstance(doc_repo, InMemoryDocumentRepository):
         mem_repo = InMemoryDocumentFavoriteRepository()
         registry.register(DocumentFavoriteRepository, mem_repo)
         return mem_repo
 
     from doktok_storage_postgres import PostgresDocumentFavoriteRepository
+    from doktok_storage_postgres.repositories import PostgresDocumentRepository
 
-    repository = PostgresDocumentFavoriteRepository(_get_database(request))
+    # Reuse the document repository's Database pool when Postgres-backed so a custom injected
+    # repository (custom DSN in tests or multi-pool setups) never opens a mismatched second pool.
+    db = doc_repo.db if isinstance(doc_repo, PostgresDocumentRepository) else _get_database(request)
+    repository = PostgresDocumentFavoriteRepository(db)
     registry.register(DocumentFavoriteRepository, repository)
     return repository
 

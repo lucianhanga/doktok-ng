@@ -1410,13 +1410,20 @@ test("tag chips render in the list and clicking one filters to that tag (#549)",
   );
 });
 
-test("tag chips render on the thumbnail cards (#549)", async () => {
-  mockDocs([doc({ id: "a", original_filename: "a.txt" })], [], [], [], {
+test("tag badges stack on the thumbnail image and filter by tag on click (#549, #1288)", async () => {
+  const fetchMock = mockDocs([doc({ id: "a", original_filename: "a.txt" })], [], [], [], {
     a: [{ id: "t1", name: "Rome Trip", color: "teal" }],
   });
   render(<DocumentsPanel />);
   fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
-  expect(await screen.findByRole("button", { name: "Rome Trip" })).toBeInTheDocument();
+  const chip = await screen.findByRole("button", { name: "Filter by tag Rome Trip" });
+  expect(chip.closest(".doc-card-thumb-wrap .thumb-tstack")).not.toBeNull();
+  fireEvent.click(chip);
+  await waitFor(() =>
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes("/api/v1/documents?") && String(u).includes("tag=t1")),
+    ).toBe(true),
+  );
 });
 
 test("the toolbar tag filter narrows the query with the match mode and persists (#549)", async () => {

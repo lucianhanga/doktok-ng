@@ -21,6 +21,7 @@ from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.chat.corpus_asr import (
     CorpusHints,
     applied_hint_fixes,
+    apply_deterministic_plan_fixes,
     build_understand_prompt,
     clean_entities_for_applied_fixes,
     format_corpus_step_detail,
@@ -155,9 +156,23 @@ def run_quick_stream(
         raw = ""
     u_usage = get_usage(understand_model)
     plan = parse_quick_understanding(raw, question)
-    applied = applied_hint_fixes(plan.standalone, plan.entities, hints)
+    det_s, det_ph, det_q, det_ent, det_applied = apply_deterministic_plan_fixes(
+        plan.standalone, plan.search_phrases, plan.search_queries, list(plan.entities or []), hints
+    )
+    llm_applied = applied_hint_fixes(det_s, det_ent, hints)
+    applied = {
+        k: v for k, v in llm_applied.items() if not any(k in rk.split() for rk in det_applied)
+    }
+    applied.update(det_applied)
     if applied:
-        plan = replace(plan, entities=clean_entities_for_applied_fixes(plan.entities, applied))
+        det_ent = clean_entities_for_applied_fixes(det_ent, applied)
+    plan = replace(
+        plan,
+        standalone=det_s,
+        search_phrases=det_ph,
+        search_queries=det_q,
+        entities=det_ent,
+    )
     summary = f"Terms: {', '.join(plan.search_phrases[1:4]) or 'original'}"
     if applied:
         fixes_text = ", ".join(f"{k} → {v}" for k, v in applied.items())

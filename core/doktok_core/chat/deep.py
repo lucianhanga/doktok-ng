@@ -23,6 +23,7 @@ from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.chat.corpus_asr import (
     CorpusHints,
     applied_hint_fixes,
+    apply_deterministic_plan_fixes,
     build_understand_prompt,
     clean_entities_for_applied_fixes,
     format_corpus_step_detail,
@@ -179,10 +180,28 @@ def run_deep_stream(
     u_usage = get_usage(understand_model)
     plan = parse_search_plan(raw, question)
     raw_standalone = plan.standalone or question
-    applied = applied_hint_fixes(raw_standalone, plan.entities, hints)
+    standalone, phrases, search_queries, entities, det_applied = apply_deterministic_plan_fixes(
+        raw_standalone,
+        plan.search_phrases or [question],
+        plan.search_queries,
+        list(plan.entities or []),
+        hints,
+    )
+    llm_applied = applied_hint_fixes(standalone, entities, hints)
+    applied = {
+        k: v for k, v in llm_applied.items() if not any(k in rk.split() for rk in det_applied)
+    }
+    applied.update(det_applied)
     if applied:
-        plan = replace(plan, entities=clean_entities_for_applied_fixes(plan.entities, applied))
-    standalone = raw_standalone if (do_rewrite or applied) else question
+        entities = clean_entities_for_applied_fixes(entities, applied)
+    plan = replace(
+        plan,
+        standalone=standalone,
+        search_phrases=phrases,
+        search_queries=search_queries,
+        entities=entities,
+    )
+    standalone = standalone if (do_rewrite or applied) else question
     phrases = plan.search_phrases or [question]
     filters = plan.filters
     clean_entities = [e for e in dict.fromkeys(clean_entity_surface(x) for x in plan.entities) if e]

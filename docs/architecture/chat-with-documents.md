@@ -521,9 +521,34 @@ The UI spine ladder (`ChatSpineLadder`) prefixes each exact backend `TraceStep.l
 `${idx + 1}. `.
 
 **Additional pre-stage & direct routes before/around the 7-row spine below (#1274, #1303):**
-- `Corpus name check` (`kind="corpus_check"`, cyan **Corpus** badge) runs *before* stage 1 via
-  `corpus_hints_provider` — pure-code pg_trgm/entity candidate lookup (~20–30 ms after ASR timeout fix),
-  and the understand step also runs an LLM confirmed-entity fix (`quick` model) that cleans `entities`.
+- `Corpus name check` (`kind="corpus_check"`, cyan **Corpus** badge, 0 LLM calls) runs *before* stage 1 via
+  `corpus_hints_provider` → `corpus_lexicon.py` (`#1274`, hardened in `#1314`). It searches **clean canonical
+  `display_name`** (falling back to `normalized_value`) on canonical `PERSON`/`ORG` nodes using pg_trgm `%`
+  (`similarity_threshold = 0.25`) + a 3-character `LIKE` substring/prefix fallback, ordered with `PERSON`
+  first and label `similarity()` (`LIMIT 80` per suspect word) backed by GIN index
+  `idx_kg_entities_clean_label_trgm` (migration `0076`). Candidate token scoring combines trigram overlap,
+  edit distance and **phonetic consonant-skeleton closeness** (catches vowel-heavy ASR errors like
+  `hunger` → `Hanga` where Levenshtein is 3), weighted by mention doc counts, with `_CANDIDATE_MIN_DC = 2`.
+  Common DE/EN/RO question, command and measurement words (`much`, `finde`, `muscle`, `letzte`, `geboren`…)
+  are stopwords and never treated as suspect person names.
+- **Protection of real names:** a question token that is an exact whole token of a clean canonical label
+  with **≥5 mention docs** (e.g. `Cotarlea` in `Cotarlea Ioan`) is protected (`keep_exact` prompt line) and
+  never offered as a correction target or overwritten by deterministic fixes.
+- **Context + joint full-name phrase match:** adjacent words can anchor on protected names *or* on the top
+  candidate token of a neighboring suspect word (`luchean` → candidate `Lucian` anchors `hunger` → co-token
+  `Hanga` from the high-mention `Lucian Hanga` label), but co-tokens must pass phonetic/trigram plausibility
+  for the neighbor itself (verbs like `finde` never inherit a surname like `Hanga`). Adjacent non-stopword
+  word pairs that jointly match two distinct tokens of one high-mention canonical `PERSON` label (label
+  mention dc ≥ 10, pair score ≥ 12 and ≥1.15× margin over the runner-up identity, non-overlapping) produce
+  a **Confirmed full-name phrase** hint (`luchean hunger` → `Lucian Hanga`) and populate `phrase_fixes`.
+- **Deterministic post-LLM pass (`apply_deterministic_plan_fixes`, `#1314`):** after the Understand LLM
+  returns its plan, `auto_cascade.py` (Simple auto), `deep.py` and `quick.py` apply confirmed `phrase_fixes`
+  and high-confidence single-token `entity_fixes` (`score ≥ 11` and ≥1.3× margin over runner-up, never a
+  protected word) **even when the LLM ignored the prompt hints** — replacing raw tokens in `standalone`,
+  `search_phrases`, `search_queries` and `entities`, placing corrected full names first in `entities`, and
+  reporting `Corpus ASR fix: luchean hunger → Lucian Hanga` in step 1 `detail` (and a `Corpus ASR fix` suffix
+  in Quick/Deep summaries). Soft `top_suggestions` remain LLM prompt hints only (`applied_hint_fixes` still
+  reports LLM-applied soft hints). This closes the case where LLM kept `Luchean Hunger` despite hints.
 - Two `kind="route"` branches can bypass the draft ladder straight into stage 7 Agentic:
   `Escalated to Agentic (repeated correction)` (repeated user rejection streak) and
   `Complex multi-part question → Agentic` (`multi_hop` plan classification).
@@ -532,7 +557,7 @@ The UI spine ladder (`ChatSpineLadder`) prefixes each exact backend `TraceStep.l
 
 | # | `TraceStep.label` (`kind`) | LLM calls & retrieval | SSE events emitted | `detail` / flow content & early-exit condition |
 | --- | --- | --- | --- | --- |
-| 1 | `Understand, correct & translate` (`kind="understand"`) | `understand_model` = `get_quick_model` (`quick` purpose) runs `SEARCH_PLAN_PROMPT`: spelling/name correction, ambiguity/coreference, DE/EN/RO `terms_en/de/ro` + `search_queries` + entities + filters, including the German `ue` umlaut variant rule (#1086) | `step_start`, `step` (with `usage`), `meta` (`rewritten_query`, `filters`) | Search plan terms/queries summary; completed stage persists with token usage. Always runs unless capability shortcut matched. |
+| 1 | `Understand, correct & translate` (`kind="understand"`) | `understand_model` = `get_quick_model` (`quick` purpose) runs `SEARCH_PLAN_PROMPT`: spelling/name correction, ambiguity/coreference, DE/EN/RO `terms_en/de/ro` + `search_queries` + entities + filters, including the German `ue` umlaut variant rule (#1086) | `step_start`, `step` (with `usage`), `meta` (`rewritten_query`, `filters`) | `Standalone`, `Search phrases`, `Entities`, and `Corpus ASR fix: <raw> → <confirmed>` lines (deterministic `phrase_fixes`/`entity_fixes` applied after LLM parse in Simple auto, Quick and Deep). Always runs unless capability shortcut matched. |
 | 2 | `Check memory for a direct answer` (`kind="recall"`) | Calls `recall_fn` once (router `_recall_fn_for` → Mem0 recall; respects `memory_read`/`remember` and `incognito`). When disabled (`recall_memories is None` → returns `[]`) when `passes_aggregate_gate(question)` is true (**dynamic corpus aggregate guard**) or when `has_recency_intent` is true (**recency guard**), the LLM memory check / memory-only shortcut is **skipped** and cascade continues (recency skips shortcut). Otherwise `answer_model.complete` with `_MEM_PROMPT` (whose prompt also forbids answering corpus counts/lists/first-last from memory) | `step_start`, `step`; on hit: `token` (clean answer in **24-char slices**), `sources` (`[]`), `metrics`, `done(grounded=True)` | `detail` includes actual memory texts (`Memory text: „…“`) + the LLM verdict line (`[[MEMORY_ANSWER:yes]]` / `:no`). **Early exit on memory direct answer: stages 3–7 skipped (never on recency/aggregate).** UI shows a small *Answered from memory* note instead of the bucket. |
 | 3 | `Build context from memory` (`kind="recall"`) | **No LLM call** — packages recalled memories into prompt context | `step_start`, `step` | `Context memory: …` lines (or a memory-empty note). |
 | 4 | `Gather Fast sources (index + KAG)` (`kind="retrieve"`) | **No LLM.** `ThreadPoolExecutor` **3-way parallel**: `multi_query_search` (hybrid vector + strict FTS + tsq-filtered mention bridge + compound lane + recency lane with RRF & ≤2 chunks/doc) + `fts_search` (`fts_or_search`) + `_safe_graph` (KAG seeded with clean entity names; off-topic triples filtered on non-relational questions) | `step_start`, `step` | `detail` has `Index terms: …`, `KAG: subject —[predicate]→ object` triple lines and top 2 `Index hit: <filename> — snippet` lines. |

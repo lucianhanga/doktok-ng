@@ -70,7 +70,7 @@ TOOLS: list[dict[str, str]] = [
         "name": "retrieve_passages",
         "class": "RetrievePassagesTool",
         "args": "query: str, limit?: int",
-        "purpose": "Hybrid passage retrieval (vector + FTS + optional graph) with reranker; returns numbered global-citation source lines.",
+        "purpose": "Hybrid passage retrieval (vector + FTS + compound/recency lanes + optional relational graph) → doc-level pre-gate (#1306, quick LLM unless skipped/fail-open) → reranker; returns diversified global-citation source lines with doc dates.",
         "when": "Always",
     },
     {
@@ -313,7 +313,7 @@ PIPELINES: dict[str, dict[str, Any]] = {
             {
                 "key": "count",
                 "title": "1. Unified document aggregate shortcut (AggregatePlan)",
-                "model": "Quick model (keg) slot-fill only; Python formats numbers",
+                "model": "Quick model (`quick` purpose) slot-fill only; Python formats numbers",
                 "loc": "chat.py _try_document_aggregate → query_plan.plan_document_aggregate → query_executor.execute_aggregate → format.format_aggregate_answer",
                 "summary": "Handles corpus count, exhaustive list, first/last/top-N extrema and group_count across Simple auto, Quick, Deep and Agentic before level pipelines.",
                 "bullets": [
@@ -348,7 +348,7 @@ PIPELINES: dict[str, dict[str, Any]] = {
             {
                 "key": "sem",
                 "title": "Tier B semantic verification (when semantic_criteria set)",
-                "model": "Quick model (keg) batched judge; Python counts & dedupes",
+                "model": "Quick model (`quick` purpose) batched judge; Python counts & dedupes",
                 "loc": "core/doktok_core/aggregation/semantic_executor.py execute_semantic_aggregate",
                 "summary": "Wide SQL candidate snapshot + reversible deterministic narrowing + budgeted LLM keep_ids batches, with honest verified/unverified scope reporting.",
                 "bullets": [
@@ -449,7 +449,7 @@ PIPELINES: dict[str, dict[str, Any]] = {
             {
                 "key": "understand",
                 "title": "Understand & multilingual expansion",
-                "model": "Quick model (Settings AI purpose: keg)",
+                "model": "Quick model (Settings AI purpose: quick)",
                 "loc": "quick.py run_quick_stream (_UNDERSTAND_PROMPT, parse_quick_understanding)",
                 "summary": "One fast LLM call builds the search plan: corrected standalone query, multilingual keywords/synonyms and optional filters.",
                 "bullets": [
@@ -458,7 +458,7 @@ PIPELINES: dict[str, dict[str, Any]] = {
                     "Extracts entities for KAG linking and infers QueryFilters (category / date ranges) from the question.",
                     "On model exception degrades to the original question (never blocks the turn).",
                 ],
-                "env": ["model purpose: keg (Settings → AI)"],
+                "env": ["model purpose: quick (Settings → AI)"],
                 "sse": [
                     (
                         "step_start",
@@ -638,7 +638,7 @@ PIPELINES: dict[str, dict[str, Any]] = {
             {
                 "key": "rewrite",
                 "title": "Conditional rewrite & search plan",
-                "model": "Quick model (keg)",
+                "model": "Quick model (quick purpose)",
                 "loc": "deep.py run_deep_stream (_REWRITE_PROMPT, needs_query_rewrite, parse_search_plan)",
                 "summary": "Rewrites ambiguous follow-ups into standalone queries using up to 6 history turns; adds multilingual terms.",
                 "bullets": [
@@ -646,7 +646,7 @@ PIPELINES: dict[str, dict[str, Any]] = {
                     "For self-contained questions, standalone stays the original question but multilingual search phrases are still added.",
                     "Produces search_queries, search_phrases, entities and QueryFilters; emits meta with rewritten_query when changed.",
                 ],
-                "env": ["model purpose: keg (Settings → AI)"],
+                "env": ["model purpose: quick (Settings → AI)"],
                 "sse": [
                     (
                         "step_start",
@@ -721,13 +721,13 @@ PIPELINES: dict[str, dict[str, Any]] = {
             {
                 "key": "rerank",
                 "title": "Cross-encoder rerank",
-                "model": "Reranker (Qwen3-Reranker cross-encoder)",
-                "loc": "deep.py _rerank → reranker.rerank(standalone, pool, top_k=limit)",
-                "summary": "Re-scores candidates jointly against the query with a cross-encoder and selects top chat_deep_top_k (default 10).",
+                "model": "Doc gate (quick LLM, optional) + configured Reranker",
+                "loc": "doc_gate.run_doc_gate (Deep/Agentic pre-rerank gate) → reranker.rerank(standalone, pool, top_k=limit)",
+                "summary": "Before chunk reranking, an optional batched document-level gate filters docs on title/date/summary/excerpt; then reranker.rerank selects top chat_deep_top_k (default 10).",
                 "bullets": [
-                    "Cross-encoder sees (query, passage) together — much more precise than cosine-only ranking on complex clauses.",
-                    "If reranker raises an exception, gracefully keeps candidate order (pool_hits[:limit]).",
-                    "Graph hits are not reranked away — triples are passed to prompt assembly separately.",
+                    "Document-level pre-gate (doc_gate.py, #1306): groups chunks by document_id (RRF of top 2 chunks/doc), one batched quick-model LLM call scores title + document_date + summary + best excerpt; keeps top ~12 docs and expands to their best 1–3 chunks/doc. Skipped when pool has <=12 docs; fail-open on timeout/error/malformed JSON/0-doc selection.",
+                    "Reranker runtime truth (dependencies.py get_configured_reranker): qwen-reranker/cohere provider uses Cohere API only when COHERE_API_KEY set and egress allowed; otherwise RrfPassthroughReranker (keeps RRF order, zero cross-encoder scoring — local Qwen model is NOT silently loaded). 'llm'/'ollama' provider uses LlmReranker. Cross-encoder rerankers (e.g. QwenReranker via local composition) score (query, passage) jointly.",
+                    "If reranker raises an exception, gracefully keeps candidate order (pool_hits[:limit]); graph triples pass to prompt assembly separately.",
                 ],
                 "env": [
                     "DOKTOK_CHAT_DEEP_TOP_K=10",
@@ -997,16 +997,17 @@ PIPELINES: dict[str, dict[str, Any]] = {
             {
                 "key": "auto-understand",
                 "title": "Understand, correct & translate",
-                "model": "understand_model (get_quick_model, keg purpose)",
+                "model": "understand_model (get_quick_model, quick purpose)",
                 "loc": "core/doktok_core/chat/auto_cascade.py · run_auto_cascade_stream stage 1 (TraceStep.kind='understand')",
                 "summary": "Before stage 1, pure-code match_capability(question) handles clock/date shortcuts and router _auto_answer_language picks the answer language. Then one LLM call builds SEARCH_PLAN_PROMPT plan.",
                 "bullets": [
                     "Language rule (#1083): spoken flag query_language (e.g. 'de' or 'de-DE') always pins the answer via resolve_answer_language; typed text (query_language=None) uses detect_question_language (seeded langdetect among de/en/ro, prob >= 0.45, fallback 'en').",
-                    "SEARCH_PLAN_PROMPT fixes spelling and names, resolves ambiguity/coreference and emits DE/EN/RO terms_en/de/ro, search_queries, entities and filters — including the German ue umlaut variant rule (#1086).",
+                    "Pre-stage 0 pure-code Corpus name check (kind='corpus_check', corpus_asr.py): matches ASR/OCR-misheard name tokens against confirmed corpus entities via pg_trgm trigram candidates + edit-distance/LLM entity fix, so 'Hangar'/'hunger' -> 'Hanga' is fixed before translation; LLM second-pass entity fix uses confirmed corpus entities.",
+                    "SEARCH_PLAN_PROMPT (quick model) fixes spelling and names, resolves ambiguity/coreference and emits DE/EN/RO terms_en/de/ro, search_queries, entities and filters — including the German ue umlaut variant rule (#1086). Repeated user rejection or multi_hop plan routes directly to Agentic (skipping draft ladder).",
                     "Emits TraceStep kind='understand' with token usage plus meta (rewritten_query, filters). Completed step is persisted into chat_messages.steps.",
                 ],
                 "env": [
-                    "understand_model = get_quick_model (keg)",
+                    "understand_model = get_quick_model (quick)",
                     "match_capability pre-check (0 LLM)",
                 ],
                 "sse": [
@@ -1050,7 +1051,7 @@ PIPELINES: dict[str, dict[str, Any]] = {
                 "loc": "auto_cascade.py stage 2 (TraceStep.kind='recall') · router _recall_fn_for",
                 "summary": "Calls recall_fn once. With Use memories off or Incognito (recall_memories None → []), OR when passes_aggregate_gate(question) is true (dynamic corpus count/list/first-last/group), it skips the LLM memory direct-answer call so stale memory can never answer aggregates; otherwise asks answer_model whether memory answers the question directly.",
                 "bullets": [
-                    "LLM returns [[MEMORY_ANSWER:yes]] or [[MEMORY_ANSWER:no]] (parsed via _MEM_ANS_RE).",
+                    "LLM returns [[MEMORY_ANSWER:yes]] or [[MEMORY_ANSWER:no]] (parsed via _MEM_ANS_RE). Recency questions ('letzte', 'latest', 'neueste') skip the memory-only shortcut so an older memory cannot satisfy a newest-document query.",
                     "On direct answer: streams clean answer via token events (24-char slices), then sources [] and metrics and done(grounded=True) — returns immediately, skipping stages 3–7. Dynamic aggregate questions never take this exit (top-level aggregates already matched router _try_structured before cascade).",
                     "Completed step detail contains actual memory texts ('Memory text: „…“') plus the LLM verdict line. With empty citations Simple UI shows a small 'Answered from memory' note instead of the T1 Document Bucket.",
                 ],
@@ -1121,8 +1122,9 @@ PIPELINES: dict[str, dict[str, Any]] = {
                 "loc": "auto_cascade.py stage 4 (TraceStep.kind='retrieve') · multi_query_search + fts_search + _safe_graph",
                 "summary": "Runs three retrieval lanes in parallel in a ThreadPoolExecutor: hybrid multi-query vector search, OR full-text search and Knowledge Graph triple lookup.",
                 "bullets": [
-                    "multi_query_search combines pgvector vector similarity and Postgres FTS fused by RRF (k=60); fts_search uses retriever.fts_or_search (OR terms with umlaut ue variants and diacritic fold); _safe_graph fetches KAG GraphTriple relations.",
-                    "detail shows 'Index terms: …', 'KAG: subject —[predicate]→ object' lines and up to top 2 'Index hit: <filename> — snippet' lines — rich flow content rendered in the Simple spine ladder.",
+                    "HybridPostgresRetriever (#1303, retriever.py): vector HNSW cosine lane + strict folded-tsvector FTS (tsq built ONLY from user phrases + spell variants — fuzzy KG alias phrases no longer pollute strict WHERE; filler/recency words excluded from query terms and name-like words prioritized) + mention bridge (only lifts chunks matching tsq in body/title; mention-only rows cannot jump ahead of real hits) + bounded German-compound ILIKE lane with document-level person-name EXISTS (bridges page-1 'Name:Hanga,Lucian' header with page-N 'Skelettmuskelmasse' body!) + recency lane (newest document_date topic-matching docs).",
+                    "merge_candidate_hits RRF-fuses with per_doc=2 round-robin diversification; _fuse caps 2 chunks/doc; _merge_notes keeps user-note hits additive. graph_retriever is seeded with clean entity names only (possessive 's stripped via clean_entity_surface) and off-topic KAG triples filtered for non-relational questions.",
+                    "detail shows 'Index terms: …', 'KAG: …' lines and up to top 2 'Index hit: <filename> — snippet' lines — rich flow content rendered in the Simple spine ladder. Note: local qwen-reranker selection currently runs RrfPassthroughReranker in Deep unless Cohere key set.",
                     "No LLM tokens are spent in this stage.",
                 ],
                 "env": ["DOKTOK_CHAT_RETRIEVE_K (router retrieval pool)"],
@@ -1154,7 +1156,7 @@ PIPELINES: dict[str, dict[str, Any]] = {
                 "summary": "First document-grounded attempt over Fast sources plus memory context. Streams draft chunks into the trace step via step_progress — never into the answer box — and self-checks sufficiency.",
                 "bullets": [
                     "Prompt appends [[SUFFICIENT:yes]] or [[SUFFICIENT:no]] marker rule; step_progress deltas carry raw chunks (UI stepLiveText strips markers client-side too), final answer strips marker with regex before emitting.",
-                    "Sufficiency also checks is_refusal_text(clean, answer_language). Completed step gets verdict='pass' or 'revise', usage tokens and detail with 'Draft: „…“' excerpt + self-check verdict.",
+                    "Sufficiency also checks is_refusal_text(clean, answer_language) and recency_gate_failure (#1303): on recency intent a draft citing an older-dated doc while a newer relevant measurement doc is in pool overrides [[SUFFICIENT:yes]] to verdict='revise' (escalates Fast → Deep instead of returning stale value). Completed step gets verdict, usage tokens and detail.",
                     "If sufficient: emits clean answer via token events + ranking + sources (citations_for_answer with include_consulted=True) + metrics + done(grounded=True), then returns — skipping stages 6 and 7.",
                 ],
                 "env": ["answer_model = get_chat_model (rag)"],
@@ -1191,7 +1193,7 @@ PIPELINES: dict[str, dict[str, Any]] = {
                 "loc": "auto_cascade.py stage 6 (TraceStep.kind='draft') · wider RAG pool + reranker.rerank",
                 "summary": "Reached when stage 5 self-check fails. Pulls a wider RAG pool and reranks it, merges with Fast hits, then drafts and self-checks a second time.",
                 "bullets": [
-                    "Wider pool: multi_query_search at retrieve_k, wide retriever.search and graph triples, merged with Fast hits and ranked via reranker.rerank (graceful fallback to pool order on reranker exception).",
+                    "Wider pool: multi_query_search at retrieve_k, wide retriever.search and filtered KAG graph triples, merged with Fast hits into ~60 candidates. With doc_gate_model set (production get_doc_gate_model = quick LLM unless fake model injected) run_doc_gate (#1306) filters candidate docs on title/document_date/summary/excerpt before chunk reranker; step detail shows 'doc gate filtered X chunks to Y relevant docs'. Then reranker.rerank (passthrough if local Qwen provider has no Cohere key — see Reranker runtime truth) and recency promotion pick deep_hits.",
                     "Second LLM draft also streams via step_progress with _SUFFIX_RULE marker self-check; completed detail lists 'RAG pool: N candidates → M selected', 'RAG doc: <filename> ( p.X) — „snippet“' lines, draft excerpt and verdict.",
                     "If sufficient → clean token answer + citations (include_consulted=True) + done(grounded=True) and returns, skipping stage 7.",
                 ],
@@ -1489,7 +1491,7 @@ def build_overview_svg() -> str:
             "quick",
             "2 LLM calls (understand + answer)",
             [
-                "Understand & multilingual expand (keg model)",
+                "Understand & multilingual expand (quick model)",
                 "4-way parallel search → weighted merge",
                 "Top 10 passages · no cross-encoder rerank",
                 "Compose concise (<150 words), tokens stream live",
@@ -1501,7 +1503,7 @@ def build_overview_svg() -> str:
             "deep",
             "Query plan + main compose (rag)",
             [
-                "Conditional rewrite / query plan (keg model)",
+                "Conditional rewrite / query plan (quick model)",
                 "Hybrid + FTS + KAG + Mem0 pool (retrieve_k=30)",
                 "Cross-encoder rerank → top 10 · CRAG-lite retry",
                 "Reasoned compose — tokens stream live",
@@ -1606,7 +1608,7 @@ def build_overview_svg() -> str:
         118,
         "Model runtime & providers (Settings → AI)",
         [
-            "Local Ollama default (keg = quick model, rag = main chat/judge, agentic bundle).",
+            "Ollama default; quick = understand/fast model, rag = chat/judge bundle).",
             "OpenAI frontier models only when no-egress allows (egress blocked → EgressBlocked / Deep).",
             "Cross-encoder reranker (Qwen3) local; embeddings qwen3-embedding (1024-dim default).",
         ],
@@ -1638,7 +1640,7 @@ def build_pipelines_svg() -> str:
             [
                 (
                     "1. Understand & expand",
-                    "keg model · fixes typos, DE/EN/RO synonyms, filters",
+                    "quick model · fixes typos, DE/EN/RO synonyms, filters",
                     "step_start → step → meta",
                 ),
                 (
@@ -1670,7 +1672,7 @@ def build_pipelines_svg() -> str:
             [
                 (
                     "1. Conditional rewrite / plan",
-                    "keg model · keeps self-contained query, adds terms",
+                    "quick model · keeps self-contained query, adds terms",
                     "step_start → step → meta",
                 ),
                 (

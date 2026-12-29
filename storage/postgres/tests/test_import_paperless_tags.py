@@ -70,9 +70,9 @@ def test_run_import_dry_run_apply_and_idempotent_rerun(db: Database) -> None:
     assert dry["missing_links"] == 1 and dry["missing_filenames"] == ["9999999.pdf"]
     assert dry["inactive_only_links"] == 1
     with db.connection() as conn:
-        n_tags = conn.execute("SELECT count(*) FROM tags WHERE tenant_id=%s", (TENANT,)).fetchone()[
-            0
-        ]
+        r0 = conn.execute("SELECT count(*) AS n FROM tags WHERE tenant_id=%s", (TENANT,)).fetchone()
+        assert r0 is not None
+        n_tags = r0[0]
     assert n_tags == 0
 
     applied = run_import(data, db, TENANT, apply=True)
@@ -82,25 +82,30 @@ def test_run_import_dry_run_apply_and_idempotent_rerun(db: Database) -> None:
     )  # only 0000001.pdf and 0000002.pdf active-linked
 
     with db.connection() as conn:
-        links_n = conn.execute(
-            "SELECT count(*) FROM document_tags dt JOIN tags t ON t.id = dt.tag_id "
+        r1 = conn.execute(
+            "SELECT count(*) AS n FROM document_tags dt JOIN tags t ON t.id = dt.tag_id "
             "WHERE dt.tenant_id=%s AND t.tenant_id=%s",
             (TENANT, TENANT),
-        ).fetchone()[0]
+        ).fetchone()
+        assert r1 is not None
+        links_n = r1[0]
     assert links_n == 3
 
     rerun = run_import(data, db, TENANT, apply=True)
     assert rerun["created_tags"] == 0 and rerun["reused_tags"] == 2
     with db.connection() as conn:
-        links_after = conn.execute(
-            "SELECT count(*) FROM document_tags dt JOIN tags t ON t.id = dt.tag_id "
+        r2 = conn.execute(
+            "SELECT count(*) AS n FROM document_tags dt JOIN tags t ON t.id = dt.tag_id "
             "WHERE dt.tenant_id=%s AND t.tenant_id=%s",
             (TENANT, TENANT),
-        ).fetchone()[0]
-        audit_n = conn.execute(
-            "SELECT count(*) FROM document_activity WHERE tenant_id=%s",
+        ).fetchone()
+        r3 = conn.execute(
+            "SELECT count(*) AS n FROM document_activity WHERE tenant_id=%s",
             (TENANT,),
-        ).fetchone()[0]
+        ).fetchone()
+        assert r2 is not None and r3 is not None
+        links_after = r2[0]
+        audit_n = r3[0]
     assert links_after == 3
     assert audit_n >= 4  # 2 TAG_CREATED + 2 DOCUMENT_TAGGED summaries (no extra creates on rerun)
 
@@ -138,8 +143,10 @@ def test_run_import_sha_map_fallback_matches_renamed_document(db: Database) -> N
     res = run_import(data, db, TENANT, apply=True, sha_map={"0000777.pdf": sha})
     assert res["sha_fallback_links"] == 1 and res["missing_links"] == 0
     with db.connection() as conn:
-        n = conn.execute(
-            "SELECT count(*) FROM document_tags WHERE tenant_id=%s AND document_id=%s",
+        rn = conn.execute(
+            "SELECT count(*) AS n FROM document_tags WHERE tenant_id=%s AND document_id=%s",
             (TENANT, "imp-renamed"),
-        ).fetchone()[0]
+        ).fetchone()
+        assert rn is not None
+        n = rn[0]
     assert n == 1

@@ -284,7 +284,7 @@ reranker, or Cohere/LLM reranker when configured) and applies CRAG-lite retry on
   OR-matched against `document_notes` (`body_tsv`, folded body, or compact `body_compact`)
   — umlaut-insensitive title, filename, note and indexed-token search with wildcard escaping (`_like_contains`).
   Rotate and re-ingest run in place on the same `documents.id` via `ExtractStage` (`#1157`), so notes,
-  tags, favorites and manual KG links survive them.
+  tags and favorites survive them.
 - **Entity token chips & "indexed entities" autocomplete**: `/api/v1/tokens` (`suggest_tokens`) and
   entity filters match folded values (`doktok_fold(...) = ANY(folded_tokens)`) so `FÜHRERSCHEIN`,
   `Führerschein` and `fuhrerschein` unify, and autocomplete bridges `Fuehrerschein`, typos and aliases.

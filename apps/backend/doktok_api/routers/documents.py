@@ -44,7 +44,6 @@ from doktok_contracts.schemas import (
     DocumentExtraction,
     DocumentFeature,
     DocumentIdSelection,
-    DocumentKgLink,
     DocumentLayout,
     DocumentListPage,
     DocumentListStats,
@@ -78,7 +77,6 @@ from doktok_core.features.catalog import (
     FEATURE_GROUPS_BY_ID,
 )
 from doktok_core.features.telemetry import build_processing_summary, build_processing_telemetry
-from doktok_core.knowledge_graph.manual_links import MANUAL_DOC_PREDICATES
 from doktok_core.security.roles import Role, role_at_least
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
@@ -1450,147 +1448,6 @@ def delete_document_note(
         document_id=document_id,
         description=f"Note by {note.author_email} deleted by {actor_identity(tenant)}",
         details={"note_id": note_id, "note_author": note.author_email, "body": note.body},
-    )
-    return Response(status_code=204)
-
-
-# --- Manual vehicle-to-person KG links (#1156): curated OWNS/USES on PERSON -> VEHICLE. ---
-
-
-class KgLinkCreate(BaseModel):
-    person_id: str | None = None
-    person_label: str | None = None
-    vehicle_id: str | None = None
-    plate: str | None = None
-    vehicle_label: str | None = None
-    vin: str | None = None
-    predicate: str = "OWNS"
-
-
-@router.get("/{document_id}/kg-links", response_model=list[DocumentKgLink])
-def list_document_kg_links(
-    document_id: str, tenant: Tenant, repo: Repo, kg: Kg
-) -> list[DocumentKgLink]:
-    document = repo.get(tenant.tenant_id, document_id)
-    if document is None:
-        raise HTTPException(status_code=404, detail="document not found")
-    return kg.list_manual_doc_links(tenant.tenant_id, document_id)
-
-
-@router.post("/{document_id}/kg-links", response_model=DocumentKgLink, status_code=201)
-def create_document_kg_link(
-    document_id: str,
-    payload: KgLinkCreate,
-    tenant: Tenant,
-    repo: Repo,
-    kg: Kg,
-    audit: Audit,
-) -> DocumentKgLink:
-    document = repo.get(tenant.tenant_id, document_id)
-    if document is None:
-        raise HTTPException(status_code=404, detail="document not found")
-
-    pred = (payload.predicate or "").strip().upper()
-    if pred not in MANUAL_DOC_PREDICATES:
-        raise HTTPException(status_code=400, detail="predicate must be OWNS or USES")
-
-    plate = (payload.plate or "").strip()
-    if plate and not (2 <= len(plate) <= 20):
-        raise HTTPException(status_code=400, detail="plate must be 2-20 characters")
-    vin = (payload.vin or "").strip()
-    if len(vin) > 32:
-        raise HTTPException(status_code=400, detail="vin must be at most 32 characters")
-    vehicle_label = (payload.vehicle_label or "").strip() or None
-    person_label = (payload.person_label or "").strip() or None
-
-    person_id = (payload.person_id or "").strip() or None
-    if person_id is not None:
-        pnode = kg.get_entity(tenant.tenant_id, person_id)
-        if pnode is None:
-            raise HTTPException(status_code=404, detail="person entity not found")
-        if pnode.entity_type is not EntityType.PERSON:
-            raise HTTPException(status_code=400, detail="person_id must reference a PERSON entity")
-        person_id = pnode.id
-    elif not person_label:
-        raise HTTPException(status_code=400, detail="either person_id or person_label is required")
-
-    vehicle_id = (payload.vehicle_id or "").strip() or None
-    if vehicle_id is not None:
-        vnode = kg.get_entity(tenant.tenant_id, vehicle_id)
-        if vnode is None:
-            raise HTTPException(status_code=404, detail="vehicle entity not found")
-        if vnode.entity_type is not EntityType.VEHICLE:
-            raise HTTPException(
-                status_code=400, detail="vehicle_id must reference a VEHICLE entity"
-            )
-        vehicle_id = vnode.id
-    elif not plate:
-        raise HTTPException(status_code=400, detail="plate is required when vehicle_id is omitted")
-
-    try:
-        link = kg.create_manual_doc_link(
-            tenant.tenant_id,
-            document_id,
-            person_id=person_id,
-            person_label=person_label if person_id is None else None,
-            vehicle_id=vehicle_id,
-            plate=plate or None,
-            vehicle_label=vehicle_label,
-            vin=vin or None,
-            predicate=pred,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    record_activity(
-        audit,
-        tenant.tenant_id,
-        AuditEventType.ENTITY_KG_LINK_ADDED,
-        actor=actor_identity(tenant),
-        actor_kind="user",
-        record_kind="entity",
-        record_id=link.id,
-        document_id=document_id,
-        doc_filename=document.original_filename,
-        description=f"Manual link: {link.person_label} {link.predicate_label} {link.vehicle_label}",
-        details={
-            "link_id": link.id,
-            "person_id": link.person_id,
-            "vehicle_id": link.vehicle_id,
-            "predicate": link.predicate,
-        },
-    )
-    return link
-
-
-@router.delete("/{document_id}/kg-links/{link_id}", status_code=204)
-def delete_document_kg_link(
-    document_id: str,
-    link_id: str,
-    tenant: Tenant,
-    repo: Repo,
-    kg: Kg,
-    audit: Audit,
-) -> Response:
-    document = repo.get(tenant.tenant_id, document_id)
-    if document is None:
-        raise HTTPException(status_code=404, detail="document not found")
-    if not kg.delete_manual_doc_link(tenant.tenant_id, document_id, link_id):
-        raise HTTPException(status_code=404, detail="manual kg link not found")
-    record_activity(
-        audit,
-        tenant.tenant_id,
-        AuditEventType.ENTITY_KG_LINK_REMOVED,
-        actor=actor_identity(tenant),
-        actor_kind="user",
-        record_kind="entity",
-        record_id=link_id,
-        document_id=document_id,
-        doc_filename=document.original_filename,
-        description=f"Manual KG link removed ({link_id})",
-        details={"link_id": link_id},
     )
     return Response(status_code=204)
 

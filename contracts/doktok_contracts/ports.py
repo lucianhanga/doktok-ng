@@ -49,7 +49,6 @@ from doktok_contracts.schemas import (
     DocumentEntity,
     DocumentEnumeration,
     DocumentFeature,
-    DocumentKgLink,
     DocumentNote,
     DocumentRecordSummary,
     DocumentRelations,
@@ -1225,30 +1224,6 @@ class KnowledgeGraphRepository(Protocol):
         the affected edges. Unlike ``replace_edges_for_document`` this never deletes - used for a
         manual edge (e.g. the ``Split`` decomposition linking the two parts) whose provenance is
         the fused mention's documents."""
-        ...
-
-    def create_manual_doc_link(
-        self,
-        tenant_id: str,
-        document_id: str,
-        *,
-        person_id: str | None = None,
-        person_label: str | None = None,
-        vehicle_id: str | None = None,
-        plate: str | None = None,
-        vehicle_label: str | None = None,
-        vin: str | None = None,
-        predicate: str = "OWNS",
-    ) -> DocumentKgLink:
-        """Create (or idempotently return) a manual PERSON->VEHICLE link tied to ``document_id``."""
-        ...
-
-    def list_manual_doc_links(self, tenant_id: str, document_id: str) -> list[DocumentKgLink]:
-        """Manual document KG links created on ``document_id``, ordered by creation/id."""
-        ...
-
-    def delete_manual_doc_link(self, tenant_id: str, document_id: str, link_id: str) -> bool:
-        """Remove a manual link from ``document_id`` (edge row removed once unreferenced)."""
         ...
 
     def edges_for_entity(self, tenant_id: str, entity_id: str) -> list[KgEdge]:

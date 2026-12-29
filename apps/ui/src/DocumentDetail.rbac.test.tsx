@@ -131,7 +131,6 @@ function setup(opts: MockOpts = {}) {
       if (url.endsWith("/layout")) return new Response('{"document_id":"d1","pages":[]}', { status: 200 });
       if (url.endsWith("/similar")) return new Response("[]", { status: 200 });
       if (url.endsWith("/relations")) return new Response('{"entities":[],"relations":[]}', { status: 200 });
-      if (url.endsWith("/kg-links")) return new Response("[]", { status: 200 });
       if (url.includes("/records")) return new Response('{"items":[],"total":0,"next_offset":null}', { status: 200 });
       return new Response("{}", { status: 200 });
     }),

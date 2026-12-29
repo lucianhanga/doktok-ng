@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 
-import { ApiError, addDocumentKgLink, friendlyHttpError, putTenantAiOverride } from "./api";
+import { ApiError, friendlyHttpError, putTenantAiOverride } from "./api";
 import { clearSession, currentUser, hasSession, installAuthFetch, setSession } from "./session";
 
 afterEach(() => {
@@ -91,7 +91,7 @@ test("sendJson formats FastAPI 422 detail list concisely", async () => {
   expect(apiErr.violations).toBeUndefined();
 });
 
-test("sendJson bounds non-JSON text fallback and surfaces 400 plate detail", async () => {
+test("sendJson bounds non-JSON text fallback and surfaces 400 detail", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("x".repeat(500), { status: 502 })));
   const badGateway = (await putTenantAiOverride({}).catch((e: unknown) => e)) as ApiError;
   expect(badGateway.message.length).toBeLessThanOrEqual(200);
@@ -99,14 +99,12 @@ test("sendJson bounds non-JSON text fallback and surfaces 400 plate detail", asy
   vi.stubGlobal(
     "fetch",
     vi.fn(
-      async () => new Response(JSON.stringify({ detail: "plate must be 2-20 characters" }), { status: 400 }),
+      async () => new Response(JSON.stringify({ detail: "value must be 2-20 characters" }), { status: 400 }),
     ),
   );
-  const plateErr = (await addDocumentKgLink("d1", { plate: "x", predicate: "OWNS" }).catch(
-    (e: unknown) => e,
-  )) as ApiError;
-  expect(plateErr.status).toBe(400);
-  expect(plateErr.message).toBe("plate must be 2-20 characters");
+  const badRequest = (await putTenantAiOverride({}).catch((e: unknown) => e)) as ApiError;
+  expect(badRequest.status).toBe(400);
+  expect(badRequest.message).toBe("value must be 2-20 characters");
 });
 
 test("403 responses never clear session or fire session-expired handler via auth fetch wrapper", async () => {

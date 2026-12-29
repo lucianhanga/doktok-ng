@@ -520,21 +520,6 @@ class DocumentNote(BaseModel):
     created_at: datetime
 
 
-class DocumentKgLink(BaseModel):
-    """A manual person-to-vehicle link (OWNS/USES) associated with a document (#1156)."""
-
-    id: str
-    document_id: str
-    person_id: str
-    person_label: str
-    vehicle_id: str
-    vehicle_label: str
-    plate: str
-    vin: str | None = None
-    predicate: str
-    predicate_label: str
-
-
 class Tag(BaseModel):
     """A manual, tenant-level document tag (epic #543). ``normalized`` is the case-insensitive
     dedup key (NFKC + casefold + trimmed + collapsed whitespace, emoji stripped); ``color`` is a

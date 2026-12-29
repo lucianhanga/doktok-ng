@@ -650,7 +650,7 @@ function PurposeEditor({
               if (!opt) return;
               const num_ctx = opt.contexts.includes(value.num_ctx)
                 ? value.num_ctx
-                : opt.contexts[opt.contexts.length - 1];
+                : opt.contexts[0];
               onChange({ ...value, provider, model, num_ctx });
             }}
           >

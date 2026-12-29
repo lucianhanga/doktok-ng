@@ -323,7 +323,7 @@ test("Tenant defaults card shows the tenant inheritance baseline and aligns 1:1 
     provider: "openai",
     model: "gpt-6-luna",
     label: "OpenAI gpt-6-luna",
-    contexts: [128000, 256000, 512000],
+    contexts: [256000, 128000, 512000],
     supports_reasoning: true,
     requires_egress: true,
   };
@@ -379,6 +379,13 @@ test("Tenant defaults card shows the tenant inheritance baseline and aligns 1:1 
   expect(within(lunaCtxSelect).getByText("128,000 tokens")).toBeInTheDocument();
   expect(within(lunaCtxSelect).getByText("256,000 tokens")).toBeInTheDocument();
   fireEvent.change(lunaCtxSelect, { target: { value: "256000" } });
+  expect((screen.getByLabelText("Data pipeline context") as HTMLSelectElement).value).toBe("256000");
+
+  // Switching to a local model snaps to a SMALL local context (8192, never 256k/900k);
+  // switching back to luna defaults to its recommended 256,000 (contexts[0]), never 900,000.
+  fireEvent.change(screen.getByLabelText("Data pipeline model"), { target: { value: "ollama:qwen3.6:27b" } });
+  expect((screen.getByLabelText("Data pipeline context") as HTMLSelectElement).value).toBe("8192");
+  fireEvent.change(screen.getByLabelText("Data pipeline model"), { target: { value: "openai:gpt-6-luna" } });
   expect((screen.getByLabelText("Data pipeline context") as HTMLSelectElement).value).toBe("256000");
 });
 

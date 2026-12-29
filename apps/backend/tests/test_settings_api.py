@@ -686,7 +686,7 @@ def test_chat_context_limit_follows_effective_rag_num_ctx() -> None:
             return "{}"
 
     registry.register(ChatModelProvider, _FakeModel())  # type: ignore[type-abstract]
-    settings.database_url = "postgresql://nobody:bad@127.0.0.1:54999/nope"
+    settings.database_url = "postgresql://127.0.0.1:54999/nope"
     t0 = time.monotonic()
     assert limit() == settings.chat_num_ctx
     assert time.monotonic() - t0 < 2.0

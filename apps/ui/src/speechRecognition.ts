@@ -133,20 +133,29 @@ export function readTranscriptResults(results: ArrayLike<SpeechResultLike>): {
   finalText: string;
   interimText: string;
   text: string;
+  alternatives: string[];
 } {
   const finals: string[] = [];
   const interims: string[] = [];
+  const alternatives: string[] = [];
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
     if (!r) continue;
     const t = (r[0]?.transcript ?? "").trim();
+    if (r.isFinal && t) {
+      for (let j = 1; j < Math.min(r.length, 3); j++) {
+        const alt = (r[j]?.transcript ?? "").trim();
+        if (alt && !alternatives.includes(alt)) alternatives.push(alt);
+        if (alternatives.length >= 8) break;
+      }
+    }
     if (!t) continue;
     if (r.isFinal) finals.push(t);
     else interims.push(t);
   }
   const finalText = joinClean(...finals);
   const interimText = joinClean(...interims);
-  return { finalText, interimText, text: joinClean(finalText, interimText) };
+  return { finalText, interimText, text: joinClean(finalText, interimText), alternatives: alternatives.slice(0, 8) };
 }
 
 // ---- Error & privacy mapping ----
@@ -247,6 +256,8 @@ export class VoiceDictationSession {
   private lastHeardText = "";
   private committedBase = "";
   private instanceFinal = "";
+  private committedAlternatives: string[] = [];
+  private instanceAlternatives: string[] = [];
   private currentInterim = "";
   private wantActive = false;
   private stopping = false;
@@ -267,6 +278,15 @@ export class VoiceDictationSession {
     return joinClean(this.committedBase, this.instanceFinal, this.currentInterim);
   }
 
+  getAlternatives(): string[] {
+    const out: string[] = [];
+    for (const a of [...this.committedAlternatives, ...this.instanceAlternatives]) {
+      if (a && !out.includes(a)) out.push(a);
+      if (out.length >= 8) break;
+    }
+    return out;
+  }
+
   start(): boolean {
     if (this.wantActive || this.stopping) return true;
     const Ctor = this.opts.ctor !== undefined ? this.opts.ctor : getSpeechRecognitionConstructor();
@@ -280,6 +300,8 @@ export class VoiceDictationSession {
     this.clearStopFallbackTimer();
     this.committedBase = "";
     this.instanceFinal = "";
+    this.committedAlternatives = [];
+    this.instanceAlternatives = [];
     this.currentInterim = "";
     this.lastHeardText = "";
     this.wantActive = true;
@@ -297,7 +319,7 @@ export class VoiceDictationSession {
     rec.lang = this.opts.tag;
     rec.continuous = this.opts.continuous ?? true;
     rec.interimResults = true;
-    rec.maxAlternatives = 1;
+    rec.maxAlternatives = 3;
     if (this.opts.preferOnDevice) {
       try {
         rec.processLocally = true;
@@ -319,6 +341,7 @@ export class VoiceDictationSession {
       if (this.endEmitted || (!this.wantActive && !this.stopping)) return;
       const parsed = readTranscriptResults(ev.results);
       this.instanceFinal = parsed.finalText;
+      this.instanceAlternatives = parsed.alternatives;
       this.currentInterim = parsed.interimText;
       const full = this.fullText();
       if (full !== this.lastHeardText) {
@@ -362,7 +385,11 @@ export class VoiceDictationSession {
       // instance's finals into committedBase before starting a fresh instance (whose results
       // array restarts at index 0), so earlier words are never lost or duplicated.
       this.committedBase = joinClean(this.committedBase, this.instanceFinal);
+      this.committedAlternatives = [...this.committedAlternatives, ...this.instanceAlternatives]
+        .filter((v, i, arr) => arr.indexOf(v) === i)
+        .slice(0, 8);
       this.instanceFinal = "";
+      this.instanceAlternatives = [];
       this.currentInterim = "";
       this.cb.onUpdate?.(this.fullText(), "");
 

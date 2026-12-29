@@ -34,6 +34,12 @@ from doktok_contracts.schemas import (
 
 from doktok_core.agent.trace import TraceTimer, step_event, step_start_event
 from doktok_core.aggregation.query_plan import passes_aggregate_gate
+from doktok_core.chat.corpus_asr import (
+    CorpusHints,
+    build_understand_prompt,
+    refine_plan_with_hints,
+    resolve_corpus_hints,
+)
 from doktok_core.chat.escalation import (
     cited_hits_for_answer,
     draft_gate_failure,
@@ -395,6 +401,8 @@ def run_auto_cascade_stream(
     exclude_document_ids: Collection[str] = (),
     feedback_notes: Sequence[str] = (),
     enable_agentic: bool = True,
+    corpus_hints_provider: Callable[[str, Sequence[str]], CorpusHints | None] | None = None,
+    asr_alternatives: Sequence[str] = (),
 ) -> Iterator[ChatEvent]:
     question = question.strip()
     t0 = time.monotonic()
@@ -415,26 +423,29 @@ def run_auto_cascade_stream(
         detail="Correcting & expanding across DE/EN/RO…",
     )
     yield step_start_event(u1)
+    hints = resolve_corpus_hints(corpus_hints_provider, question, asr_alternatives)
+    base_prompt = SEARCH_PLAN_PROMPT.format(
+        question=question, history=format_history_labeled(history, max_turns=6)
+    )
+    prompt = build_understand_prompt(base_prompt, hints, asr_alternatives)
     try:
-        raw_plan = understand_model.complete(
-            SEARCH_PLAN_PROMPT.format(
-                question=question, history=format_history_labeled(history, max_turns=6)
-            )
-        )
+        raw_plan = understand_model.complete(prompt)
     except Exception:  # noqa: BLE001 - understanding degrades to original query
         raw_plan = ""
     u1_usage = get_usage(understand_model)
-    plan = parse_search_plan(raw_plan, question)
+    plan = refine_plan_with_hints(parse_search_plan(raw_plan, question), hints)
     standalone = plan.standalone or question
     phrases = plan.search_phrases or [question]
     entities = list(plan.entities or [])[:6]
-    s1_detail = "\n".join(
-        [
-            f"Standalone: {standalone}",
-            f"Search phrases: {', '.join(phrases[:5])}",
-            f"Entities: {', '.join(entities)}" if entities else "Entities: none explicit",
-        ]
-    )
+    s1_lines = [
+        f"Standalone: {standalone}",
+        f"Search phrases: {', '.join(phrases[:5])}",
+        f"Entities: {', '.join(entities)}" if entities else "Entities: none explicit",
+    ]
+    if hints is not None and hints.entity_fixes:
+        fixes_text = ", ".join(f"{k} → {v}" for k, v in hints.entity_fixes.items())
+        s1_lines.append(f"Corpus ASR fix: {fixes_text}")
+    s1_detail = "\n".join(s1_lines)
     yield step_event(tr.end(u1, detail=s1_detail, usage=u1_usage))
     rewritten = standalone if standalone != question else None
     yield ChatEvent(type="meta", rewritten_query=rewritten, filters=plan.filters)

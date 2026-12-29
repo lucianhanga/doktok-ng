@@ -10,6 +10,7 @@ authenticated token, never from request input (ADR-0008).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
@@ -1282,6 +1283,25 @@ class ChatRequest(BaseModel):
     # Optional explicit language hint for the answer ("de"/"en"/"ro" or BCP-47 tag like "de-DE"),
     # used by voice input so the answer matches the language spoken (#1003).
     query_language: str | None = None
+    # Chrome SpeechRecognition alternative hypotheses for voice turns (#1269): hints only at the
+    # Understand stage, never replacing the user's raw question text pre-LLM.
+    asr_alternatives: list[str] | None = None
+
+    @field_validator("asr_alternatives")
+    @classmethod
+    def _clean_asr_alternatives(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        out: list[str] = []
+        for item in value:
+            if not isinstance(item, str):
+                continue
+            s = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", item).split())[:300].strip()
+            if s and s not in out:
+                out.append(s)
+            if len(out) >= 6:
+                break
+        return out or None
 
 
 def _coerce_legacy_steps(value: object) -> object:

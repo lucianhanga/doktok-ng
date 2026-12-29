@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator, Sequence
+
+from doktok_contracts.media import ChatChunk, LlmUsage
+from doktok_contracts.schemas import (
+    ChatTurn,
+    GraphRetrieval,
+    QueryFilters,
+    SearchHit,
+)
+from doktok_core.chat.auto_cascade import run_auto_cascade_stream
+from doktok_core.chat.corpus_asr import (
+    CorpusCandidate,
+    CorpusHints,
+    build_corpus_hints,
+)
+from doktok_core.chat.deep import run_deep, run_deep_stream
+from doktok_core.chat.pipeline_common import format_history_labeled
+from doktok_core.chat.query_expansion import SEARCH_PLAN_PROMPT
+from doktok_core.chat.quick import run_quick, run_quick_stream
+
+
+class _Understand:
+    def __init__(self, raw: str) -> None:
+        self.raw = raw
+        self.prompts: list[str] = []
+
+    def complete(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return self.raw
+
+    def get_last_usage(self) -> LlmUsage:
+        return LlmUsage(prompt_tokens=20, answer_tokens=10, reasoning_tokens=0)
+
+
+class _Answer:
+    def complete(self, prompt: str) -> str:
+        return "Antwort [1]"
+
+    def stream_complete(self, prompt: str, *, think: bool | None = None) -> Iterator[ChatChunk]:
+        yield ChatChunk(kind="answer", text="Antwort [1]")
+
+    def get_last_usage(self) -> LlmUsage:
+        return LlmUsage(prompt_tokens=50, answer_tokens=5, reasoning_tokens=0)
+
+
+class _Reranker:
+    def rerank(
+        self, query: str, hits: Sequence[SearchHit], top_k: int | None = None
+    ) -> list[SearchHit]:
+        return list(hits)[: (top_k or len(hits))]
+
+
+class _Graph:
+    def retrieve(self, tenant_id: str, question: str, *, limit: int = 10) -> GraphRetrieval:
+        return GraphRetrieval()
+
+
+class _Retriever:
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    def search(
+        self, tenant_id: str, query: str, limit: int = 10, *, filters: QueryFilters | None = None
+    ) -> list[SearchHit]:
+        self.queries.append(query)
+        return [
+            SearchHit(
+                document_id="d1",
+                chunk_id="c1",
+                original_filename="doc.pdf",
+                page_start=1,
+                snippet="Hanga Führerschein Dokument Inhalt",
+                text="Hanga Führerschein Dokument Inhalt",
+                score=0.9,
+            )
+        ]
+
+
+def _build_hints(question: str, alts: Sequence[str]) -> CorpusHints:
+    return build_corpus_hints(
+        question,
+        {"hangar": 0},
+        [CorpusCandidate("hanga", "Hanga", 40, "kg_person", "Viviana Hanga")],
+        asr_alternatives=alts,
+    )
+
+
+def _raw_plan() -> str:
+    return json.dumps(
+        {
+            "query": "Wo ist der hangar von Daniel?",
+            "search_queries": ["hangar Dokument", "hangar Einbürgerung"],
+            "terms_en": ["hangar document"],
+            "terms_de": ["hangar Dokument"],
+            "terms_ro": ["document hangar"],
+            "entities": ["hangar", "Daniel"],
+            "intent_kind": "fact_qa",
+        }
+    )
+
+
+def test_auto_cascade_prompt_hints_and_entity_fix_and_detail() -> None:
+    u = _Understand(_raw_plan())
+    seen_alts: list[list[str]] = []
+
+    def provider(q: str, alts: Sequence[str]) -> CorpusHints:
+        seen_alts.append(list(alts))
+        return _build_hints(q, alts)
+
+    events = list(
+        run_auto_cascade_stream(
+            "t1",
+            "Wo ist der hangar von Daniel?",
+            understand_model=u,
+            answer_model=_Answer(),
+            retriever=_Retriever(),
+            reranker=_Reranker(),
+            graph_retriever=_Graph(),
+            recall_memories=None,
+            corpus_hints_provider=provider,
+            asr_alternatives=["Wo ist der Hanga von Daniel?"],
+        )
+    )
+    assert len(u.prompts) == 1
+    prompt = u.prompts[0]
+    assert "Corpus-checked hints" in prompt
+    assert "Hanga" in prompt
+    assert "alternative hypotheses" in prompt
+    assert "Wo ist der Hanga von Daniel?" in prompt
+    assert seen_alts == [["Wo ist der Hanga von Daniel?"]]
+
+    meta = next(e for e in events if e.type == "meta")
+    assert meta.rewritten_query is not None
+    assert "Hanga" in meta.rewritten_query
+    assert "hangar" not in meta.rewritten_query.lower()
+
+    steps = [e.trace_step for e in events if e.type == "step" and e.trace_step]
+    u_step = next(s for s in steps if s.kind == "understand")
+    detail = u_step.detail or u_step.output_summary or ""
+    assert "Corpus ASR fix" in detail and "Hanga" in detail
+
+
+def test_auto_cascade_default_prompt_byte_identical() -> None:
+    q = "Wo ist der hangar von Daniel?"
+    u = _Understand(_raw_plan())
+    list(
+        run_auto_cascade_stream(
+            "t1",
+            q,
+            understand_model=u,
+            answer_model=_Answer(),
+            retriever=_Retriever(),
+            reranker=_Reranker(),
+            graph_retriever=_Graph(),
+            recall_memories=None,
+        )
+    )
+    expected = SEARCH_PLAN_PROMPT.format(
+        question=q, history=format_history_labeled([], max_turns=6)
+    )
+    assert u.prompts == [expected]
+
+
+def test_quick_stream_and_non_stream_receive_hints_and_fixes() -> None:
+    for use_non_stream in (False, True):
+        u = _Understand(_raw_plan())
+        kwargs = {
+            "understand_model": u,
+            "answer_model": _Answer(),
+            "retriever": _Retriever(),
+            "graph_retriever": _Graph(),
+            "corpus_hints_provider": _build_hints,
+            "asr_alternatives": ["Wo ist der Hanga von Daniel?"],
+        }
+        if use_non_stream:
+            ans = run_quick("t1", "Wo ist der hangar von Daniel?", **kwargs)  # type: ignore[arg-type]
+            assert ans.rewritten_query is not None
+        else:
+            events = list(run_quick_stream("t1", "Wo ist der hangar von Daniel?", **kwargs))  # type: ignore[arg-type]
+            meta = next(e for e in events if e.type == "meta")
+            assert meta.rewritten_query is not None and "Hanga" in meta.rewritten_query
+        assert "Corpus-checked hints" in u.prompts[0]
+        assert "Wo ist der Hanga von Daniel?" in u.prompts[0]
+
+
+def test_deep_stream_and_non_stream_receive_hints_and_fixes() -> None:
+    hist = [
+        ChatTurn(role="user", content="Erzähl von Daniel."),
+        ChatTurn(role="assistant", content="Daniel hat Dokumente."),
+    ]
+    for use_non_stream in (False, True):
+        u = _Understand(_raw_plan())
+        retr = _Retriever()
+        kwargs = {
+            "understand_model": u,
+            "answer_model": _Answer(),
+            "retriever": retr,
+            "reranker": _Reranker(),
+            "graph_retriever": _Graph(),
+            "history": hist,
+            "corpus_hints_provider": _build_hints,
+            "asr_alternatives": ["Wo ist der Hanga von Daniel?"],
+        }
+        if use_non_stream:
+            run_deep("t1", "Wo ist der hangar von Daniel?", **kwargs)  # type: ignore[arg-type]
+        else:
+            list(run_deep_stream("t1", "Wo ist der hangar von Daniel?", **kwargs))  # type: ignore[arg-type]
+        assert "Corpus-checked hints" in u.prompts[0]
+        assert any("Hanga" in q for q in retr.queries)
+
+
+def test_raising_provider_degrades_gracefully_in_all_three() -> None:
+    def bad_provider(q: str, alts: Sequence[str]) -> CorpusHints:
+        raise RuntimeError("db down")
+
+    u1 = _Understand(_raw_plan())
+    ev1 = list(
+        run_auto_cascade_stream(
+            "t1",
+            "Wo ist der hangar von Daniel?",
+            understand_model=u1,
+            answer_model=_Answer(),
+            retriever=_Retriever(),
+            reranker=_Reranker(),
+            corpus_hints_provider=bad_provider,
+        )
+    )
+    assert any(e.type == "done" for e in ev1)
+    assert "Corpus-checked hints" not in u1.prompts[0]
+
+    u2 = _Understand(_raw_plan())
+    ev2 = list(
+        run_quick_stream(
+            "t1",
+            "Wo ist der hangar von Daniel?",
+            understand_model=u2,
+            answer_model=_Answer(),
+            retriever=_Retriever(),
+            corpus_hints_provider=bad_provider,
+            asr_alternatives=["alt one"],
+        )
+    )
+    assert any(e.type == "done" for e in ev2)
+    assert "Corpus-checked hints" not in u2.prompts[0]
+    # Alternatives still included in prompt even when provider fails.
+    assert "alt one" in u2.prompts[0]
+
+    u3 = _Understand(_raw_plan())
+    ev3 = list(
+        run_deep_stream(
+            "t1",
+            "Wo ist der hangar von Daniel?",
+            understand_model=u3,
+            answer_model=_Answer(),
+            retriever=_Retriever(),
+            reranker=_Reranker(),
+            corpus_hints_provider=bad_provider,
+        )
+    )
+    assert any(e.type == "done" for e in ev3)
+    assert "Corpus-checked hints" not in u3.prompts[0]

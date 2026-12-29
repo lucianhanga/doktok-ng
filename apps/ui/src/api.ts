@@ -2205,11 +2205,16 @@ export async function chat(
   question: string,
   history: ChatTurn[] = [],
   signal?: AbortSignal,
+  asrAlternatives?: string[],
 ): Promise<RagAnswer> {
   const response = await fetch("/api/v1/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, history }),
+    body: JSON.stringify({
+      question,
+      history,
+      ...(asrAlternatives?.length ? { asr_alternatives: asrAlternatives.slice(0, 6) } : {}),
+    }),
     signal,
   });
   if (!response.ok) {
@@ -2382,6 +2387,7 @@ export async function chatStream(
     memory_write: boolean;
     incognito: boolean;
     query_language?: string;
+    asrAlternatives?: string[];
   },
   // Heavy-process controls (#1152): force_agentic runs Agentic + extended budget; targetUserMessageId
   // re-runs an existing threaded turn in place and archives the prior answer in previous_answers.
@@ -2410,6 +2416,9 @@ export async function chatStream(
             memory_write: memoryOpts.memory_write,
             incognito: memoryOpts.incognito,
             ...(memoryOpts.query_language ? { query_language: memoryOpts.query_language } : {}),
+            ...(memoryOpts.asrAlternatives?.length
+              ? { asr_alternatives: memoryOpts.asrAlternatives.slice(0, 6) }
+              : {}),
           }
         : {}),
     }),

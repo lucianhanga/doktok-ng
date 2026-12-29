@@ -1276,6 +1276,7 @@ export function ChatPanel({
   const [onDeviceStatus, setOnDeviceStatus] = useState<OnDeviceStatus | null>(null);
   const [onDeviceBusy, setOnDeviceBusy] = useState(false);
   const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
+  const voiceAlternativesRef = useRef<{ text: string; alternatives: string[] } | null>(null);
   const voiceAutoSendTimerRef = useRef<number | null>(null);
   const voiceLoopTimersRef = useRef<Set<number>>(new Set());
   const voiceSessionGenRef = useRef(0);
@@ -1731,6 +1732,10 @@ export function ChatPanel({
     const forceA = opts?.forceAgentic === true || q.startsWith("!");
     if (q.startsWith("!")) q = q.slice(1).trim();
     const qLang = opts?.queryLanguage ?? draftVoiceLang ?? undefined;
+    const voiceAltEntry = voiceAlternativesRef.current;
+    const voiceAsrAlternatives =
+      voiceAltEntry && voiceAltEntry.text.trim() === q ? voiceAltEntry.alternatives : undefined;
+    voiceAlternativesRef.current = null;
     // Read live refs so stale closures or concurrent starts on the same conversation never overlap.
     const originThreadId = threadRef.current;
     const originKey = originThreadId ?? localKeyRef.current;
@@ -1895,6 +1900,7 @@ export function ChatPanel({
             memory_write: memoryWrite && !incognito,
             incognito,
             ...(qLang ? { query_language: qLang } : {}),
+            ...(voiceAsrAlternatives?.length ? { asrAlternatives: voiceAsrAlternatives } : {}),
           },
           forceA ? { forceAgentic: true } : undefined,
         );
@@ -1936,6 +1942,7 @@ export function ChatPanel({
   // Cancel active dictation without ever auto-sending or dropping partial text into a new thread.
   function cancelVoiceCapture() {
     clearVoiceAutoSendTimer();
+    voiceAlternativesRef.current = null;
     voiceSessionGenRef.current += 1;
     const s = voiceSessionRef.current;
     voiceSessionRef.current = null; // detach before abort so its onEnd("abort") is ignored as stale
@@ -1961,6 +1968,7 @@ export function ChatPanel({
     narratingRef.current = false;
     setNarrating(false);
     voiceFatalRef.current = false;
+    voiceAlternativesRef.current = null;
     setVoiceLiveText("");
     setVoiceInterim("");
     const Ctor = getSpeechRecognitionConstructor();
@@ -1990,6 +1998,7 @@ export function ChatPanel({
         },
         onUpdate: (fullText, interimText) => {
           if (!mountedRef.current || voiceSessionRef.current !== session) return;
+          voiceAlternativesRef.current = { text: fullText, alternatives: session.getAlternatives() };
           setVoiceLiveText(fullText);
           setVoiceInterim(interimText);
           setDraftVoiceLang(langAtStart);
@@ -2000,10 +2009,14 @@ export function ChatPanel({
           setListening(false);
           setVoiceInterim("");
           if (reason === "abort") {
+            voiceAlternativesRef.current = null;
             setVoiceLiveText("");
             return;
           }
           const t = finalText.trim();
+          voiceAlternativesRef.current = t
+            ? { text: t, alternatives: session.getAlternatives() }
+            : null;
           setVoiceLiveText(t);
           if (t) setDraftVoiceLang(langAtStart);
           const latest = voiceStateRef.current;

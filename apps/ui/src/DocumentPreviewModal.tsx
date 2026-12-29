@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 
 import { documentFileUrl, fetchDocumentLayout, type DokDocument, type LayoutPage } from "./api";
 import { AuthImg } from "./AuthImg";
-import { downloadFile, openInNewTab, useAuthBlobUrl } from "./authMedia";
+import { downloadFile, openInNewTab } from "./authMedia";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";
+
+const PdfJsDocumentView = lazy(() => import("./PdfJsDocumentView"));
 
 type Kind = "pdf" | "image" | "text" | "unsupported";
 
@@ -32,10 +34,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 /** Accessible file preview overlay (native <dialog>: focus trap + ESC for free).
- * Modal with native PDF text-layer view + clickable OCR regions rail. Document view for PDFs
- * and Office-converted PDFs renders the canonical normalized PDF in an authenticated <iframe>
- * so users can select/copy/search text natively; Text regions keeps the paginated page-image
- * OCR box canvas, and page images also serve as fallback if the PDF itself cannot load. */
+ * Modal with pdf.js canvas + selectable text layer + clickable OCR regions rail. Document view
+ * for PDFs and Office-converted PDFs renders via Mozilla pdf.js on <canvas> + TextLayer (no
+ * <iframe> — browser PDF plugins fail under CSP and on Android Chrome, #1296); Text regions keeps
+ * the paginated OCR box canvas, and page images serve as fallback if the PDF itself cannot load. */
 export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const pointerDownOutside = useRef(false);
@@ -65,14 +67,16 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
     disposition: "attachment",
   });
   // If the normalized PDF is missing/unreadable, retry the original PDF once before falling
-  // back to page images. Authenticated fetch -> blob: URL so <iframe> never sends raw JWT-less URLs.
+  // back to page images. PdfJsDocumentView fetches bytes itself via authenticated fetch.
   const [pdfTryOriginal, setPdfTryOriginal] = useState(false);
   const activePdfUrl = pdfTryOriginal ? fileUrl : pdfPreviewUrl;
-  const { blobUrl: pdfBlobUrl, error: pdfError } = useAuthBlobUrl(
-    kind === "pdf" ? activePdfUrl : null,
-  );
-
-  const pdfNativeReady = kind === "pdf" && mode === "document" && pdfBlobUrl !== null && !pdfError;
+  const [pdfState, setPdfState] = useState<{ url: string; error: boolean; ready: boolean }>({
+    url: activePdfUrl,
+    error: false,
+    ready: false,
+  });
+  const pdfError = pdfState.url === activePdfUrl ? pdfState.error : false;
+  const pdfReady = pdfState.url === activePdfUrl ? pdfState.ready : false;
 
   const closeDialog = useCallback(() => {
     const dialog = ref.current;
@@ -165,7 +169,7 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (pdfNativeReady) return;
+      if (kind !== "pdf" && !(mode === "regions" && layoutPages.length > 0)) return;
       if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return;
       if (e.key === "ArrowLeft" && pageCount > 1) {
         e.preventDefault();
@@ -188,7 +192,7 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [pageCount, zoomIn, zoomOut, pdfNativeReady]);
+  }, [pageCount, zoomIn, zoomOut, kind, mode, layoutPages.length]);
 
   function goPage(next: number) {
     setPageIdx(Math.max(0, Math.min(pageCount - 1, next)));
@@ -212,11 +216,11 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
   const showRegions = mode === "regions" && layoutPages.length > 0;
   const pageImgFailed = failedPages.has(pageNumber);
   const pdfNativeFailed = kind === "pdf" && pdfTryOriginal && pdfError;
-  const pdfLoading = kind === "pdf" && mode === "document" && !pdfNativeReady && !pdfNativeFailed;
+  const pdfLoading = kind === "pdf" && mode === "document" && !pdfReady && !pdfNativeFailed;
 
   const currentLines =
     layoutPages.find((p) => p.page_number === pageNumber)?.lines ?? [];
-  const showTransport = (kind === "pdf" || showRegions) && !pdfNativeReady;
+  const showTransport = kind === "pdf" || showRegions;
 
   const regionsBody = (
     <div className="preview-main">
@@ -354,13 +358,18 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
         <div className="preview-body" aria-busy={false}>
           {regionsBody}
         </div>
-      ) : pdfNativeReady ? (
-        <div className="preview-body preview-body-pdf" aria-busy="false">
-          <iframe
-            title={`Preview of ${doc.original_filename}`}
-            src={pdfBlobUrl}
-            onLoad={() => setStatus("ready")}
-          />
+      ) : kind === "pdf" && !pdfNativeFailed ? (
+        <div className="preview-body preview-body-pdf" aria-busy={!pdfReady}>
+          {pdfLoading && <p role="status" className="pdfjs-loading empty">Loading preview…</p>}
+          <Suspense fallback={<p role="status" className="empty">Loading preview engine…</p>}>
+            <PdfJsDocumentView
+              url={activePdfUrl}
+              pageNumber={pageNumber}
+              zoomPct={zoomPct}
+              onReady={() => setPdfState({ url: activePdfUrl, error: false, ready: true })}
+              onError={() => setPdfState({ url: activePdfUrl, error: true, ready: false })}
+            />
+          </Suspense>
         </div>
       ) : kind === "pdf" && pdfNativeFailed && !pageImgFailed ? (
         <div className="preview-body" aria-busy={false}>
@@ -442,7 +451,9 @@ export function DocumentPreviewModal({ doc, onClose }: { doc: DokDocument; onClo
             </button>
           </div>
           <span className="preview-shortcuts muted">
-            Esc close · ←/→ pages · +/− zoom · click box to inspect
+            {mode === "document" && kind === "pdf"
+              ? "Esc close · ←/→ pages · +/− zoom · select text to copy"
+              : "Esc close · ←/→ pages · +/− zoom · click box to inspect"}
           </span>
         </footer>
       )}

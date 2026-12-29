@@ -12577,11 +12577,80 @@ tr.row-selected {
   }
 }
 
-/* Native PDF iframe preview (selectable text layer) fills modal body without outer scrollbar. */
+/* pdf.js PDF preview (#1296): canvas + selectable text layer inside modal body, no <iframe>. */
 .preview-body.preview-body-pdf {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  position: relative;
+}
+.pdfjs-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: #dfe3e8;
+  padding: 14px;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+}
+.pdfjs-sheet {
+  position: relative;
+  margin: 0 auto;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.pdfjs-canvas {
+  display: block;
+}
+.pdfjs-loading {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  z-index: 5;
+  margin: 0;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+/* Base .textLayer rules adapted from Mozilla pdf.js web/pdf_viewer.css (Apache-2.0). */
+.pdfjs-sheet .textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 0;
+}
+.pdfjs-sheet .textLayer ::selection {
+  background: rgba(74, 144, 217, 0.35);
+}
+.pdfjs-sheet .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.pdfjs-sheet .textLayer > :not(.markedContent),
+.pdfjs-sheet .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+}
+.pdfjs-sheet .textLayer span.markedContent {
+  top: 0;
+  height: 0;
+}
+.pdfjs-sheet .textLayer span[role="img"] {
+  user-select: none;
+  cursor: default;
 }
 
 /* Overview Option A (#1033): spartan Simple on laptop & phone (P1 status line + hairline CTA).

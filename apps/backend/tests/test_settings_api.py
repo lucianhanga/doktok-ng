@@ -1,4 +1,5 @@
 import os
+import time
 
 import pytest
 from doktok_api.main import create_app
@@ -676,6 +677,22 @@ def test_chat_context_limit_follows_effective_rag_num_ctx() -> None:
         return get_chat_context_limit(Request(scope))
 
     assert limit() == settings.chat_num_ctx
+    # Registry-injected fake ChatModelProvider (no DB / stripped DOKTOK_DATABASE_URL): must not open
+    # any Postgres connection even when database_url points at a dead port (CI #1302 regression).
+    from doktok_contracts.ports import ChatModelProvider
+
+    class _FakeModel:
+        def complete(self, prompt: str) -> str:
+            return "{}"
+
+    registry.register(ChatModelProvider, _FakeModel())  # type: ignore[type-abstract]
+    settings.database_url = "postgresql://nobody:bad@127.0.0.1:54999/nope"
+    t0 = time.monotonic()
+    assert limit() == settings.chat_num_ctx
+    assert time.monotonic() - t0 < 2.0
+
+    # Remove fake so effective rag.num_ctx is read from registry AppSettingsRepository below.
+    registry.unregister(ChatModelProvider)
     client.put(
         "/api/v1/settings/ai/override",
         json={

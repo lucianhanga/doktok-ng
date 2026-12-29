@@ -78,7 +78,7 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         run: sudo apt-get update && sudo apt-get install -y libmagic1
       - name: Install uv
-        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
+        # Always installed in Security scans: secret scan uses uvx (detect-secrets) on every PR.
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -146,7 +146,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
-        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
+        # Always installed in Security scans: secret scan uses uvx (detect-secrets) on every PR.
         uses: astral-sh/setup-uv@v5
       # Gates on NEW secrets only. Runs on EVERY PR/push (including docs & UI-only PRs, ~20s).
       - name: Secret scan (detect-secrets)

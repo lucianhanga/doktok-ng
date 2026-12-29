@@ -1439,7 +1439,7 @@ function BulkTagDialog({
       {tags === null ? (
         <p role="status">Loading tags…</p>
       ) : tags.length === 0 ? (
-        <p className="muted">No tags yet — create them under Insights → Tags.</p>
+        <p className="muted">No tags yet — create them under Tags in the main menu.</p>
       ) : (
         <ul className="bulk-tag-list">
           {tags.map((t) => (

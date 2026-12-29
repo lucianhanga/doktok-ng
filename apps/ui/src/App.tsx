@@ -393,8 +393,12 @@ export default function App() {
               </div>
             )}
             {view === "tags" && (
-              <div className="panel insights-page">
-                <TagsPanel />
+              <div className="panel tags-page">
+                <TagsPanel
+                  mode={uiMode}
+                  onOpenDocument={setOpenDoc}
+                  onOpenDocumentsFilter={openDocumentsWithPreset}
+                />
               </div>
             )}
             {view === "insights" && (

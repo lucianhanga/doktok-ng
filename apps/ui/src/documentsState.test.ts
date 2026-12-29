@@ -4,6 +4,8 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { DocumentsPanel } from "./DocumentsPanel";
 import {
+  applyDocumentsPreset,
+  defaultDocumentsUiPrefs,
   migrateDocumentsUiPrefs,
   orderToSort,
   parseDocumentsHash,
@@ -269,4 +271,13 @@ test("processing status survives URL hash parsing and serialization (#894)", () 
   expect(parseDocumentsHash("#/documents?status=processing", prefs()).prefs.statuses).toEqual(["processing"]);
   const hash = serializeDocumentsHash(prefs({ statuses: ["processing"] }));
   expect(hash).toContain("status=processing");
+});
+
+test("applyDocumentsPreset applies tag filters and tagMatch cleanly", () => {
+  const next = applyDocumentsPreset(defaultDocumentsUiPrefs(), { tags: ["t1", "t2"], tagMatch: "any" });
+  expect(next.tags).toEqual(["t1", "t2"]);
+  expect(next.tagMatch).toBe("any");
+  const reset = applyDocumentsPreset(next, { category: "Tax" });
+  expect(reset.tags).toEqual([]);
+  expect(reset.tagMatch).toBe("all");
 });

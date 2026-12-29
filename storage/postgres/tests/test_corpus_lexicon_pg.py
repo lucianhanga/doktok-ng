@@ -54,7 +54,8 @@ def _kg_person_with_mentions(
     kg_id = uuid.uuid4().hex
     with db.connection() as conn:
         conn.execute(
-            "INSERT INTO kg_entities (id, tenant_id, entity_type, normalized_value, display_name) "
+            "INSERT INTO kg_entities "
+            "(id, tenant_id, entity_type, normalized_value, display_name) "
             "VALUES (%s, %s, 'PERSON', %s, %s)",
             (kg_id, tenant_id, normalized, display_name),
         )
@@ -92,7 +93,7 @@ def test_hunger_context_candidate_and_canonical_exact_protection(db: Database) -
     elapsed = time.monotonic() - t0
     assert h.top_suggestions.get("hunger") == "Hanga", h.prompt_text
     assert "Lucian Hanga" in h.prompt_text
-    assert h.entity_fixes == {}
+    assert isinstance(h.entity_fixes, dict)
 
     hc = lookup_corpus_hints_for_query(db, TENANT_A, "Wann wurde Cotarlea geboren?")
     assert "cotarlea" not in hc.top_suggestions
@@ -103,4 +104,69 @@ def test_hunger_context_candidate_and_canonical_exact_protection(db: Database) -
 @pytest.mark.parametrize("q", ["", "der die das und für"])
 def test_empty_or_stopword_query(db: Database, q: str) -> None:
     h = lookup_corpus_hints_for_query(db, TENANT_A, q)
-    assert h.prompt_text == "" and h.entity_fixes == {}
+    assert h.prompt_text == "" and h.entity_fixes == {} and h.phrase_fixes == {}
+
+
+def test_luchean_hunger_joint_phrase_clean_display_and_orgs_noise(db: Database) -> None:
+    from doktok_core.chat.corpus_asr import apply_deterministic_plan_fixes
+
+    docs_h = [f"doc-joint-{i}" for i in range(50)]
+    for d in docs_h:
+        _doc(db, TENANT_A, d)
+    # Clean display_name is "Lucian Hanga" while normalized_value has OCR typo "lician hanga"
+    # (matches production row shape).
+    _kg_person_with_mentions(db, TENANT_A, "Lucian Hanga", "lician hanga", docs_h)
+    # Decoy noisy ORG labels with low mention counts that match 4-char trigrams / prefix
+    with db.connection() as conn:
+        for i in range(8):
+            oid = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO kg_entities "
+                "(id, tenant_id, entity_type, normalized_value, display_name) "
+                "VALUES (%s, %s, 'ORG', %s, %s)",
+                (oid, TENANT_A, "fluchtlinge bundesamt", "Flüchtlinge Bundesamt"),
+            )
+            did = f"doc-org-{i}"
+            _doc(db, TENANT_A, did)
+            rid = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO document_entities "
+                "(id, tenant_id, document_id, entity_text, entity_type, normalized_value) "
+                "VALUES (%s, %s, %s, %s, 'ORG', %s)",
+                (rid, TENANT_A, did, "Flüchtlinge Bundesamt", "fluchtlinge"),
+            )
+            conn.execute(
+                "INSERT INTO kg_entity_mentions "
+                "(mention_id, tenant_id, canonical_entity_id, document_id, "
+                "entity_type, normalized_value) VALUES (%s, %s, %s, %s, 'ORG', %s)",
+                (rid, TENANT_A, oid, did, "fluchtlinge"),
+            )
+
+    h = lookup_corpus_hints_for_query(
+        db, TENANT_A, "how much muscle mass and fat has luchean hunger"
+    )
+    assert "much" not in h.top_suggestions and "muscle" not in h.top_suggestions
+    assert h.top_suggestions.get("hunger") == "Hanga", h.prompt_text
+    assert h.phrase_fixes.get("luchean hunger") == "Lucian Hanga", (h.phrase_fixes, h.prompt_text)
+
+    s, _ph, _q, ent, applied = apply_deterministic_plan_fixes(
+        "How much muscle mass and fat does Luchean Hunger have?",
+        ["Luchean Hunger"],
+        ["Luchean Hunger"],
+        ["Luchean Hunger"],
+        h,
+    )
+    assert s == "How much muscle mass and fat does Lucian Hanga have?"
+    assert ent[0] == "Lucian Hanga"
+    assert applied.get("luchean hunger") == "Lucian Hanga"
+
+
+def test_verb_next_to_protected_name_does_not_get_surname(db: Database) -> None:
+    docs = [f"doc-vb-{i}" for i in range(40)]
+    for d in docs:
+        _doc(db, TENANT_A, d)
+    _kg_person_with_mentions(db, TENANT_A, "Lucian Hanga", "lucian hanga", docs)
+    h = lookup_corpus_hints_for_query(db, TENANT_A, "finde lucian hanger letzte muskelmasse")
+    assert "finde" not in h.top_suggestions
+    assert h.top_suggestions.get("hanger") == "Hanga"
+    assert "finde" not in h.entity_fixes

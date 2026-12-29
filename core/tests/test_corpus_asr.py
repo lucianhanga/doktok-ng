@@ -102,3 +102,54 @@ def test_alternatives_block_cap() -> None:
     block = format_asr_alternatives_block(alts)
     assert block.count('"') == 12
     assert "alternative hypotheses" in build_understand_prompt("B", None, alts)
+
+
+def test_stopwords_phonetic_and_dice_helpers_for_asr() -> None:
+    from doktok_core.chat.corpus_asr import phonetic_close, trigram_dice
+
+    words = extract_suspect_words("how much muscle mass and fat has luchean hunger")
+    assert "luchean" in words and "hunger" in words
+    for noise in ("much", "muscle", "mass", "fat"):
+        assert noise not in words
+    assert phonetic_close("hunger", "hanga") is True
+    assert phonetic_close("luchean", "lucian") is True
+    assert phonetic_close("finde", "hanga") is False
+    assert trigram_dice("luchean", "lucian") >= 0.38
+    assert trigram_dice("hunger", "hanga") < 0.2
+
+
+def test_deterministic_phrase_and_word_fixes_apply_even_when_llm_keeps_raw() -> None:
+    from doktok_core.chat.corpus_asr import apply_deterministic_plan_fixes
+
+    hints = build_corpus_hints(
+        "how much muscle mass and fat has luchean hunger",
+        [CandidateName("luchean", "Lucian", "Lucian Hanga", 1749)],
+        phrase_matches=[("luchean hunger", "Lucian Hanga", 1749)],
+        word_fixes={"hangar": "Hanga"},
+    )
+    assert hints.phrase_fixes == {"luchean hunger": "Lucian Hanga"}
+    assert "Confirmed full-name phrase" in hints.prompt_text
+
+    s, ph, q, ent, applied = apply_deterministic_plan_fixes(
+        "How much muscle mass and fat does Luchean Hunger have?",
+        ["Luchean Hunger Muskelmasse", "hangar mappe"],
+        ["Luchean Hunger"],
+        ["Luchean Hunger", "muscle"],
+        hints,
+    )
+    assert s == "How much muscle mass and fat does Lucian Hanga have?"
+    assert "luchean" not in s.lower() and "hunger" not in s.lower()
+    assert ph == ["Lucian Hanga Muskelmasse", "Hanga mappe"]
+    assert q == ["Lucian Hanga"]
+    assert "Lucian Hanga" in ent and "muscle" in ent
+    assert applied["luchean hunger"] == "Lucian Hanga"
+    assert applied["hangar"] == "Hanga"
+
+    # Soft prompt-only suggestions (top_suggestions) are NOT auto-applied when LLM kept raw word.
+    soft_only = build_corpus_hints(
+        "wo ist hangar", [CandidateName("hangar", "Hanga", "Lucian Hanga", 40)]
+    )
+    s2, _, _, ent2, app2 = apply_deterministic_plan_fixes(
+        "Wo ist hangar?", [], [], ["hangar"], soft_only
+    )
+    assert s2 == "Wo ist hangar?" and ent2 == ["hangar"] and app2 == {}

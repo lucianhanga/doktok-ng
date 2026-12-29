@@ -10,6 +10,7 @@ in context.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -133,6 +134,61 @@ _STOPWORDS = frozenset(
         "prin",
         "dupa",
         "fara",
+        # Question / measurement / command words that are not person names (#1314)
+        "much",
+        "many",
+        "show",
+        "find",
+        "finde",
+        "findest",
+        "finden",
+        "zeig",
+        "zeige",
+        "zeigen",
+        "gib",
+        "geben",
+        "search",
+        "suche",
+        "list",
+        "liste",
+        "tell",
+        "sag",
+        "sage",
+        "arata",
+        "spune",
+        "gaseste",
+        "cauta",
+        "muscle",
+        "muskel",
+        "muskelmasse",
+        "mass",
+        "masse",
+        "fat",
+        "fett",
+        "weight",
+        "gewicht",
+        "more",
+        "mehr",
+        "bitte",
+        "please",
+        "want",
+        "need",
+        "kannst",
+        "could",
+        "would",
+        "should",
+        "letzte",
+        "letzten",
+        "letztes",
+        "letzter",
+        "erste",
+        "ersten",
+        "erster",
+        "geboren",
+        "geburtsdatum",
+        "eingeburgert",
+        "eingebürgert",
+        "staatsburgerschaft",
     }
 )
 
@@ -158,6 +214,7 @@ class CorpusHints:
     hint_count: int = 0
     top_suggestions: dict[str, str] = field(default_factory=dict)
     entity_names: tuple[str, ...] = ()
+    phrase_fixes: dict[str, str] = field(default_factory=dict)
 
 
 def _clean_label(value: str, max_len: int = 80) -> str:
@@ -203,15 +260,108 @@ def edit_distance_within_budget(w: str, c: str) -> int | None:
     return d
 
 
+_VOWELS = frozenset("aeiouy")
+
+
+def is_stopword(word: str) -> bool:
+    return (word or "").strip().lower() in _STOPWORDS
+
+
+def consonant_skeleton(word: str) -> str:
+    """Consonant skeleton (first consonant kept, medial h and vowels dropped) for ASR."""
+    out: list[str] = []
+    for ch in fold_search_text(word or ""):
+        if ch.isalpha() and ch not in _VOWELS:
+            if ch == "h" and out:
+                continue
+            out.append(ch)
+    return "".join(out)
+
+
+def trigram_dice(w: str, c: str) -> float:
+    """Dice coefficient over padded trigram sets (proxy for pg_trgm similarity)."""
+    a = fold_search_text(w)
+    b = fold_search_text(c)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+
+    def tris(s: str) -> set[str]:
+        p = f" {s} "
+        return {p[i : i + 3] for i in range(len(p) - 2)}
+
+    ta, tb = tris(a), tris(b)
+    return 2.0 * len(ta & tb) / (len(ta) + len(tb))
+
+
+def phonetic_close(w: str, c: str) -> bool:
+    """ASR phonetic plausibility: same leading consonant and <=1 edit on consonant skeleton."""
+    if len(w) < 4 or len(c) < 4:
+        return False
+    sw, sc = consonant_skeleton(w), consonant_skeleton(c)
+    if len(sw) < 2 or len(sc) < 2 or sw[0] != sc[0]:
+        return False
+    if sw == sc:
+        return True
+    if abs(len(sw) - len(sc)) > 1:
+        return False
+    return levenshtein_bounded(sw, sc, 1) <= 1
+
+
+def asr_token_score(w: str, ft: str, dc: int) -> float:
+    """ASR score (0 = rejected): trigram/phonetic/edit plausibility + mention support."""
+    if not w or not ft or w == ft or dc < 1:
+        return 0.0
+    lev_ok = edit_distance_within_budget(w, ft) is not None
+    dice = trigram_dice(w, ft)
+    phon = phonetic_close(w, ft)
+    if not (lev_ok or dice >= 0.38 or phon):
+        return 0.0
+    base = max(0.9 if lev_ok else 0.0, dice, 0.55 if phon else 0.0)
+    return base * 10.0 + 1.2 * math.log10(dc + 1)
+
+
 def build_corpus_hints(
     question: str,
     candidates: Sequence[CandidateName],
     *,
     keep_exact: Sequence[tuple[str, str]] = (),
     max_lines: int = 6,
+    phrase_matches: Sequence[tuple[str, str, int]] = (),
+    word_fixes: Mapping[str, str] | None = None,
 ) -> CorpusHints:
     """Present targeted confirmed candidates to the Understand LLM to fix question entities."""
     del question
+    phrase_pairs: list[tuple[str, str, int]] = []
+    phrase_fixes: dict[str, str] = {}
+    seen_phrase: set[str] = set()
+    for raw_p, label_p, dc_p in phrase_matches:
+        raw_c = _clean_label(raw_p, max_len=60)
+        lbl_c = _clean_label(label_p, max_len=60)
+        if not raw_c or not lbl_c or len(raw_c.split()) < 2 or dc_p < 1:
+            continue
+        if fold_search_text(raw_c) == fold_search_text(lbl_c):
+            continue
+        key = fold_search_text(raw_c)
+        if key in seen_phrase:
+            continue
+        seen_phrase.add(key)
+        phrase_pairs.append((raw_c, lbl_c, dc_p))
+        phrase_fixes[raw_c] = lbl_c
+
+    clean_word_fixes: dict[str, str] = {}
+    for rk, rv in (word_fixes or {}).items():
+        raw_c = _clean_label(rk, max_len=40).lower()
+        lbl_c = _clean_label(rv, max_len=60)
+        if (
+            raw_c
+            and lbl_c
+            and " " not in raw_c
+            and fold_search_text(raw_c) != fold_search_text(lbl_c)
+        ):
+            clean_word_fixes[raw_c] = lbl_c
+
     grouped: dict[str, list[CandidateName]] = {}
     for cand in candidates:
         disp = _clean_label(cand.display, max_len=40)
@@ -267,24 +417,54 @@ def build_corpus_hints(
         "translate names).",
     ]
 
-    lines = ([keep_line] if keep_line else []) + [line for _dc, _w, line, _d in scored]
+    if phrase_pairs:
+        rules.insert(
+            0,
+            "- Confirmed full-name phrase matches above are high-confidence corrections: use them "
+            "verbatim in `query`, `entities` and search terms (never keep the raw misheard pair).",
+        )
+    phrase_lines = [
+        f'- Confirmed full-name phrase: "{raw_p}" -> "{lbl_p}" ({dc_p} docs)'
+        for raw_p, lbl_p, dc_p in phrase_pairs
+    ]
+    lines = (
+        ([keep_line] if keep_line else []) + phrase_lines + [line for _dc, _w, line, _d in scored]
+    )
     chosen_meta: dict[str, tuple[str, str]] = {}
+    chosen_phrases: list[str] = []
     for line in lines:
         trial = "\n".join([header, *chosen_lines, line, *rules])
         if len(trial) <= MAX_PROMPT_CHARS:
             chosen_lines.append(line)
+            if line.startswith('- Confirmed full-name phrase: "'):
+                chosen_phrases.append(line)
             for _dc, w, orig, disp in scored:
                 if orig == line and w not in chosen_meta:
                     chosen_meta[w] = (disp, disp)
 
+    kept_phrase_fixes = {
+        raw_p: lbl_p
+        for raw_p, lbl_p, _dc in phrase_pairs
+        if any(f'"{raw_p}"' in ln and f'"{lbl_p}"' in ln for ln in chosen_phrases)
+    }
     bullet_lines = [ln for ln in chosen_lines if ln.startswith("- ")]
-    if not chosen_lines or (not bullet_lines and not keep_line):
+    if not chosen_lines or not bullet_lines and not keep_line:
         return CorpusHints("", {})
     # Preserve order of chosen lines for entity_names
     top_suggestions = {w: chosen_meta[w][0] for _dc, w, _l, _d in scored if w in chosen_meta}
-    chosen_names = tuple(top_suggestions.values())[:max_lines]
+    chosen_names = list(top_suggestions.values())
+    for lbl in kept_phrase_fixes.values():
+        if lbl not in chosen_names:
+            chosen_names.append(lbl)
     prompt_text = "\n".join([header, *chosen_lines, *rules])[:MAX_PROMPT_CHARS]
-    return CorpusHints(prompt_text, {}, len(bullet_lines), top_suggestions, chosen_names)
+    return CorpusHints(
+        prompt_text,
+        clean_word_fixes,
+        len(bullet_lines),
+        top_suggestions,
+        tuple(chosen_names[:max_lines]),
+        kept_phrase_fixes,
+    )
 
 
 def _folded_words(text: str) -> set[str]:
@@ -326,6 +506,76 @@ def clean_entities_for_applied_fixes(
         if e not in out:
             out.append(e)
     return out
+
+
+def _raw_replace(text: str, raw: str, repl: str) -> tuple[str, int]:
+    tokens = [re.escape(tok) for tok in raw.split()]
+    if not tokens:
+        return text, 0
+    pat = re.compile(r"(?<!\w)" + r"\s+".join(tokens) + r"(?!\w)", re.IGNORECASE)
+    return pat.subn(lambda _m: repl, text or "")
+
+
+def apply_deterministic_plan_fixes(
+    standalone: str,
+    search_phrases: Sequence[str],
+    search_queries: Sequence[str],
+    entities: Sequence[str],
+    hints: CorpusHints | None,
+) -> tuple[str, list[str], list[str], list[str], dict[str, str]]:
+    """Apply only high-confidence phrase/word fixes even when the Understand LLM ignored hints."""
+    if hints is None or (not hints.phrase_fixes and not hints.entity_fixes):
+        return standalone, list(search_phrases), list(search_queries), list(entities), {}
+
+    replacements: list[tuple[str, str]] = sorted(
+        hints.phrase_fixes.items(), key=lambda kv: len(kv[0]), reverse=True
+    )
+    phrase_raw_words = {fold_search_text(tok) for rk in hints.phrase_fixes for tok in rk.split()}
+    for rk, rv in hints.entity_fixes.items():
+        if fold_search_text(rk) not in phrase_raw_words:
+            replacements.append((rk, rv))
+
+    applied: dict[str, str] = {}
+    s = standalone or ""
+    ph = list(search_phrases or [])
+    q = list(search_queries or [])
+    ent = list(entities or [])
+    for raw, repl in replacements:
+        total = 0
+        s, n = _raw_replace(s, raw, repl)
+        total += n
+        next_ph = []
+        for item in ph:
+            v, c = _raw_replace(item, raw, repl)
+            total += c
+            next_ph.append(v)
+        ph = next_ph
+        next_q = []
+        for item in q:
+            v, c = _raw_replace(item, raw, repl)
+            total += c
+            next_q.append(v)
+        q = next_q
+        next_ent = []
+        for item in ent:
+            v, c = _raw_replace(item, raw, repl)
+            total += c
+            next_ent.append(v)
+        ent = next_ent
+        if total > 0:
+            applied[raw] = repl
+
+    cleaned_ent: list[str] = []
+    for e in ent:
+        if e and e not in cleaned_ent:
+            cleaned_ent.append(e)
+    for lbl in hints.phrase_fixes.values():
+        if lbl not in applied.values():
+            continue
+        f_lbl = fold_search_text(lbl)
+        if not any(f_lbl in fold_search_text(e) for e in cleaned_ent):
+            cleaned_ent.insert(0, lbl)
+    return s, ph, q, cleaned_ent, applied
 
 
 def format_asr_alternatives_block(asr_alternatives: Sequence[str]) -> str:
@@ -384,8 +634,16 @@ def build_understand_prompt(
 def format_corpus_step_detail(hints: CorpusHints | None) -> str:
     if hints is None:
         return "Corpus lookup unavailable — continuing with LLM understanding"
-    if hints.hint_count and hints.top_suggestions:
-        return "Candidates: " + ", ".join(
-            f"{k} -> {v}" for k, v in list(hints.top_suggestions.items())[:6]
+    parts: list[str] = []
+    if hints.phrase_fixes:
+        parts.append(
+            "Phrases: " + ", ".join(f"{k} -> {v}" for k, v in list(hints.phrase_fixes.items())[:3])
         )
+    if hints.top_suggestions:
+        parts.append(
+            "Candidates: "
+            + ", ".join(f"{k} -> {v}" for k, v in list(hints.top_suggestions.items())[:6])
+        )
+    if parts:
+        return "; ".join(parts)
     return "Checked confirmed canonical entities — no close name candidates"

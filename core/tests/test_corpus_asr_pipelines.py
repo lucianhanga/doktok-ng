@@ -270,3 +270,79 @@ def test_raising_provider_degrades_gracefully_in_all_three() -> None:
     )
     assert any(e.type == "done" for e in ev3)
     assert "Corpus-checked hints" not in u3.prompts[0]
+
+
+def test_deterministic_phrase_fix_corrects_all_pipelines_when_llm_ignores_hint() -> None:
+    q = "how much muscle mass and fat has luchean hunger"
+    raw_llm = json.dumps(
+        {
+            "query": "How much muscle mass and fat does Luchean Hunger have?",
+            "search_queries": ["Luchean Hunger Muskelmasse", "Luchean Hunger body fat"],
+            "entities": ["Luchean Hunger"],
+            "intent_kind": "fact_qa",
+        }
+    )
+
+    def provider(question: str, _alts: Sequence[str]) -> CorpusHints:
+        return build_corpus_hints(
+            question,
+            [CandidateName("luchean", "Lucian", "Lucian Hanga", 1749)],
+            phrase_matches=[("luchean hunger", "Lucian Hanga", 1749)],
+        )
+
+    # Auto cascade (Simple mode)
+    ev = list(
+        run_auto_cascade_stream(
+            "t1",
+            q,
+            understand_model=_Understand(raw_llm),
+            answer_model=_Answer(),
+            retriever=_Retriever(),
+            reranker=_Reranker(),
+            graph_retriever=_Graph(),
+            corpus_hints_provider=provider,
+        )
+    )
+    meta = next(e for e in ev if e.type == "meta")
+    assert meta.rewritten_query is not None and "Lucian Hanga" in meta.rewritten_query
+    assert "luchean" not in meta.rewritten_query.lower()
+    u_step = next(
+        e.trace_step
+        for e in ev
+        if e.type == "step" and e.trace_step and e.trace_step.kind == "understand"
+    )
+    assert "Corpus ASR fix" in (u_step.detail or "") and "Lucian Hanga" in (u_step.detail or "")
+    assert "Entities: Lucian Hanga" in (u_step.detail or "")
+
+    # Quick stream
+    retr_q = _Retriever()
+    ev_q = list(
+        run_quick_stream(
+            "t1",
+            q,
+            understand_model=_Understand(raw_llm),
+            answer_model=_Answer(),
+            retriever=retr_q,
+            graph_retriever=_Graph(),
+            corpus_hints_provider=provider,
+        )
+    )
+    meta_q = next(e for e in ev_q if e.type == "meta")
+    assert meta_q.rewritten_query is not None and "Lucian Hanga" in meta_q.rewritten_query
+
+    # Deep stream
+    retr_d = _Retriever()
+    ev_d = list(
+        run_deep_stream(
+            "t1",
+            q,
+            understand_model=_Understand(raw_llm),
+            answer_model=_Answer(),
+            retriever=retr_d,
+            reranker=_Reranker(),
+            graph_retriever=_Graph(),
+            corpus_hints_provider=provider,
+        )
+    )
+    assert any("Lucian Hanga" in rq and "luchean" not in rq.lower() for rq in retr_d.queries)
+    assert any(e.type == "done" for e in ev_d)

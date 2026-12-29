@@ -38,6 +38,7 @@ from doktok_core.aggregation.query_plan import passes_aggregate_gate
 from doktok_core.chat.corpus_asr import (
     CorpusHints,
     applied_hint_fixes,
+    apply_deterministic_plan_fixes,
     build_understand_prompt,
     clean_entities_for_applied_fixes,
     format_corpus_step_detail,
@@ -492,12 +493,25 @@ def run_auto_cascade_stream(
     plan = parse_search_plan(raw_plan, question)
     standalone = plan.standalone or question
     phrases = plan.search_phrases or [question]
-    applied = applied_hint_fixes(standalone, plan.entities, hints)
-    entities = clean_entities_for_applied_fixes(list(plan.entities or []), applied)[:6]
+    standalone, phrases, search_queries, entities, det_applied = apply_deterministic_plan_fixes(
+        standalone, phrases, plan.search_queries, list(plan.entities or []), hints
+    )
+    llm_applied = applied_hint_fixes(standalone, entities, hints)
+    applied = {
+        k: v for k, v in llm_applied.items() if not any(k in rk.split() for rk in det_applied)
+    }
+    applied.update(det_applied)
+    entities = clean_entities_for_applied_fixes(entities, applied)[:6]
     entities = list(
         dict.fromkeys(clean_entity_surface(e) for e in entities if clean_entity_surface(e))
     )
-    plan = replace(plan, entities=entities)
+    plan = replace(
+        plan,
+        standalone=standalone,
+        search_phrases=phrases,
+        search_queries=search_queries,
+        entities=entities,
+    )
     recency_intent = (
         has_recency_intent(question)
         or has_recency_intent(standalone)

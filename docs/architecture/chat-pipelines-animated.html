@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>DokTok NG — Chat Steps Explained (Simple Animated Guide)</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0e1218; --surface: #151b24; --surface-2: #1b2330; --surface-3: #232d3b;
+  --border: #283240; --border-strong: #3a4758; --text: #e7ecf3; --muted: #9aa5b4;
+  --accent: #22d3ee; --green: #4ade80; --amber: #fbbf24; --violet: #a78bfa; --red: #f87171;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f8fb; --surface: #ffffff; --surface-2: #f1f4f9; --surface-3: #e6ebf3;
+  --border: #dce2ec; --border-strong: #c3ccd9; --text: #1d2430; --muted: #5b6574;
+  --accent: #0284c7; --green: #15803d; --amber: #b45309; --violet: #7c3aed; --red: #dc2626;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 14.5px; line-height: 1.55; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+.wrap { max-width: 900px; margin: 0 auto; padding: 20px 18px 60px; }
+header.top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+h1 { font-size: 21px; margin: 0; font-weight: 700; letter-spacing: -0.01em; }
+.sub { color: var(--muted); font-size: 13px; margin: 4px 0 18px; }
+.btn { background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 12px; font-size: 13px; font-weight: 600; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #071018; }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.pill { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 999px; padding: 6px 15px; font-size: 13px; font-weight: 600; }
+.pill.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; }
+.controls .note { font-size: 12px; color: var(--muted); margin-left: auto; }
+.pre-note { font-size: 12.5px; color: var(--muted); background: var(--surface); border: 1px dashed var(--border-strong); border-radius: 8px; padding: 8px 12px; margin-bottom: 14px; }
+
+/* Simple SVG strip (one straight horizontal sequence of steps — clean, no branches) */
+.strip-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 6px 4px; margin-bottom: 14px; overflow-x: auto; }
+.strip-box svg { display: block; width: 100%; min-width: 640px; height: auto; }
+.sbox { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1.3; transition: fill .2s, stroke .2s; cursor: pointer; }
+.sbox-g.active .sbox { stroke: var(--accent); stroke-width: 2.2; fill: color-mix(in srgb, var(--accent) 16%, var(--surface-2)); }
+.sbox-g.done .sbox { stroke: var(--green); fill: color-mix(in srgb, var(--green) 12%, var(--surface-2)); }
+.sbox-g text { pointer-events: none; font-family: system-ui, sans-serif; }
+
+/* Numbered vertical timeline */
+.timeline { position: relative; margin-left: 16px; padding-left: 26px; border-left: 2px solid var(--border-strong); }
+.step { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; transition: border-color .2s, background .2s, box-shadow .2s; }
+.step .num { position: absolute; left: -41px; top: 14px; width: 26px; height: 26px; border-radius: 50%; background: var(--surface-2); border: 2px solid var(--border-strong); color: var(--muted); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
+.step.running { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--surface)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.step.running .num { border-color: var(--accent); color: var(--accent); background: var(--surface); }
+.step.done { border-color: color-mix(in srgb, var(--green) 50%, var(--border)); }
+.step.done .num { border-color: var(--green); background: var(--green); color: #06140b; }
+.step-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
+.step-title { font-weight: 700; font-size: 15px; }
+.tag { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border-strong); color: var(--muted); background: var(--surface-2); white-space: nowrap; }
+.badge { display: inline-block; white-space: nowrap; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; border: 1px solid; margin-left: 5px; }
+.b-corpus { color: var(--accent); border-color: var(--accent); }
+.b-judge { color: var(--amber); border-color: var(--amber); }
+.b-agent { color: var(--violet); border-color: var(--violet); }
+.desc { margin: 5px 0 0; font-size: 13.5px; color: var(--text); }
+.exit { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.exit strong { color: var(--green); font-weight: 600; }
+.bar-track { height: 3px; background: var(--surface-3); border-radius: 2px; margin-top: 10px; overflow: hidden; opacity: 0; transition: opacity .2s; }
+.step.running .bar-track { opacity: 1; }
+.bar-fill { height: 100%; width: 0%; background: var(--accent); }
+.detail { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); display: none; }
+.step.open .detail { display: block; }
+.detail ul { margin: 4px 0 0; padding-left: 18px; }
+.term { background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 4px; padding: 0 5px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.term:hover { background: var(--accent); color: #071018; }
+
+.final-box { margin: 14px 0 0 16px; padding: 13px 16px; border-radius: 10px; border: 1.5px solid var(--green); background: color-mix(in srgb, var(--green) 9%, var(--surface)); opacity: 0.45; transition: opacity .25s; }
+.final-box.show { opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 15%, transparent); }
+.final-box strong { color: var(--green); }
+.after-note { font-size: 12px; color: var(--muted); margin: 8px 0 0 16px; }
+
+/* Glossary accordion */
+h2.g-head { font-size: 18px; margin: 36px 0 4px; }
+.g-sub { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+.g-search { width: 100%; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; padding: 9px 12px; margin-bottom: 10px; font-size: 14px; }
+details.g-item { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; margin-bottom: 6px; }
+details.g-item[open] { border-color: var(--accent); }
+details.g-item summary { cursor: pointer; font-weight: 650; font-size: 13.5px; }
+details.g-item .g-body { margin-top: 7px; font-size: 13px; color: var(--text); }
+details.g-item .g-code { font-family: ui-monospace, monospace; font-size: 12px; background: var(--surface-2); padding: 5px 8px; border-radius: 5px; margin-top: 6px; white-space: pre-wrap; color: var(--muted); }
+details.g-item .g-where { font-size: 11.5px; color: var(--muted); margin-top: 5px; }
+footer { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>Chat steps — how a question is answered</h1>
+    <div style="display:flex;gap:8px">
+      <a class="btn" href="chat-with-documents.md">Full Markdown guide</a>
+      <button type="button" class="btn" id="themeBtn">Light / Dark</button>
+    </div>
+  </header>
+  <p class="sub">Pick a pipeline below and press <strong>Play steps</strong>. Each card is a real step in the chat logic, shown in the exact order it runs. Steps that can end or skip the rest show that in one green line underneath. Click any blue term to read its explanation below.</p>
+
+  <div class="pills" id="modePills">
+    <button type="button" class="pill active" data-mode="auto">Simple (auto)</button>
+    <button type="button" class="pill" data-mode="quick">Advanced · Quick</button>
+    <button type="button" class="pill" data-mode="deep">Advanced · Deep</button>
+    <button type="button" class="pill" data-mode="agentic">Advanced · Agentic</button>
+  </div>
+
+  <div class="controls">
+    <button type="button" class="btn primary" id="playBtn">▶ Play steps</button>
+    <button type="button" class="btn" id="stepBtn">Next step</button>
+    <button type="button" class="btn" id="resetBtn">Reset</button>
+    <span class="muted" style="font-size:12px">Speed:</span>
+    <button type="button" class="btn" id="speedBtn">1×</button>
+    <span class="note" id="statusNote">Ready — Simple auto-cascade</span>
+  </div>
+
+  <div class="pre-note" id="preNote"></div>
+  <div class="strip-box" id="stripBox" aria-label="Linear pipeline overview"></div>
+  <div class="timeline" id="timeline"></div>
+  <div class="final-box" id="finalBox"></div>
+  <div class="after-note" id="afterNote"></div>
+
+  <h2 class="g-head">Terms &amp; algorithm names explained</h2>
+  <p class="g-sub">Plain definitions of the algorithms and technical words used in the steps above (and in the chat Activity steps). Search or click any term to open its entry.</p>
+  <input type="search" class="g-search" id="gSearch" placeholder="Type to filter — e.g. RRF, vector, tsvector, GIN, cross-encoder, Mem0, SSE, judge…" />
+  <div id="gList"></div>
+
+  <footer>Self-contained offline file (inline CSS, JS and SVG, no network requests). Companion to <a href="chat-with-documents.md">chat-with-documents.md</a> and <a href="chat-with-documents.html">chat-with-documents.html</a>. Reflects pipelines merged on <code>main</code> up to #1308 (retrieval recall #1303, doc-level gate #1306, context budget #1300, 5s voice pause #1301).</footer>
+</div>
+
+<script>
+"use strict";
+
+const PIPELINES = {
+  auto: {
+    title: "Simple auto-cascade (Simple UI mode, agent_mode='auto')",
+    pre: "Before step 1 (router): login & role check, max 2 concurrent chats slot, and exact SQL shortcuts (e.g. 'how many passports', 'list all …' answered by SQL without retrieval). Clock/date shortcuts also answer here with 0 LLM calls.",
+    finalText: "Verified answer is sent to the chat bubble with sources ([1], [2]… cited first), timing/token metrics, and done(grounded). All intermediate drafts stayed inside the step cards.",
+    after: "After answer (if enabled): Mem0 learns durable facts in the background — never delays your answer.",
+    steps: [
+      {
+        short: "Name check", label: "Corpus name check", tag: "SQL · 0 LLM", badge: ["Corpus", "b-corpus"],
+        desc: "Checks name-like words against real spellings already in your documents — catches microphone errors like 'Hangar' or 'hunger' for 'Hanga' early.",
+        exit: "Only runs when speech or text looks like it contains a name typo (takes ~20 ms).",
+        detail: [
+          "Trigram fuzzy match (pg_trgm) and edit distance find close canonical names in the corpus; candidate list is passed into step 2.",
+          "Later an LLM entity-fix pass snaps question entities to confirmed corpus names and outputs clean entities.",
+          "Output in step detail: 'Candidates: hangar → Hanga'. UI shows a cyan Corpus badge."
+        ],
+        terms: ["pg_trgm", "EditDistance", "ASR", "CorpusASR"]
+      },
+      {
+        short: "Understand", label: "Understand, correct & translate", tag: "quick model", badge: [],
+        desc: "Fixes spelling, turns follow-ups ('and in December?') into a complete question, and generates search words in German, English and Romanian plus entities and date filters.",
+        exit: "↳ If plan is complex multi-part (multi_hop) or you rejected drafts repeatedly → skips straight to step 8 (Agentic).",
+        detail: [
+          "Uses get_quick_model — Settings → AI purpose 'quick' (decoupled from 'keg' KG relations in #1278).",
+          "Generates DE/EN/RO search phrases and umlaut variants (ü → ue and u, ä → ae and a) so German or English spellings both match.",
+          "Outputs cleaned entities (possessive 's removed, e.g. 'Hangas' → 'Hanga'), search_queries and optional date/category filters."
+        ],
+        terms: ["Purposes", "Umlaut", "Entities", "MultiHop"]
+      },
+      {
+        short: "Memory check", label: "Check memory for a direct answer", tag: "Memory + quick LLM", badge: [],
+        desc: "Searches your long-term personal memories and asks the model if they alone answer the question.",
+        exit: "↳ Early exit: if memory answers fully → answers immediately and STOPS here. Also skipped on 'latest' or count questions.",
+        detail: [
+          "Mem0 recall finds memories similar to the question (cosine similarity gate ≥ 0.35).",
+          "Model answers with a hidden marker [[MEMORY_ANSWER:yes]] or [[MEMORY_ANSWER:no]].",
+          "On yes exit, answer has no document citations (sources=[]) and UI shows a small 'Answered from memory' note. Recency and aggregate questions never take this exit."
+        ],
+        terms: ["Mem0", "Markers", "Recency"]
+      },
+      {
+        short: "Memory ctx", label: "Build context from memory", tag: "0 LLM", badge: [],
+        desc: "Puts the recalled memories into the context that later answer drafts will read (marked as personal facts, never cited as documents).",
+        exit: "",
+        detail: [
+          "Pure Python step — packages memory lines for the prompt; takes ~0 ms.",
+          "Prompt marks them as personal context, not citable [n] sources."
+        ],
+        terms: ["Mem0", "Citations"]
+      },
+      {
+        short: "Fast search", label: "Gather Fast sources (index + KAG)", tag: "Search lanes · 0 LLM", badge: [],
+        desc: "Searches your documents in parallel: vector meaning search, keyword full-text index, document titles/summaries, German compound matching and Knowledge Graph links — then merges the best passages (at most ~2 per document).",
+        exit: "",
+        detail: [
+          "Vector lane: embedding similarity via HNSW index in pgvector (finds 'muscle mass' ↔ 'Muskelmasse' even without exact words).",
+          "Keyword lane: Postgres tsvector full-text index — umlaut-folded, without fuzzy KG alias noise that used to pull in random invoices.",
+          "German compound lane: substring match finds 'Skelettmuskelmasse' when query says 'Muskelmasse', matching person name at DOCUMENT level (name on page 1, value on page 2).",
+          "Recency lane (for 'letzte/latest'): pulls newest dated documents matching the topic; each carries document date into prompt. All lanes merged by RRF with max 2 chunks per doc."
+        ],
+        terms: ["RAG", "KAG", "Vector", "HNSW", "tsvector", "Compound", "RRF", "Diversification"]
+      },
+      {
+        short: "Self-check", label: "Try answer & self-check", tag: "main model + self-check", badge: ["Judge", "b-judge"],
+        desc: "Writes a draft answer from those Fast passages and checks its own sufficiency — live inside the step card, NOT in the chat bubble.",
+        exit: "↳ Early exit: if grounded and complete (and not citing an older date on a 'latest' question) → shows final answer and STOPS here.",
+        detail: [
+          "Draft streams via SSE step_progress into the step card; hidden suffix marker [[SUFFICIENT:yes/no]] decides pass vs revise.",
+          "Recency guard (#1303): if question asks 'letzte/latest' and draft cites an old document while a newer relevant one is in pool, code overrides 'yes' to verdict='revise' — preventing stale answers like the Aug-2025 muscle mass.",
+          "Only a passing draft is streamed cleanly as token events to your answer bubble."
+        ],
+        terms: ["SelfCheck", "SSE", "Recency", "Citations"]
+      },
+      {
+        short: "Deep + gate", label: "Add Deep / RAG sources & try again", tag: "Doc gate + rerank + main model", badge: ["Judge", "b-judge"],
+        desc: "Searches wider (~60 candidates), filters candidate DOCUMENTS by title, date, summary and best excerpt in one batched quick-LLM call (your doc gate), reranks remaining chunks, and drafts + self-checks a second time.",
+        exit: "↳ Early exit: if second draft passes self-check → shows final answer and STOPS here.",
+        detail: [
+          "Document gate (#1306, doc_gate.py): groups chunks by document, builds ~24 doc cards (title, document_date, summary, best snippet), 1 batched quick LLM call picks fitting docs (recency & exclusions aware).",
+          "Surviving docs expand to their best 1–3 chunks each for chunk reranking — off-topic docs (tickets, invoices) never reach reranker.",
+          "Fail-open safeguards: skips LLM call if pool already ≤ 12 docs; on 6s timeout, error, bad JSON or empty selection → keeps original pool unchanged.",
+          "Chunk reranker note: on prod today, selecting local qwen-reranker runs RrfPassthroughReranker (keeps RRF order) unless a Cohere API key is configured — cross-encoder model weights are not loaded automatically."
+        ],
+        terms: ["DocGate", "CrossEncoder", "RRFPassthrough", "SelfCheck", "Recency"]
+      },
+      {
+        short: "Agentic", label: "Agentic investigation (tools · web · judge)", tag: "Agent tools + judge", badge: ["Agent", "b-agent"],
+        desc: "Last stage: an agent loops with tools — searches passages (with doc gate), runs exact SQL counts/lists, reads full pages — and an independent judge checks numbers against exact quotes before the final answer is shown.",
+        exit: "Final fallback — runs until it finds a verified answer or hits budget/time limits.",
+        detail: [
+          "Built on Pydantic AI agent loop with typed tools; web search tool only exists when internet/egress is allowed and enabled.",
+          "Budgets: max 4 tool rounds, max 12 LLM calls, max 90s wall time (configurable in Settings/env).",
+          "Quote-grounded judge (rag model): for numeric claims, evidence quote must appear VERBATIM in tool results; otherwise verdict='revise' (max 1 revision).",
+          "Final verified answer is emitted ONCE (30-char slices) after judge approval — never streams unverified draft text into the bubble."
+        ],
+        terms: ["PydanticAI", "Tools", "QuoteJudge", "Budgets"]
+      }
+    ]
+  },
+
+  quick: {
+    title: "Quick — Advanced Level 1 (agent_mode='quick')",
+    pre: "Same router guards & exact SQL / clock shortcuts run first. Quick is meant for fast lookups: 2 LLM calls total (understand + answer), live token streaming.",
+    finalText: "Answer streamed live token-by-token with cited sources and consulted sources listed (include_consulted=True).",
+    after: "After answer: background Mem0 memory learning (if enabled and not Incognito).",
+    steps: [
+      {
+        short: "Understand", label: "Understanding & translating query", tag: "quick model (1st call)", badge: [],
+        desc: "One fast LLM call fixes spelling, rewrites follow-ups, and produces DE/EN/RO search keywords and optional date/category filters.",
+        exit: "↳ If nothing can be understood from input, uses original question text.",
+        detail: ["Runs quick.py _UNDERSTAND_PROMPT on get_quick_model (quick purpose).", "Keeps original spelling as a hedge alongside corrected terms; includes umlaut variants."],
+        terms: ["Purposes", "Umlaut"]
+      },
+      {
+        short: "Search", label: "Searching documents, graph and memory", tag: "Parallel lanes · 0 LLM", badge: [],
+        desc: "Runs 4 lanes at once: multi-query hybrid vector+keyword search, full-text phrase search, Knowledge Graph links and Mem0 memory recall — merged into the top ~10 passages.",
+        exit: "↳ If ZERO passages and ZERO graph triples found: returns clean refusal immediately (skips compose LLM call).",
+        detail: ["4-way ThreadPoolExecutor — parallel retrieval + memory recall.", "RRF fusion merges vector and keyword lists; top chat_quick_top_k (default 10) passages; NO reranker step in Quick."],
+        terms: ["Vector", "tsvector", "RRF", "KAG", "Mem0"]
+      },
+      {
+        short: "Compose", label: "Composing the answer", tag: "quick model (2nd call · streams)", badge: [],
+        desc: "Writes a short answer (target under ~150 words) from the passages and graph relations — streamed live straight to your chat bubble with citations.",
+        exit: "Answer completes with sources [n] and metrics.",
+        detail: ["Streams answer tokens via SSE token frames and reasoning frames if reasoning enabled.", "Memory facts appear as personal context — never cited as [n] document sources."],
+        terms: ["RAG", "SSE", "Citations"]
+      }
+    ]
+  },
+
+  deep: {
+    title: "Deep — Advanced Level 2 (agent_mode='deep')",
+    pre: "Same router guards & exact SQL shortcuts run first. Deep searches wider and reranks; Advanced 'Deep' level itself does not run the extra doc-gate LLM call (that gate runs in Simple's Deep cascade stage and in Agentic retrieve_passages tool).",
+    finalText: "Reasoned answer streamed live with reasoning (if enabled) and cited + consulted sources.",
+    after: "After answer: background Mem0 memory learning.",
+    steps: [
+      {
+        short: "Rewrite", label: "Understanding your question", tag: "quick model (rewrite)", badge: [],
+        desc: "Rewrites ambiguous follow-ups into a standalone question (only when needed) and adds German/English/Romanian search phrases and filters.",
+        exit: "↳ Self-contained question: keeps original text and just adds keyword variants.",
+        detail: ["needs_query_rewrite() decides whether follow-up rewrite is needed; then parse_search_plan() extracts terms, entities and QueryFilters."],
+        terms: ["MultiQuery", "Umlaut"]
+      },
+      {
+        short: "Pool", label: "Searching documents and knowledge graph", tag: "Retrieval lanes · 0 LLM", badge: [],
+        desc: "Builds a wider candidate pool (~60 items) from multi-query hybrid search, keyword search, graph relations and memories — more sources than Quick.",
+        exit: "",
+        detail: ["multi_query_search runs up to 6 query variants concurrently with per_query_limit=retrieve_k (default 30).", "Merged with RRF weights (primary 1.0, graph 0.9, lexical 1.0) and per-document diversification."],
+        terms: ["MultiQuery", "RRF", "Diversification", "KAG"]
+      },
+      {
+        short: "Rerank", label: "Ranking passages by relevance", tag: "Reranker (or RRF passthrough)", badge: [],
+        desc: "Picks the top ~10 passages (default chat_deep_top_k=10). Important prod note: with qwen-reranker selected and no Cohere key, this keeps RRF order instead of running a cross-encoder model.",
+        exit: "↳ Fallback: if reranker throws an error, keeps original pool order and continues.",
+        detail: ["A real cross-encoder reads query + passage together (more precise on complex clauses) but is not silently loaded for local qwen-reranker on prod — get_configured_reranker returns RrfPassthroughReranker unless Cohere API key is set (or LlmReranker for provider 'llm'/'ollama').", "Graph triples still go into the prompt separately even if not reranked."],
+        terms: ["CrossEncoder", "RRFPassthrough"]
+      },
+      {
+        short: "Broaden?", label: "Broadening search (weak initial matches)", tag: "Only if weak · 0 LLM", badge: [],
+        desc: "Conditional step (CRAG-lite): ONLY runs when initial matches are weak (below threshold 0.25) and no graph triples were found — retries wider without strict date/category filters.",
+        exit: "↳ Skipped entirely whenever initial evidence is strong enough.",
+        detail: ["Searches again with filters=None at retrieve_k×2, merges and re-reranks so over-narrow inferred filters cannot cause a false 'not found'."],
+        terms: ["CRAG"]
+      },
+      {
+        short: "Compose", label: "Composing the answer", tag: "main model · streams", badge: [],
+        desc: "Reasons over the selected passages and graph facts (handles multi-part policies, avoids double-counting summary totals) and streams the answer live with citations.",
+        exit: "If model still finds no evidence and says REFUSAL → marked grounded=False and sources withheld.",
+        detail: ["Uses main chat model (Settings purpose 'rag', reasoning on by default on Deep).", "Prompt instructs model to reason about document structure rather than copying single fragments blindly."],
+        terms: ["Purposes", "Citations", "GroundedFlag"]
+      }
+    ]
+  },
+
+  agentic: {
+    title: "Agentic — Advanced Level 3 & Simple stage 8",
+    pre: "Built with Pydantic AI (modern mainstream Python agent framework). Agentic answers only after tools run and a separate judge model checks the result against exact evidence quotes.",
+    finalText: "Verified final answer emitted ONCE (in 30-character slices) with cited sources first and consulted sources filling remaining slots (up to 20).",
+    after: "Persists message + steps + citations to Postgres and schedules background memory learning.",
+    steps: [
+      {
+        short: "Setup", label: "Model bundle, tools & memory prep", tag: "Setup · 0 agent calls yet", badge: [],
+        desc: "Builds the agent model (Pydantic AI), the judge model (main 'rag' model) and the tool list; recalls personal memories as non-citable context.",
+        exit: "↳ If agentic model bundle is unavailable: falls back to Deep pipeline automatically.",
+        detail: ["Tools registered per request in get_tool_registry. Internet search tool is added ONLY when no-egress is OFF and web provider is enabled — otherwise physically not in tool list."],
+        terms: ["PydanticAI", "Tools", "Purposes"]
+      },
+      {
+        short: "Tool loop", label: "Agent & tool-calling loop (Pydantic AI)", tag: "Agent model + tools", badge: ["Agent", "b-agent"],
+        desc: "The model thinks, calls a tool, reads the result, and repeats until it has enough evidence — bounded by tool-round, LLM-call and time budgets.",
+        exit: "Loop stops when model writes final draft, or when budget/wall-clock limit is hit.",
+        detail: [
+          "retrieve_passages: passage search WITH your document pre-gate (#1306) filtering docs before chunk rerank.",
+          "query_documents: exact SQL counts, exhaustive lists (keyset cursor pagination until has_more=false), first/last, group counts + Tier B batched judge for fuzzy criteria.",
+          "read_document_pages: reads full page text when a snippet cuts off a number; also graph_lookup, corpus_stats, list_categories, aggregate_transactions.",
+          "ToolGateway validates every call's arguments against Pydantic schemas and scopes all DB queries to your tenant_id."
+        ],
+        terms: ["Tools", "DocGate", "TierAB", "Keyset", "Budgets"]
+      },
+      {
+        short: "Judge", label: "Quote-grounded judge & revise", tag: "Judge model (rag)", badge: ["Judge", "b-judge"],
+        desc: "An independent judge model checks the draft against all collected tool outputs. For any claim with numbers, it must supply an exact quote that exists word-for-word in the tool output.",
+        exit: "↳ verdict='revise' → loops back once (max 1 revision) to fix the draft. verdict='pass' → step 4.",
+        detail: ["Judge runs only if LLM-call budget remains and elapsed time < 85% of wall budget (revision needs < 80%).", "Code checks evidence_quote is a literal substring of collected tool text — prevents judge from inventing proof.", "If budgets were cut/interrupted, final grounded is forced false."],
+        terms: ["QuoteJudge", "Budgets", "GroundedFlag"]
+      },
+      {
+        short: "Emit", label: "Final answer emission (once verified)", tag: "Streaming verified text", badge: [],
+        desc: "Only now is the approved answer sent to your chat bubble — in 30-character slices — together with deduplicated global citations [1..N].",
+        exit: "Answer completes with metrics and done(grounded).",
+        detail: ["During the loop, draft chunks went only to step_progress (draft trace) — so what you read matches what the judge approved.", "GlobalCitations merges citations from many tool calls into one 1..N namespace and renumbers tool text to match."],
+        terms: ["Citations", "SSE"]
+      }
+    ]
+  }
+};
+
+/* ==================== GLOSSARY (concise accordions) ==================== */
+const GLOSS = [
+  ["RAG", "RAG — Retrieval-Augmented Generation", "Answering from documents you searched for first, instead of the model's memory alone. Retrieve relevant passages → put them in prompt → model writes answer citing them [1], [2].", "Retrieve(question) → passages → LLM(prompt + passages)", "auto_cascade.py, deep.py, quick.py"],
+  ["KAG", "KAG — Knowledge-Augmented Generation (Knowledge Graph)", "Uses the graph of entities and typed relationships (e.g. Hanga —EMPLOYED_BY→ …, Vehicle —REGISTERED_TO→ …) in addition to text passages. Good for relationship questions and connecting facts spread across documents.", "subject —[predicate]→ object  (GraphTriple)", "knowledge_graph/retrieval.py"],
+  ["Vector", "Embedding vector & cosine similarity", "An embedding model turns text into a list of numbers (vector) where similar meanings sit close together. Cosine similarity measures angle closeness (1.0 = identical direction, 0 = unrelated). Finds 'muscle mass' matching 'Skelettmuskelmasse' even across languages.", "cos(u,v) = (u·v)/(||u||·||v||);  cosine distance = 1 − cos", "document_chunks.embedding (qwen3-embedding:0.6b)"],
+  ["HNSW", "HNSW — Hierarchical Navigable Small World index", "Fast Approximate Nearest Neighbor (ANN) index for vectors. Instead of comparing your vector with all 55,000+ chunks, it hops through a layered graph of nearby neighbors — very fast, finds ~top true matches. Brute force exact search would be called kNN.", "ORDER BY embedding <=> query_vector LIMIT n", "Postgres index idx_chunks_embedding (pgvector)"],
+  ["pgvector", "pgvector & <=> operator", "Postgres extension for storing vectors and searching nearest ones in SQL. Operator <=> is cosine distance; smaller = closer.", "SELECT … ORDER BY c.embedding <=> %s::vector LIMIT %s", "retriever.py vector lane"],
+  ["tsvector", "tsvector, tsquery & lexeme (Postgres FTS)", "Postgres Full-Text Search (FTS): text is stored as sorted lexemes (normalized words + positions) in a tsvector; queries are boolean trees in tsquery (& = AND, | = OR, :* = word prefix). DokTok uses 'simple' config (no language stemming, so exact word forms matter). Prefix :* only matches START of word.", "tsv @@ to_tsquery('simple', 'hanga & muskelmasse:*')", "document_chunks.tsv, query_expansion.py"],
+  ["FTS", "GIN index (inverted index)", "Generalized Inverted Index — like a book's index at the back: maps each word directly to the list of chunks containing it, so Postgres never scans every chunk for keyword search.", "CREATE INDEX idx_chunks_tsv ON document_chunks USING gin(tsv)", "idx_chunks_tsv"],
+  ["RRF", "RRF — Reciprocal Rank Fusion (k=60)", "Merges lists from vector, keyword, mention etc. by POSITION (rank) instead of raw score, because cosine (0..1) and text rank scores aren't comparable. Being #1 in two lists beats #5 in one. k=60 softens rank differences.", "score(d) = Σ wᵢ / (60 + rankᵢ(d))", "retriever.py (_RRF_K=60), pipeline_common.py"],
+  ["ts_rank_cd", "ts_rank_cd (cover-density rank) & BM25 difference", "Postgres ts_rank_cd ranks passages higher when matched words sit CLOSE together in text (cover density; flag 34 length-normalizes). Classic BM25 (Okapi BM25) instead weights by word rarity (IDF) + term frequency saturation + doc length. DokTok uses ts_rank_cd plus title/summary and all-concept AND bonuses.", "rank = ts_rank_cd(tsv, tsq, 34) + title_bonus + AND_bonus", "retriever.py _fts_rank_select"],
+  ["BM25", "BM25 keyword scoring", "Classic keyword ranking formula: rare words in corpus (IDF weight) count more, repeated words saturate in value (don't grow forever), and very long documents are normalized so length alone doesn't win.", "Σ IDF(t) · tf-saturation · length-norm", "Memory lexical scoring & contrast to ts_rank_cd"],
+  ["pg_trgm", "pg_trgm trigram similarity", "Breaks words into overlapping 3-letter groups and measures how many they share. Catches small typos ('Hanga' ↔ 'Hangar'). Operator % uses trigram GIN index quickly; similarity() gives 0..1.", "similarity('hangar','hanga') ≈ 0.5+", "corpus_lexicon.py, corpus_asr.py"],
+  ["EditDistance", "Levenshtein edit distance", "Minimum number of single-character edits (insert, delete, replace) to turn one string into another. 'Hangar' → 'Hanga' = 1 deletion. Bounds fuzzy suggestions so corrections stay close.", "lev('hangar', 'hanga') = 1", "spell_correction.py / corpus_asr.py"],
+  ["Diacritics", "Diacritic folding (doktok_fold) & umlaut variants", "Removes accents so 'Führerschein' matches 'fuhrerschein': ä→a, ö→o, ü→u, ß→ss (plus Romanian diacritics). SQL function doktok_fold is immutable so it works inside indexes. Queries ALSO emit German 'ue' variants (fuer, koerper) because German ASCII often writes ü→ue.", "'Führerschein' → fold 'fuhrerschein'; variants ['für','fuer','fur']", "core/doktok_core/search_fold.py"],
+  ["Umlaut", "Umlaut query variants", "German keyboard replacement has two conventions: ü→ue and ü→u. Queries OR both plus original umlaut so all indexed spellings match.", "ü → ['ü','ue','u']", "query_umlaut_variants / _lex_expr"],
+  ["Compound", "German compound matching (ILIKE substring)", "German compounds join words into one lexeme ('Skelettmuskelmasse'). Query 'muskelmasse:*' fails on it (prefix matches only start). Bounded ILIKE '%muskelmasse%' matches inside the word, combined with document-level person-name EXISTS so page-1 name and page-2 value connect.", "c.text ILIKE '%muskelmasse%' AND EXISTS (name chunks for same doc_id)", "retriever.py _compound_text_rows (#1303)"],
+  ["Entities", "Entities & canonical names", "Named things in text (persons, companies, cars, documents) stored in Knowledge Graph. Canonical entity merges spelling variants/aliases via canonical_id and aliases so 'V. Cotirlea' and 'Viviana Cotirlea' link together.", "kg_entities.canonical_id + kg_entity_aliases", "knowledge_graph/, entity_bridge.py"],
+  ["MultiQuery", "Multi-query retrieval", "Runs several phrasings of your question in parallel threads and merges their results — a document missed by one phrasing can be found by another.", "parallel retriever.search(q1..q6) → RRF merge", "query_expansion.py multi_query_search"],
+  ["Diversification", "Per-document diversification (per_doc=2)", "Caps how many chunks from the same file enter top-K (round-robin: best chunk of each doc first, then 2nd chunks, backfill if pool small) so one document with many pages cannot crowd out all other relevant files.", "merge_candidate_hits(per_doc=2)", "pipeline_common.py, retriever.py _fuse"],
+  ["Recency", "Recency intent & recency self-check guard", "Detects 'letzte/latest/neueste'. Skips memory-only shortcut, boosts newest document_date docs matching the topic, and OVERRIDES a draft's [[SUFFICIENT:yes]] to revise if it cites an older doc while a newer relevant measurement doc is available. Prevents stale Aug-2025 answers when Nov-2026 doc exists.", "recency_gate_failure(draft, cited, pool) → verdict='revise'", "query_expansion.py, auto_cascade.py (#1303)"],
+  ["DocGate", "Document-level pre-rerank gate (#1306)", "Your idea implemented: group candidate chunks by document first, send ONE batched quick-LLM prompt of doc cards (title + document_date + summary + best excerpt), keep top ~12 relevant docs, then expand to their best 1–3 chunks for chunk reranking. Skips LLM if ≤12 docs; fail-open (6s timeout/error/bad JSON/0 docs → original pool). Runs in Simple Deep stage and Agentic retrieve_passages tool.", "docs → score(title,date,summary,excerpt) → top N docs → chunks", "core/doktok_core/chat/doc_gate.py"],
+  ["CrossEncoder", "Cross-encoder vs bi-encoder reranker", "Bi-encoder embeds query and passage separately into vectors (fast search). Cross-encoder feeds query+passage TOGETHER through a transformer so words compare directly (more accurate on nuanced clauses). Reranking happens AFTER retrieval to narrow pool to top ~10.", "cross-encoder([query tokens | passage tokens]) → score", "qwen.py class; Deep/reranker step"],
+  ["RRFPassthrough", "RrfPassthroughReranker (reranker runtime truth)", "Keeps the retrieval RRF order unchanged and just slices top_k — NO cross-encoder model runs. On prod today, Settings shows local qwen-reranker but get_configured_reranker returns RrfPassthroughReranker unless a Cohere API key is set & egress allowed (local Qwen weights are not loaded to protect RAM).", "rerank(q, pool, k) = pool[:k]", "dependencies.py get_configured_reranker"],
+  ["CRAG", "CRAG-lite — weak-evidence broadening", "Inspired by Corrective RAG: if first search scores are weak (cr_min_score=0.25) and no graph triples found, runs a wider second search WITHOUT strict inferred filters and reranks again before giving up.", "weak evidence → search(filters=None, wider) → re-rerank", "deep.py _weak_evidence / broadening"],
+  ["SelfCheck", "Self-check markers [[SUFFICIENT:yes/no]]", "Cheap single-call check: draft ends with hidden yes/no marker saying if answer is complete. Code strips marker before showing text and maps pass → stop, revise → next stage.", "draft + [[SUFFICIENT:yes]] → verdict='pass'", "auto_cascade.py stages 5–6"],
+  ["Markers", "Hidden control markers ([[MEMORY_ANSWER]], [[SUFFICIENT]])", "Structured tokens embedded in LLM output so Python can parse a decision reliably without a second LLM judge call. Always stripped from user-visible text.", "[[MEMORY_ANSWER:yes]] / [[SUFFICIENT:no]]", "auto_cascade.py"],
+  ["Purposes", "Model purposes (quick vs rag vs keg)", "Model Stack assigns models per job: 'quick' = fast understand/translate/judge slots (get_quick_model), 'rag' = main chat/judge model (get_chat_model), 'keg' = KG relation extraction ONLY (was decoupled from quick in #1278), 'pipeline' = document metadata extraction, 'ner' = span entities.", "override → console global → env default", "settings/effective.py, catalog.py"],
+  ["MultiHop", "multi_hop & repeated-rejection shortcut", "If understand classifies question as multi-part/complex (multi_hop) OR user rejected answers repeatedly, Simple mode skips Fast/Deep drafts and goes directly to Agentic tools.", "plan.multi_hop or rejection streak → stage 7", "auto_cascade.py route steps"],
+  ["SSE", "SSE — Server-Sent Events", "One HTTP stream of small JSON events pushed from server to browser as work happens (no polling needed). Browser reads it via authenticated fetch Response stream reader.", "Content-Type: text/event-stream · data: {...}\\n\\n", "routers/chat.py StreamingResponse"],
+  ["SSEFrames", "SSE frame types", "meta = rewritten query/filters; step_start = step begins; step = step finished (duration, usage, verdict, detail); step_progress = live draft/tool text inside step card (NOT answer bubble); token = answer bubble text; reasoning = thinking text; ranking/sources = ranked & cited sources; metrics = timings/tokens; done = end with grounded flag.", "meta → steps… → token… → sources → metrics → done", "chat.py, ChatPanel.tsx"],
+  ["Citations", "Citations [n] & cited flags", "Passages are numbered [1]..[K] in prompt; LLM cites them as [n]. UI lists cited ones first (cited=True) plus consulted ones (cited=False) when include_consulted=True. Memories are never document citations.", "answer '… [2]' → citation index 2 cited=True", "citations_for_answer, GlobalCitations"],
+  ["GroundedFlag", "done.grounded (grounded=True/False)", "Flag in final done frame: True when answer is backed by evidence (exact SQL counts are grounded=True even when count is 0!). False on refusal or budget-cut unverified answers.", "grounded = not refusal && supported_by_evidence", "chat.py, agentic_pai.py"],
+  ["Mem0", "Mem0 long-term memory", "Stores durable personal facts/preferences in Postgres with vector + keyword search (min similarity 0.35). Extracts new facts in background after answers (infer=True) with noise filters. Scoped per user principal — never shared across users in a tenant.", "recall(query, min_score=0.35); Mem0.add(infer=True)", "memory/service.py, ADR-0027"],
+  ["ASR", "ASR — Automatic Speech Recognition", "Converting microphone speech to text via Chrome's Web Speech API. Mishears names acoustically ('Hanga'→'Hangar'), which Corpus name check fixes right after.", "speech audio → SpeechRecognition → transcript", "speechRecognition.ts"],
+  ["CorpusASR", "Corpus name check (ASR correction)", "Pure-code/SQL pre-step in chat that matches question tokens against confirmed corpus entity spellings and passes candidates to understand step so misheard names get fixed before searching.", "question tokens → pg_trgm entity candidates", "corpus_asr.py, auto_cascade.py stage 0"],
+  ["PydanticAI", "Pydantic AI agent framework", "Mainstream, heavily maintained Python agent framework from Pydantic creators. Runs tool-calling loop with Pydantic validation on arguments and UsageLimits caps on LLM/tool requests. Draft text streams into step_progress; final verified answer emitted once.", "Agent(model, tools).run_stream_events(usage_limits=…)", "agentic_pai.py"],
+  ["Tools", "Agentic tools & ToolGateway", "Typed functions the agent can call: retrieve_passages (with doc gate), query_documents (exact SQL counts/lists), read_document_pages, graph_lookup, count_documents, aggregate_transactions, corpus_stats, list_categories, memory_search (if on), internet_search (only if egress/web allowed). ToolGateway validates args & scopes tenant.", "ToolGateway.invoke(tenant_id, name, args)", "core/doktok_core/tools/library.py"],
+  ["QuoteJudge", "Quote-grounded judge (verbatim evidence)", "Separate judge model (rag purpose) checks final draft. Numeric claims require an evidence_quote that code finds VERBATIM (exact substring) in tool outputs. On fail → verdict='revise' (at most 1 revision).", "evidence_quote in collected_tool_text", "agentic_pai.py judge loop"],
+  ["Budgets", "Agentic budgets & UsageLimits", "Hard limits on agent runs: max_tool_rounds (4), max_llm_calls (12), max_wall_seconds (90s), max_revisions (1). Stops runaway loops and protects cost/time; hitting budget forces grounded=False on unfinished drafts.", "UsageLimits(request_limit, tool_calls_limit) + timeout", "agentic_pai.py, config.py"],
+  ["TierAB", "Tier A exact SQL vs Tier B semantic judge", "For 'how many/list all' with conditions: Tier A computes exact COUNT/LIST in SQL. Tier B (fuzzy conditions like 'paid by transfer') narrows candidates in SQL (topic prefilter #1307 cut 6,784→7 on muscle case), caps snapshot (400), and judges in batches of 20 with LLM keep_ids (hallucinated IDs dropped; unverified batches reported honestly).", "SQL prefilter → snapshot ≤400 → judge batches (keep_ids)", "query_executor.py, semantic_executor.py"],
+  ["Keyset", "Keyset cursor pagination", "Paginates lists using last row's sort key (date, id) instead of OFFSET so Postgres uses indexes and doesn't skip/repeat rows across pages. next_cursor / has_more.", "WHERE (date,id) < (last_date,last_id) LIMIT n", "query_executor.py AggregateResult.next_cursor"]
+];
+
+/* ==================== RENDER & SIMPLE PLAYBACK ==================== */
+const state = { mode: "auto", idx: -1, progress: 0, playing: false, speed: 1, lastTs: 0, raf: null, drawnIdx: -99 };
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function renderPipeline() {
+  const p = PIPELINES[state.mode];
+  document.getElementById("preNote").textContent = p.pre;
+  document.getElementById("finalBox").innerHTML = "<strong>✓ Done:</strong> " + esc(p.finalText);
+  document.getElementById("afterNote").textContent = p.after;
+  document.getElementById("statusNote").textContent = "Ready — " + p.title.split(" — ")[0].split(" (")[0];
+
+  // Timeline cards
+  const tl = document.getElementById("timeline");
+  tl.innerHTML = "";
+  p.steps.forEach((s, i) => {
+    const art = document.createElement("article");
+    art.className = "step";
+    art.dataset.i = String(i);
+    const badges = (s.badge && s.badge.length ? `<span class="badge ${s.badge[1]}">${esc(s.badge[0])}</span>` : "");
+    const termsHtml = s.terms.map((t) => {
+      const g = GLOSS.find((x) => x[0] === t);
+      const label = g ? g[1].split(" — ")[0].split(" (")[0] : t;
+      return `<button type="button" class="term" data-goto="${esc(t)}">${esc(label)}</button>`;
+    }).join(" ");
+    art.innerHTML = `
+      <div class="num">${i + 1}</div>
+      <div class="step-top"><span class="step-title">${esc(s.label)}${badges}</span><span class="tag">${esc(s.tag)}</span></div>
+      <p class="desc">${esc(s.desc)}</p>
+      ${s.exit ? `<div class="exit">${esc(s.exit)}</div>` : ""}
+      <div class="bar-track"><div class="bar-fill"></div></div>
+      <div class="detail"><ul>${s.detail.map((d) => `<li>${esc(d)}</li>`).join("")}</ul><div style="margin-top:6px">${termsHtml}</div></div>`;
+    art.querySelector(".step-top").addEventListener("click", () => art.classList.toggle("open"));
+    tl.appendChild(art);
+  });
+
+  renderStrip(p);
+  updateClasses();
+}
+
+function renderStrip(p) {
+  const N = p.steps.length;
+  const W = Math.max(760, N * 136 + 30);
+  const bw = 118, gap = (W - 30 - N * bw) / Math.max(1, N - 1);
+  const boxY = 18, boxH = 48;
+  let parts = [`<svg viewBox="0 0 ${W} 84" role="img" aria-label="Linear sequence of steps">`];
+  parts.push(`<defs><marker id="sArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--border-strong)" /></marker></defs>`);
+  for (let i = 0; i < N; i++) {
+    const x = 15 + i * (bw + gap);
+    if (i < N - 1) {
+      parts.push(`<line x1="${(x + bw).toFixed(1)}" y1="${boxY + boxH / 2}" x2="${(x + bw + gap - 3).toFixed(1)}" y2="${boxY + boxH / 2}" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#sArr)" />`);
+    }
+    parts.push(`<g class="sbox-g" data-si="${i}" style="cursor:pointer"><rect class="sbox" x="${x}" y="${boxY}" width="${bw}" height="${boxH}" rx="8" />`);
+    const label = p.steps[i].short;
+    parts.push(`<text x="${x + bw / 2}" y="${boxY + 29}" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="600">${esc(label)}</text></g>`);
+  }
+  parts.push(`</svg>`);
+  document.getElementById("stripBox").innerHTML = parts.join("");
+  document.querySelectorAll(".sbox-g").forEach((g) => {
+    g.addEventListener("click", () => {
+      const idx = Number(g.dataset.si);
+      document.querySelector(`.step[data-i="${idx}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      document.querySelector(`.step[data-i="${idx}"]`)?.classList.add("open");
+    });
+  });
+}
+
+function updateClasses() {
+  const steps = document.querySelectorAll("#timeline .step");
+  steps.forEach((el, i) => {
+    el.classList.toggle("running", state.idx === i && state.progress < 1);
+    el.classList.toggle("done", i < state.idx || (state.idx >= 0 && i === state.idx && state.progress >= 1));
+    if (el.classList.contains("running") || el.classList.contains("done")) el.classList.add("open");
+    const bar = el.querySelector(".bar-fill");
+    if (bar) bar.style.width = (i < state.idx ? 100 : (i === state.idx ? Math.min(100, state.progress * 100) : 0)) + "%";
+  });
+  document.querySelectorAll(".sbox-g").forEach((g, i) => {
+    g.classList.toggle("active", state.idx === i && state.progress < 1);
+    g.classList.toggle("done", i < state.idx || (state.idx >= 0 && i === state.idx && state.progress >= 1));
+  });
+  document.getElementById("finalBox").classList.toggle("show", state.idx >= PIPELINES[state.mode].steps.length);
+}
+
+function setPlaying(on) {
+  state.playing = on;
+  document.getElementById("playBtn").textContent = on ? "⏸ Pause" : "▶ Play steps";
+  state.lastTs = 0;
+  if (on) state.raf = requestAnimationFrame(tick);
+}
+
+function tick(ts) {
+  if (!state.playing) return;
+  const dt = Math.min(0.25, (ts - (state.lastTs || ts)) / 1000) * state.speed;
+  state.lastTs = ts;
+  const steps = PIPELINES[state.mode].steps;
+  if (state.idx >= steps.length) { setPlaying(false); return; }
+  if (state.idx < 0) state.idx = 0;
+
+  state.progress += dt / 3.4; // ~3.4 seconds per step at 1x speed
+  if (state.progress >= 1) {
+    state.idx += 1;
+    state.progress = 0;
+    state.drawnIdx = -99;
+    if (state.idx >= steps.length) {
+      state.idx = steps.length;
+      state.progress = 0;
+      updateClasses();
+      document.getElementById("statusNote").textContent = "Finished — all steps in sequence done ✓";
+      setPlaying(false);
+      return;
+    }
+  }
+  if (state.drawnIdx !== state.idx) {
+    state.drawnIdx = state.idx;
+    updateClasses();
+    const running = document.querySelector(`#timeline .step[data-i="${state.idx}"]`);
+    if (running) running.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } else {
+    // Update progress bar smoothly without rebuilding DOM
+    const bar = document.querySelector(`#timeline .step[data-i="${state.idx}"] .bar-fill`);
+    if (bar) bar.style.width = (state.progress * 100).toFixed(1) + "%";
+  }
+  document.getElementById("statusNote").textContent = `Running step ${state.idx + 1} of ${steps.length}: ${steps[state.idx].label}`;
+  state.raf = requestAnimationFrame(tick);
+}
+
+document.getElementById("playBtn").addEventListener("click", () => {
+  if (state.playing) { setPlaying(false); return; }
+  if (state.idx >= PIPELINES[state.mode].steps.length) { state.idx = -1; state.progress = 0; state.drawnIdx = -99; }
+  setPlaying(true);
+});
+document.getElementById("stepBtn").addEventListener("click", () => {
+  setPlaying(false);
+  const steps = PIPELINES[state.mode].steps;
+  if (state.idx >= steps.length) return;
+  state.idx += 1;
+  state.progress = 0;
+  state.drawnIdx = state.idx;
+  updateClasses();
+  document.getElementById("statusNote").textContent = state.idx >= steps.length ? "All steps done ✓ (click Play steps to replay)" : `At step ${state.idx + 1} of ${steps.length}: ${steps[state.idx].label}`;
+});
+document.getElementById("resetBtn").addEventListener("click", () => {
+  setPlaying(false);
+  state.idx = -1; state.progress = 0; state.drawnIdx = -99;
+  document.querySelectorAll("#timeline .step.open").forEach((el) => el.classList.remove("open"));
+  updateClasses();
+  document.getElementById("statusNote").textContent = "Ready — reset";
+});
+document.getElementById("speedBtn").addEventListener("click", () => {
+  state.speed = state.speed === 1 ? 2 : (state.speed === 2 ? 0.5 : 1);
+  document.getElementById("speedBtn").textContent = state.speed + "×";
+});
+
+document.querySelectorAll("#modePills .pill").forEach((b) => {
+  b.addEventListener("click", () => {
+    setPlaying(false);
+    document.querySelectorAll("#modePills .pill").forEach((x) => x.classList.toggle("active", x === b));
+    state.mode = b.dataset.mode;
+    state.idx = -1; state.progress = 0; state.drawnIdx = -99;
+    renderPipeline();
+  });
+});
+
+/* Glossary accordions */
+function renderGlossary() {
+  const host = document.getElementById("gList");
+  host.innerHTML = "";
+  GLOSS.forEach((g) => {
+    const d = document.createElement("details");
+    d.className = "g-item";
+    d.id = "g-" + g[0];
+    d.dataset.search = (g[0] + " " + g[1] + " " + g[2] + " " + g[3]).toLowerCase();
+    const s = document.createElement("summary");
+    s.textContent = g[1];
+    const body = document.createElement("div");
+    body.className = "g-body";
+    body.innerHTML = `<div>${esc(g[2])}</div><div class="g-code">${esc(g[3])}</div><div class="g-where">Code: ${esc(g[4])}</div>`;
+    d.appendChild(s); d.appendChild(body);
+    host.appendChild(d);
+  });
+}
+document.getElementById("gSearch").addEventListener("input", (e) => {
+  const q = e.target.value.toLowerCase().trim();
+  document.querySelectorAll("#gList .g-item").forEach((d) => {
+    const match = !q || d.dataset.search.includes(q);
+    d.style.display = match ? "" : "none";
+    if (q && match && q.length >= 3) d.open = true;
+  });
+});
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-goto]");
+  if (!btn) return;
+  e.stopPropagation();
+  const key = btn.dataset.goto;
+  const item = document.getElementById("g-" + key);
+  document.getElementById("gSearch").value = "";
+  document.querySelectorAll("#gList .g-item").forEach((d) => { d.style.display = ""; });
+  if (item) {
+    item.open = true;
+    item.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+});
+
+document.getElementById("themeBtn").addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme") || "dark";
+  document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
+});
+
+GLOSS.push(["VoicePause", "Voice end-of-dictation pause (VOICE_SILENCE_AUTOSTOP_MS = 5000)", "In chat dictation, pause timer before natural auto-stop is 5.0 seconds (raised from 2s in #1301). A thinking pause shorter than 5s no longer cuts off and auto-submits half your sentence. When Auto-send is off, pause fills the composer box instead of sending.", "silenceAutoStopMs: VOICE_SILENCE_AUTOSTOP_MS (5000)", "ChatPanel.tsx, speechRecognition.ts"]);
+GLOSS.push(["ContextBudget", "num_ctx context budget & the 272K gpt-6-luna pricing cliff", "Agentic chat context_limit now uses effective rag.num_ctx (#1300). Recommended gpt-6-luna context budget is 256,000 tokens (choices 128k / 200k / 256k / 512k / 900k) because prompts above 272K input tokens pay 2x input and 1.5x output price. Local Ollama models keep smaller num_ctx (8k default on switch, up to 32k) because local KV cache reserves RAM.", "context_limit = effective rag.num_ctx (fallback chat_num_ctx=32768)", "dependencies.py get_chat_context_limit, catalog.py"]);
+renderGlossary();
+renderPipeline();
+</script>
+</body>
+</html>

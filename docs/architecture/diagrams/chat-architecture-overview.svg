@@ -47,7 +47,7 @@
 <rect x="40.0" y="250.0" width="310.0" height="186.0" rx="11" fill="#1a263d" stroke="#22d3ee" stroke-opacity="0.55" stroke-width="1.4"/>
 <rect x="40.0" y="260.0" width="4" height="166.0" rx="2" fill="#22d3ee"/>
 <text x="55.0" y="275.0" fill="#e6edf7" font-size="14" font-weight="700">Quick (Level 1)</text>
-<text x="55.0" y="297.0" fill="#a3b3cc" font-size="12.4">Understand &amp; multilingual expand (keg</text>
+<text x="55.0" y="297.0" fill="#a3b3cc" font-size="12.4">Understand &amp; multilingual expand (quick</text>
 <text x="55.0" y="314.4" fill="#a3b3cc" font-size="12.4">model)</text>
 <text x="55.0" y="331.8" fill="#a3b3cc" font-size="12.4">4-way parallel search → weighted merge</text>
 <text x="55.0" y="349.2" fill="#a3b3cc" font-size="12.4">Top 10 passages · no cross-encoder rerank</text>
@@ -59,7 +59,7 @@
 <rect x="445.0" y="250.0" width="310.0" height="186.0" rx="11" fill="#1a263d" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="1.4"/>
 <rect x="445.0" y="260.0" width="4" height="166.0" rx="2" fill="#60a5fa"/>
 <text x="460.0" y="275.0" fill="#e6edf7" font-size="14" font-weight="700">Deep (Level 2)</text>
-<text x="460.0" y="297.0" fill="#a3b3cc" font-size="12.4">Conditional rewrite / query plan (keg</text>
+<text x="460.0" y="297.0" fill="#a3b3cc" font-size="12.4">Conditional rewrite / query plan (quick</text>
 <text x="460.0" y="314.4" fill="#a3b3cc" font-size="12.4">model)</text>
 <text x="460.0" y="331.8" fill="#a3b3cc" font-size="12.4">Hybrid + FTS + KAG + Mem0 pool</text>
 <text x="460.0" y="349.2" fill="#a3b3cc" font-size="12.4">(retrieve_k=30)</text>
@@ -132,10 +132,10 @@
 <rect x="40.0" y="744.0" width="530.0" height="118.0" rx="11" fill="#1a263d" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.4"/>
 <rect x="40.0" y="754.0" width="4" height="98.0" rx="2" fill="#2dd4bf"/>
 <text x="55.0" y="769.0" fill="#e6edf7" font-size="14" font-weight="700">Model runtime &amp; providers (Settings → AI)</text>
-<text x="55.0" y="791.0" fill="#a3b3cc" font-size="12.2">Local Ollama default (keg = quick model, rag = main chat/judge, agentic</text>
-<text x="55.0" y="808.2" fill="#a3b3cc" font-size="12.2">bundle).</text>
-<text x="55.0" y="825.4" fill="#a3b3cc" font-size="12.2">OpenAI frontier models only when no-egress allows (egress blocked →</text>
-<text x="55.0" y="842.6" fill="#a3b3cc" font-size="12.2">EgressBlocked / Deep).</text>
+<text x="55.0" y="791.0" fill="#a3b3cc" font-size="12.2">Ollama default; quick = understand/fast model, rag = chat/judge bundle).</text>
+<text x="55.0" y="808.2" fill="#a3b3cc" font-size="12.2">OpenAI frontier models only when no-egress allows (egress blocked →</text>
+<text x="55.0" y="825.4" fill="#a3b3cc" font-size="12.2">EgressBlocked / Deep).</text>
+<text x="55.0" y="842.6" fill="#a3b3cc" font-size="12.2">Cross-encoder reranker (Qwen3) local; embeddings qwen3-embedding (1024-dim</text>
 </g>
 <g >
 <rect x="600.0" y="744.0" width="560.0" height="118.0" rx="11" fill="#1a263d" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="1.4"/>

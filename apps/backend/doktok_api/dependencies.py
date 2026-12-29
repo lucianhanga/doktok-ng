@@ -929,7 +929,8 @@ def get_doc_gate_model(request: Request) -> ChatModelProvider | None:
 
     Returns None when a fake ChatModelProvider is registered in the app registry (unit tests) so
     gate calls never interfere with scripted test models or require external services."""
-    if request.app.state.registry.is_registered(ChatModelProvider):
+    registry = getattr(request.app.state, "registry", None)
+    if registry is not None and registry.is_registered(ChatModelProvider):
         return None
     return get_quick_model(request)
 

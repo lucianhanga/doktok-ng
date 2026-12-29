@@ -590,16 +590,33 @@ def get_document_page_image(
     repo: Repo,
     dpi: Annotated[int, Query(ge=72, le=300)] = 150,
 ) -> Response:
-    """Render one page (1-based) of the normalized/searchable PDF to PNG, for the box-overlay
-    viewer. The page is sized to the OCR image, so the layout boxes overlay it by proportion."""
+    """Render one page (1-based) of the canonical PDF to PNG, for the box-overlay viewer.
+
+    Resolves metadata.system_document (normalized/original.pdf for born-digital PDFs, or
+    normalized/searchable.pdf for OCR PDFs), then searchable.pdf, then the original PDF (#1294).
+    """
     import fitz
 
     document = repo.get(tenant.tenant_id, document_id)
     if document is None or not document.storage_path:
         raise HTTPException(status_code=404, detail="document not found")
-    pdf_path = (Path(document.storage_path) / NORMALIZED_PDF_REL).resolve()
     base = Path(document.storage_path).resolve()
-    if base not in pdf_path.parents or not pdf_path.is_file():
+
+    def _existing_pdf(rel: object) -> Path | None:
+        if not rel or not str(rel).lower().endswith(".pdf"):
+            return None
+        path = (base / str(rel)).resolve()
+        if path != base and base not in path.parents:
+            raise HTTPException(status_code=404, detail="page image not available")
+        return path if path.is_file() else None
+
+    orig_rel = document.metadata.get("original") or document.original_filename
+    pdf_path = (
+        _existing_pdf(document.metadata.get("system_document"))
+        or _existing_pdf(NORMALIZED_PDF_REL)
+        or _existing_pdf(orig_rel)
+    )
+    if pdf_path is None:
         raise HTTPException(status_code=404, detail="page image not available")
     with fitz.open(pdf_path) as doc:
         if page_number < 1 or page_number > doc.page_count:

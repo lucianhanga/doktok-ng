@@ -25,7 +25,10 @@ class InMemoryTenantRegistry:
         for token in self.tokens.values():
             if token.token_sha256 == token_sha256 and token.revoked_at is None:
                 return TokenResolution(
-                    tenant_id=token.tenant_id, user_id=token.user_id, role=token.role
+                    tenant_id=token.tenant_id,
+                    user_id=token.user_id,
+                    role=token.role,
+                    token_id=token.id,
                 )
         return None
 
@@ -75,6 +78,16 @@ class InMemoryTenantRegistry:
     def get_token_version(self, tenant_id: str, user_id: str) -> int:
         """Session token version for JWT invalidation on password change (#1137)."""
         return self._token_versions.get((tenant_id, user_id), 0)
+
+    def bump_token_version(self, tenant_id: str, user_id: str) -> int:
+        with self._lock:
+            self._token_versions[(tenant_id, user_id)] = (
+                self.get_token_version(tenant_id, user_id) + 1
+            )
+            return self._token_versions[(tenant_id, user_id)]
+
+    def last_active_by_user(self, tenant_id: str) -> dict[str, datetime]:
+        return {}
 
     def set_user_role(self, tenant_id: str, user_id: str, role: str) -> None:
         user = self.users.get(user_id)

@@ -132,6 +132,8 @@ class AuditEventType(StrEnum):
     USER_CREATED = "user.created"
     USER_ROLE_CHANGED = "user.role_changed"
     USER_PASSWORD_RESET = "user.password_reset"  # pragma: allowlist secret
+    USER_SESSIONS_REVOKED = "user.sessions_revoked"
+    USER_PASSWORD_CHANGED = "user.password_changed"  # pragma: allowlist secret
     API_TOKEN_ISSUED = "api_token.issued"
     API_TOKEN_REVOKED = "api_token.revoked"
     # Membership lifecycle (#557): invitations + user activation/deactivation.
@@ -198,13 +200,17 @@ class TenantContext(BaseModel):
     ``platform_admin`` is True ONLY for host-provisioned static tokens (#700): the platform tier
     is a host credential used by console scripts, never a user identity. ``token_role`` carries
     the api_token row's role (#645, F-33) for user-less machine tokens; ``None`` for static
-    tokens and user-bound creds.
+    tokens and user-bound creds. ``token_id`` is the ``api_tokens`` row id for DB API-token
+    callers (``None`` for session JWTs and static tokens); ``via`` is the credential tier
+    (``db`` | ``jwt`` | ``static``).
     """
 
     tenant_id: str
     user_id: str | None = None
     platform_admin: bool = False
     token_role: str | None = None
+    token_id: str | None = None
+    via: str | None = None
 
 
 class Tenant(BaseModel):
@@ -273,6 +279,8 @@ class TokenResolution(BaseModel):
     # Session token version carried by a login JWT (None for opaque DB/static tokens). Compared
     # against the user's current token version on every request so password resets revoke JWTs.
     token_version: int | None = None
+    # The ``api_tokens`` row id for DB-resolved API tokens (None for JWTs and static tokens).
+    token_id: str | None = None
 
 
 class Invitation(BaseModel):

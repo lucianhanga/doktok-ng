@@ -2,9 +2,10 @@
 
 A small key/value store so UI preferences (documents-list layout, thumbnail size, chat
 mode/reasoning, insights sub-tab, ...) sync across devices instead of living in per-browser
-localStorage. Scoped to the caller's identity via ``actor_identity``: a logged-in user gets their
-own bucket; a tenant-scoped (login-less) static-token caller gets one persistent per-tenant bucket,
-so the local-first single-operator deployment works with no login.
+localStorage. Scoped to the caller's principal via :func:`preference_subject`: a logged-in user
+(or user-bound API token) gets their ``user_id`` bucket; a non-user DB API token gets its own
+``token:<token_id>`` bucket so two machine tokens never share preferences; only operator/platform
+callers without a user or specific token id fall back to the ``tenant_id`` bucket (#1202).
 
 Any authenticated caller may read and write THEIR OWN preferences - including a viewer (this is not
 a privileged action), so the router carries no role write-guard. The store is opaque: the UI owns
@@ -17,7 +18,7 @@ import json
 from typing import Annotated, Any
 
 from doktok_contracts.ports import UserPreferenceRepository
-from doktok_core.audit.logger import actor_identity
+from doktok_contracts.schemas import TenantContext
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from doktok_api.dependencies import Tenant, get_user_preference_repository
@@ -36,6 +37,15 @@ _MAX_VALUE_BYTES = 64 * 1024
 _MAX_BATCH_BYTES = 256 * 1024
 _MAX_NESTING_DEPTH = 8
 _RESERVED_KEY_PREFIX = "__"
+
+
+def preference_subject(tenant: TenantContext) -> str:
+    """The ``user_preferences`` subject for this caller's UI-preference bucket (#1202)."""
+    if tenant.user_id is not None:
+        return tenant.user_id
+    if tenant.token_id and tenant.via != "static":
+        return f"token:{tenant.token_id}"
+    return tenant.tenant_id
 
 
 def _json_nesting_depth(value: Any) -> int:
@@ -84,8 +94,9 @@ def _validate_preferences_update(body: dict[str, Any]) -> None:
 
 @router.get("")
 def get_preferences(tenant: Tenant, prefs: Prefs) -> dict[str, Any]:
-    """All of the caller's stored preferences as a ``{key: value}`` map."""
-    return prefs.get_all(tenant.tenant_id, actor_identity(tenant))
+    """All of the caller's stored preferences as a ``{key: value}`` map (reserved keys omitted)."""
+    rows = prefs.get_all(tenant.tenant_id, preference_subject(tenant))
+    return {k: v for k, v in rows.items() if not k.startswith(_RESERVED_KEY_PREFIX)}
 
 
 @router.put("")
@@ -94,7 +105,7 @@ def set_preferences(body: dict[str, Any], tenant: Tenant, prefs: Prefs) -> dict[
     Partial: keys not present in ``body`` are left unchanged (use DELETE to remove one).
     Enforces reserved-key, size, key-count and nesting limits (#1214)."""
     _validate_preferences_update(body)
-    subject = actor_identity(tenant)
+    subject = preference_subject(tenant)
     existing = prefs.get_all(tenant.tenant_id, subject)
     new_key_count = sum(1 for key in body if key not in existing)
     if len(existing) + new_key_count > _MAX_TOTAL_KEYS:
@@ -109,5 +120,5 @@ def set_preferences(body: dict[str, Any], tenant: Tenant, prefs: Prefs) -> dict[
 @router.delete("/{key}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_preference(key: str, tenant: Tenant, prefs: Prefs) -> Response:
     """Remove one preference (idempotent)."""
-    prefs.delete(tenant.tenant_id, actor_identity(tenant), key)
+    prefs.delete(tenant.tenant_id, preference_subject(tenant), key)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

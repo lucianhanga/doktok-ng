@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
+import { revokeAdminUserSessions } from "./accountApi";
+import { ChangePasswordModal } from "./ChangePasswordModal";
+import { RevokeSessionsDialog } from "./RevokeSessionsDialog";
 import {
   type AdminContext,
   type AdminIssuedInvitation,
@@ -229,9 +232,14 @@ function ResetPasswordDialog({
 /** Tenant/member administration (#559, #557), Model A: the caller's tenant is the page context;
  * members and API tokens are nested inside it. Tenant provisioning is console work (#700), so
  * there is no instance-level section here. */
+type AdminUserRow = AdminUser & {
+  created_at?: string | null;
+  last_active?: string | null;
+};
+
 export function AdminPanel() {
   const [ctx, setCtx] = useState<AdminContext | null>(null);
-  const [users, setUsers] = useState<AdminUser[] | null>(null);
+  const [users, setUsers] = useState<AdminUserRow[] | null>(null);
   const [tokens, setTokens] = useState<AdminTokenView[] | null>(null);
   const [membersErr, setMembersErr] = useState<string | null>(null);
   const [tokensErr, setTokensErr] = useState<string | null>(null);
@@ -244,6 +252,10 @@ export function AdminPanel() {
     onConfirm: () => void;
   } | null>(null);
   const [resetFor, setResetFor] = useState<AdminUser | null>(null);
+  const [revokeSessionsFor, setRevokeSessionsFor] = useState<AdminUserRow | null>(null);
+  const [revokeSessionsErr, setRevokeSessionsErr] = useState<string | null>(null);
+  const [changePwOpen, setChangePwOpen] = useState(false);
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
   const [historyFor, setHistoryFor] = useState<AdminUser | null>(null);
 
   // Invite panel
@@ -383,6 +395,23 @@ export function AdminPanel() {
       "could not reset password",
     );
 
+  const doRevokeSessions = (u: AdminUserRow, alsoRevokeTokens: boolean) =>
+    run(
+      async () => {
+        setRevokeSessionsErr(null);
+        await revokeAdminUserSessions(u.id, { revokeApiTokens: alsoRevokeTokens });
+        setRevokeSessionsFor(null);
+        setAccountNotice(
+          `Sessions revoked for ${u.email}${
+            alsoRevokeTokens ? " (user API tokens also revoked)" : ""
+          }.`,
+        );
+        if (alsoRevokeTokens) fetchAdminTokens().then(setTokens).catch(() => {});
+      },
+      setRevokeSessionsErr,
+      "could not revoke sessions",
+    );
+
   const issueToken = () =>
     run(
       async () => {
@@ -435,9 +464,19 @@ export function AdminPanel() {
             </div>
           )}
         </div>
-        <button type="button" className="link-button" onClick={loadAll} disabled={busy}>
-          Refresh
-        </button>
+        <div className="account-header-actions">
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => setChangePwOpen(true)}
+            disabled={busy}
+          >
+            Change password
+          </button>
+          <button type="button" className="link-button" onClick={loadAll} disabled={busy}>
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Members ------------------------------------------------------------------------------- */}
@@ -541,6 +580,11 @@ export function AdminPanel() {
           {membersErr} <button type="button" className="link-button" onClick={loadAll}>Retry</button>
         </p>
       )}
+      {accountNotice && (
+        <p className="status-success" role="status">
+          {accountNotice}
+        </p>
+      )}
       {users === null ? (
         <p className="muted">Loading members…</p>
       ) : users.length === 0 ? (
@@ -563,8 +607,17 @@ export function AdminPanel() {
               {users.map((u) => (
                 <tr key={u.id} data-status={u.status} className={isSelf(u) ? "admin-row-self" : undefined}>
                   <td>
-                    {u.email}
-                    {isSelf(u) && <span className="muted"> (you)</span>}
+                    <div>
+                      {u.email}
+                      {isSelf(u) && <span className="muted"> (you)</span>}
+                    </div>
+                    <div className="account-user-meta muted">
+                      Last active:{" "}
+                      {u.last_active ? new Date(u.last_active).toLocaleString() : "never"}
+                      {u.created_at
+                        ? ` · Joined ${new Date(u.created_at).toLocaleDateString()}`
+                        : ""}
+                    </div>
                   </td>
                   <td>
                     <select
@@ -591,6 +644,18 @@ export function AdminPanel() {
                       disabled={busy}
                     >
                       Reset password
+                    </button>
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => {
+                        setAccountNotice(null);
+                        setRevokeSessionsErr(null);
+                        setRevokeSessionsFor(u);
+                      }}
+                      disabled={busy}
+                    >
+                      Revoke sessions
                     </button>
                     <button
                       type="button"
@@ -735,6 +800,19 @@ export function AdminPanel() {
           onCancel={() => setConfirm(null)}
         />
       )}
+      {revokeSessionsFor && (
+        <RevokeSessionsDialog
+          userEmail={revokeSessionsFor.email}
+          busy={busy}
+          error={revokeSessionsErr}
+          onCancel={() => {
+            setRevokeSessionsErr(null);
+            setRevokeSessionsFor(null);
+          }}
+          onConfirm={(alsoTokens) => doRevokeSessions(revokeSessionsFor, alsoTokens)}
+        />
+      )}
+      {changePwOpen && <ChangePasswordModal onClose={() => setChangePwOpen(false)} />}
     </section>
   );
 }

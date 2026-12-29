@@ -40,6 +40,7 @@ from doktok_api.dependencies import (
     get_audit_repository,
     get_tenant_registry,
 )
+from doktok_api.ratelimit import RateLimiter
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -383,6 +384,125 @@ def accept_invite(body: AcceptInviteRequest, registry: Registry, audit: Audit) -
     activated = registry.get_user(inv.tenant_id, inv.user_id)
     assert activated is not None
     return _public_user(activated)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+
+
+class ChangePasswordResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user: PublicUser
+
+
+_CHANGE_PW_USER_PER_MIN = 10
+_CHANGE_PW_IP_PER_MIN = 20
+
+
+def _throttle_change_password(request: Request, user_id: str) -> None:
+    """Bound online brute-force of current_password from a hijacked session (#1204).
+
+    Token-bucket limiters live on ``app.state`` (lazy-init so unit tests need no main.py setup)
+    and run BEFORE any memory-hard scrypt verification. Failures and successes both count.
+    """
+    limiters = (
+        ("change_pw_user_limiter", _CHANGE_PW_USER_PER_MIN, f"user:{user_id}"),
+        ("change_pw_ip_limiter", _CHANGE_PW_IP_PER_MIN, f"ip:{_client_ip(request)}"),
+    )
+    for attr, per_min, key in limiters:
+        limiter = getattr(request.app.state, attr, None)
+        if limiter is None:
+            limiter = RateLimiter(per_min)
+            setattr(request.app.state, attr, limiter)
+        allowed, retry_after = limiter.allow(key)
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="too many password change attempts; please wait and try again",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+
+@router.post("/change-password", response_model=ChangePasswordResponse)
+def change_password(
+    request: Request,
+    body: ChangePasswordRequest,
+    caller: AuthenticatedUser,
+    registry: Registry,
+    audit: Audit,
+) -> ChangePasswordResponse:
+    """Change the authenticated user's own password and keep THIS session signed in (#1204).
+
+    Verifies ``current_password`` against the stored scrypt digest (400 on mismatch so the SPA's
+    global 401 handler never logs the caller out), applies the same length policy as admin resets,
+    and bumps ``token_version`` via ``set_user_password`` so all OTHER sessions are revoked. The
+    fresh JWT minted at the new ``token_version`` is returned to the current session.
+    """
+    secret = _require_login_secret(request)
+    assert caller.user_id is not None  # guaranteed by require_user
+    user = registry.get_user(caller.tenant_id, caller.user_id)
+    if user is None or user.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="user is not active",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        validate_password(body.new_password)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    _throttle_change_password(request, user.id)
+    full = registry.get_user_by_email(caller.tenant_id, user.email)
+    stored = full.password_hash if full else None
+    semaphore = getattr(request.app.state, "login_verify_semaphore", None)
+    acquired = False
+    if semaphore is not None:
+        if not semaphore.acquire(blocking=False):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="password verification is busy; please retry shortly",
+                headers={"Retry-After": "1"},
+            )
+        acquired = True
+    try:
+        password_ok = verify_password(body.current_password, stored)
+    finally:
+        if acquired and semaphore is not None:
+            semaphore.release()
+    if not password_ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="current password is incorrect",
+        )
+    registry.set_user_password(caller.tenant_id, user.id, hash_password(body.new_password))
+    version = session_token_version(registry, user.tenant_id, user.id)
+    settings = request.app.state.settings
+    ttl = settings.auth_access_ttl_seconds
+    token = issue_access_token(
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        secret=secret,
+        ttl_seconds=ttl,
+        token_version=version,
+    )
+    record_activity(
+        audit,
+        user.tenant_id,
+        AuditEventType.USER_PASSWORD_CHANGED,
+        actor=user.id,
+        actor_kind="user",
+        record_kind="user",
+        record_id=user.id,
+        description="Own password changed",
+        details={"user_id": user.id},
+    )
+    updated = registry.get_user(user.tenant_id, user.id) or user
+    return ChangePasswordResponse(access_token=token, expires_in=ttl, user=_public_user(updated))
 
 
 @router.get("/me", response_model=PublicUser)

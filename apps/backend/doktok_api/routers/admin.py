@@ -76,15 +76,19 @@ class AdminUserView(BaseModel):
     display_name: str = ""
     role: str
     status: str
+    created_at: datetime | None = None
+    last_active: datetime | None = None
 
 
-def _user_view(user: User) -> AdminUserView:
+def _user_view(user: User, last_active: datetime | None = None) -> AdminUserView:
     return AdminUserView(
         id=user.id,
         email=user.email,
         display_name=user.display_name,
         role=user.role,
         status=user.status,
+        created_at=user.created_at,
+        last_active=last_active,
     )
 
 
@@ -226,7 +230,8 @@ def create_tenant(
 
 @router.get("/users", response_model=list[AdminUserView])
 def list_users(caller: AdminUser, registry: Registry) -> list[AdminUserView]:
-    return [_user_view(u) for u in registry.list_users(caller.tenant_id)]
+    last_active = registry.last_active_by_user(caller.tenant_id)
+    return [_user_view(u, last_active.get(u.id)) for u in registry.list_users(caller.tenant_id)]
 
 
 @router.post("/users", response_model=AdminUserView, status_code=status.HTTP_201_CREATED)
@@ -331,6 +336,60 @@ def set_user_password(
         record_id=user_id,
         description=f'Password reset for "{user.email}"',
         details={"user_id": user_id},
+    )
+
+
+class RevokeSessionsRequest(BaseModel):
+    revoke_api_tokens: bool = False
+
+
+class RevokeSessionsResponse(BaseModel):
+    user_id: str
+    token_version: int
+    revoked_api_tokens: int
+
+
+@router.post("/users/{user_id}/revoke-sessions", response_model=RevokeSessionsResponse)
+def revoke_user_sessions(
+    user_id: str,
+    caller: AdminUser,
+    registry: Registry,
+    audit: Audit,
+    body: RevokeSessionsRequest | None = None,
+) -> RevokeSessionsResponse:
+    """Revoke session JWTs via token_version bump without changing password (#1204).
+
+    Invitations are left intact. User-owned API tokens are revoked only when
+    ``revoke_api_tokens`` is explicitly true (default false), since ``api_tokens``
+    carries per-token ``user_id`` ownership.
+    """
+    user = registry.get_user(caller.tenant_id, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no such user")
+    version = registry.bump_token_version(caller.tenant_id, user_id)
+    revoked_tokens = 0
+    if body is not None and body.revoke_api_tokens:
+        for t in registry.list_api_tokens(caller.tenant_id):
+            if t.user_id == user_id and t.revoked_at is None:
+                registry.revoke_api_token(caller.tenant_id, t.id)
+                revoked_tokens += 1
+    record_activity(
+        audit,
+        caller.tenant_id,
+        AuditEventType.USER_SESSIONS_REVOKED,
+        actor=actor_identity(caller),
+        actor_kind="user",
+        record_kind="user",
+        record_id=user_id,
+        description=f'Sessions revoked for "{user.email}"',
+        details={
+            "user_id": user_id,
+            "token_version": version,
+            "revoked_api_tokens": revoked_tokens,
+        },
+    )
+    return RevokeSessionsResponse(
+        user_id=user_id, token_version=version, revoked_api_tokens=revoked_tokens
     )
 
 

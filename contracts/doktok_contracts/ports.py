@@ -994,13 +994,28 @@ class TenantRegistry(Protocol):
         """The user with ``email`` in ``tenant_id``, INCLUDING ``password_hash`` (login, #555).
 
         Distinct from ``get_user``: this is the only method that returns the credential digest, and
-        only the login flow calls it. Returns ``None`` when no such user exists. Email match is
-        case-insensitive (addresses are stored lowercased).
+        only credential-verification flows (login, self-service password change) call it. Returns
+        ``None`` when no such user exists. Email match is case-insensitive (addresses are stored
+        lowercased).
         """
         ...
 
     def set_user_password(self, tenant_id: str, user_id: str, password_hash: str) -> None:
-        """Set (or replace) a user's password digest (a scrypt digest, #555)."""
+        """Set (or replace) a user's password digest (scrypt, #555), bumping token_version."""
+        ...
+
+    def bump_token_version(self, tenant_id: str, user_id: str) -> int:
+        """Increment and return a user's session ``token_version`` without touching their password.
+
+        Invalidates all session JWTs minted at an earlier version (#1204 revoke-sessions).
+        """
+        ...
+
+    def last_active_by_user(self, tenant_id: str) -> dict[str, datetime]:
+        """Map of user id -> last activity timestamp for a tenant, computed in one GROUP BY query.
+
+        Used by admin member listings (#1204) to avoid an N+1 activity query per user.
+        """
         ...
 
     def set_user_role(self, tenant_id: str, user_id: str, role: str) -> None:

@@ -5710,12 +5710,17 @@ class PostgresTenantRegistry:
             row = cur.execute(
                 "UPDATE api_tokens SET last_used_at=now() "
                 "WHERE token_sha256=%s AND revoked_at IS NULL "
-                "RETURNING tenant_id, user_id, role",
+                "RETURNING id, tenant_id, user_id, role",
                 (token_sha256,),
             ).fetchone()
         if row is None:
             return None
-        return TokenResolution(tenant_id=row["tenant_id"], user_id=row["user_id"], role=row["role"])
+        return TokenResolution(
+            tenant_id=row["tenant_id"],
+            user_id=row["user_id"],
+            role=row["role"],
+            token_id=row["id"],
+        )
 
     def create_tenant(self, tenant: Tenant) -> None:
         with self._db.connection() as conn:
@@ -5811,6 +5816,31 @@ class PostgresTenantRegistry:
             "), updated_at = now()",
             (tenant_id, self._session_token_subject(user_id), self._SESSION_TOKEN_KEY),
         )
+
+    def bump_token_version(self, tenant_id: str, user_id: str) -> int:
+        """Increment the user's session token_version without changing their password (#1204)."""
+        with self._db.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO user_preferences (tenant_id, subject, key, value, updated_at) "
+                "VALUES (%s, %s, %s, jsonb_build_object('version', 1), now()) "
+                "ON CONFLICT (tenant_id, subject, key) DO UPDATE "
+                "SET value = jsonb_build_object("
+                "'version', COALESCE((user_preferences.value->>'version')::int, 0) + 1"
+                "), updated_at = now() "
+                "RETURNING (value->>'version')::int AS version",
+                (tenant_id, self._session_token_subject(user_id), self._SESSION_TOKEN_KEY),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def last_active_by_user(self, tenant_id: str) -> dict[str, datetime]:
+        """One GROUP BY query over document_activity: actor (user id) -> latest occurred_at."""
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                "SELECT actor, MAX(occurred_at) FROM document_activity "
+                "WHERE tenant_id=%s GROUP BY actor",
+                (tenant_id,),
+            ).fetchall()
+        return {str(r[0]): r[1] for r in rows}
 
     def get_token_version(self, tenant_id: str, user_id: str) -> int:
         """Current session token version for JWT revocation on password change (#1137)."""

@@ -5,6 +5,8 @@
 // NOT use localStorage (persists across restarts) or cookies (would force CSRF handling onto a
 // deliberately header-bearer, allow_credentials=false API).
 
+import { clearComposerDrafts } from "./userScope";
+
 export interface SessionUser {
   id: string;
   email: string;
@@ -32,6 +34,9 @@ export function loadSession(): void {
 }
 
 export function setSession(accessToken: string, sessionUser: SessionUser): void {
+  if (user !== null && (user.id !== sessionUser.id || user.tenant_id !== sessionUser.tenant_id)) {
+    clearComposerDrafts();
+  }
   token = accessToken;
   user = sessionUser;
   try {
@@ -43,6 +48,7 @@ export function setSession(accessToken: string, sessionUser: SessionUser): void 
 }
 
 export function clearSession(): void {
+  clearComposerDrafts();
   token = null;
   user = null;
   try {

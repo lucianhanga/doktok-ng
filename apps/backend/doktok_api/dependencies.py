@@ -150,6 +150,8 @@ def require_tenant(
         user_id=resolution.user_id,
         platform_admin=platform_admin,
         token_role=resolution.role,
+        token_id=resolution.token_id,
+        via=resolution.via,
     )
 
 

@@ -80,9 +80,10 @@ def format_context(hits: Sequence[SearchHit], max_chars: int = _MAX_EXCERPT_CHAR
     for i, hit in enumerate(hits, start=1):
         source = hit.original_filename or hit.title or hit.document_id[:8] or "graph provenance"
         page = f", p.{hit.page_start}" if hit.page_start else ""
+        doc_date = f", document date {hit.document_date}" if hit.document_date else ""
         body = (hit.text or hit.snippet)[:max_chars]
         body = _CITATION_RE.sub(r"(\1)", body)
-        parts.append(f"[{i}] ({source}{page}): {body}")
+        parts.append(f"[{i}] ({source}{page}{doc_date}): {body}")
     return "\n\n".join(parts)
 
 
@@ -274,8 +275,14 @@ def merge_candidate_hits(
     groups: Sequence[Sequence[SearchHit]],
     weights: Sequence[float] | None = None,
     cap: int = 48,
+    *,
+    per_doc: int = 2,
 ) -> list[SearchHit]:
-    """RRF-fuse candidate groups by ``chunk_id`` preserving best known vector/text scores."""
+    """RRF-fuse candidate groups by ``chunk_id`` with per-document round-robin diversification.
+
+    First chunks of distinct documents are preferred before second chunks; remaining slots are
+    backfilled in fused rank order when fewer distinct documents are available.
+    """
     w = list(weights) if weights is not None else [1.0] * len(groups)
     scores: dict[str, float] = {}
     reps: dict[str, SearchHit] = {}
@@ -289,12 +296,42 @@ def merge_candidate_hits(
             else:
                 vec = prev.vector_score if prev.vector_score is not None else hit.vector_score
                 txt = prev.text_score if prev.text_score is not None else hit.text_score
+                doc_date = prev.document_date or hit.document_date
                 reps[hit.chunk_id] = prev.model_copy(
-                    update={"vector_score": vec, "text_score": txt}
+                    update={"vector_score": vec, "text_score": txt, "document_date": doc_date}
                 )
     out = [h.model_copy(update={"score": scores[h.chunk_id]}) for h in reps.values()]
     out.sort(key=lambda h: h.score, reverse=True)
-    return out[:cap]
+    if per_doc <= 0 or cap <= 0:
+        return out[: max(0, cap)]
+    return diversify_hits_by_doc(out, cap, per_doc=per_doc)
+
+
+def diversify_hits_by_doc(
+    hits: Sequence[SearchHit], limit: int, *, per_doc: int = 2
+) -> list[SearchHit]:
+    """Order ``hits`` with round-robin passes per document up to ``per_doc`` then backfill."""
+    if limit <= 0:
+        return []
+    chosen: list[SearchHit] = []
+    used: set[str] = set()
+    counts: dict[str, int] = {}
+    for cap_for_pass in range(1, max(1, per_doc) + 1):
+        for h in hits:
+            if len(chosen) >= limit:
+                return chosen
+            if h.chunk_id in used or counts.get(h.document_id, 0) >= cap_for_pass:
+                continue
+            counts[h.document_id] = counts.get(h.document_id, 0) + 1
+            used.add(h.chunk_id)
+            chosen.append(h)
+    for h in hits:
+        if len(chosen) >= limit:
+            break
+        if h.chunk_id not in used:
+            used.add(h.chunk_id)
+            chosen.append(h)
+    return chosen
 
 
 def get_usage(provider: object) -> LlmUsage | None:

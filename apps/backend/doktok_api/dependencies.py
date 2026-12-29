@@ -22,6 +22,7 @@ from doktok_contracts.ports import (
     ChatModelProvider,
     ChatThreadRepository,
     ChunkRepository,
+    DocumentFavoriteRepository,
     DocumentNoteRepository,
     DocumentRepository,
     EmbeddingProjectionRepository,
@@ -336,6 +337,33 @@ def memory_principal(tenant: TenantContext) -> str:
     if tenant.token_id and tenant.via != "static":
         return f"token:{tenant.token_id}"
     return tenant.tenant_id
+
+
+def get_document_favorite_repository(request: Request) -> DocumentFavoriteRepository:
+    registry = request.app.state.registry
+    if registry.is_registered(DocumentFavoriteRepository):
+        return cast(DocumentFavoriteRepository, registry.resolve(DocumentFavoriteRepository))
+
+    from doktok_core.documents.favorites_inmemory import InMemoryDocumentFavoriteRepository
+    from doktok_core.documents.inmemory import InMemoryDocumentRepository
+
+    doc_repo = (
+        registry.resolve(DocumentRepository) if registry.is_registered(DocumentRepository) else None
+    )
+    if isinstance(doc_repo, InMemoryDocumentRepository):
+        mem_repo = InMemoryDocumentFavoriteRepository()
+        registry.register(DocumentFavoriteRepository, mem_repo)
+        return mem_repo
+
+    from doktok_storage_postgres import PostgresDocumentFavoriteRepository
+    from doktok_storage_postgres.repositories import PostgresDocumentRepository
+
+    # Reuse the document repository's Database pool when Postgres-backed so a custom injected
+    # repository (custom DSN in tests or multi-pool setups) never opens a mismatched second pool.
+    db = doc_repo.db if isinstance(doc_repo, PostgresDocumentRepository) else _get_database(request)
+    repository = PostgresDocumentFavoriteRepository(db)
+    registry.register(DocumentFavoriteRepository, repository)
+    return repository
 
 
 def get_search_history_repository(request: Request) -> PostgresSearchHistoryRepository:

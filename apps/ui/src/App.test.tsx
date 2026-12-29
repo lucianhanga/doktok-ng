@@ -108,10 +108,7 @@ test("Documents deep links resolve the tab and pass mode without remounting the 
   const panel = await screen.findByRole("region", { name: "Documents" });
   expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
   expect(panel).toHaveAttribute("data-mode", "simple");
-  expect(screen.getByRole("button", { name: "Thumbnails" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  expect(screen.getByRole("tab", { name: "Tiles" })).toHaveAttribute("aria-selected", "true");
   fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
   expect(screen.getByRole("checkbox", { name: "Failed" })).toBeChecked();
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -135,9 +132,15 @@ test("Back and Forward restore committed Documents ordering without URL write-ba
   window.history.replaceState(null, "", "#/documents?order=title-asc");
   const replace = vi.spyOn(window.history, "replaceState");
   render(<App />);
-  expect(await screen.findByLabelText("Sort by")).toHaveValue("title-asc");
 
-  fireEvent.change(screen.getByLabelText("Sort by"), { target: { value: "category-desc" } });
+  const openSortAndPick = async (labelRe: RegExp) => {
+    fireEvent.click(await screen.findByRole("button", { name: "Sort by" }));
+    const dialog = screen.getByRole("dialog", { name: "Sort documents" });
+    fireEvent.click(within(dialog).getByRole("button", { name: labelRe }));
+  };
+  expect(await screen.findByRole("button", { name: "Sort by" })).toHaveTextContent("Title A–Z");
+
+  await openSortAndPick(/Category Z–A/);
   await waitFor(() =>
     expect(new URLSearchParams(window.location.hash.split("?")[1]).get("order")).toBe("category-desc"),
   );
@@ -145,18 +148,18 @@ test("Back and Forward restore committed Documents ordering without URL write-ba
   fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
   await waitFor(() => expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true"));
   window.location.hash = "#/documents?order=oldest";
-  expect(await screen.findByLabelText("Sort by")).toHaveValue("oldest");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Sort by" })).toHaveTextContent("Oldest imported"));
 
   window.history.back();
   await waitFor(() => expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true"));
   window.history.back();
-  expect(await screen.findByLabelText("Sort by")).toHaveValue("category-desc");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Sort by" })).toHaveTextContent("Category Z–A"));
   expect(replace).toHaveBeenCalledTimes(committedWrites);
 
   window.history.forward();
   await waitFor(() => expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true"));
   window.history.forward();
-  expect(await screen.findByLabelText("Sort by")).toHaveValue("oldest");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Sort by" })).toHaveTextContent("Oldest imported"));
   expect(replace).toHaveBeenCalledTimes(committedWrites);
 });
 

@@ -34,6 +34,9 @@ type DocumentsFilterControlsProps = {
   onClearAll: () => void;
   count: (draft: DocumentsUiPrefs, signal: AbortSignal) => Promise<number>;
   actions?: ReactNode;
+  /** Simple mode: show inline search input next to Filters even on phone viewports (#1317). */
+  inlineSearchOnMobile?: boolean;
+  belowControls?: ReactNode;
 };
 
 function useMobileFilters(): boolean {
@@ -308,6 +311,8 @@ export function DocumentsFilterControls({
   onClearAll,
   count,
   actions,
+  inlineSearchOnMobile = false,
+  belowControls,
 }: DocumentsFilterControlsProps) {
   const mobile = useMobileFilters();
   const [desktopOpen, setDesktopOpen] = useState(false);
@@ -652,7 +657,7 @@ export function DocumentsFilterControls({
 
   return (
     <div className="docs-filter-controls" aria-busy={loading}>
-      {!mobile && (
+      {(inlineSearchOnMobile || !mobile) && (
         <QueryInput
           value={prefs.query}
           tokens={legacyTokens}
@@ -739,6 +744,8 @@ export function DocumentsFilterControls({
         </div>
       )}
 
+      {belowControls && <div className="docs-below-controls">{belowControls}</div>}
+
       {mobile && (
         <dialog
           ref={dialogRef}
@@ -757,7 +764,8 @@ export function DocumentsFilterControls({
                 <button type="button" aria-label="Close filters" onClick={closeMobile}>×</button>
               </header>
               <div className="docs-filter-dialog-body">
-                <QueryInput
+                {!inlineSearchOnMobile && (
+                  <QueryInput
                   value={draft.query}
                   tokens={draft.tokens ?? EMPTY_TOKENS}
                   immediate
@@ -765,6 +773,7 @@ export function DocumentsFilterControls({
                   onSelectToken={selectToken}
                   onRemoveToken={removeToken}
                 />
+                )}
                 {fields}
               </div>
               <footer className="docs-filter-dialog-actions">

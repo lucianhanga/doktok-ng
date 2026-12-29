@@ -22,6 +22,7 @@ from doktok_contracts.ports import (
     AuditLogRepository,
     CategoryRepository,
     ChunkRepository,
+    DocumentFavoriteRepository,
     DocumentNoteRepository,
     DocumentRepository,
     EntityRepository,
@@ -87,6 +88,7 @@ from doktok_api.dependencies import (
     get_audit_repository,
     get_category_repository,
     get_chunk_repository,
+    get_document_favorite_repository,
     get_document_note_repository,
     get_document_repository,
     get_embedding_provider,
@@ -97,6 +99,7 @@ from doktok_api.dependencies import (
     get_record_repository,
     get_tag_repository,
     get_tenant_registry,
+    memory_principal,
     resolve_caller_role,
 )
 from doktok_api.document_activity import (
@@ -113,6 +116,7 @@ router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
 Repo = Annotated[DocumentRepository, Depends(get_document_repository)]
 Notes = Annotated[DocumentNoteRepository, Depends(get_document_note_repository)]
 TagRepo = Annotated[TagRepository, Depends(get_tag_repository)]
+FavRepo = Annotated[DocumentFavoriteRepository, Depends(get_document_favorite_repository)]
 Entities = Annotated[EntityRepository, Depends(get_entity_repository)]
 Chunks = Annotated[ChunkRepository, Depends(get_chunk_repository)]
 Features = Annotated[FeatureRepository, Depends(get_feature_repository)]
@@ -245,6 +249,7 @@ def list_documents(
     chunks: Chunks,
     categories: Categories,
     tag_repo: TagRepo,
+    fav_repo: FavRepo,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: Annotated[str | None, Query(max_length=512)] = None,
     q: Annotated[str | None, Query(max_length=500)] = None,
@@ -323,6 +328,11 @@ def list_documents(
         stats=doc_stats,
         # Per-document tags for the list/cards chips (#549): one batched query over the page.
         tags=tag_repo.tags_for_documents(tenant.tenant_id, doc_ids),
+        favorites=sorted(
+            fav_repo.favorite_ids_for_documents(tenant.tenant_id, memory_principal(tenant), doc_ids)
+        )
+        if doc_ids
+        else [],
     )
 
 
@@ -1538,6 +1548,23 @@ def unassign_document_tag(
         details={"tag_id": tag_id, "tag_name": tag.name},
     )
     return Response(status_code=204)
+
+
+class BulkFavoriteUpdate(BaseModel):
+    """Per-user bulk set/unset favorite flag over up to 500 documents (#1317)."""
+
+    document_ids: list[str] = Field(min_length=1, max_length=500)
+    favorite: bool
+
+
+@router.post("/favorites:bulk")
+def bulk_update_document_favorites(
+    payload: BulkFavoriteUpdate, tenant: Tenant, fav_repo: FavRepo
+) -> dict[str, int]:
+    updated = fav_repo.set_favorites(
+        tenant.tenant_id, memory_principal(tenant), payload.document_ids, payload.favorite
+    )
+    return {"updated": updated}
 
 
 class BulkTagUpdate(BaseModel):

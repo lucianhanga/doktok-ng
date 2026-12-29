@@ -131,6 +131,7 @@ export default function App() {
   const [kgWindow, setKgWindow] = useState<boolean>(isKgWindowHash);
   // Simple/advanced UI detail level (#848): persisted, simple is the default.
   const [uiMode, setUiMode] = useState<UiMode>(loadUiMode);
+  const [ovAdvStickySlot, setOvAdvStickySlot] = useState<HTMLDivElement | null>(null);
   const [openDoc, setOpenDoc] = useState<string | null>(null);
   const [pendingSearchAst, setPendingSearchAst] = useState<SearchGroup | null>(null);
   const [searchAstNonce, setSearchAstNonce] = useState(0);
@@ -331,6 +332,7 @@ export default function App() {
               <OverviewPanel
                 mode={uiMode}
                 active={view === "overview"}
+                stickySlotEl={ovAdvStickySlot}
                 onOpenDocument={setOpenDoc}
                 onOpenChat={() => {
                   changeUiMode("simple");
@@ -416,6 +418,9 @@ export default function App() {
           </div>
         </div>
       </main>
+      {view === "overview" && uiMode === "advanced" && !openDoc && (
+        <div className="ov-adv-sticky-slot" ref={setOvAdvStickySlot} />
+      )}
 
       <StatusBar compact={isPhone} />
       {isPhone && view === "graph" && openDoc === null ? (

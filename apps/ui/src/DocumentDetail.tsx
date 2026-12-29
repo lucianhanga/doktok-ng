@@ -7,7 +7,6 @@ import {
   createTag,
   deleteDocumentNote,
   documentFileUrl,
-  documentPageImageUrl,
   documentThumbnailUrl,
   fetchDocumentContent,
   fetchDocumentDetail,
@@ -50,6 +49,13 @@ import { DocumentPreviewModal, hasNormalizedPdf } from "./DocumentPreviewModal";
 import { useBackLayer } from "./backLayers";
 import { OcrBoxOverlay } from "./OcrBoxOverlay";
 import { useMediaQuery } from "./hooks";
+import {
+  InspectorResizeHandle,
+  LaptopContinuousPages,
+  clampInspectorWidth,
+  readInspectorWidth,
+  saveInspectorWidth,
+} from "./LaptopDocViewer";
 import type { UiMode } from "./mode";
 import { entityTypeMeta } from "./entityTypes";
 import { currentUser } from "./session";
@@ -959,6 +965,13 @@ export function DocumentDetail({
   const [inlinePage, setInlinePage] = useState(1);
   const [inlineBoxes, setInlineBoxes] = useState(false);
   const [inlineImgFailed, setInlineImgFailed] = useState(false);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => readInspectorWidth());
+  const laptopPageEls = useRef<Map<number, HTMLDivElement>>(new Map());
+  const updateInspectorWidth = useCallback((next: number) => {
+    const clamped = clampInspectorWidth(next);
+    setInspectorWidth(clamped);
+    saveInspectorWidth(clamped);
+  }, []);
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [infoAcc, setInfoAcc] = useState({ sim: false, pipeline: false });
   const [moreOpen, setMoreOpen] = useState(false);
@@ -1942,6 +1955,15 @@ export function DocumentDetail({
     );
   }
 
+  function goToLaptopPage(page: number) {
+    const clamped = Math.min(inlinePageCount, Math.max(1, page));
+    setInlinePage(clamped);
+    const el = laptopPageEls.current.get(clamped);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
   function renderPhonePreviewStrip() {
     return (
       <div className="dv-prev-strip">
@@ -2566,38 +2588,63 @@ export function DocumentDetail({
       )}
 
       {data && doc && !isPhone && (
-        <div className="dv-c-laptop">
-          <nav className="dv-c-rail" aria-label="Page thumbnails">
-            <div className="dv-rail-caption muted">Pages</div>
-            {Array.from({ length: inlinePageCount }, (_, i) => i + 1).map((p) => (
-              <button
-                key={p}
-                type="button"
-                className={`dv-thumb-item${safeInlinePage === p ? " on" : ""}`}
-                aria-label={`Page ${p}`}
-                aria-current={safeInlinePage === p ? "page" : undefined}
-                onClick={() => setInlinePage(p)}
-              >
-                <span className="dv-thumb-box">
-                  <AuthImg
-                    lazy
-                    src={documentPageImageUrl(id, p, 72)}
-                    alt=""
-                    cacheKey={doc.ingested_at ?? ""}
-                  />
-                </span>
-                <span className="dv-thumb-num">{p}</span>
-              </button>
-            ))}
-          </nav>
-
+        <div
+          className="dv-c-laptop"
+          style={{ "--dv-insp-w": `${inspectorWidth}px` } as React.CSSProperties}
+        >
           <section className="dv-c-stage" aria-label="Page canvas">
             <div className="dv-c-canvas-bar">
-              <div className="dv-pager">{renderPagerButtons()}</div>
+              <div className="dv-pager">
+                <button
+                  type="button"
+                  className="dv-btn dv-btn-sm dv-pg-btn"
+                  aria-label="Previous page"
+                  disabled={safeInlinePage <= 1}
+                  onClick={() => goToLaptopPage(safeInlinePage - 1)}
+                >
+                  ‹
+                </button>
+                <span className="dv-page-label">{safeInlinePage} / {inlinePageCount}</span>
+                <button
+                  type="button"
+                  className="dv-btn dv-btn-sm dv-pg-btn"
+                  aria-label="Next page"
+                  disabled={safeInlinePage >= inlinePageCount}
+                  onClick={() => goToLaptopPage(safeInlinePage + 1)}
+                >
+                  ›
+                </button>
+                {inlinePageCount > 1 && (
+                  <select
+                    className="dv-jump-select"
+                    aria-label="Jump to page"
+                    value={safeInlinePage}
+                    onChange={(e) => goToLaptopPage(Number(e.target.value))}
+                  >
+                    {Array.from({ length: inlinePageCount }, (_, i) => i + 1).map((p) => (
+                      <option key={p} value={p}>Page {p}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
               <div className="dv-pv-ctrls">{renderPreviewControls()}</div>
             </div>
-            <div className="dv-c-canvas">{renderPageImage()}</div>
+            <LaptopContinuousPages
+              docId={id}
+              title={title}
+              pageCount={inlinePageCount}
+              layoutPages={layoutPages}
+              showBoxes={inlineBoxes}
+              activePage={safeInlinePage}
+              onActivePageChange={setInlinePage}
+              registerRef={(p, el) => {
+                if (el) laptopPageEls.current.set(p, el);
+                else laptopPageEls.current.delete(p);
+              }}
+            />
           </section>
+
+          <InspectorResizeHandle width={inspectorWidth} onChange={updateInspectorWidth} />
 
           <aside className="dv-c-insp" aria-label="Inspector">
             <div className="dv-c-insp-top">

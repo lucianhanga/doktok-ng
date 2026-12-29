@@ -52,7 +52,7 @@ import { currentUser } from "./session";
 import type { UiMode } from "./mode";
 import { loadJSON, saveJSON } from "./persist";
 import { TagChip } from "./TagsPanel";
-import { RowHoverActions, TileHoverActions } from "./TileHoverActions";
+import { PhoneExpandButton, RowHoverActions, TileHoverActions } from "./TileHoverActions";
 import { StatusMicroBadge } from "./StatusMicroBadge";
 import { ThumbTagStack } from "./ThumbTagStack";
 import { tagChipStyle, tagColor } from "./tagPalette";
@@ -909,6 +909,7 @@ function DocumentCard({
   onToggle,
   onOpen,
   onExpand,
+  isPhone = false,
   onReprocessFailed,
   onReprocessFeature,
   onReprocessFeatureGroup,
@@ -932,6 +933,7 @@ function DocumentCard({
   onToggle: (id: string, shiftKey: boolean) => void;
   onOpen?: (id: string) => void;
   onExpand?: (doc: DokDocument) => void;
+  isPhone?: boolean;
   onReprocessFailed?: (documentId: string, filename: string, sourceMissing?: boolean) => void;
   reprocessDisabled?: boolean;
   onReprocessFeature?: (documentId: string, feature: string, filename: string) => void;
@@ -1040,7 +1042,8 @@ function DocumentCard({
           onTagClick={onClickTag}
           docsTopOffset
         />
-        {onExpand && (
+        {onExpand && isPhone && <PhoneExpandButton title={title} onExpand={() => onExpand(doc)} />}
+        {onExpand && !isPhone && (
           <TileHoverActions
             title={title}
             onExpand={() => onExpand(doc)}
@@ -3196,6 +3199,7 @@ export function DocumentsPanel({
                         onToggle={toggle}
                         onOpen={onOpenDocument}
                         onExpand={expandDocument}
+                        isPhone={isPhone}
                         onReprocessFailed={reprocessFailedDocument}
                         reprocessDisabled={busy || !canReprocess}
                         onReprocessFeature={reprocessOne}

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 
-import { RowHoverActions, TileHoverActions } from "./TileHoverActions";
+import { PhoneExpandButton, RowHoverActions, TileHoverActions } from "./TileHoverActions";
 
 test("TileHoverActions fires expand and open callbacks without bubbling to card", () => {
   const onExpand = vi.fn();
@@ -27,6 +27,21 @@ test("TileHoverActions exposes caption pills and accessible labels", () => {
   expect(screen.getByText("Expand")).toBeInTheDocument();
   expect(screen.getByText("Open view")).toBeInTheDocument();
   expect(document.querySelector(".thumb-hover-layer")).not.toBeNull();
+});
+
+test("PhoneExpandButton fires only onExpand and never bubbles to tile", () => {
+  const onExpand = vi.fn();
+  const onCard = vi.fn();
+  render(
+    <div onClick={onCard}>
+      <PhoneExpandButton title="Phone Doc" onExpand={onExpand} />
+    </div>,
+  );
+  const btn = screen.getByRole("button", { name: "Expand preview of Phone Doc" });
+  expect(btn.className).toBe("phone-mini-expand");
+  fireEvent.click(btn);
+  expect(onExpand).toHaveBeenCalledTimes(1);
+  expect(onCard).not.toHaveBeenCalled();
 });
 
 test("RowHoverActions fires callbacks and never bubbles to row", () => {

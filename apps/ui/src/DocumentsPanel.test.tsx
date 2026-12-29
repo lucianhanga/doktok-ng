@@ -3126,6 +3126,31 @@ function stubPhoneViewport() {
   }));
 }
 
+test("Phone tiles (#1292 P2): single bottom-right ⤢ button opens preview modal, tile tap opens Document View, no laptop hover layer", async () => {
+  stubPhoneViewport();
+  const onOpen = vi.fn();
+  mockDocs([doc({ id: "a", original_filename: "phone.pdf", title: "Phone Doc" })]);
+  render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Thumbnails" }));
+
+  const card = await screen.findByRole("article", { name: "Phone Doc" });
+  expect(card.querySelector(".thumb-hover-layer")).toBeNull();
+  expect(card.querySelectorAll(".phone-mini-expand")).toHaveLength(1);
+
+  fireEvent.click(within(card).getByRole("button", { name: "Expand preview of Phone Doc" }));
+  const modal = await screen.findByRole("dialog", { name: "Mock document preview modal" });
+  expect(modal).toHaveAttribute("data-doc-id", "a");
+  expect(onOpen).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Close preview modal" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Mock document preview modal" })).not.toBeInTheDocument(),
+  );
+
+  fireEvent.click(within(card).getByRole("button", { name: "Open Phone Doc preview" }));
+  expect(onOpen).toHaveBeenCalledWith("a");
+});
+
 test("Phone thumbnails offer 1 per row and 2 per row choice and persist it (#1035)", async () => {
   stubPhoneViewport();
   mockDocs([

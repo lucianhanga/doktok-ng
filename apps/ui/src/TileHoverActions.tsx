@@ -51,6 +51,32 @@ export function TileHoverActions({
   );
 }
 
+/** Phone tile action (#1292, saved Option P2, 40px): a single frosted ⤢ mini button at bottom-right
+ * of the thumbnail. Tapping anywhere else on the tile still opens Document View; no long-press,
+ * no extra button inside the preview modal, Document View untouched. */
+export function PhoneExpandButton({
+  title,
+  onExpand,
+}: {
+  title: string;
+  onExpand: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="phone-mini-expand"
+      aria-label={`Expand preview of ${title}`}
+      title="Expand preview"
+      onClick={(e) => {
+        e.stopPropagation();
+        onExpand();
+      }}
+    >
+      <span aria-hidden="true">⤢</span>
+    </button>
+  );
+}
+
 /** List-row hover actions (#1292, saved listRowsToo=true): compact translucent buttons revealed
  * next to the document title on row hover or keyboard focus-within. */
 export function RowHoverActions({

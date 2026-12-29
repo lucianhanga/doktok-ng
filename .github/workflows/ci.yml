@@ -13,33 +13,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Detect whether the change touches anything other than documentation. Docs-only changes
-  # (docs/**, any *.md including top-level CHANGELOG.md, LICENSE) skip the heavy Python + Frontend
-  # jobs below; the secret scan still runs (docs can leak tokens in examples). Keeps docs PRs fast.
+  # Path scoping for PR checks (#1286): on pull_request, Python steps run only when Python/SQL/workflow
+  # paths changed, Frontend steps only when UI/TS paths changed, and pip-audit only on Python changes.
+  # Docs-only PRs skip both heavy suites. On push to main ALL steps always run (full safety net).
   #
-  # paths-filter ORs the patterns in a rule (a file matches the rule if ANY pattern matches), so the
-  # exclusion must be ONE negated brace pattern, not a list of `!`-lines (a `**` + `!...` list would
-  # always match via `**`). It must also be brace-expanded, not an extglob `!(a|b)`: `**` does not
-  # globstar inside `!(...)`, so `!(docs/**|**/*.md)` wrongly counted nested docs files as code.
-  # `**/*.md` needs a directory prefix, hence the extra top-level `*.md`.
+  # IMPORTANT: required status checks (branch protection + merge helpers expecting `success`) must
+  # NEVER be skipped at job level or via workflow `paths-ignore` — skipped checks block merges or
+  # report `skipped` instead of `success`. So jobs always run and heavy steps carry step-level `if:`.
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
     outputs:
-      code: ${{ steps.filter.outputs.code }}
+      python: ${{ steps.filter.outputs.python }}
+      frontend: ${{ steps.filter.outputs.frontend }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
         id: filter
         with:
           filters: |
-            code:
-              - '!{docs/**,**/*.md,*.md,LICENSE}'
+            python:
+              - '**/*.py'
+              - '**/*.sql'
+              - '**/pyproject.toml'
+              - 'uv.lock'
+              - '.python-version'
+              - 'scripts/**'
+              - '.github/workflows/ci.yml'
+            frontend:
+              - 'apps/ui/**'
+              - '**/package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - '**/tsconfig*.json'
+              - '.npmrc'
+              - '.github/workflows/ci.yml'
 
   python:
     name: Python checks
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -59,70 +71,91 @@ jobs:
       DOKTOK_DATABASE_URL: postgresql://doktok:doktok@localhost:5432/doktok
     steps:
       - uses: actions/checkout@v4
+      - name: Skip Python checks (no Python/SQL changes in PR)
+        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.python != 'true' }}
+        run: echo "Python checks skipped for this PR path set (still runs in full on push to main)."
       - name: Install system libraries (libmagic)
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         run: sudo apt-get update && sudo apt-get install -y libmagic1
       - name: Install uv
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - name: Set up Python
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         run: uv python install 3.12
       - name: Sync workspace
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         run: uv sync --all-packages
       - name: Ruff lint
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         run: uv run ruff check .
       - name: Ruff format check
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         run: uv run ruff format --check .
       - name: mypy
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         run: uv run mypy contracts core apps/backend apps/worker apps/mcp storage modalities
       - name: Pytest (includes Postgres integration)
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         run: uv run pytest
       - name: Import boundaries (import-linter)
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         run: uv run lint-imports
 
   frontend:
     name: Frontend checks
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Skip Frontend checks (no UI/TS changes in PR)
+        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.frontend != 'true' }}
+        run: echo "Frontend checks skipped for this PR path set (still runs in full on push to main)."
       - name: Install pnpm
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
         uses: pnpm/action-setup@v4
       - name: Set up Node
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - name: Install dependencies
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
         run: pnpm install --frozen-lockfile
       - name: Typecheck
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
         run: pnpm -r typecheck
       - name: Lint
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
         run: pnpm -r lint
       - name: Test
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
         run: pnpm -r test
       - name: Dependency audit (pnpm)
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
         continue-on-error: true # informational for now; tighten to a gate once the tree is clean
         run: pnpm audit --audit-level high
 
   security:
     name: Security scans
+    needs: changes
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
+        if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.python == 'true' }}
         uses: astral-sh/setup-uv@v5
-      # Gates on NEW secrets only. detect-secrets-hook used to fail whenever an
-      # allowlisted secret merely shifted lines (a comment added above it), which
-      # broke routine PRs; this compares secrets by content hash, ignoring line
-      # numbers. See scripts/detect_secrets_check.py.
+      # Gates on NEW secrets only. Runs on EVERY PR/push (including docs & UI-only PRs, ~20s).
       - name: Secret scan (detect-secrets)
         env:
           DETECT_SECRETS: uvx --from detect-secrets detect-secrets  # pragma: allowlist secret
         run: python3 scripts/detect_secrets_check.py
       - name: Dependency audit (pip-audit)
-        if: always() # run even if the secret scan fails so one scan never masks the other
+        # always() keeps secret-scan failure visible; skip dependency audit on UI/docs-only PRs.
+        if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.outputs.python == 'true') }}
         run: |
           # --no-emit-workspace/--no-hashes: pip-audit dry-run-installs the export and
           # cannot hash-install editable workspace members; audit third-party deps only.

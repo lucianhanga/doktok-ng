@@ -286,15 +286,8 @@ def _is_refusal(text: str) -> bool:
     return is_refusal_text(text)
 
 
-def _judge_prompt(
-    question: str,
-    draft: str,
-    citations: Sequence[Citation],
-    tool_facts: Sequence[str],
-    evidence: dict[int, str],
-) -> str:
-    cited_in_draft = {int(n) for n in _CITATION_RE.findall(draft)}
-    ordered = sorted(citations, key=lambda c: (0 if c.index in cited_in_draft else 1, c.index))
+def _judge_sources_text(citations: Sequence[Citation], evidence: dict[int, str]) -> str:
+    ordered = sorted(citations, key=lambda c: c.index)
     blocks: list[str] = []
     budget = 14_000
     for c in ordered:
@@ -307,6 +300,52 @@ def _judge_prompt(
         block = f"{label}: {text}"[: budget + 80]
         blocks.append(block)
         budget -= len(block)
+    return "\n".join(blocks)
+
+
+def _judge_evidence_corpus(
+    citations: Sequence[Citation],
+    tool_facts: Sequence[str],
+    evidence: dict[int, str],
+) -> str:
+    """Exact source/fact text shown to the judge (quote check must match this)."""
+    sources = _judge_sources_text(citations, evidence) or "(none)"
+    facts = "\n".join(f"- {s[:600]}" for s in tool_facts)[-4000:] or "(none)"
+    return sources + "\n" + facts
+
+
+def _normalize_for_quote(text: str) -> str:
+    cleaned = text
+    for ch in ("„", "“", "”", "«", "»", '"', "'"):
+        cleaned = cleaned.replace(ch, " ")
+    return " ".join(cleaned.split()).casefold()
+
+
+def _quote_supported(ev_quote: str, haystack: str) -> bool:
+    """True when every meaningful segment of a judge quote appears verbatim in haystack.
+
+    Ellipsis ('…' / '...') and surrounding quote characters are allowed because models naturally
+    quote non-adjacent fragments of a sentence (e.g. 'ab 14:20 … an 17:16').
+    """
+    norm_hay = _normalize_for_quote(haystack)
+    segments: list[str] = []
+    for seg in re.split(r"(?:…|\.\.\.)", ev_quote or ""):
+        s = _normalize_for_quote(seg).strip(" \t.,;:-–—()[]")
+        if len(s) >= 3:
+            segments.append(s)
+    return bool(segments) and all(s in norm_hay for s in segments)
+
+
+def _judge_prompt(
+    question: str,
+    draft: str,
+    citations: Sequence[Citation],
+    tool_facts: Sequence[str],
+    evidence: dict[int, str],
+) -> str:
+    cited_in_draft = {int(n) for n in _CITATION_RE.findall(draft)}
+    ordered = sorted(citations, key=lambda c: (0 if c.index in cited_in_draft else 1, c.index))
+    sources_block = _judge_sources_text(ordered, evidence)
     facts = "\n".join(f"- {s[:600]}" for s in tool_facts)[-4000:] or "(none)"
     return (
         "You are a strict factual reviewer of a draft answer. Verify: (a) claims are supported by "
@@ -316,9 +355,10 @@ def _judge_prompt(
         "correct person/contract). Do not require citations for personal preferences or general "
         "framing.\n"
         'Return ONLY JSON: {"verdict": "pass"|"revise", "grounded": true|false, "issues": "...", '
-        '"evidence_quote": "short verbatim quote with the main number"}\n\n'
+        '"evidence_quote": "short verbatim quote with the main number '
+        '(use … to join non-adjacent parts)"}\n\n'
         f"Question: {question}\n\nDraft answer:\n{draft}\n\n"
-        f"Sources:\n{chr(10).join(blocks) or '(none)'}\n\nExact tool facts:\n{facts}\n"
+        f"Sources:\n{sources_block or '(none)'}\n\nExact tool facts:\n{facts}\n"
     )
 
 
@@ -625,15 +665,22 @@ async def _drive(
                     body_only = _CITATION_RE.sub("", final_text)
                     if any(ch.isdigit() for ch in body_only):
                         ev_quote = str(obj.get("evidence_quote") or "").strip()
-                        blob = " ".join([*deps.evidence.values(), *deps.tool_facts])
-                        if not ev_quote or (
-                            " ".join(ev_quote.split()).casefold()
-                            not in " ".join(blob.split()).casefold()
-                        ):
-                            quote_ok = False
-                            if verdict == "pass":
-                                verdict = "revise"
-                                issues = issues or "Numeric claim lacks verbatim supporting quote"
+                        v_indices = {c.index for c in deps.gc.citations()}
+                        has_vc_now = any(
+                            int(n) in v_indices for n in _CITATION_RE.findall(final_text)
+                        )
+                        corpus = _judge_evidence_corpus(
+                            deps.gc.citations(), deps.tool_facts, deps.evidence
+                        )
+                        if ev_quote:
+                            quote_ok = _quote_supported(ev_quote, corpus)
+                        else:
+                            # Missing optional quote field: rely on judge pass+grounded verdict and
+                            # valid citations rather than forcing a spurious revise loop.
+                            quote_ok = has_vc_now or bool(deps.tool_facts)
+                        if not quote_ok and verdict == "pass":
+                            verdict = "revise"
+                            issues = issues or "Numeric claim lacks verbatim supporting quote"
             except Exception:  # noqa: BLE001 - judge failure never blocks answer
                 logger.warning("agentic judge failed", exc_info=True)
             emit(

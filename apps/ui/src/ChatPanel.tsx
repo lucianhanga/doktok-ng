@@ -664,7 +664,7 @@ export function AnswerBlock({
   const citeMap = new Map(turn.citations.map((c) => [c.index, c.document_id]));
   const citationIndices = new Set(turn.citations.map((c) => c.index));
   const isFailed = Boolean(turn.failed) && !turn.streaming;
-  const ungrounded = !turn.grounded && turn.citations.length === 0;
+  const ungrounded = !turn.grounded && turn.citations.length === 0 && turn.ranking.length === 0;
   const onCitationClick =
     onOpenDocument && citeMap.size > 0
       ? (index: number) => {

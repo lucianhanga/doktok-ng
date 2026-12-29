@@ -91,6 +91,12 @@ function stubApi({
   return calls;
 }
 
+function openAdvTab(name: "Summary" | "In flight" | "Activity") {
+  const re =
+    name === "In flight" ? /^In flight/ : name === "Activity" ? /^Activity/ : /^Summary$/;
+  fireEvent.click(screen.getByRole("tab", { name: re }));
+}
+
 test("simple mode (default): spartan big count, P1 status line, hairline CTA - no advanced sections", async () => {
   stubApi({
     stats: { ...EMPTY_STATS, documents: 3, entities: 7 },
@@ -121,7 +127,10 @@ test("simple mode (default): spartan big count, P1 status line, hairline CTA - n
   expect(screen.getByRole("heading", { name: "Overview", level: 2 })).toBeInTheDocument();
   expect(screen.getByText("3")).toBeInTheDocument();
   expect(screen.getByText(/7 entities · 0 categories/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "+ Upload documents" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Upload files" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Scan pages" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "+ Upload documents" })).toBeNull();
+  expect(document.querySelector(".ov-p1-track")).toBeNull();
   expect(screen.queryByText("Drag documents here to ingest")).not.toBeInTheDocument();
   expect(screen.queryByText("In flight")).not.toBeInTheDocument();
   expect(screen.queryByText("contract.pdf")).not.toBeInTheDocument();
@@ -130,6 +139,7 @@ test("simple mode (default): spartan big count, P1 status line, hairline CTA - n
   expect(screen.queryByText("Stage queues")).not.toBeInTheDocument();
   expect(screen.queryByText("Needs attention")).not.toBeInTheDocument();
 });
+
 
 test("in-flight rows are only jobs without a document; pre-intake failures stay pinned", async () => {
   stubApi({
@@ -151,12 +161,14 @@ test("in-flight rows are only jobs without a document; pre-intake failures stay 
     ],
   });
   render(<OverviewPanel mode="advanced" />);
+  openAdvTab("In flight");
   await waitFor(() => expect(screen.getByText("a.pdf")).toBeInTheDocument());
   expect(screen.getByText("b.pdf")).toBeInTheDocument();
   expect(screen.getByText("d.tiff")).toBeInTheDocument();
   expect(screen.getByText(/unsupported type/)).toBeInTheDocument();
   expect(screen.queryByText("c.pdf")).not.toBeInTheDocument();
 });
+
 
 test("advanced mode: KPI tiles, two-group Pipeline from real counts, activity, categories, dropzone", async () => {
   stubApi({
@@ -191,38 +203,38 @@ test("advanced mode: KPI tiles, two-group Pipeline from real counts, activity, c
   });
   const onOpenActivity = vi.fn();
   render(<OverviewPanel mode="advanced" onOpenActivity={onOpenActivity} />);
-  await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
-  // KPI Failed tile agrees with Failed (docs) rather than stale ingestion_jobs counts.
-  const kpiFailed = screen.getByText("Failed").closest(".stat-tile")!;
+  await waitFor(() => expect(screen.getByText("Extract / OCR")).toBeInTheDocument());
+  // New Summary tab (#1313): KPI grid, Stage queues, Feature tasks, categories — no Documents & files pipeline.
+  const kpiFailed = screen.getByText("Failed", { selector: ".stat-label" }).closest(".ov-kpi-cell")!;
   expect(kpiFailed.querySelector(".stat-value")).toHaveTextContent("2");
-  expect(screen.getByText("Pipeline")).toBeInTheDocument();
-  expect(screen.getByText("Documents & files")).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: /^In flight/ })).toHaveAttribute("aria-selected", "false");
+  expect(screen.getByRole("tab", { name: "Activity" })).toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "Queues" })).toBeNull();
+  expect(screen.queryByText("Pipeline")).toBeNull();
+  expect(screen.queryByText("Documents & files")).toBeNull();
+  expect(screen.queryByText("Files waiting intake")).toBeNull();
+  expect(screen.queryByText("Failed (docs)")).toBeNull();
+  expect(screen.getByText("Stage queues")).toBeInTheDocument();
   expect(screen.getByText("Feature tasks")).toBeInTheDocument();
 
   const row = (label: string) =>
     screen.getByText(label, { selector: ".pipeline-total-name" }).closest(".pipeline-total-row")!;
-  expect(row("Processing")).toHaveTextContent("12");
-  expect(row("Processing").querySelectorAll(".queue-seg.seg-processing")).toHaveLength(12);
-  expect(row("Processing").querySelector(".queue-bar")).toHaveAttribute("tabindex", "0");
-  expect(row("Processing").querySelector(".queue-bar")).toHaveAttribute("role", "region");
-  expect(row("Processing").querySelector(".queue-bar")).toHaveAccessibleName("Processing: 12");
-  expect(row("Files waiting intake").querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(9);
-  expect(row("Files waiting intake").querySelector(".queue-bar")).toHaveAccessibleName(
-    "Files waiting intake: 9",
-  );
-  expect(row("Needs attention").querySelectorAll(".queue-seg.seg-attention")).toHaveLength(5);
-  expect(row("Failed (docs)").querySelectorAll(".queue-seg.seg-failed")).toHaveLength(2);
-  expect(row("Duplicates (docs)").querySelectorAll(".queue-seg")).toHaveLength(4);
-
   expect(row("Running tasks").querySelectorAll(".queue-seg.seg-processing")).toHaveLength(2);
   expect(row("Queued now").querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(8);
   expect(row("Blocked upstream").querySelectorAll(".queue-seg.seg-blocked")).toHaveLength(4);
   expect(row("Failed tasks").querySelectorAll(".queue-seg.seg-failed")).toHaveLength(1);
-  // Categories + recent activity (clickable into the Activity tab)
+  expect(row("Running tasks").querySelector(".queue-bar")).toHaveAccessibleName("Running tasks: 2");
+
   expect(screen.getByText("Finance")).toBeInTheDocument();
-  await screen.getByText("report.pdf").click();
+  openAdvTab("Activity");
+  await screen.findByText("report.pdf");
+  fireEvent.click(screen.getByText("report.pdf"));
   expect(onOpenActivity).toHaveBeenCalledWith("ev9");
-  // Dropzone is present in advanced mode too (docked at the bottom).
+
+  // Action zone at bottom on every tab: quick tiles + direct Upload/Scan buttons last; laptop dropzone kept.
+  expect(screen.getByRole("button", { name: "Upload files" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Scan pages" })).toBeInTheDocument();
   expect(screen.getByText("Drag documents here to ingest")).toBeInTheDocument();
 });
 
@@ -234,15 +246,15 @@ test("recent-activity error/warning rows are tinted (same colors as the Activity
     ],
   });
   render(<OverviewPanel mode="advanced" />);
+  openAdvTab("Activity");
   const errRow = (await screen.findByText("feature.failed")).closest("button");
   expect(errRow?.className).toContain("timeline-entry--error");
   const warnRow = screen.getByText("feature.retried").closest("button");
   expect(warnRow?.className).toContain("timeline-entry--warning");
 });
 
-test("Pipeline Processing counts documents_processing_features (#920 supersedes pre-intake-only)", async () => {
-  // ingestion_jobs are all 'active' after intake handoff, which made Processing read 0 on prod
-  // while 73 documents were moving through feature stages (#920 approved preview).
+
+test("Simple plain status line counts documents_processing_features (#920)", async () => {
   stubApi({
     stats: {
       documents: 2,
@@ -253,9 +265,10 @@ test("Pipeline Processing counts documents_processing_features (#920 supersedes 
       documents_processing_features: 6,
     },
   });
-  render(<OverviewPanel mode="advanced" />);
-  const processing = await screen.findByText("Processing", { selector: ".pipeline-total-name" });
-  expect(processing.parentElement).toHaveTextContent("6");
+  render(<OverviewPanel mode="simple" />);
+  expect(await screen.findByText("Processing 6 files")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Processing 6/ })).toBeNull();
+  expect(document.querySelector(".ov-p1-track")).toBeNull();
 });
 
 test("the (?) legend button explains the status colors", async () => {
@@ -273,6 +286,7 @@ test("the (?) legend button explains the status colors", async () => {
   expect(within(note).getByText("Done")).toBeInTheDocument();
 });
 
+
 test("dropping/selecting documents uploads them for ingestion and shows feedback", async () => {
   const calls = stubApi();
   const { container } = render(<OverviewPanel />);
@@ -282,6 +296,7 @@ test("dropping/selecting documents uploads them for ingestion and shows feedback
   await waitFor(() => expect(screen.getByText(/queued for ingestion/i)).toBeInTheDocument());
   expect(calls.some((u) => u.includes("/api/v1/ingestion/upload"))).toBe(true);
 });
+
 
 test("refuses a batch over the file-count limit without uploading", async () => {
   const calls = stubApi();
@@ -297,6 +312,7 @@ test("refuses a batch over the file-count limit without uploading", async () => 
   expect(calls.some((u) => u.includes("/api/v1/ingestion/upload"))).toBe(false);
 });
 
+
 test("files forwarded by the global overlay go through the same upload path", async () => {
   const calls = stubApi();
   render(<OverviewPanel />);
@@ -307,6 +323,7 @@ test("files forwarded by the global overlay go through the same upload path", as
   await waitFor(() => expect(screen.getByText(/queued for ingestion/i)).toBeInTheDocument());
   expect(calls.some((u) => u.includes("/api/v1/ingestion/upload"))).toBe(true);
 });
+
 
 test("the upload message is a toast and clears itself (no stale 'queued' label)", async () => {
   vi.useFakeTimers();
@@ -327,6 +344,7 @@ test("the upload message is a toast and clears itself (no stale 'queued' label)"
   }
 });
 
+
 test("a failed pre-intake row offers Retry, which requeues the job and reloads", async () => {
   const calls = stubApi({
     jobs: [
@@ -342,12 +360,15 @@ test("a failed pre-intake row offers Retry, which requeues the job and reloads",
     ],
   });
   render(<OverviewPanel />);
-  const retry = await screen.findByRole("button", { name: "Retry" });
+  fireEvent.click(await screen.findByRole("button", { name: /intake .* need.* a decision/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Needs a decision" });
+  const retry = within(dialog).getByRole("button", { name: "Retry" });
   fireEvent.click(retry);
   await waitFor(() =>
     expect(calls.some((u) => u.includes("/api/v1/ingestion/jobs/j4/retry"))).toBe(true),
   );
 });
+
 
 test("a retry failure is surfaced instead of silently swallowed", async () => {
   vi.stubGlobal(
@@ -381,11 +402,14 @@ test("a retry failure is surfaced instead of silently swallowed", async () => {
     }),
   );
   render(<OverviewPanel />);
-  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  fireEvent.click(await screen.findByRole("button", { name: /intake .* need.* a decision/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Needs a decision" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
   await waitFor(() =>
     expect(screen.getByText(/source file no longer exists/)).toBeInTheDocument(),
   );
 });
+
 
 test("a failed pre-intake row can be dismissed when its file is gone", async () => {
   const calls: string[] = [];
@@ -418,11 +442,14 @@ test("a failed pre-intake row can be dismissed when its file is gone", async () 
     }),
   );
   render(<OverviewPanel />);
-  fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+  fireEvent.click(await screen.findByRole("button", { name: /intake .* need.* a decision/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Needs a decision" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }));
   await waitFor(() =>
     expect(calls.some((c) => c === "DELETE /api/v1/ingestion/jobs/j7")).toBe(true),
   );
 });
+
 
 test("in-flight rows show the ORIGINAL filename, not the workdir source.pdf", async () => {
   stubApi({
@@ -438,9 +465,11 @@ test("in-flight rows show the ORIGINAL filename, not the workdir source.pdf", as
     ],
   });
   render(<OverviewPanel mode="advanced" />);
+  openAdvTab("In flight");
   await waitFor(() => expect(screen.getByText("contract-2024.pdf")).toBeInTheDocument());
   expect(screen.queryByText("source.pdf")).not.toBeInTheDocument();
 });
+
 
 test("in-flight rows show the granular pipeline stage and a segmented stage bar", async () => {
   stubApi({
@@ -464,6 +493,7 @@ test("in-flight rows show the granular pipeline stage and a segmented stage bar"
     ],
   });
   const { container } = render(<OverviewPanel mode="advanced" />);
+  openAdvTab("In flight");
   await waitFor(() => expect(screen.getByText("report.pdf")).toBeInTheDocument());
   // Human-readable stage labels, not a bare "processing".
   expect(screen.getByText("extracting text / OCR")).toBeInTheDocument();
@@ -471,6 +501,7 @@ test("in-flight rows show the granular pipeline stage and a segmented stage bar"
   // The stage bar is segmented (one segment per pipeline stage).
   expect(container.querySelectorAll(".stage-seg").length).toBeGreaterThanOrEqual(9);
 });
+
 
 test("advanced mode shows the per-stage queues as per-item segmented bars", async () => {
   stubApi({
@@ -502,6 +533,7 @@ test("advanced mode shows the per-stage queues as per-item segmented bars", asyn
   );
 });
 
+
 test("simple mode does not show the stage queues", async () => {
   stubApi({
     stats: {
@@ -510,10 +542,11 @@ test("simple mode does not show the stage queues", async () => {
     },
   });
   render(<OverviewPanel />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "+ Upload documents" })).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Upload files" })).toBeInTheDocument());
   expect(screen.queryByText("Pipeline")).not.toBeInTheDocument();
   expect(screen.queryByText("Stage queues")).not.toBeInTheDocument();
 });
+
 
 test("processing documents show 10 stage-hue segments matching Stage queues and the current stage", async () => {
   stubApi({
@@ -532,6 +565,7 @@ test("processing documents show 10 stage-hue segments matching Stage queues and 
     ],
   });
   const { container } = render(<OverviewPanel mode="advanced" />);
+  openAdvTab("In flight");
   await waitFor(() => expect(screen.getByText("contract-2024.pdf")).toBeInTheDocument());
   expect(screen.getByText(/chunk/i)).toBeInTheDocument();
   expect(container.querySelectorAll(".stage-seg").length).toBe(10); // fixed 10 stage slots
@@ -548,12 +582,14 @@ test("processing documents show 10 stage-hue segments matching Stage queues and 
   expect(screen.getByText(/colored by stage hue/)).toBeInTheDocument();
 });
 
+
 test("advanced heading is 'In flight' (processing documents ARE in Documents now)", async () => {
   stubApi();
   render(<OverviewPanel mode="advanced" />);
   await waitFor(() => expect(screen.getByText("In flight")).toBeInTheDocument());
   expect(screen.queryByText(/not yet in Documents/)).not.toBeInTheDocument();
 });
+
 
 test("a not-yet-started document is 'scheduled for' its FIRST pipeline stage, whatever the row order", async () => {
   // The ledger rows arrive unordered; the label must follow pipeline order, not array order -
@@ -574,9 +610,11 @@ test("a not-yet-started document is 'scheduled for' its FIRST pipeline stage, wh
     ],
   });
   render(<OverviewPanel mode="advanced" />);
+  openAdvTab("In flight");
   await waitFor(() => expect(screen.getByText("fresh.pdf")).toBeInTheDocument());
   expect(screen.getByText("scheduled for Extract / OCR")).toBeInTheDocument();
 });
+
 
 test("stage queues count only claimable rows; upstream-blocked show as gray segments", async () => {
   stubApi({
@@ -596,6 +634,7 @@ test("stage queues count only claimable rows; upstream-blocked show as gray segm
   expect(relations).toHaveTextContent("9");
 });
 
+
 test("a failed stage segment turns red while done segments keep their stage hue", async () => {
   stubApi({
     inflight: [
@@ -614,6 +653,7 @@ test("a failed stage segment turns red while done segments keep their stage hue"
     ],
   });
   const { container } = render(<OverviewPanel mode="advanced" />);
+  openAdvTab("In flight");
   await waitFor(() => expect(screen.getByText("deep.pdf")).toBeInTheDocument());
   expect(container.querySelectorAll(".stage-seg.seg-f-extract").length).toBe(1);
   expect(container.querySelectorAll(".stage-seg.seg-f-chunk_embed").length).toBe(1);
@@ -621,6 +661,7 @@ test("a failed stage segment turns red while done segments keep their stage hue"
   expect(container.querySelectorAll(".stage-seg").length).toBe(10);
   expect(container.querySelectorAll(".stage-grad").length).toBe(0);
 });
+
 
 test("in-flight timers use individual processing_started_at and tick each second, not queue created_at", async () => {
   vi.useFakeTimers();
@@ -655,6 +696,7 @@ test("in-flight timers use individual processing_started_at and tick each second
       ],
     });
     render(<OverviewPanel mode="advanced" />);
+  openAdvTab("In flight");
     await vi.waitFor(() => expect(screen.getByText("ten-sec.pdf")).toBeInTheDocument());
     const timerOf = (name: string) =>
       screen.getByText(name).closest("li")!.querySelector(".inflight-elapsed")!.textContent;
@@ -673,6 +715,7 @@ test("in-flight timers use individual processing_started_at and tick each second
     vi.useRealTimers();
   }
 });
+
 
 test("a completed document lingers 30s with a full stage-hue bar, then leaves", async () => {
   vi.useFakeTimers();
@@ -703,6 +746,7 @@ test("a completed document lingers 30s with a full stage-hue bar, then leaves", 
       }),
     );
     render(<OverviewPanel mode="advanced" />);
+  openAdvTab("In flight");
     await vi.waitFor(() => expect(screen.getByText("almost-done.pdf")).toBeInTheDocument());
 
     inflight = []; // the ledger finished; the endpoint no longer returns the document
@@ -724,26 +768,30 @@ test("a completed document lingers 30s with a full stage-hue bar, then leaves", 
   }
 });
 
-test("refresh updates Pipeline values and their tick segments", async () => {
-  const stats = { ...EMPTY_STATS, pending_ingest: 9 };
+
+test("Refresh button updates KPI and Stage queues values", async () => {
+  const stats = {
+    ...EMPTY_STATS,
+    stage_queues: [{ feature: "extract", queued: 9, running: 0, failed: 0, blocked: 0 }],
+  };
   stubApi({ stats });
   render(<OverviewPanel mode="advanced" />);
-  await waitFor(() => expect(screen.getByText("Files waiting intake")).toBeInTheDocument());
-  const waitingRow = () =>
-    screen.getByText("Files waiting intake").closest(".pipeline-total-row")!;
-  expect(waitingRow().querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(9);
+  await screen.findByText("Extract / OCR");
+  const extractRow = () => screen.getByText("Extract / OCR").closest(".pipeline-total-row")!;
+  expect(extractRow().querySelectorAll(".queue-seg")).toHaveLength(9);
 
-  stats.pending_ingest = 2;
+  stats.stage_queues[0].queued = 2;
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() =>
-    expect(waitingRow().querySelectorAll(".queue-seg.seg-waiting")).toHaveLength(2),
+    expect(extractRow().querySelectorAll(".queue-seg")).toHaveLength(2),
   );
-  expect(waitingRow()).toHaveTextContent("2");
+  expect(extractRow()).toHaveTextContent("2");
 });
 
 test.each(["simple", "advanced"] as const)("accepted uploads immediately show scheduling progress in %s mode", async (mode) => {
   stubApi();
   const { container } = render(<OverviewPanel mode={mode} />);
+  if (mode === "advanced") openAdvTab("In flight");
   const input = container.querySelector('input[type="file"]') as HTMLInputElement;
   fireEvent.change(input, { target: { files: [new File(["hello"], "a.pdf", { type: "application/pdf" })] } });
 
@@ -752,11 +800,13 @@ test.each(["simple", "advanced"] as const)("accepted uploads immediately show sc
   expect(screen.queryByText("Pipeline idle - every document is fully processed.")).not.toBeInTheDocument();
 });
 
+
 test("files already waiting in the ingest folder appear in Simple mode", async () => {
   stubApi({ stats: { ...EMPTY_STATS, pending_ingest: 2 } });
   render(<OverviewPanel mode="simple" />);
   await waitFor(() => expect(screen.getByText("2 files waiting to be scheduled")).toBeInTheDocument());
 });
+
 
 test("only a newly seen job replaces optimistic progress, not an older same-name job", async () => {
   const jobs: { id: string; source_path: string; status: string; document_id: string | null; started_at: string | null }[] = [
@@ -772,6 +822,7 @@ test("only a newly seen job replaces optimistic progress, not an older same-name
   fireEvent.keyDown(window, { key: "r" });
   await waitFor(() => expect(screen.queryByText("1 file waiting to be scheduled")).not.toBeInTheDocument());
 });
+
 
 test("repeated same-name uploads reconcile one job per upload", async () => {
   const jobs: { id: string; source_path: string; status: string; document_id: string | null; started_at: string }[] = [];
@@ -794,6 +845,7 @@ test("repeated same-name uploads reconcile one job per upload", async () => {
   await waitFor(() => expect(screen.queryByText("1 file waiting to be scheduled")).not.toBeInTheDocument());
 });
 
+
 test("a zero-pending refresh clears uploads beyond the 50-job response window", async () => {
   const accepted = Array.from({ length: 51 }, (_, i) => `f${i}.pdf`);
   const jobs: { id: string; source_path: string; status: string; document_id: null; started_at: string }[] = [];
@@ -814,6 +866,7 @@ test("a zero-pending refresh clears uploads beyond the 50-job response window", 
   expect(screen.queryByText("1 file waiting to be scheduled")).not.toBeInTheDocument();
 });
 
+
 test("new uploads are added to the previous folder-pending count before refresh", async () => {
   stubApi({ stats: { ...EMPTY_STATS, pending_ingest: 2 } });
   const { container } = render(<OverviewPanel mode="simple" />);
@@ -821,6 +874,7 @@ test("new uploads are added to the previous folder-pending count before refresh"
   fireEvent.change(input, { target: { files: [new File(["hello"], "a.pdf", { type: "application/pdf" })] } });
   await waitFor(() => expect(screen.getByText("3 files waiting to be scheduled")).toBeInTheDocument());
 });
+
 
 test("a response started before upload cannot consume the new batch", async () => {
   let initialStats = true;
@@ -876,6 +930,7 @@ test("a response started before upload cannot consume the new batch", async () =
   await waitFor(() => expect(screen.queryByText("1 file waiting to be scheduled")).not.toBeInTheDocument());
 });
 
+
 test("stale optimistic names expire even when unrelated folder files remain pending", async () => {
   vi.useFakeTimers();
   try {
@@ -894,6 +949,7 @@ test("stale optimistic names expire even when unrelated folder files remain pend
     vi.useRealTimers();
   }
 });
+
 
 test("an upload lasting over 30 seconds still shows its accepted filenames", async () => {
   vi.useFakeTimers();
@@ -928,6 +984,7 @@ test("an upload lasting over 30 seconds still shows its accepted filenames", asy
   }
 });
 
+
 test("sampleQueueTicks caps at max evenly-spaced items and handles small/empty inputs", () => {
   expect(sampleQueueTicks([], 32)).toEqual([]);
   expect(sampleQueueTicks([1, 2, 3], 0)).toEqual([]);
@@ -939,7 +996,8 @@ test("sampleQueueTicks caps at max evenly-spaced items and handles small/empty i
   expect(sampled.every((n) => n >= 0 && n < 715)).toBe(true);
 });
 
-test("Stage queues and Pipeline cap ticks at 32 while keeping exact totals and labels", async () => {
+
+test("Stage queues and Feature tasks cap ticks at 32 while keeping exact totals and labels", async () => {
   stubApi({
     stats: {
       ...EMPTY_STATS,
@@ -959,23 +1017,22 @@ test("Stage queues and Pipeline cap ticks at 32 while keeping exact totals and l
   expect(extract.querySelectorAll(".queue-seg.seg-f-extract").length).toBeGreaterThan(0);
   expect(extract.querySelectorAll(".queue-seg.seg-failed").length).toBeGreaterThan(0);
 
-  const proc = screen
-    .getByText("Processing", { selector: ".pipeline-total-name" })
+  const queued = screen
+    .getByText("Queued now", { selector: ".pipeline-total-name" })
     .closest(".pipeline-total-row")!;
-  expect(proc.querySelectorAll(".queue-seg")).toHaveLength(32);
-  expect(proc.querySelector("strong")).toHaveTextContent("1200");
-  expect(proc.querySelector(".queue-bar")).toHaveAccessibleName("Processing: 1200");
+  expect(queued.querySelectorAll(".queue-seg")).toHaveLength(32);
+  expect(queued.querySelector("strong")).toHaveTextContent("500");
+  expect(queued.querySelector(".queue-bar")).toHaveAccessibleName("Queued now: 500");
 });
 
-test("missing documents_failed/documents_duplicate in stats default to 0 ticks", async () => {
+
+test("missing documents_failed defaults Failed KPI cell to 0", async () => {
   stubApi({ stats: { ...EMPTY_STATS } });
   render(<OverviewPanel mode="advanced" />);
-  const failed = await screen.findByText("Failed (docs)", { selector: ".pipeline-total-name" });
-  const row = failed.closest(".pipeline-total-row")!;
-  expect(row).toHaveTextContent("0");
-  expect(row.querySelectorAll(".queue-seg")).toHaveLength(0);
-  const dup = screen.getByText("Duplicates (docs)", { selector: ".pipeline-total-name" });
-  expect(dup.closest(".pipeline-total-row")).toHaveTextContent("0");
+  await waitFor(() => expect(screen.getByText("Failed", { selector: ".stat-label" })).toBeInTheDocument());
+  const failedCell = screen.getByText("Failed", { selector: ".stat-label" }).closest(".ov-kpi-cell")!;
+  expect(failedCell.querySelector(".stat-value")).toHaveTextContent("0");
+  expect(failedCell).not.toHaveClass("alert");
 });
 
 test("sampleGroupedTicks keeps at least one tick for tiny non-empty groups like failed", async () => {
@@ -991,6 +1048,7 @@ test("sampleGroupedTicks keeps at least one tick for tiny non-empty groups like 
   expect(ticks).toContain("failed-only");
   expect(ticks.some((t) => String(t).startsWith("q"))).toBe(true);
 });
+
 
 test("shows live byte progress bar and per-chunk file counts while uploading in chunks", async () => {
   stubApi();
@@ -1030,6 +1088,7 @@ test("shows live byte progress bar and per-chunk file counts while uploading in 
   expect(screen.queryByRole("progressbar", { name: "Upload progress" })).toBeNull();
 });
 
+
 test("Cancel button aborts upload without opening the file picker and keeps accepted chunks", async () => {
   stubApi();
   FakeXMLHttpRequest.onSend = null;
@@ -1053,12 +1112,13 @@ test("Cancel button aborts upload without opening the file picker and keeps acce
   expect(FakeXMLHttpRequest.instances[1].aborted).toBe(true);
   await screen.findByText(/Upload canceled — 8 file\(s\) queued/);
   expect(screen.queryByRole("progressbar", { name: "Upload progress" })).toBeNull();
-  expect(screen.getByRole("button", { name: "+ Upload documents" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Upload files" })).toBeEnabled();
   await waitFor(() =>
     expect(screen.getByText("8 files waiting to be scheduled")).toBeInTheDocument(),
   );});
 
-test("Failed and Needs attention tiles and pipeline rows invoke onShowDocumentsFilter", async () => {
+
+test("Failed and Needs attention KPI cells invoke onShowDocumentsFilter invoke onShowDocumentsFilter", async () => {
   stubApi({ stats: { ...EMPTY_STATS, documents_failed: 3, documents_pending_features: 4 } });
   const onShowDocumentsFilter = vi.fn();
   render(<OverviewPanel mode="advanced" onShowDocumentsFilter={onShowDocumentsFilter} />);
@@ -1070,12 +1130,10 @@ test("Failed and Needs attention tiles and pipeline rows invoke onShowDocumentsF
   fireEvent.click(screen.getByRole("button", { name: /Needs attention: 4/ }));
   expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ needsAttention: true });
 
-  fireEvent.click(screen.getByRole("button", { name: "Filter documents: Failed (docs)" }));
-  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ statuses: ["failed"] });
-
-  fireEvent.click(screen.getByRole("button", { name: "Filter documents: Needs attention" }));
-  expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ needsAttention: true });
+  expect(screen.queryByText("Failed (docs)")).toBeNull();
+  expect(onShowDocumentsFilter).toHaveBeenCalledTimes(2);
 });
+
 
 test("Simple deep links: big count opens all, warning opens filtered; status row is non-interactive (#1077)", async () => {
   const onShowDocumentsFilter = vi.fn();
@@ -1110,6 +1168,7 @@ test("Simple deep links: big count opens all, warning opens filtered; status row
   fireEvent.click(screen.getByRole("button", { name: /2 failed — open filtered documents/ }));
   expect(onShowDocumentsFilter).toHaveBeenLastCalledWith({ statuses: ["failed"] });
 });
+
 
 test("Option B: cached snapshot shows immediately with top bar + dim and clears on /stats alone (#1043)", async () => {
   sessionStorage.setItem(
@@ -1157,6 +1216,7 @@ test("Option B: cached snapshot shows immediately with top bar + dim and clears 
   expect(screen.queryByText(/Live · updated/)).toBeNull();
 });
 
+
 test("Non-overlapping stats polling skips refresh while /stats is still in flight (#1043)", async () => {
   let statsCalls = 0;
   stubFakeXhr();
@@ -1177,6 +1237,7 @@ test("Non-overlapping stats polling skips refresh while /stats is still in fligh
   fireEvent.keyDown(window, { key: "r" });
   expect(statsCalls).toBe(1);
 });
+
 
 test("Offline /stats failure keeps cached values and warning until next success (#1043)", async () => {
   sessionStorage.setItem(
@@ -1214,6 +1275,7 @@ test("Offline /stats failure keeps cached values and warning until next success 
   expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
 });
 
+
 test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {
   stubApi();
   const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
@@ -1221,6 +1283,7 @@ test("Overview ignores keyboard shortcuts when inactive (#1043)", () => {
   fireEvent.keyDown(window, { key: "u" });
   expect(clickSpy).not.toHaveBeenCalled();
 });
+
 
 
 test("Overview Simple Option A: Chat, Favorites, Search & History tiles call their handlers (#1077, #1079, #1101, #1203)", async () => {
@@ -1272,6 +1335,7 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+
 
 test("overlapping loads apply only the latest response and keep partial results on leg failure", async () => {
   stubFakeXhr();
@@ -1335,8 +1399,11 @@ test("overlapping loads apply only the latest response and keep partial results 
     pending.categories[1].resolve(new Response(JSON.stringify([{ name: "FreshCat", document_count: 2 }]), { status: 200 }));
     pending.inflight[1].resolve(new Response("[]", { status: 200 }));
   });
+  openAdvTab("In flight");
   await waitFor(() => expect(screen.getByText("fresh.pdf")).toBeInTheDocument());
+  openAdvTab("Activity");
   expect(screen.getByText("fresh-event.pdf")).toBeInTheDocument();
+  openAdvTab("In flight");
 
   // Older load (round index 0) resolves after -> must be ignored completely.
   await act(async () => {
@@ -1346,8 +1413,9 @@ test("overlapping loads apply only the latest response and keep partial results 
     pending.inflight[0].resolve(new Response("[]", { status: 200 }));
   });
   expect(screen.queryByText("stale.pdf")).toBeNull();
-  expect(screen.queryByText("stale-event.pdf")).toBeNull();
   expect(screen.getByText("fresh.pdf")).toBeInTheDocument();
+  openAdvTab("Activity");
+  expect(screen.queryByText("stale-event.pdf")).toBeNull();
   expect(screen.getByText("fresh-event.pdf")).toBeInTheDocument();
 
   // Round 3: jobs leg rejects -> prior jobs stay visible while other legs update.
@@ -1359,7 +1427,35 @@ test("overlapping loads apply only the latest response and keep partial results 
     pending.categories[2].resolve(new Response(JSON.stringify([]), { status: 200 }));
     pending.inflight[2].resolve(new Response("[]", { status: 200 }));
   });
+  openAdvTab("Activity");
   await waitFor(() => expect(screen.getByText("third-event.pdf")).toBeInTheDocument());
+  openAdvTab("In flight");
   expect(screen.getByText("fresh.pdf")).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent("jobs boom");
+});
+
+
+test("Simple bottom buttons act directly: Upload files opens picker (no sheet), Scan pages opens scanner (#1313)", () => {
+  stubApi();
+  const inputClick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+  render(<OverviewPanel mode="simple" />);
+  fireEvent.click(screen.getByRole("button", { name: "Upload files" }));
+  expect(inputClick).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog", { name: "Add documents" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Scan pages" }));
+  expect(screen.getByTestId("phone-scanner")).toBeInTheDocument();
+});
+
+test("Advanced bottom Upload/Scan buttons and quick tiles stay at bottom on every tab (#1313)", () => {
+  stubApi();
+  const { container } = render(<OverviewPanel mode="advanced" />);
+  for (const tab of ["Summary", "In flight", "Activity"] as const) {
+    openAdvTab(tab);
+    const bottom = container.querySelector(".ov-adv-bottom") as HTMLElement;
+    expect(bottom).not.toBeNull();
+    const last = bottom.lastElementChild as HTMLElement;
+    expect(last).toHaveClass("ov-add-actions");
+    expect(within(bottom).getByRole("group", { name: "Quick tiles" })).toBeInTheDocument();
+  }
 });

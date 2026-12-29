@@ -164,7 +164,7 @@ class PyMuPdfThumbnailer:
         image.save(buffer, format="WEBP", quality=80, method=6)
         return buffer.getvalue()
 
-    def thumbnail(self, source_path: str, *, max_edge: int = 400) -> bytes:
+    def thumbnail(self, source_path: str, *, max_edge: int = 800) -> bytes:
         return self._render(source_path, 0, max_edge)
 
     def page_thumbnail(self, source_path: str, page_index: int, *, max_edge: int = 320) -> bytes:

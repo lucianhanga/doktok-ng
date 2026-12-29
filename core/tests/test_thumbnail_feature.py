@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 from doktok_contracts.schemas import Document, DocumentStatus
 from doktok_core.documents.inmemory import InMemoryDocumentRepository
@@ -36,7 +37,7 @@ class FakeThumbnailer:
         self.seen: list[tuple[str, int]] = []
         self.first_seen: str | None = None
 
-    def thumbnail(self, source_path: str, *, max_edge: int = 400) -> bytes:
+    def thumbnail(self, source_path: str, *, max_edge: int = 800) -> bytes:
         self.first_seen = source_path
         return b"WEBP-first"
 
@@ -92,7 +93,7 @@ def test_writes_one_thumbnail_per_page_and_registers_the_manifest() -> None:
     feature = ThumbnailFeature(repo, files, thumbs)
     feature.process("t1", "d1")
 
-    assert feature.version == 2  # the backfill trigger for existing documents
+    assert feature.version == 3  # the backfill trigger (800px card thumbnails, #1311)
     assert thumbs.seen == [
         ("/store/d1/normalized/searchable.pdf", 0),
         ("/store/d1/normalized/searchable.pdf", 1),
@@ -123,3 +124,30 @@ def test_no_page_count_means_card_thumbnail_only() -> None:
 
     assert thumbs.seen == []  # no per-page work without a count
     assert list(files.written) == ["/store/d1/thumbnails/thumb.webp"]
+
+
+def test_pymupdf_card_thumbnail_is_800px_while_page_thumbnail_stays_320px(tmp_path: Path) -> None:
+    import io
+
+    import fitz
+    from doktok_modalities_files import PyMuPdfThumbnailer
+    from PIL import Image
+
+    pdf_path = tmp_path / "sample.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=595.28, height=841.89)  # A4 in points
+    page.insert_text((40, 60), "Sample A4 page for thumbnail sizing")
+    pdf_path.write_bytes(doc.tobytes())
+    doc.close()
+
+    th = PyMuPdfThumbnailer()
+    card_bytes = th.thumbnail(str(pdf_path))
+    page_bytes = th.page_thumbnail(str(pdf_path), 0)
+
+    with Image.open(io.BytesIO(card_bytes)) as im:
+        assert im.format == "WEBP"
+        assert max(im.size) == 800
+        assert im.height == 800 and abs(im.width / im.height - 595.28 / 841.89) < 0.01
+    with Image.open(io.BytesIO(page_bytes)) as im:
+        assert max(im.size) == 320
+    assert len(card_bytes) > len(page_bytes)

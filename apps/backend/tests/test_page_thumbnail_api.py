@@ -61,6 +61,12 @@ def test_page_thumbnail_served_when_present(tmp_path: Path) -> None:
     assert resp.headers["content-type"] == "image/webp"
     assert resp.headers["cache-control"] == "private, max-age=86400"
     assert resp.content == b"RIFF....WEBP"
+    # Card thumbnail URL carries ?v= cache-buster (#1311); endpoint ignores extra query params.
+    card = tmp_path / "thumbnails" / "thumb.webp"
+    card.write_bytes(b"RIFF....WEBP")
+    resp2 = _client(str(tmp_path)).get("/api/v1/documents/d1/thumbnail?v=3", headers=_auth())
+    assert resp2.status_code == 200
+    assert resp2.headers["content-type"] == "image/webp"
 
 
 def test_page_thumbnail_missing_is_404(tmp_path: Path) -> None:

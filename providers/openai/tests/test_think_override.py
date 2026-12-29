@@ -48,6 +48,6 @@ def test_think_true_overrides_off_for_gpt6(capture: dict[str, Any]) -> None:
 
 
 def test_think_true_never_sends_effort_for_non_reasoning_model(capture: dict[str, Any]) -> None:
-    p = OpenAiChatModelProvider("gpt-4o-mini", "k", reasoning_effort=None)
+    p = OpenAiChatModelProvider("test-openai-model", "k", reasoning_effort=None)
     list(p.stream_complete("q", think=True))
     assert capture["effort"] is None

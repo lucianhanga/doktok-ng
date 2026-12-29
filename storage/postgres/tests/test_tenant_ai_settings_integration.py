@@ -12,13 +12,13 @@ def test_tenant_ai_settings_round_trip_and_delete(db: Database) -> None:
     assert repo.get_tenant_ai_settings("test-tai") is None
 
     override = TenantAiSettings(
-        pipeline=AiPurposeSettings(provider="openai", model="gpt-4o-mini", num_ctx=8192),
+        pipeline=AiPurposeSettings(provider="openai", model="test-openai-model", num_ctx=8192),
         no_egress=False,
     )
     repo.set_tenant_ai_settings("test-tai", override)
     loaded = repo.get_tenant_ai_settings("test-tai")
     assert loaded is not None
-    assert loaded.pipeline is not None and loaded.pipeline.model == "gpt-4o-mini"
+    assert loaded.pipeline is not None and loaded.pipeline.model == "test-openai-model"
     assert loaded.no_egress is False
     assert loaded.rag is None  # partial: unset purposes stay unset
 
@@ -60,13 +60,13 @@ def test_static_token_tenant_without_tenants_row_can_save_ai_override(db: Databa
 
     repo = PostgresAppSettingsRepository(db)
     override = TenantAiSettings(
-        pipeline=AiPurposeSettings(provider="openai", model="gpt-4o-mini", num_ctx=8192),
+        pipeline=AiPurposeSettings(provider="openai", model="test-openai-model", num_ctx=8192),
         no_egress=False,
     )
     repo.set_tenant_ai_settings(tenant_id, override)
     loaded = repo.get_tenant_ai_settings(tenant_id)
     assert loaded is not None and loaded.pipeline is not None
-    assert loaded.pipeline.model == "gpt-4o-mini" and loaded.no_egress is False
+    assert loaded.pipeline.model == "test-openai-model" and loaded.no_egress is False
 
     # Second save for an already-provisioned tenant updates the override without touching name.
     repo.set_tenant_ai_settings(tenant_id, TenantAiSettings(no_egress=True))

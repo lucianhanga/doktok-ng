@@ -306,13 +306,13 @@ def test_ollama_status_reflects_offloading() -> None:
         json={
             "pipeline": {
                 "provider": "openai",
-                "model": "gpt-4o-mini",
+                "model": "test-openai-model",
                 "num_ctx": 8192,
                 "reasoning": "off",
             },
             "rag": {
                 "provider": "openai",
-                "model": "gpt-4o-mini",
+                "model": "test-openai-model",
                 "num_ctx": 8192,
                 "reasoning": "off",
             },
@@ -433,7 +433,12 @@ def test_put_rejects_openai_pipeline_under_no_egress() -> None:
     resp = client.put(
         "/api/v1/settings/ai",
         json=_ai_body(
-            {"provider": "openai", "model": "gpt-4o-mini", "num_ctx": 8192, "reasoning": "off"}
+            {
+                "provider": "openai",
+                "model": "test-openai-model",
+                "num_ctx": 8192,
+                "reasoning": "off",
+            }
         ),
         headers=AUTH,
     )
@@ -483,7 +488,7 @@ def test_catalog_marks_openai_options_and_no_egress() -> None:
     assert body["no_egress"] is True
     by_model = {o["model"]: o["requires_egress"] for o in body["pipeline"]}
     assert by_model["qwen3.6:27b"] is False
-    assert by_model["gpt-4o-mini"] is True
+    assert by_model["gpt-6-luna"] is True
 
 
 def test_enabling_openai_egress_is_audited() -> None:
@@ -491,7 +496,12 @@ def test_enabling_openai_egress_is_audited() -> None:
     resp = client.put(
         "/api/v1/settings/ai",
         json=_ai_body(
-            {"provider": "openai", "model": "gpt-4o-mini", "num_ctx": 8192, "reasoning": "off"},
+            {
+                "provider": "openai",
+                "model": "test-openai-model",
+                "num_ctx": 8192,
+                "reasoning": "off",
+            },
             openai_api_key="sk-test",  # pragma: allowlist secret
         ),
         headers=AUTH,
@@ -506,7 +516,12 @@ def test_no_egress_toggle_persists_and_unblocks_openai_in_same_save() -> None:
     resp = client.put(
         "/api/v1/settings/ai",
         json=_ai_body(
-            {"provider": "openai", "model": "gpt-4o-mini", "num_ctx": 8192, "reasoning": "off"},
+            {
+                "provider": "openai",
+                "model": "test-openai-model",
+                "num_ctx": 8192,
+                "reasoning": "off",
+            },
             no_egress=False,
             openai_api_key="sk-test",  # pragma: allowlist secret
         ),

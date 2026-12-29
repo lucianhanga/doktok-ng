@@ -87,18 +87,19 @@ def test_reranker_llm_only_when_explicitly_llm(monkeypatch: pytest.MonkeyPatch) 
     assert isinstance(deps.get_configured_reranker(_req(app)), LlmReranker)
 
 
-def test_get_quick_model_uses_keg_and_respects_registry_override(
+def test_get_quick_model_uses_quick_and_respects_registry_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app, app_settings = _app(monkeypatch)
     app_settings.set_tenant_ai_settings(
         "tenant-a",
         TenantAiSettings(
-            keg=AiPurposeSettings(provider="ollama", model="keg-fast-model", num_ctx=8192)
+            quick=AiPurposeSettings(provider="ollama", model="quick-fast-model", num_ctx=8192),
+            keg=AiPurposeSettings(provider="ollama", model="keg-rel-model", num_ctx=8192),
         ),
     )
     model = deps.get_quick_model(_req(app))
-    assert getattr(model, "_model", None) == "keg-fast-model"
+    assert getattr(model, "_model", None) == "quick-fast-model"
 
     sentinel = object()
     app.state.registry.register(ChatModelProvider, sentinel)

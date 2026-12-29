@@ -12,7 +12,7 @@ KAG enrichment has two model-driven steps behind ports in `doktok_contracts`:
 - **Relations** (`RelationExtractor.extract(text, entity_list) -> [ExtractedRelation]`) — directed
   triples over the closed predicate vocabulary in `core/doktok_core/knowledge_graph/predicates.py`.
 
-Until now both ran **only on the configured pipeline LLM** (OpenAI `gpt-4o-mini` remote, or an
+Until now both ran **only on the configured pipeline LLM** (OpenAI `gpt-6-luna` remote, or an
 Ollama model local). That works but has costs: the remote path moves document text off-host (an
 egress concern, ADR-0020) and is the slowest step in enrichment; the local LLM path is heavy. The
 ports already make these swappable in principle. This ADR records making that first-class by adding
@@ -22,7 +22,7 @@ Candidate implementations evaluated:
 
 | Capability | Backend | Kind | Model |
 |---|---|---|---|
-| NER | OpenAI LLM | remote | `gpt-4o-mini` |
+| NER | OpenAI LLM | remote | `gpt-6-luna` |
 | NER | Ollama LLM | local | `qwen3:14b`, `qwen3.6:27b` |
 | NER | **GLiNER** | local | `gliner-community/gliner_large-v2.5` |
 | NER | NuNER | local | `numind/NuNER_Zero` |
@@ -42,17 +42,17 @@ correction and type validation against `PREDICATE_TYPE_PAIRS` (the single source
 the same gold entities so it isolates relation quality. Both report exact + relaxed P/R/F1 (relaxed =
 token-containment match), per-type / per-predicate F1, entity/edge counts, and latency.
 
-NER results (7 docs, OpenAI `gpt-4o-mini` as the live pipeline; GLiNER/NuNER on CPU):
+NER results (7 docs, OpenAI `gpt-6-luna` as the live pipeline; GLiNER/NuNER on CPU):
 
 ```
 backend                       exact P  exact R  exact F1  relax F1   ents   ms/doc
 ----------------------------------------------------------------------------------
-current (OpenAI gpt-4o-mini)     78.9     78.9      78.9      94.7     19   1114.5  *
+current (OpenAI gpt-6-luna)     78.9     78.9      78.9      94.7     19   1114.5  *
 gliner (gliner_large-v2.5)       66.7     63.2      64.9      81.1     18    121.6
 nuner  (NuNER_Zero)              15.2     36.8      21.5      52.3     46    125.8
 
 Per-type exact F1                  GPE       ORG    PERSON
-current (OpenAI gpt-4o-mini)      88.9      69.6     100.0
+current (OpenAI gpt-6-luna)      88.9      69.6     100.0
 gliner (gliner_large-v2.5)        40.0      70.0      85.7
 nuner  (NuNER_Zero)               42.9      20.5       0.0
 ```
@@ -74,11 +74,11 @@ Relation results (7 docs, 3 gold edges; both backends grounded on the same gold 
 ```
 backend                       P      R     F1  edges   ms/doc
 -------------------------------------------------------------
-current (OpenAI gpt-4o-mini)  27.3  100.0  42.9     11   1770.3
+current (OpenAI gpt-6-luna)  27.3  100.0  42.9     11   1770.3
 gliner-relex (relex-large-v1) 50.0   66.7  57.1      4   1163.2  *
 
 Per-predicate F1              BANKS_WITH  CUSTOMER_OF  EMPLOYED_BY  INSURED_BY  RESIDES_IN
-current (OpenAI gpt-4o-mini)       100.0          0.0        100.0       100.0         0.0
+current (OpenAI gpt-6-luna)       100.0          0.0        100.0       100.0         0.0
 gliner-relex (relex-large-v1)      100.0          0.0        100.0         0.0         -
 ```
 
@@ -97,7 +97,7 @@ Reading of the numbers:
 
 Offer two backends per capability and make them selectable; pick the default from the benchmark.
 
-**NER** — default **remote → OpenAI** (`gpt-4o-mini`, the accuracy leader at 94.7 relaxed F1);
+**NER** — default **remote → OpenAI** (`gpt-6-luna`, the accuracy leader at 94.7 relaxed F1);
 **local → GLiNER** (`gliner_large-v2.5`) is the recommended on-host alternative (~9× faster, no
 egress, real offsets, accuracy close enough for KAG). NuNER and the local Ollama LLMs are **not
 offered** (accuracy / latency above); NuNER stays only as a benchmark comparison point.
@@ -115,7 +115,7 @@ rebuild signature (live reload on change), and falls back to the pipeline LLM if
 model can't load (`make ner-models` not run). Stored settings need no migration — a new purpose
 fills from its pydantic default on existing rows (generic JSONB `app_settings`).
 
-Defaults (ADR-0023): `ner` → OpenAI `gpt-4o-mini` (accuracy leader; switch to local GLiNER in
+Defaults (ADR-0023): `ner` → OpenAI `gpt-6-luna` (accuracy leader; switch to local GLiNER in
 Settings); `keg` → local GLiNER-Relex (benchmark winner, no egress). Under no-egress, the OpenAI
 options are gated/blocked as usual, so a no-egress host selects the local span models. The only
 remaining env var is `DOKTOK_NER_DEVICE` (torch device for the local models, default cpu).

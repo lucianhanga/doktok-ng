@@ -58,8 +58,8 @@ The run prints an **environment banner** first, e.g.:
 
 ```
 === Eval environment ===
-  extraction (pipeline): OpenAI gpt-4o-mini
-  chat (interrogation):  OpenAI gpt-4o-mini
+  extraction (pipeline): OpenAI gpt-6-luna
+  chat (interrogation):  OpenAI gpt-6-luna
   embedding:             Ollama qwen3-embedding:0.6b
   no-egress:             False
   chat mode:             agent

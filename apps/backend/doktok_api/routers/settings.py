@@ -143,6 +143,7 @@ def _purpose_statuses(
         "pipeline": status(ai.pipeline.provider, ai.pipeline.ollama_base_url),
         "ner": status(ai.ner.provider, ai.ner.ollama_base_url),
         "keg": status(ai.keg.provider, ai.keg.ollama_base_url),
+        "quick": status(ai.quick.provider, ai.quick.ollama_base_url),
         "rerank": status(ai.rerank.provider, ai.rerank.ollama_base_url),
         "rag": status(ai.rag.provider, ai.rag.ollama_base_url),
         # Embedding has no provider switch - only the URL vector can egress.
@@ -160,6 +161,7 @@ def _egress_violations(
         ("pipeline", ai.pipeline.provider, ai.pipeline.ollama_base_url),
         ("ner", ai.ner.provider, ai.ner.ollama_base_url),
         ("keg", ai.keg.provider, ai.keg.ollama_base_url),
+        ("quick", ai.quick.provider, ai.quick.ollama_base_url),
         ("rerank", ai.rerank.provider, ai.rerank.ollama_base_url),
         ("rag", ai.rag.provider, ai.rag.ollama_base_url),
         ("embedding", "ollama", ai.embedding.ollama_base_url),
@@ -339,6 +341,7 @@ def put_ai_settings(
     _validate_ollama_url(update.pipeline.ollama_base_url, "pipeline.ollama_base_url")
     _validate_ollama_url(update.ner.ollama_base_url, "ner.ollama_base_url")
     _validate_ollama_url(update.keg.ollama_base_url, "keg.ollama_base_url")
+    _validate_ollama_url(update.quick.ollama_base_url, "quick.ollama_base_url")
     _validate_ollama_url(update.rerank.ollama_base_url, "rerank.ollama_base_url")
     _validate_ollama_url(update.rag.ollama_base_url, "rag.ollama_base_url")
     _validate_ollama_url(update.embedding.ollama_base_url, "embedding.ollama_base_url")
@@ -357,12 +360,19 @@ def put_ai_settings(
             },
         )
     new_no_egress = prior_no_egress if (update.no_egress is None or locked) else update.no_egress
+    if "quick" in update.model_fields_set:
+        quick_cfg = update.quick
+    elif repo.has_ai_settings():
+        quick_cfg = repo.get_ai_settings().quick
+    else:
+        quick_cfg = effective_ai_settings(repo, tenant.tenant_id, settings).quick
     ai = AiSettings(
         pipeline=update.pipeline,
         ner=update.ner,
         keg=update.keg,
         rerank=update.rerank,
         rag=update.rag,
+        quick=quick_cfg,
         embedding=update.embedding,
     )
     # Boundary gate: refuse a selection that would send content off-host while no-egress is on,
@@ -406,7 +416,8 @@ def put_ai_settings(
     # Activity log (M15 #373): a non-secret summary of the change - never the key itself.
     summary = (
         f"AI settings: pipeline {ai.pipeline.provider}/{ai.pipeline.model}, "
-        f"NER {ai.ner.provider}/{ai.ner.model}, KEG {ai.keg.provider}/{ai.keg.model}, "
+        f"Quick {ai.quick.provider}/{ai.quick.model}, KEG {ai.keg.provider}/{ai.keg.model}, "
+        f"NER {ai.ner.provider}/{ai.ner.model}, "
         f"reranker {ai.rerank.provider}/{ai.rerank.model}, RAG {ai.rag.provider}/{ai.rag.model}"
     )
     if key_changed:
@@ -439,7 +450,7 @@ def put_ai_settings(
     return response
 
 
-_OVERRIDE_PURPOSES = ("pipeline", "rag", "ner", "keg", "rerank")
+_OVERRIDE_PURPOSES = ("pipeline", "rag", "ner", "keg", "rerank", "quick")
 
 
 @router.put("/ai/override", response_model=AiSettingsResponse)
@@ -469,6 +480,7 @@ def put_tenant_ai_override(
     merged = AiSettings(
         pipeline=update.pipeline or current.pipeline,
         rag=update.rag or current.rag,
+        quick=update.quick or current.quick,
         ner=update.ner or current.ner,
         keg=update.keg or current.keg,
         rerank=update.rerank or current.rerank,

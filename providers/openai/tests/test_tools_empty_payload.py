@@ -20,7 +20,7 @@ def test_chat_with_tools_empty_tools_omits_tools_field() -> None:
         },
     )()
     with patch("doktok_provider_openai.client.httpx.post", return_value=resp) as post:
-        turn = OpenAiChatModelProvider("gpt-4o-mini", "k").chat_with_tools(
+        turn = OpenAiChatModelProvider("test-openai-model", "k").chat_with_tools(
             [AgentMessage(role="user", content="hi")], []
         )
     assert turn.text == "ok"

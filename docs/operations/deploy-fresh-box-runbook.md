@@ -128,7 +128,7 @@ The provider split + OpenAI key are **DB-backed and live-editable** in the Setti
 below only **seed** them on a first/empty DB (seed-if-absent, never overwrites a UI edit).
 
 - **(a) OpenAI** — set `DOKTOK_PIPELINE_PROVIDER=openai` and/or `DOKTOK_RAG_PROVIDER=openai`, supply
-  `DOKTOK_OPENAI_API_KEY=sk-...` (and models, e.g. `gpt-4o-mini`), and keep `DOKTOK_NO_EGRESS=false`
+  `DOKTOK_OPENAI_API_KEY=sk-...` (and models, e.g. `gpt-6-luna`), and keep `DOKTOK_NO_EGRESS=false`
   so the box may reach OpenAI.
 - **(b) remote Ollama** (what the N95 runs) — leave `DOKTOK_PIPELINE_PROVIDER` / `DOKTOK_RAG_PROVIDER`
   **blank** here and configure the per-purpose Ollama server URLs in the **Settings UI** (Settings ->

@@ -406,7 +406,7 @@ test("processing telemetry shows the summary strip, OCR outcome and per-step met
             prompt_tokens: 900,
             answer_tokens: 600,
             total_tokens: 1500,
-            model: "gpt-4o-mini",
+            model: "test-openai-model",
             estimated: false,
             attempts: 1,
             last_error: null,
@@ -429,7 +429,7 @@ test("processing telemetry shows the summary strip, OCR outcome and per-step met
   expect(screen.getByText("Prompt tokens")).toBeInTheDocument();
   expect(screen.getByText("Answer tokens")).toBeInTheDocument();
   expect(screen.getByText("900")).toBeInTheDocument(); // exact prompt token count in the detail
-  expect(screen.getByText("gpt-4o-mini")).toBeInTheDocument(); // model in the detail
+  expect(screen.getByText("test-openai-model")).toBeInTheDocument(); // model in the detail
   // Normalization (office source) + OCR rows
   expect(screen.getByText("Normalization")).toBeInTheDocument();
   expect(screen.getByText("OCR")).toBeInTheDocument();

@@ -34,15 +34,15 @@ def test_seeds_hybrid_split_on_fresh_repo() -> None:
     repo = InMemoryAppSettingsRepository()
     settings = _settings(
         pipeline_provider="openai",
-        pipeline_model="gpt-4o-mini",
+        pipeline_model="test-openai-model",
         rag_provider="openai",
-        rag_model="gpt-4o-mini",
+        rag_model="test-openai-model",
     )
 
     assert seed_ai_settings(repo, settings) is True
     ai = repo.get_ai_settings()
-    assert ai.pipeline.provider == "openai" and ai.pipeline.model == "gpt-4o-mini"
-    assert ai.rag.provider == "openai" and ai.rag.model == "gpt-4o-mini"
+    assert ai.pipeline.provider == "openai" and ai.pipeline.model == "test-openai-model"
+    assert ai.rag.provider == "openai" and ai.rag.model == "test-openai-model"
 
 
 def test_model_defaults_from_catalog_when_omitted() -> None:

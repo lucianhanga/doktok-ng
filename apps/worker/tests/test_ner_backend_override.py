@@ -80,9 +80,9 @@ def _fake_gliner(factory: object) -> types.ModuleType:
 
 
 def test_ner_openai_builds_llm_extractor() -> None:
-    ext, token = _ner(_cfg("openai", "gpt-4o-mini"), _NerFallback())
+    ext, token = _ner(_cfg("openai", "test-openai-model"), _NerFallback())
     assert isinstance(ext, OpenAiEntityNerExtractor)
-    assert token == "openai:gpt-4o-mini:off"
+    assert token == "openai:test-openai-model:off"
 
 
 def test_ner_openai_signature_includes_reasoning() -> None:
@@ -95,12 +95,12 @@ def test_ner_openai_signature_includes_reasoning() -> None:
 
 
 def test_ner_openai_blocked_under_no_egress() -> None:
-    ext, token = _ner(_cfg("openai", "gpt-4o-mini"), _NerFallback(), no_egress=True)
+    ext, token = _ner(_cfg("openai", "test-openai-model"), _NerFallback(), no_egress=True)
     assert isinstance(ext, EgressBlocked) and token == "openai:blocked"
 
 
 def test_ner_openai_blocked_without_key() -> None:
-    ext, _ = _ner(_cfg("openai", "gpt-4o-mini"), _NerFallback(), key="")
+    ext, _ = _ner(_cfg("openai", "test-openai-model"), _NerFallback(), key="")
     assert isinstance(ext, EgressBlocked)
 
 
@@ -149,12 +149,12 @@ def test_keg_gliner_relex_missing_runtime_falls_back(monkeypatch: pytest.MonkeyP
 
 
 def test_keg_openai_builds_llm_extractor() -> None:
-    ext, token = _keg(_cfg("openai", "gpt-4o-mini"), _RelFallback())
-    assert isinstance(ext, OpenAiRelationExtractor) and token == "openai:gpt-4o-mini"
+    ext, token = _keg(_cfg("openai", "test-openai-model"), _RelFallback())
+    assert isinstance(ext, OpenAiRelationExtractor) and token == "openai:test-openai-model"
 
 
 def test_keg_openai_blocked_under_no_egress() -> None:
-    ext, _ = _keg(_cfg("openai", "gpt-4o-mini"), _RelFallback(), no_egress=True)
+    ext, _ = _keg(_cfg("openai", "test-openai-model"), _RelFallback(), no_egress=True)
     assert isinstance(ext, EgressBlocked)
 
 

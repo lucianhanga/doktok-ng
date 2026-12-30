@@ -453,24 +453,6 @@ if [ "$MODE_APPLY" -eq 1 ]; then
     fi
     chmod 0600 "$BACKUP_ENV_FILE"
 
-    # Load non-interactively needed env values for child scripts (never echoed).
-    for k in DOKTOK_RESTIC_PASSWORD DOKTOK_AZURE_SAS DOKTOK_AZURE_ACCOUNT DOKTOK_AZURE_CONTAINER \
-             DOKTOK_ARCHIVE_KEY DOKTOK_BACKUP_DIR; do
-        v="$(_env_get "$BACKUP_ENV_FILE" "$k" || true)"
-        if [ -n "$v" ]; then
-            export "$k=$v"
-        fi
-        unset v
-    done
-    if [ -f "$DOTENV_FILE" ]; then
-        export DOKTOK_COMPOSE_ENV_FILE="${DOKTOK_COMPOSE_ENV_FILE:-$DOTENV_FILE}"
-    fi
-    if [ -z "${DOKTOK_SECRETS_KEY:-}" ] && [ -f "$DOTENV_FILE" ]; then
-        sk="$(_env_get "$DOTENV_FILE" DOKTOK_SECRETS_KEY || true)"
-        [ -n "$sk" ] && export DOKTOK_SECRETS_KEY="$sk"
-        unset sk
-    fi
-
     # 4. Retire legacy timers/services + install new systemd units.
     legacy_timers=(
         doktok-azure-sync.timer doktok-backup-diff.timer doktok-backup-full.timer
@@ -517,6 +499,28 @@ if [ "$MODE_APPLY" -eq 1 ]; then
     else
         echo "[cutover] --keep-pgbackrest-wal set: leaving archive_mode unchanged"
     fi
+fi
+
+# Load non-interactively needed env values for child scripts from backup.env (fallback .env)
+# for BOTH --apply and --verify-now runs (never echoed). Runs after key population on --apply.
+for k in DOKTOK_RESTIC_PASSWORD DOKTOK_AZURE_SAS DOKTOK_AZURE_ACCOUNT DOKTOK_AZURE_CONTAINER \
+         DOKTOK_ARCHIVE_KEY DOKTOK_BACKUP_DIR; do
+    v="$(_env_get "$BACKUP_ENV_FILE" "$k" || true)"
+    if [ -z "$v" ] && [ -f "$DOTENV_FILE" ]; then
+        v="$(_env_get "$DOTENV_FILE" "$k" || true)"
+    fi
+    if [ -n "$v" ]; then
+        export "$k=$v"
+    fi
+    unset v
+done
+if [ -f "$DOTENV_FILE" ]; then
+    export DOKTOK_COMPOSE_ENV_FILE="${DOKTOK_COMPOSE_ENV_FILE:-$DOTENV_FILE}"
+fi
+if [ -z "${DOKTOK_SECRETS_KEY:-}" ] && [ -f "$DOTENV_FILE" ]; then
+    sk="$(_env_get "$DOTENV_FILE" DOKTOK_SECRETS_KEY || true)"
+    [ -n "$sk" ] && export DOKTOK_SECRETS_KEY="$sk"
+    unset sk
 fi
 
 build_compose

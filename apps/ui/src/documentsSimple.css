@@ -492,3 +492,10 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+.docs-simple-filter-band .docs-simple-done-btn {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}

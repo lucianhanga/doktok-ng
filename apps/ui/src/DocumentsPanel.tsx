@@ -37,7 +37,7 @@ import { AuthImg } from "./AuthImg";
 import { useBackLayer } from "./backLayers";
 import { DataTable, type PersistedTableState } from "./DataTable";
 import { DocumentPreviewModal } from "./DocumentPreviewModal";
-import { DocumentsFilterControls } from "./DocumentsFilterControls";
+import { DocumentsFilterControls, useMobileFilters } from "./DocumentsFilterControls";
 import { documentHealth } from "./documentsHealth";
 import {
   applyDocumentsPreset,
@@ -58,6 +58,7 @@ import { PhoneExpandButton, RowHoverActions, TileHoverActions } from "./TileHove
 import { downloadFile } from "./authMedia";
 import { ActionToast } from "./ActionToast";
 import "./documentsSimple.css";
+import "./documentsAdvMobile.css";
 import { StatusMicroBadge } from "./StatusMicroBadge";
 import { ThumbTagStack } from "./ThumbTagStack";
 import { tagChipStyle, tagColor } from "./tagPalette";
@@ -1548,6 +1549,8 @@ export function DocumentsPanel({
   const [uiPrefs, setUiPrefs] = useState<DocumentsUiPrefs>(initialUi);
   const view = uiPrefs.view;
   const isPhone = useMediaQuery("(max-width: 640px)");
+  const mobileViewport = useMobileFilters();
+  const advMobileBar = mode === "advanced" && mobileViewport;
   const [phonePerRow, setPhonePerRow] = useState<1 | 2>(() => {
     try {
       return localStorage.getItem("doktok.docs.phonePerRow") === "1" ? 1 : 2;
@@ -3053,10 +3056,278 @@ export function DocumentsPanel({
     );
   }
 
+  function renderAdvMobilePanel(panel: "sort" | "view" | "tools", close: () => void) {
+    if (panel === "sort") {
+      return (
+        <div className="adv-m-sort-grid" role="group" aria-label="Sort options">
+          {ORDER_OPTIONS.map((option) => {
+            const active = orderFor(sort, dir) === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className={`adv-m-sort-btn${active ? " active" : ""}`}
+                aria-pressed={active}
+                onClick={() => {
+                  setOrder(option.value);
+                  close();
+                }}
+              >
+                <span>{option.label}</span>
+                {active && <span aria-hidden="true">✓</span>}
+              </button>
+            );
+          })}
+        </div>
+      );
+    }
+    if (panel === "view") {
+      const fieldDefs: [keyof TileFields, string][] = [
+        ["summary", "Summary"],
+        ["authored", "Authored date"],
+        ["acquired", "Acquired date"],
+        ["filename", "Filename"],
+      ];
+      return (
+        <div className="adv-m-view-band">
+          <div className="docs-simple-inline-row">
+            <span className="docs-simple-inline-lbl">View</span>
+            <div className="docs-simple-view-seg" role="group" aria-label="View layout">
+              <button
+                type="button"
+                className={view === "list" ? "active" : ""}
+                aria-label="List view"
+                aria-pressed={view === "list"}
+                title="List view"
+                onClick={() => {
+                  setView("list");
+                  close();
+                }}
+              >
+                {simpleViewIcon("list")}
+              </button>
+              <button
+                type="button"
+                className={view === "thumbnails" && phonePerRow === 2 ? "active" : ""}
+                aria-label="2 per row"
+                aria-pressed={view === "thumbnails" && phonePerRow === 2}
+                title="2 per row"
+                onClick={() => {
+                  setView("thumbnails");
+                  setPhonePerRow(2);
+                  close();
+                }}
+              >
+                {simpleViewIcon("grid")}
+              </button>
+              <button
+                type="button"
+                className={view === "thumbnails" && phonePerRow === 1 ? "active" : ""}
+                aria-label="1 per row"
+                aria-pressed={view === "thumbnails" && phonePerRow === 1}
+                title="1 per row"
+                onClick={() => {
+                  setView("thumbnails");
+                  setPhonePerRow(1);
+                  close();
+                }}
+              >
+                {simpleViewIcon("rows")}
+              </button>
+            </div>
+          </div>
+          <div className="adv-m-fields" role="group" aria-label="Tile fields">
+            <span className="docs-simple-inline-lbl">Fields</span>
+            <div className="adv-m-fields-checks">
+              {fieldDefs.map(([key, label]) => (
+                <label key={key}>
+                  <input
+                    type="checkbox"
+                    checked={tileFields[key]}
+                    onChange={() => setTileFields({ ...tileFields, [key]: !tileFields[key] })}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="adv-m-tools">
+        {(featureGroups.length > 0 || catalog.length > 0) && (
+          <div className="docs-reprocess-control" role="region" aria-label="Reprocess all documents">
+            <div className="adv-m-reproc-row">
+              <select
+                aria-label="Group or feature to reprocess for all documents"
+                value={reprocessAllFeatureValue}
+                disabled={busy || !canReprocess}
+                title={!canReprocess ? "Requires editor or admin role" : undefined}
+                onChange={(e) => setReprocessAllFeatureValue(e.target.value)}
+              >
+                <option value="">Reprocess…</option>
+                {featureGroups.map((g) => (
+                  <option
+                    key={g.id}
+                    value={`group:${g.id}`}
+                    title={`Re-runs ${g.badge_members.join(", ")} (and dependents)`}
+                  >
+                    {g.label}
+                  </option>
+                ))}
+                {nonGroupedCatalog.map((c) => (
+                  <option key={c.name} value={c.name} title={c.description}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-label="Reprocess all"
+                disabled={busy || !canReprocess || reprocessAllFeatureValue === ""}
+                onClick={reprocessAllSelection}
+              >
+                Reprocess all
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="adv-m-tools-row">
+          <button type="button" className="adv-m-tool-btn" onClick={() => load(false)} aria-label="Refresh">
+            Refresh
+          </button>
+          {state.kind === "ok" && view === "thumbnails" && (
+            <label className="adv-m-select-all-lbl">
+              <input
+                type="checkbox"
+                aria-label="Select all loaded documents"
+                checked={allLoadedSelected}
+                onChange={toggleAll}
+              />
+              <span>Select all loaded</span>
+            </label>
+          )}
+        </div>
+        {!canReprocess && <p className="muted adv-m-hint">Reprocessing requires editor or admin role.</p>}
+        <p className="muted adv-m-hint">
+          Stages: text extraction · rag semantic index · meta title/date/summary · tags categories · ents entities/keywords · recs structured records — ✓ done, … running, ✗ failed
+        </p>
+      </div>
+    );
+  }
+
+  const advBulkDock = advMobileBar && selected.size > 0 ? (
+    <div className="adv-m-bulk-dock" role="toolbar" aria-label="Actions for selected documents">
+      <div className="adv-m-dock-top">
+        <strong aria-live="polite">
+          {bulkProgress
+            ? `${bulkProgress.label}: ${bulkProgress.done.toLocaleString()}/${bulkProgress.total.toLocaleString()}…`
+            : `${selected.size.toLocaleString()} selected`}
+        </strong>
+        <span className="adv-m-dock-links">
+          {selectionMode === "all-matching" ? (
+            <span className="muted">
+              {selectAllTruncated
+                ? `First ${selected.size.toLocaleString()} matching selected`
+                : `All ${selected.size.toLocaleString()} matching selected`}
+            </span>
+          ) : (
+            offerSelectAll && (
+              <button type="button" className="link-button" disabled={busy} onClick={() => void selectAllMatching()}>
+                Select all {total.toLocaleString()} matching
+              </button>
+            )
+          )}
+          <button type="button" className="link-button" disabled={busy} onClick={clearSelection}>
+            Clear
+          </button>
+        </span>
+      </div>
+      <div className="adv-m-dock-actions">
+        <button
+          type="button"
+          disabled={busy}
+          ref={bulkTagTriggerRef}
+          onClick={() => setBulkTagOpen(true)}
+        >
+          Tags…
+        </button>
+        <select
+          aria-label="Group or feature to reprocess"
+          value={reprocessFeature}
+          disabled={busy || !canReprocess}
+          title={!canReprocess ? "Requires editor or admin role" : undefined}
+          onChange={(e) => {
+            reprocessAutoPicked.current = false;
+            setReprocessFeature(e.target.value);
+          }}
+        >
+          <option value="">Reprocess feature...</option>
+          {featureGroups.map((g) => {
+            const failing = attentionByValue.get(`group:${g.id}`);
+            return (
+              <option key={g.id} value={`group:${g.id}`} title={`Re-runs ${g.badge_members.join(", ")}`}>
+                {g.label}
+                {failing ? ` - needs attention (${failing})` : ""}
+              </option>
+            );
+          })}
+          {reprocessOptions.map((c) => {
+            const failing = featuresNeedingAttention.get(c.name);
+            return (
+              <option key={c.name} value={c.name} title={c.description}>
+                {c.label}
+                {failing ? ` - needs attention (${failing})` : ""}
+              </option>
+            );
+          })}
+        </select>
+        <button
+          type="button"
+          disabled={busy || !canReprocess || reprocessFeature === ""}
+          onClick={reprocessSelected}
+        >
+          Reprocess
+        </button>
+        <button
+          type="button"
+          disabled={busy || !canReprocess}
+          onClick={() => {
+            if (
+              window.confirm(
+                `Re-ingest ${selected.size} document(s)? This clears their current data and reprocesses the originals.`,
+              )
+            ) {
+              void runBulk(reingestDocument, "Reingest");
+            }
+          }}
+        >
+          Reingest selected
+        </button>
+        <button
+          type="button"
+          className="danger"
+          disabled={busy}
+          onClick={() => {
+            if (window.confirm(`Delete ${selected.size} document(s)? This cannot be undone.`)) {
+              void runBulk(deleteDocument, "Delete");
+            }
+          }}
+        >
+          Delete selected
+        </button>
+      </div>
+      {!canReprocess && (
+        <span className="muted adv-m-hint">Reprocessing requires editor or admin role.</span>
+      )}
+    </div>
+  ) : null;
+
   return (
     <section aria-label="Documents" className={mode === "simple" ? "panel docs-simple-panel" : "panel"} data-mode={mode}>
-      <div className={mode === "simple" ? "docs-simple-sticky-top" : "docs-adv-top-wrap"}>
-        {mode === "simple" ? null : (
+      <div className={mode === "simple" ? "docs-simple-sticky-top" : advMobileBar ? "docs-adv-mobile-sticky" : "docs-adv-top-wrap"}>
+        {mode === "simple" || advMobileBar ? null : (
 <div className="result-head">
         <h2>Documents</h2>
         <nav className="tabs docs-subtabs" aria-label="Document view">
@@ -3086,6 +3357,8 @@ export function DocumentsPanel({
       key="docs-filter-controls"
       inlineSearchOnMobile={mode === "simple"}
       simpleBar={mode === "simple"}
+      advMobileBar={advMobileBar}
+      renderAdvMobilePanel={advMobileBar ? renderAdvMobilePanel : undefined}
       simpleViewIcon={simpleViewIcon(view === "list" ? "list" : phonePerRow === 1 ? "rows" : "grid")}
       renderSimplePanel={mode === "simple" ? renderSimplePanel : undefined}
       belowControls={mode === "simple" ? simpleSelectionBanner : undefined}
@@ -3096,7 +3369,7 @@ export function DocumentsPanel({
         onChange={commitFilters}
         onClearAll={clearAllFilters}
         count={countDocuments}
-        actions={mode === "advanced" ? (
+        actions={mode === "advanced" && !advMobileBar ? (
 (
           <>
             <SortControl order={orderFor(sort, dir)} onChange={setOrder} />
@@ -3176,7 +3449,7 @@ export function DocumentsPanel({
 
       {mode === "advanced" && (
         <>
-      {selected.size > 0 && (
+      {selected.size > 0 && !advMobileBar && (
         <div className="bulk-bar" role="toolbar" aria-label="Actions for selected documents">
           <span aria-live="polite">
             {bulkProgress
@@ -3283,7 +3556,7 @@ export function DocumentsPanel({
         </div>
       )}
 
-      {mode === "advanced" && showSelectAllBanner && (
+      {mode === "advanced" && !advMobileBar && showSelectAllBanner && (
         <div
           className="bulk-bar select-all-banner"
           role="region"
@@ -3391,7 +3664,7 @@ export function DocumentsPanel({
         {sortAnnouncement}
       </span>
 
-      {mode === "advanced" && state.kind === "ok" && docs.length > 0 && (
+      {mode === "advanced" && !advMobileBar && state.kind === "ok" && docs.length > 0 && (
         <p className="chip-legend muted">
           Processing: <span className="chip">text</span> extraction
           {" · "}
@@ -3464,7 +3737,7 @@ export function DocumentsPanel({
 
       {state.kind === "ok" && docs.length > 0 && view === "thumbnails" && (
         <>
-          {mode === "advanced" && (
+          {mode === "advanced" && !advMobileBar && (
           <div className="docs-select-all">
             <label>
               <input
@@ -3592,6 +3865,7 @@ export function DocumentsPanel({
         </div>
       )}
 
+      {advBulkDock}
       {hoverPreviewDoc && (
         <DocumentPreviewModal doc={hoverPreviewDoc} onClose={closeHoverPreviewLayer} />
       )}

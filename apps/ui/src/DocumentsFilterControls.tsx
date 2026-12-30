@@ -21,7 +21,7 @@ import {
   type DocumentsUiPrefs,
 } from "./documentsState";
 
-const MOBILE_QUERY = "(max-width: 48rem), (pointer: coarse)";
+export const MOBILE_QUERY = "(max-width: 48rem), (pointer: coarse)";
 const STATUSES = ["active", "processing", "failed", "quarantined", "duplicate"] as const;
 const EMPTY_TOKENS: string[] = [];
 
@@ -41,9 +41,12 @@ type DocumentsFilterControlsProps = {
   simpleBar?: boolean;
   simpleViewIcon?: ReactNode;
   renderSimplePanel?: (panel: "sort" | "view", close: () => void) => ReactNode;
+  /** Phone Advanced (D2): single command row + inline Sort/View/Tools bands + instant filter band. */
+  advMobileBar?: boolean;
+  renderAdvMobilePanel?: (panel: "sort" | "view" | "tools", close: () => void) => ReactNode;
 };
 
-function useMobileFilters(): boolean {
+export function useMobileFilters(): boolean {
   const [mobile, setMobile] = useState(() => window.matchMedia?.(MOBILE_QUERY).matches ?? false);
   useEffect(() => {
     const query = window.matchMedia?.(MOBILE_QUERY);
@@ -320,11 +323,14 @@ export function DocumentsFilterControls({
   simpleBar = false,
   simpleViewIcon,
   renderSimplePanel,
+  advMobileBar = false,
+  renderAdvMobilePanel,
 }: DocumentsFilterControlsProps) {
   const mobile = useMobileFilters();
   const [desktopOpen, setDesktopOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [simplePanel, setSimplePanel] = useState<"filter" | "sort" | "view" | null>(null);
+  const [advPanel, setAdvPanel] = useState<"filter" | "sort" | "view" | "tools" | null>(null);
   const simpleRootRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<DocumentsUiPrefs>(prefs);
   const [draftCount, setDraftCount] = useState<number | null>(null);
@@ -356,7 +362,8 @@ export function DocumentsFilterControls({
     setMobileOpen(false);
     setDraftCount(null);
     setSimplePanel(null);
-  }, [mobile, simpleBar]);
+    setAdvPanel(null);
+  }, [mobile, simpleBar, advMobileBar]);
 
   useEffect(() => {
     if (!simpleBar || !simplePanel) return;
@@ -376,6 +383,25 @@ export function DocumentsFilterControls({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [simpleBar, simplePanel]);
+
+  useEffect(() => {
+    if (!advMobileBar || !advPanel) return;
+    function onPointerDown(event: PointerEvent) {
+      const target = event.target as Node | null;
+      if (target && simpleRootRef.current && !simpleRootRef.current.contains(target)) {
+        setAdvPanel(null);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setAdvPanel(null);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [advMobileBar, advPanel]);
 
   useEffect(() => {
     if (nativePopover || !desktopOpen) return;
@@ -503,7 +529,7 @@ export function DocumentsFilterControls({
   }
 
   function update(updater: (current: DocumentsUiPrefs) => DocumentsUiPrefs) {
-    if (mobile) setDraft((current) => migrateDocumentsUiPrefs(updater(current)));
+    if (mobile && !advMobileBar) setDraft((current) => migrateDocumentsUiPrefs(updater(current)));
     else commit(updater(prefs));
   }
 
@@ -597,7 +623,7 @@ export function DocumentsFilterControls({
       : []),
   ];
 
-  const current = mobile ? draft : prefs;
+  const current = mobile && !advMobileBar ? draft : prefs;
   const categoryValues = [
     ...categories.map((category) => ({ name: category.name, count: category.document_count })),
     ...current.categories
@@ -757,14 +783,45 @@ export function DocumentsFilterControls({
     </div>
   ) : null;
 
+  const funnelSvg = (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 3.2h12L9.6 8.4v3.9L6.4 13.6V8.4L2 3.2z" />
+    </svg>
+  );
+  const sortArrowsSvg = (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4.5 3v10M4.5 3L2.5 5M4.5 3l2 2M11.5 13V3M11.5 13l2-2M11.5 13l-2-2" />
+    </svg>
+  );
+
+  const advFilterBand = advMobileBar && advPanel === "filter" ? (
+    <div className="docs-simple-band docs-adv-filter-band" role="region" aria-label="Filters panel">
+      <div className="docs-adv-filter-scroll">{fields}</div>
+      <div className="docs-simple-band-foot">
+        <button type="button" className="link-button" onClick={onClearAll}>
+          Clear all
+        </button>
+        <button type="button" className="docs-simple-done-btn" onClick={() => setAdvPanel(null)}>
+          Done
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div
       ref={simpleRootRef}
-      className={simpleBar ? "docs-filter-controls docs-simple-bar" : "docs-filter-controls"}
+      className={
+        simpleBar
+          ? "docs-filter-controls docs-simple-bar"
+          : advMobileBar
+            ? "docs-filter-controls docs-adv-mobile-bar"
+            : "docs-filter-controls"
+      }
       aria-busy={loading}
     >
-      {simpleBar ? (
-        <div className="docs-simple-cmd-row">
+      <div className={simpleBar ? "docs-simple-cmd-row" : advMobileBar ? "docs-adv-cmd-row" : "docs-top-slot-contents"}>
+        {(simpleBar || advMobileBar || inlineSearchOnMobile || !mobile) && (
           <QueryInput
             value={prefs.query}
             tokens={legacyTokens}
@@ -773,6 +830,8 @@ export function DocumentsFilterControls({
             onSelectToken={commitInlineToken}
             onRemoveToken={removeInlineToken}
           />
+        )}
+        {simpleBar && (
           <div className="docs-simple-cmd-btns">
             <button
               type="button"
@@ -782,9 +841,7 @@ export function DocumentsFilterControls({
               title="Filters"
               onClick={() => setSimplePanel((p) => (p === "filter" ? null : "filter"))}
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M2 3.2h12L9.6 8.4v3.9L6.4 13.6V8.4L2 3.2z" />
-              </svg>
+              {funnelSvg}
               {filterCount > 0 && <span className="docs-simple-ic-count" aria-hidden="true">{filterCount}</span>}
             </button>
             <button
@@ -795,9 +852,7 @@ export function DocumentsFilterControls({
               title="Sort"
               onClick={() => setSimplePanel((p) => (p === "sort" ? null : "sort"))}
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M4.5 3v10M4.5 3L2.5 5M4.5 3l2 2M11.5 13V3M11.5 13l2-2M11.5 13l-2-2" />
-              </svg>
+              {sortArrowsSvg}
             </button>
             <button
               type="button"
@@ -810,26 +865,66 @@ export function DocumentsFilterControls({
               {simpleViewIcon}
             </button>
           </div>
-        </div>
-      ) : (
-        <div className="docs-top-slot-contents">
-          {(inlineSearchOnMobile || !mobile) && (
-            <QueryInput
-              value={prefs.query}
-              tokens={legacyTokens}
-              immediate={false}
-              onChange={commitInlineQuery}
-              onSelectToken={commitInlineToken}
-              onRemoveToken={removeInlineToken}
-            />
-          )}
-        </div>
-      )}
+        )}
+        {advMobileBar && (
+          <div className="docs-simple-cmd-btns">
+            <button
+              type="button"
+              className={`docs-simple-ic-btn${advPanel === "filter" ? " active" : ""}`}
+              aria-label={`Filters${filterCount > 0 ? ` (${filterCount})` : ""}`}
+              aria-expanded={advPanel === "filter"}
+              title="Filters"
+              onClick={() => setAdvPanel((p) => (p === "filter" ? null : "filter"))}
+            >
+              {funnelSvg}
+              {filterCount > 0 && <span className="docs-simple-ic-count" aria-hidden="true">{filterCount}</span>}
+            </button>
+            <button
+              type="button"
+              className={`docs-simple-ic-btn${advPanel === "sort" ? " active" : ""}`}
+              aria-label="Sort"
+              aria-expanded={advPanel === "sort"}
+              title="Sort"
+              onClick={() => setAdvPanel((p) => (p === "sort" ? null : "sort"))}
+            >
+              {sortArrowsSvg}
+            </button>
+            <button
+              type="button"
+              className={`docs-simple-ic-btn${advPanel === "view" ? " active" : ""}`}
+              aria-label="Layout"
+              aria-expanded={advPanel === "view"}
+              title="Layout"
+              onClick={() => setAdvPanel((p) => (p === "view" ? null : "view"))}
+            >
+              {simpleViewIcon}
+            </button>
+            <button
+              type="button"
+              className={`docs-simple-ic-btn${advPanel === "tools" ? " active" : ""}`}
+              aria-label="Tools"
+              aria-expanded={advPanel === "tools"}
+              title="Tools"
+              onClick={() => setAdvPanel((p) => (p === "tools" ? null : "tools"))}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <circle cx="3.2" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="12.8" cy="8" r="1.4" />
+              </svg>
+            </button>
+          </div>
+        )}
+      </div>
 
       {simpleFilterBand}
+      {advFilterBand}
       {simpleBar && (simplePanel === "sort" || simplePanel === "view") && renderSimplePanel && (
         <div className="docs-simple-band docs-simple-sv-band">
           {renderSimplePanel(simplePanel, () => setSimplePanel(null))}
+        </div>
+      )}
+      {advMobileBar && advPanel && advPanel !== "filter" && renderAdvMobilePanel && (
+        <div className="docs-simple-band docs-adv-band">
+          {renderAdvMobilePanel(advPanel, () => setAdvPanel(null))}
         </div>
       )}
 
@@ -837,7 +932,7 @@ export function DocumentsFilterControls({
         <button
           ref={triggerRef}
           type="button"
-          hidden={simpleBar || undefined}
+          hidden={simpleBar || advMobileBar || undefined}
           aria-expanded={mobile ? mobileOpen : desktopOpen}
           aria-haspopup="dialog"
           aria-label={`Filters${chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}`}
@@ -888,7 +983,7 @@ export function DocumentsFilterControls({
         )}
       </div>
 
-      {!simpleBar && actions && <div className="docs-filter-actions">{actions}</div>}
+      {!simpleBar && !advMobileBar && actions && <div className="docs-filter-actions">{actions}</div>}
 
       {chips.length > 0 && (
         <div className="docs-applied-filters">
@@ -912,7 +1007,7 @@ export function DocumentsFilterControls({
 
       {belowControls && <div className="docs-below-controls">{belowControls}</div>}
 
-      {mobile && (
+      {mobile && !advMobileBar && (
         <dialog
           ref={dialogRef}
           className="docs-filter-dialog"

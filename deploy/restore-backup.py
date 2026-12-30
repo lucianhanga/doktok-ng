@@ -324,9 +324,7 @@ def _atomic_output_path(raw_out: str) -> tuple[Path, Path, int]:
     if out_path in (Path("/"),) or str(out_path) in (".", ""):
         raise RestoreError("unsafe --out path")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        dir=str(out_path.parent), prefix=".dump-stage-", suffix=".tmp"
-    )
+    fd, tmp_name = tempfile.mkstemp(dir=str(out_path.parent), prefix=".dump-stage-", suffix=".tmp")
     os.chmod(tmp_name, 0o600)
     return out_path, Path(tmp_name), fd
 

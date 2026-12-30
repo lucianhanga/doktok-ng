@@ -123,7 +123,7 @@ class AzureServer:
 
 
 def _docker_stub_py() -> str:
-    return r'''
+    return r"""
 import json, os, re, shlex, subprocess, sys, urllib.parse
 
 args = sys.argv[1:]
@@ -416,7 +416,7 @@ if args and args[0] == "exec":
 
 log("OTHER_DOCKER " + " ".join(args))
 sys.exit(0)
-'''
+"""
 
 
 DOCKER_STUB = "#!PYTHON\n" + _docker_stub_py()
@@ -533,7 +533,10 @@ def _calls(fx: dict[str, Any]) -> list[str]:
 
 
 def _restore_json(fx: dict[str, Any]) -> dict[str, Any]:
-    return json.loads((fx["status_dir"] / "restore.json").read_text(encoding="utf-8"))
+    res: dict[str, Any] = json.loads(
+        (fx["status_dir"] / "restore.json").read_text(encoding="utf-8")
+    )
+    return res
 
 
 def _history(fx: dict[str, Any]) -> list[dict[str, Any]]:
@@ -544,7 +547,7 @@ def _history(fx: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _write_request(fx: dict[str, Any], payload: dict[str, Any]) -> Path:
-    req = fx["req_dir"] / "recovery.request"
+    req = Path(fx["req_dir"]) / "recovery.request"
     req.write_text(json.dumps(payload), encoding="utf-8")
     return req
 
@@ -578,7 +581,7 @@ def _validated_json(fx: dict[str, Any], **overrides: Any) -> Path:
     proc = _run_validator(fx, req)
     assert proc.returncode == 0, proc.stderr
     assert not req.exists()
-    return fx["tmp"] / "doktok-recovery-current.json"
+    return Path(fx["tmp"]) / "doktok-recovery-current.json"
 
 
 def _run_recover(fx: dict[str, Any], validated: Path) -> subprocess.CompletedProcess[str]:
@@ -597,12 +600,15 @@ def _run_recover(fx: dict[str, Any], validated: Path) -> subprocess.CompletedPro
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("source,point_id,scope", [
-    ("local", "abcd1234", "database"),
-    ("local", "a1b2c3d4e5f60718", "files"),
-    ("azure", TS_OLD, "both"),
-    ("azure", TS_NEW, "files"),
-])
+@pytest.mark.parametrize(
+    "source,point_id,scope",
+    [
+        ("local", "abcd1234", "database"),
+        ("local", "a1b2c3d4e5f60718", "files"),  # pragma: allowlist secret
+        ("azure", TS_OLD, "both"),
+        ("azure", TS_NEW, "files"),
+    ],
+)
 def test_validate_valid_requests(
     stub_env: dict[str, Any], source: str, point_id: str, scope: str
 ) -> None:
@@ -635,25 +641,26 @@ def test_validate_valid_requests(
     assert not (fx["status_dir"] / "restore.json").exists()
 
 
-@pytest.mark.parametrize("mutate", [
-    lambda d: d.update(point_id="../secret"),
-    lambda d: d.update(point_id="abcd1234;id"),
-    lambda d: d.update(point_id="abcd 1234"),
-    lambda d: d.update(point_id="ABCD1234"),
-    lambda d: d.update(source="s3"),
-    lambda d: d.update(source="local", point_id="2026-12-30T03:30:00Z"),
-    lambda d: d.update(source="azure", point_id="2026-13-40T999999Z"),
-    lambda d: d.update(source="azure", point_id="2026-12-30"),
-    lambda d: d.update(confirm=False),
-    lambda d: d.update(confirm=1),
-    lambda d: d.update(request_id="short"),
-    lambda d: d.update(request_id="A" * 32),
-    lambda d: d.update(scope="all"),
-    lambda d: d.update(preview_token="zz-not-hex"),
-])
-def test_validate_invalid_requests_consume_and_fail(
-    stub_env: dict[str, Any], mutate: Any
-) -> None:
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d.update(point_id="../secret"),
+        lambda d: d.update(point_id="abcd1234;id"),
+        lambda d: d.update(point_id="abcd 1234"),
+        lambda d: d.update(point_id="ABCD1234"),
+        lambda d: d.update(source="s3"),
+        lambda d: d.update(source="local", point_id="2026-12-30T03:30:00Z"),
+        lambda d: d.update(source="azure", point_id="2026-13-40T999999Z"),
+        lambda d: d.update(source="azure", point_id="2026-12-30"),
+        lambda d: d.update(confirm=False),
+        lambda d: d.update(confirm=1),
+        lambda d: d.update(request_id="short"),
+        lambda d: d.update(request_id="A" * 32),
+        lambda d: d.update(scope="all"),
+        lambda d: d.update(preview_token="zz-not-hex"),
+    ],
+)
+def test_validate_invalid_requests_consume_and_fail(stub_env: dict[str, Any], mutate: Any) -> None:
     fx = stub_env
     payload = _valid_point_request()
     mutate(payload)
@@ -700,14 +707,17 @@ def test_validate_malformed_json_and_unsafe_paths(stub_env: dict[str, Any]) -> N
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("raw,expected", [
-    ({"scope": "local"}, {"scope": "local"}),
-    ({"scope": "azure"}, {"scope": "azure"}),
-    ({"scope": "evil; rm -rf /"}, {"scope": "all"}),
-    ({"scope": "local", "date": "2026-12-29"}, {"scope": "local", "date": "2026-12-29"}),
-    ({"scope": "azure", "date": "not-a-date"}, {"scope": "azure"}),
-    ({"scope": 123}, {"scope": "all"}),
-])
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ({"scope": "local"}, {"scope": "local"}),
+        ({"scope": "azure"}, {"scope": "azure"}),
+        ({"scope": "evil; rm -rf /"}, {"scope": "all"}),
+        ({"scope": "local", "date": "2026-12-29"}, {"scope": "local", "date": "2026-12-29"}),
+        ({"scope": "azure", "date": "not-a-date"}, {"scope": "azure"}),
+        ({"scope": 123}, {"scope": "all"}),
+    ],
+)
 def test_consume_drill_request(
     stub_env: dict[str, Any], raw: Any, expected: dict[str, str]
 ) -> None:
@@ -717,7 +727,10 @@ def test_consume_drill_request(
     dest = fx["tmp"] / "drill-current.json"
     p = subprocess.run(
         [sys.executable, str(DRILL_CONSUMER), str(req), str(dest)],
-        env=fx["env"], capture_output=True, text=True, timeout=30,
+        env=fx["env"],
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert p.returncode == 0
     assert not req.exists()
@@ -733,7 +746,10 @@ def test_consume_drill_request_tolerates_garbage_and_never_loops(stub_env: dict[
     for _ in range(2):
         p = subprocess.run(
             [sys.executable, str(DRILL_CONSUMER), str(req), str(dest)],
-            env=fx["env"], capture_output=True, text=True, timeout=30,
+            env=fx["env"],
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
         assert p.returncode == 0
         assert json.loads(dest.read_text()) == {"scope": "all"}
@@ -758,8 +774,7 @@ def test_recover_local_happy_path_order_and_steps(stub_env: dict[str, Any]) -> N
     # Safety backup via backup-local.sh (restic backup) BEFORE maintenance/worker stop & pg_restore.
     safety_idx = next(i for i, ln in enumerate(lines) if "SAFETY_BACKUP restic backup" in ln)
     stop_worker_idx = next(
-        i for i, ln in enumerate(lines)
-        if ln.startswith("COMPOSE_STOP") and "worker" in ln
+        i for i, ln in enumerate(lines) if ln.startswith("COMPOSE_STOP") and "worker" in ln
     )
     pg_restore_idx = next(i for i, ln in enumerate(lines) if "PG_RESTORE kind=MAIN" in ln)
     migrate_idx = next(i for i, ln in enumerate(lines) if "MIGRATE_RUN" in ln)
@@ -777,7 +792,8 @@ def test_recover_local_happy_path_order_and_steps(stub_env: dict[str, Any]) -> N
     assert staged_file.read_bytes() == b"restored-local-file-bytes"
     assert (fx["fake_files"] / "t1" / "docs.active" / "live1").exists() is False
     leftovers = [
-        p.name for p in fx["fake_files"].iterdir()
+        p.name
+        for p in fx["fake_files"].iterdir()
         if p.name.startswith((".old.", ".new.", ".failed."))
     ]
     assert leftovers == []
@@ -790,7 +806,12 @@ def test_recover_local_happy_path_order_and_steps(stub_env: dict[str, Any]) -> N
     assert st["restore_id"] == "1" * 32
     assert st["finished_at"].endswith("Z")
     assert [s["key"] for s in st["steps"]] == [
-        "snapshot", "quiesce", "db", "files", "verify", "finish"
+        "snapshot",
+        "quiesce",
+        "db",
+        "files",
+        "verify",
+        "finish",
     ]
     assert all(s["state"] == "done" for s in st["steps"])
     for s in st["steps"]:
@@ -818,9 +839,7 @@ def test_recover_local_files_only_scope_does_not_touch_db(stub_env: dict[str, An
     assert "MIGRATE_RUN" not in text
     st = _restore_json(fx)
     assert st["state"] == "done"
-    assert [s["key"] for s in st["steps"]] == [
-        "snapshot", "quiesce", "files", "verify", "finish"
-    ]
+    assert [s["key"] for s in st["steps"]] == ["snapshot", "quiesce", "files", "verify", "finish"]
 
 
 def test_recover_azure_both_happy_path_exact_manifest_and_sanitization(
@@ -1061,8 +1080,7 @@ def test_portable_import_uses_backup_local_cleans_old_and_only_restarts_active_t
     assert st["state"] == "done" and st["kind"] == "portable" and st["progress"] == 1.0
 
     starts = [
-        ln.split("start", 1)[1].strip()
-        for ln in _calls(fx) if ln.startswith("SYSTEMCTL start")
+        ln.split("start", 1)[1].strip() for ln in _calls(fx) if ln.startswith("SYSTEMCTL start")
     ]
     assert set(starts) == {"doktok-local-backup.timer", "doktok-azure-backup.timer"}
     assert list(fx["work_base"].glob("doktok-restore.*")) == []

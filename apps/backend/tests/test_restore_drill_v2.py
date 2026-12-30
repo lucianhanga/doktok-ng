@@ -113,7 +113,7 @@ class DrillAzureServer:
         self.srv.server_close()
 
 
-DOCKER_DRILL_STUB = r'''
+DOCKER_DRILL_STUB = r"""
 import json, os, re, sys
 
 args = sys.argv[1:]
@@ -277,7 +277,7 @@ if args and args[0] == "exec":
 
 log("OTHER_DOCKER " + " ".join(args))
 sys.exit(0)
-'''
+"""
 
 
 @pytest.fixture
@@ -342,7 +342,8 @@ def _run_drill(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[s
 
 
 def _drill_json(fx: dict[str, Any]) -> dict[str, Any]:
-    return json.loads((fx["status_dir"] / "drill.json").read_text(encoding="utf-8"))
+    res: dict[str, Any] = json.loads((fx["status_dir"] / "drill.json").read_text(encoding="utf-8"))
+    return res
 
 
 def _hist(fx: dict[str, Any]) -> list[dict[str, Any]]:
@@ -450,10 +451,13 @@ def test_drill_azure_exact_ts_selection_and_local_skipped(drill_env: dict[str, A
         srv.close()
 
 
-@pytest.mark.parametrize("fail_var,leg_failed", [
-    ("FAIL_DRILL_LOCAL_PG", "local"),
-    ("FAIL_DRILL_AZURE_PG", "azure"),
-])
+@pytest.mark.parametrize(
+    "fail_var,leg_failed",
+    [
+        ("FAIL_DRILL_LOCAL_PG", "local"),
+        ("FAIL_DRILL_AZURE_PG", "azure"),
+    ],
+)
 def test_drill_failed_leg_never_sets_overall_ok_true_and_other_leg_still_runs(
     drill_env: dict[str, Any], fail_var: str, leg_failed: str
 ) -> None:
@@ -562,7 +566,10 @@ def test_drill_consumer_to_script_end_to_end(drill_env: dict[str, Any]) -> None:
     dest = drill_env["tmp_dir"].parent / "drill-current.json"
     c = subprocess.run(
         [sys.executable, str(consumer), str(req_file), str(dest)],
-        env=drill_env["env"], capture_output=True, text=True, timeout=30,
+        env=drill_env["env"],
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert c.returncode == 0 and not req_file.exists()
     p = _run_drill(drill_env["env"], "--request-json", str(dest))

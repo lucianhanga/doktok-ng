@@ -385,7 +385,6 @@ def test_azure_files_restore_sanitizes_sas_on_azcopy_failure(
         srv.close()
 
 
-
 def _pgdmp_restic_stub(tmp_path: Path) -> Path:
     p = tmp_path / "restic-pgdmp"
     _exe(

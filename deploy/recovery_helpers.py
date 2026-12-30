@@ -437,9 +437,7 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def verify_restored_files(
-    dest_root: Path, sample: int, live_files_dir: str = ""
-) -> dict[str, int]:
+def verify_restored_files(dest_root: Path, sample: int, live_files_dir: str = "") -> dict[str, int]:
     tree_root, total_files = locate_files_tree(dest_root)
     if total_files <= 0:
         raise HelperError("restored files tree contains no files")
@@ -552,9 +550,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(rep))
             return 0
         if args.cmd == "verify-restored-files":
-            rep = verify_restored_files(
-                Path(args.dest_root), args.sample, args.live_files_dir
-            )
+            rep = verify_restored_files(Path(args.dest_root), args.sample, args.live_files_dir)
             print(json.dumps(rep))
             return 0
     except (HelperError, OSError, ValueError) as e:

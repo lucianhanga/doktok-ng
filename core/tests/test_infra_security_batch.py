@@ -524,9 +524,10 @@ exit 0
 """,
     )
 
-    backup_script = deploy_dir / "backup.sh"
-    backup_script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    backup_script.chmod(0o755)
+    for bname in ("backup.sh", "backup-local.sh"):
+        backup_script = deploy_dir / bname
+        backup_script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        backup_script.chmod(0o755)
 
     env = _base_env(tmp_path, fake_bin)
     work_base = tmp_path / "work-base"
@@ -558,7 +559,7 @@ exit 0
     ok = _run(["bash", str(deploy_dir / "restore-import.sh"), staged_id], env=env, cwd=repo)
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert (live_root / "tenant1" / "doc.txt").read_text(encoding="utf-8") == "restored-bytes"
-    assert list(tmp_path.glob("live_files.old.*"))  # prior root kept in .old
+    assert not list(tmp_path.glob("live_files.old.*"))  # .old cleaned after verified success
     assert not (tmp_path / "backups" / "status" / "maintenance.flag").exists()
     assert not sdir.exists()  # consumed staging cleaned on success
     sys_log = (log_dir / "systemctl.log").read_text(encoding="utf-8")

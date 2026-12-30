@@ -853,7 +853,10 @@ def test_recover_azure_both_happy_path_exact_manifest_and_sanitization(
         proc = _run_recover(fx, vpath)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert "db/manifest-" + TS_OLD + ".json" in srv.requests
-        assert "db/manifest-" + TS_NEW + ".json" not in srv.requests
+        # Safety-snapshot index refresh may read newer manifest metadata;
+        # recovery restores only the old archive blob.
+        assert f"db/pg-{TS_NEW}.pgdump.zst.enc" not in srv.requests
+        assert f"db/pg-{TS_OLD}.pgdump.zst.enc" in srv.requests
         # Exact old manifest archive was selected, not newer one.
         st = _restore_json(fx)
         assert st["state"] == "done" and st["kind"] == "point"

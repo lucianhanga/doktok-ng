@@ -6,19 +6,41 @@
 #   2b. DB: pg_dump custom -> zstd -6 -> openssl AES-256-CBC (PBKDF2, 200k iters) -> streamed
 #       directly into Azure block blobs in db/ via azure_blob_io.py (NO local staging, NO /tmp
 #       archives, NO Azure DELETE) + db/manifest-<TS>.json with table counts + SHA-256.
+#   2c. Recovery Kit: .env + /etc/doktok/backup.env streamed in-memory via python tarfile ->
+#       zstd -3 -> openssl AES-256-CBC -> kit/kit-<TS>.tar.gz.enc (NEVER unencrypted on disk).
+#       Kit outcome is reported as recovery_kit_ok in offsite.json + a `kit` history event and
+#       NEVER affects offsite.ok (which is purely files_sync_ok && db_archive_ok).
 # SAS (rcwl, no Delete) comes from DOKTOK_AZURE_SAS; archive key from DOKTOK_ARCHIVE_KEY.
 set -euo pipefail
 set +x 2>/dev/null || true
 cd "$(dirname "$0")/.."
+REPO_ROOT="$(pwd)"
 source deploy/lib.sh
 
 if ! acquire_backup_lock; then
     exit 0
 fi
 
+ACTIVE_BACKUP_FILE="${STATUS_DIR}/active-backup.json"
+now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+mkdir -p "$STATUS_DIR"
+chmod 0755 "$STATUS_DIR" 2>/dev/null || true
+tmp_active="${ACTIVE_BACKUP_FILE}.$$"
+printf '{"leg":"azure","started_at":"%s"}\n' "$(now_iso)" >"$tmp_active"
+chmod 0644 "$tmp_active" 2>/dev/null || true
+mv -f "$tmp_active" "$ACTIVE_BACKUP_FILE"
+cleanup_active_backup() {
+    local rc=$?
+    rm -f "$ACTIVE_BACKUP_FILE"
+    return "$rc"
+}
+trap cleanup_active_backup EXIT
+
 AZURE_ACCOUNT="${DOKTOK_AZURE_ACCOUNT:-}"
 AZURE_CONTAINER="${DOKTOK_AZURE_CONTAINER:-doktok-backups}"
 AZCOPY_BIN="${AZCOPY_BIN:-/opt/doktok/bin/azcopy}"
+SECRETS_FP="$(python3 "${REPO_ROOT}/deploy/secrets_fp.py" 2>/dev/null || true)"
+SECRETS_FP="$(printf '%s' "$SECRETS_FP" | tr -d '[:space:]')"
 
 _clean_detail() {
     local s="$1"
@@ -45,6 +67,34 @@ record_offsite() {
     log_event offsite "$event" "$ok_bool" "$detail" "$extra" || true
 }
 
+build_offsite_extra() {
+    python3 -c '
+import json, sys
+d = {
+    "files_sync_ok": sys.argv[1] == "true",
+    "db_archive_ok": sys.argv[2] == "true",
+    "files_sync_at": sys.argv[3],
+    "db_archive_at": sys.argv[4],
+    "files_synced_bytes": int(sys.argv[5]),
+    "db_archive_bytes": int(sys.argv[6]),
+    "archive_blob": sys.argv[7],
+    "manifest_blob": sys.argv[8],
+    "archive_key_configured": sys.argv[9] == "true",
+    "restic_key_configured": sys.argv[10] == "true",
+    "versioning_enabled": True,
+    "secrets_key_fingerprint": sys.argv[11],
+    "recovery_kit_ok": sys.argv[12] == "true",
+    "recovery_kit_blob": sys.argv[13],
+}
+print(json.dumps(d, separators=(",", ":"))[1:-1])
+' "$@"
+}
+
+archive_key_cfg=false
+[ -n "${DOKTOK_ARCHIVE_KEY:-}" ] && archive_key_cfg=true
+restic_key_cfg=false
+[ -n "${DOKTOK_RESTIC_PASSWORD:-}" ] && restic_key_cfg=true
+
 for pair in \
     "DOKTOK_AZURE_SAS:${DOKTOK_AZURE_SAS:-}" \
     "DOKTOK_AZURE_ACCOUNT:$AZURE_ACCOUNT" \
@@ -52,7 +102,9 @@ for pair in \
     name="${pair%%:*}"
     val="${pair#*:}"
     if [ -z "$val" ]; then
-        record_offsite false "azure daily backup failed: $name is not set" '"files_sync_ok":false,"db_archive_ok":false'
+        early_extra="$(build_offsite_extra false false "" "" 0 0 "" "" \
+            "$archive_key_cfg" "$restic_key_cfg" "$SECRETS_FP" false "")"
+        record_offsite false "azure daily backup failed: $name is not set" "$early_extra"
         err "azure daily backup FAILED: $name is not set"
         exit 1
     fi
@@ -184,8 +236,10 @@ case "$tenants_ok" in ''|*[!0-9]*) tenants_ok=0 ;; esac
 case "$tenants_failed" in ''|*[!0-9]*) tenants_failed=0 ;; esac
 case "$files_bytes" in ''|*[!0-9]*) files_bytes=0 ;; esac
 
+files_sync_at=""
 if [ "$files_rc" -eq 0 ] && [ "$tenants_failed" -eq 0 ] && [ "$tenants_ok" -gt 0 ]; then
     files_ok=true
+    files_sync_at="$(now_iso)"
     files_detail="objects sync ok (${tenants_ok} tenants)"
 else
     files_ok=false
@@ -198,6 +252,10 @@ db_detail=""
 TS="$(date -u +%Y-%m-%dT%H%M%SZ)"
 PG_BLOB="db/pg-${TS}.pgdump.zst.enc"
 MANIFEST_BLOB="db/manifest-${TS}.json"
+pg_bytes=0
+db_archive_at=""
+archive_blob_out=""
+manifest_blob_out=""
 psql_cmd_json="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${compose[@]}" exec -T db psql)"
 
 if upload_summary="$(
@@ -213,9 +271,13 @@ if upload_summary="$(
     if manifest_out="$(printf '%s' "$upload_summary" | python3 deploy/azure_db_manifest.py \
         --account "$AZURE_ACCOUNT" --container "$AZURE_CONTAINER" \
         --manifest-blob "$MANIFEST_BLOB" --archive-blob "$PG_BLOB" \
-        --sas-env DOKTOK_AZURE_SAS --psql-cmd-json "$psql_cmd_json" --archive-summary-stdin)"; then
+        --sas-env DOKTOK_AZURE_SAS --psql-cmd-json "$psql_cmd_json" \
+        --secrets-key-fingerprint "$SECRETS_FP" --archive-summary-stdin)"; then
         db_ok=true
         pg_bytes="$(printf '%s' "$upload_summary" | python3 -c 'import json,sys; print(json.load(sys.stdin)["bytes"])')"
+        db_archive_at="$(now_iso)"
+        archive_blob_out="$PG_BLOB"
+        manifest_blob_out="$MANIFEST_BLOB"
         db_detail="db archive ok (${PG_BLOB}, ${pg_bytes} bytes)"
     else
         db_detail="db archive manifest upload failed for ${MANIFEST_BLOB}"
@@ -226,12 +288,56 @@ else
     err "$db_detail"
 fi
 
-extra="\"files_sync_ok\":${files_ok},\"db_archive_ok\":${db_ok},\"files_synced_bytes\":${files_bytes}"
+# ---------------- Leg 2c: encrypted Recovery Kit (never unencrypted on disk) ----------------
+KIT_BLOB="kit/kit-${TS}.tar.gz.enc"
+KIT_OUT_BLOB=""
+recovery_kit_ok=false
+KIT_ENV_SRC="${DOKTOK_KIT_ENV_FILE:-.env}"
+KIT_BACKUP_ENV_SRC="${DOKTOK_KIT_BACKUP_ENV_FILE:-/etc/doktok/backup.env}"
+if [ ! -f "$KIT_ENV_SRC" ] || [ ! -f "$KIT_BACKUP_ENV_SRC" ]; then
+    warn "recovery kit skipped: missing env file(s) ($KIT_ENV_SRC / $KIT_BACKUP_ENV_SRC)"
+elif [ -z "${DOKTOK_ARCHIVE_KEY:-}" ]; then
+    warn "recovery kit skipped: DOKTOK_ARCHIVE_KEY empty"
+else
+    kit_err=""
+    if kit_err="$(
+        set -o pipefail
+        export ARCHIVE_PASS="$DOKTOK_ARCHIVE_KEY"
+        python3 -c '
+import sys, tarfile
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tf:
+    tf.add(sys.argv[1], arcname="env/doktok.env", recursive=False)
+    tf.add(sys.argv[2], arcname="env/backup.env", recursive=False)
+' "$KIT_ENV_SRC" "$KIT_BACKUP_ENV_SRC" \
+        | zstd -T0 -3 \
+        | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:ARCHIVE_PASS \
+        | python3 deploy/azure_blob_io.py upload-stream \
+            --account "$AZURE_ACCOUNT" --container "$AZURE_CONTAINER" \
+            --blob "$KIT_BLOB" --sas-env DOKTOK_AZURE_SAS >/dev/null
+    )"; then
+        recovery_kit_ok=true
+        KIT_OUT_BLOB="$KIT_BLOB"
+    else
+        warn "recovery kit upload failed (offsite.ok unaffected): $(printf '%s' "$kit_err" | tail -n 1)"
+    fi
+fi
+log_event offsite kit "$recovery_kit_ok" "recovery kit ${KIT_BLOB}: recovery_kit_ok=${recovery_kit_ok}" || true
+
+overall_rc=0
+extra="$(build_offsite_extra "$files_ok" "$db_ok" "$files_sync_at" "$db_archive_at" \
+    "$files_bytes" "$pg_bytes" "$archive_blob_out" "$manifest_blob_out" \
+    "$archive_key_cfg" "$restic_key_cfg" "$SECRETS_FP" "$recovery_kit_ok" "$KIT_OUT_BLOB")"
+kit_note="kit failed/skipped"
+[ "$recovery_kit_ok" = "true" ] && kit_note="kit ok"
+
 if [ "$files_ok" = "true" ] && [ "$db_ok" = "true" ]; then
-    record_offsite true "${files_detail}; ${db_detail}" "$extra"
+    record_offsite true "${files_detail}; ${db_detail}; ${kit_note}" "$extra"
     ok "azure daily backup complete"
-    exit 0
+else
+    record_offsite false "azure daily backup partial/failed: ${files_detail}; ${db_detail}; ${kit_note}" "$extra"
+    overall_rc=1
 fi
 
-record_offsite false "azure daily backup partial/failed: ${files_detail}; ${db_detail}" "$extra"
-exit 1
+python3 "${REPO_ROOT}/deploy/restore_points_index.py" >/dev/null 2>&1 || true
+
+exit "$overall_rc"

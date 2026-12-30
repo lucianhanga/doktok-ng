@@ -164,6 +164,7 @@ def build_manifest(
     migration_head: str | None,
     commit: str,
     created_at: str | None = None,
+    secrets_key_fingerprint: str = "",
 ) -> dict[str, Any]:
     ts = created_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return {
@@ -175,6 +176,7 @@ def build_manifest(
         "git_commit": commit,
         "migration_head": migration_head,
         "table_counts": table_counts,
+        "secrets_key_fingerprint": secrets_key_fingerprint,
     }
 
 
@@ -186,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--manifest-blob", required=True)
     p.add_argument("--archive-blob", required=True)
     p.add_argument("--psql-cmd-json", required=True)
+    p.add_argument("--secrets-key-fingerprint", default="")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--archive-summary-stdin", action="store_true")
     g.add_argument("--archive-summary-json")
@@ -210,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
             table_counts=counts,
             migration_head=query_migration_head(psql_cmd),
             commit=git_commit(),
+            secrets_key_fingerprint=args.secrets_key_fingerprint,
         )
         bio.put_json(
             args.manifest_blob,

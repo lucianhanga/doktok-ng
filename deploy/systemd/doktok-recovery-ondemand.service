@@ -1,0 +1,18 @@
+[Unit]
+Description=DokTok on-demand point recovery (validate request, then recover point)
+Documentation=https://github.com/lucianhanga/doktok-ng/blob/main/deploy/systemd/README.md
+After=docker.service
+Requires=docker.service
+StartLimitIntervalSec=3600
+StartLimitBurst=1
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/doktok
+EnvironmentFile=/etc/doktok/backup.env
+ExecStartPre=/usr/bin/python3 /opt/doktok/deploy/validate_recovery_request.py ${DOKTOK_BACKUP_DIR}/status/requests/recovery.request /run/doktok-recovery-current.json
+ExecStart=/opt/doktok/deploy/recover-point.sh /run/doktok-recovery-current.json
+Nice=10
+IOSchedulingClass=best-effort
+CPUQuota=200%
+MemoryMax=4G

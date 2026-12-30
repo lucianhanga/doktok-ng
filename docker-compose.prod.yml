@@ -198,6 +198,7 @@ services:
       DOKTOK_TRUSTED_PROXY: ${DOKTOK_TRUSTED_PROXY:-true}
       # DRP (M12 #377): read the backup freshness sentinels written by the backup orchestrator.
       DOKTOK_BACKUP_DIR: /var/lib/doktok/backups
+      DOKTOK_DRP_ALLOW_ADMIN_JWT: ${DOKTOK_DRP_ALLOW_ADMIN_JWT:-false}
       # Portable one-file backup (M12 Phase 1): the backend STAGES the plaintext export here before
       # streaming it out encrypted. backup_dir above is mounted read-only, so this points at a
       # SEPARATE writable volume. Staged archives are 0600 and TTL-swept after 24h.

@@ -14,9 +14,9 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 
 class JobStatus(StrEnum):
@@ -2059,6 +2059,13 @@ class DrpStatus(BaseModel):
     pg_base_backup_age_seconds: int | None = None
     pg_base_backup_ok: bool | None = None
     status_source_available: bool = False
+    offsite_files: BackupLegStatus = Field(default_factory=BackupLegStatus)
+    offsite_db: BackupLegStatus = Field(default_factory=BackupLegStatus)
+    next_local_at: datetime | None = None
+    next_azure_at: datetime | None = None
+    maintenance: bool = False
+    active_backup: str | None = None  # local | azure | None
+    recovery_kit_ok: bool | None = None
 
 
 class DrpConfig(BaseModel):
@@ -2074,8 +2081,12 @@ class DrpConfig(BaseModel):
     repo_location: str = ""
     azure_container: str = ""
     immutability_enabled: bool = False
-    encryption_keys_configured: bool = False  # restic + pgBackRest cipher pass present (bools only)
+    # restic + archive encryption keys present (bools only)
+    encryption_keys_configured: bool = False
     azure_credentials_configured: bool = False
+    local_schedule_label: str = "Every 4 hours"
+    azure_schedule_label: str = "Daily 03:30"
+    versioning_enabled: bool = True
 
 
 class DrpStatusResponse(BaseModel):
@@ -2129,6 +2140,106 @@ class DrillTriggerResponse(BaseModel):
     accepted: bool
     detail: str = ""
     last_drill_at: datetime | None = None
+
+
+class DrillRequestBody(BaseModel):
+    """Optional body for POST /drp/drill: which restore legs the host drill should verify."""
+
+    scope: Literal["local", "azure", "all"] = "all"
+
+
+class DrpSimpleResponse(BaseModel):
+    """Acknowledgement for a queued DRP host request that has no dedicated result payload."""
+
+    accepted: bool
+    detail: str = ""
+
+
+class DrpBackupRequest(BaseModel):
+    """Body of POST /drp/backup: queue an on-demand local or Azure backup on the host."""
+
+    leg: Literal["local", "azure"]
+
+
+class DrpBackupTriggerResponse(BaseModel):
+    """Result of POST /drp/backup (the host consumes backup.request asynchronously)."""
+
+    accepted: bool
+    leg: str
+    detail: str = ""
+    request_id: str = ""
+
+
+class LocalRestorePoint(BaseModel):
+    """One local restic database snapshot offered as a recovery point (no secret material)."""
+
+    id: str
+    short_id: str = ""
+    files_snapshot_id: str | None = None
+    created_at: datetime | None = None
+    age_seconds: int | None = None
+    size_bytes: int | None = None
+    migration_head: str = ""
+    secrets_key_match: bool = True
+
+
+class AzureRestorePoint(BaseModel):
+    """One Azure daily database archive offered as a recovery point."""
+
+    id: str
+    created_at: datetime | None = None
+    age_seconds: int | None = None
+    manifest_blob: str = ""
+    archive_blob: str = ""
+    archive_bytes: int = 0
+    archive_sha256: str = ""
+    migration_head: str = ""
+    secrets_key_match: bool = True
+
+
+class RestorePointsResponse(BaseModel):
+    """GET /drp/restore-points payload sourced from the host-written restore-points.json index."""
+
+    source_available: bool = False
+    updated_at: datetime | None = None
+    local: list[LocalRestorePoint] = Field(default_factory=list)
+    azure: list[AzureRestorePoint] = Field(default_factory=list)
+
+
+class RecoveryPreviewRequest(BaseModel):
+    """Body of POST /drp/recovery/preview: non-destructively describe a point-in-time restore."""
+
+    source: Literal["local", "azure"]
+    point_id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9._:-]+$")
+    scope: Literal["database", "files", "both"] = "both"
+
+
+class RecoveryPreviewResponse(BaseModel):
+    """Non-destructive recovery preview + HMAC-bound token required by recovery/apply."""
+
+    ok: bool
+    preview_token: str = ""
+    source: str
+    point_id: str
+    scope: str
+    point_label: str = ""
+    secrets_key_match: bool = True
+    free_disk_bytes: int | None = None
+    estimated_bytes: int | None = None
+    warnings: list[str] = Field(default_factory=list)
+    steps: list[str] = Field(default_factory=list)
+    confirmation: str = ""
+
+
+class RecoveryApplyRequest(BaseModel):
+    """Body of POST /drp/recovery/apply. ``confirm`` is StrictBool so the string "true" is a 422."""
+
+    source: Literal["local", "azure"]
+    point_id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9._:-]+$")
+    scope: Literal["database", "files", "both"] = "both"
+    preview_token: str = Field(min_length=16, max_length=128)
+    confirm: StrictBool = False
+    confirmation: str = ""
 
 
 class BackupManifestMember(BaseModel):
@@ -2225,6 +2336,14 @@ class RestoreResult(BaseModel):
     detail: str = ""  # short, non-secret human message
 
 
+class RestoreStepStatus(BaseModel):
+    """One labelled phase of an in-flight restore for step-by-step progress rendering."""
+
+    key: str = ""
+    label: str = ""
+    state: str = "pending"  # pending | running | done | failed
+
+
 class RestoreStatus(BaseModel):
     """Result of GET /backup/restore/status (M12 portable restore Phase 2): the current restore
     state, sourced from a sentinel OUTSIDE Postgres (the DB is rewritten mid-restore, so a DB-backed
@@ -2236,6 +2355,9 @@ class RestoreStatus(BaseModel):
     finished_at: datetime | None = None
     detail: str = ""  # short, non-secret human message (e.g. a failure summary)
     restore_id: str = ""  # opaque id correlating the request and history events
+    kind: str = ""  # portable | point | ""
+    progress: float | None = None  # 0..1
+    steps: list[RestoreStepStatus] = Field(default_factory=list)
 
 
 class ModelOption(BaseModel):

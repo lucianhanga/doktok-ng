@@ -1217,10 +1217,9 @@ AdminUser = Annotated[TenantContext, Depends(require_admin)]
 def require_platform_admin(request: Request, tenant: Tenant) -> TenantContext:
     """Require a platform-admin caller for ANY method (#613, ADR-0025).
 
-    Platform admins own the deployment-spanning surfaces (portable backup export/restore, DRP,
-    the egress posture, tenant provisioning): host-provisioned static tokens, and users flagged
-    ``is_platform_admin`` who also hold the admin role. Tenant admins - including DB-minted
-    user-less api tokens, which any tenant admin can issue - are NOT platform admins.
+    Platform admins own deployment-spanning surfaces (tenant provisioning, global AI/OCR
+    settings, and — when DOKTOK_DRP_ALLOW_ADMIN_JWT is off — DRP): host-provisioned static tokens
+    only (#700/#701). Session JWTs and DB-minted tokens are never platform admins.
     """
     if not tenant.platform_admin or not role_at_least(
         resolve_caller_role(request, tenant), Role.ADMIN
@@ -1233,6 +1232,37 @@ def require_platform_admin(request: Request, tenant: Tenant) -> TenantContext:
 
 
 PlatformAdmin = Annotated[TenantContext, Depends(require_platform_admin)]
+
+
+def caller_is_drp_operator(request: Request, tenant: TenantContext) -> bool:
+    """Whether the caller may run DRP/portable-backup operator actions (#1348)."""
+    role = resolve_caller_role(request, tenant)
+    if tenant.platform_admin and role_at_least(role, Role.ADMIN):
+        return True
+    settings = request.app.state.settings
+    return bool(
+        getattr(settings, "drp_allow_admin_jwt", False)
+        and tenant.via == "jwt"
+        and role_at_least(role, Role.ADMIN)
+    )
+
+
+def require_drp_operator(request: Request, tenant: Tenant) -> TenantContext:
+    """DRP/portable-backup operator gate (#1348).
+
+    Allows host static platform tokens; when the host explicitly enables DOKTOK_DRP_ALLOW_ADMIN_JWT,
+    also allows a logged-in session-JWT user with role ADMIN. Never DB-minted API tokens and never
+    non-admin roles. Scoped ONLY to DRP/portable-backup endpoints in routers/settings.py.
+    """
+    if not caller_is_drp_operator(request, tenant):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="platform administrator required",
+        )
+    return tenant
+
+
+DrpOperator = Annotated[TenantContext, Depends(require_drp_operator)]
 
 
 def get_agentic_model_bundle(request: Request) -> tuple[Any, Any] | None:

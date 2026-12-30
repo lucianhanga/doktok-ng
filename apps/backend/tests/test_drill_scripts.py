@@ -54,12 +54,13 @@ def test_counts_match_empty_candidate_fails() -> None:
 
 def test_no_risk_drill_uses_real_verification() -> None:
     text = (REPO_ROOT / "deploy" / "restore-drill.sh").read_text(encoding="utf-8")
+    assert "pgbackrest" not in text.lower()  # retired stanza engine is never invoked (#1347)
+    assert "--stanza" not in text
     assert "lib-drill-verify.sh" in text
     assert "DOKTOK_COMPOSE_FILES" in text
-    assert "drill_counts_match" in text
-    assert "drill_verify_hashes" in text
-    assert "--stanza=doktok restore --delta" in text  # throwaway pgBackRest restore
-    assert "write_status drill" in text and "drill_pass" in text
+    assert "restore-backup.py" in text and "local-pg" in text and "azure" in text
+    assert "azure_db_manifest.py" in text
+    assert "write_status drill" in text and "drill_pass" in text and "drill_fail" in text
 
 
 def test_dev_drill_uses_the_real_engine_and_writes_the_sentinel() -> None:

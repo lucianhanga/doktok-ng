@@ -10,7 +10,7 @@
 # tampering is refused).
 #
 # Sequence (banners are asserted by tests - keep order 1 snapshot, 2 quiesce, 3 db, 4 files):
-#   1. MANDATORY pre-restore safety snapshot (`backup.sh full`) of CURRENT state.
+#   1. MANDATORY pre-restore safety snapshot (`backup-local.sh`) of CURRENT state.
 #   2. Quiesce: maintenance flag ON, quiesce+stop worker, lock out backup timers (systemd + flock),
 #      terminate other DB sessions.
 #   3. Re-verify private staging copy, take a same-mode logical `pg_dump` rollback artifact, then
@@ -75,21 +75,43 @@ files_swapped=0
 status_applying_started=0
 final_status_written=0
 failing=0
-LOCK_TIMERS=(doktok-backup-diff.timer doktok-backup-full.timer doktok-pg-wal-freshness.timer)
-LOCK_SERVICES=(doktok-backup-diff.service doktok-backup-full.service doktok-backup-pg-logical.service)
+TIMERS_WERE_ACTIVE=()
+LOCK_TIMERS=(
+    doktok-local-backup.timer
+    doktok-azure-backup.timer
+    doktok-backup-diff.timer
+    doktok-backup-full.timer
+    doktok-pg-wal-freshness.timer
+)
+LOCK_SERVICES=(
+    doktok-local-backup.service
+    doktok-azure-backup.service
+    doktok-backup-diff.service
+    doktok-backup-full.service
+    doktok-backup-pg-logical.service
+)
 
 # restore_status <state> <step> [detail] - mirror the backend's restore.json sentinel writer.
+# Keep the first six fields in exact order; append kind=portable + progress at the end.
 restore_status() {
     local state="$1" step="$2" detail="${3:-}"
-    local now
+    local now progress="0.0"
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    case "$step" in
+        snapshot) progress="0.1" ;;
+        quiesce) progress="0.25" ;;
+        db) progress="0.45" ;;
+        files) progress="0.75" ;;
+        finish) progress="0.95" ;;
+    esac
+    [ "$state" = "done" ] && progress="1.0"
     mkdir -p "$STATUS_DIR"
     chmod 0755 "$STATUS_DIR" 2>/dev/null || true
     local tmp
     tmp="$(mktemp "${STATUS_DIR}/.restore.XXXXXX")"
-    printf '{"state":"%s","step":"%s","detail":"%s","restore_id":"%s","finished_at":"%s","updated_at":"%s"}\n' \
+    printf '{"state":"%s","step":"%s","detail":"%s","restore_id":"%s","finished_at":"%s","updated_at":"%s","kind":"portable","progress":%s}\n' \
         "$state" "$step" "$(_json_escape "$detail")" "${RESTORE_ID:-}" \
-        "$([ "$state" = done ] || [ "$state" = failed ] && echo "$now" || echo "")" "$now" >"$tmp"
+        "$([ "$state" = done ] || [ "$state" = failed ] && echo "$now" || echo "")" "$now" "$progress" >"$tmp"
     mv -f "$tmp" "${STATUS_DIR}/restore.json"
     chmod 0644 "${STATUS_DIR}/restore.json"
     if [ "$state" = "done" ] || [ "$state" = "failed" ]; then
@@ -114,9 +136,14 @@ _start_worker_and_quiesce_off() {
 _restart_timers() {
     [ "$timers_stopped" = 1 ] || return 0
     if command -v systemctl >/dev/null 2>&1; then
-        systemctl start "${LOCK_TIMERS[@]}" >/dev/null 2>&1 || true
+        local t
+        for t in ${TIMERS_WERE_ACTIVE[@]+"${TIMERS_WERE_ACTIVE[@]}"}; do
+            [ -n "$t" ] || continue
+            systemctl start "$t" >/dev/null 2>&1 || true
+        done
     fi
     timers_stopped=0
+    return 0
 }
 
 _pg_terminate_others() {
@@ -320,10 +347,15 @@ fi
 # Lock out scheduled backups / WAL stampers during the destructive window (#1229): stopping a
 # .timer does NOT stop an already-running .service oneshot, so stop BOTH timers and active backup
 # services, then acquire the SAME shared backup flock (fd 8) backups use. Restore holds it for the
-# rest of the run and exports DOKTOK_BACKUP_LOCK_HELD=1 so the nested safety-snapshot backup.sh
-# inherits our lock instead of skipping or self-conflicting.
-if [ "${DOKTOK_RESTORE_MANAGE_TIMERS:-1}" = "1" ] && command -v systemctl >/dev/null 2>&1 \
-    && systemctl list-unit-files doktok-backup-diff.timer >/dev/null 2>&1; then
+# rest of the run and exports DOKTOK_BACKUP_LOCK_HELD=1 so the nested safety-snapshot backup-local.sh
+# inherits our lock instead of skipping or self-conflicting. Only timers that were active BEFORE
+# restore are restarted at finish/rollback so retired legacy timers stay stopped.
+if [ "${DOKTOK_RESTORE_MANAGE_TIMERS:-1}" != "0" ] && command -v systemctl >/dev/null 2>&1; then
+    for t in "${LOCK_TIMERS[@]}"; do
+        if systemctl is-active "$t" >/dev/null 2>&1; then
+            TIMERS_WERE_ACTIVE+=("$t")
+        fi
+    done
     systemctl stop "${LOCK_TIMERS[@]}" "${LOCK_SERVICES[@]}" >/dev/null 2>&1 || true
     timers_stopped=1
 fi
@@ -339,7 +371,7 @@ if command -v flock >/dev/null 2>&1; then
 fi
 export DOKTOK_BACKUP_LOCK_HELD=1
 
-if ! ./deploy/backup.sh full >/dev/null 2>&1; then
+if ! DOKTOK_BACKUP_LOCK_HELD=1 ./deploy/backup-local.sh >/dev/null 2>&1; then
     fail_restore "pre-restore safety snapshot failed - aborting before any destruction"
 fi
 ok "safety snapshot complete"
@@ -467,6 +499,25 @@ _restart_timers
 rm -f "$MAINT_FLAG"
 # Drop the ERR trap now that we are past the point of no failure-rollback.
 trap - ERR
+# Remove the pre-restore .old.<tag> tree ONLY after verified success so disk is not doubled.
+# Never runs on the failure/rollback path (which keeps .old for rollback and diagnostics).
+if [ "$files_swapped" = "1" ] && [[ "$files_tag" =~ ^[0-9]+\.[0-9]+$ ]]; then
+    if [ "$mode" = "compose" ]; then
+        "${compose[@]}" run --rm -T --no-deps --user root backend sh -s -- /data/files "$files_tag" <<'EOF' \
+            || warn "could not remove pre-restore .old files tree"
+set -eu
+dst="$1"; tag="$2"
+case "$tag" in *..*|*[!0-9.]*|"") exit 2 ;; esac
+old="$dst/.old.$tag"
+case "$old" in /data/files/.old.*) ;; *) exit 2 ;; esac
+if [ -d "$old" ]; then rm -rf -- "$old"; fi
+EOF
+    elif [ -n "$files_old" ] && [ -d "$files_old" ]; then
+        case "$files_old" in
+            "${files_root}.old."*) rm -rf -- "$files_old" || warn "could not remove ${files_old}" ;;
+        esac
+    fi
+fi
 if [ "$mode" = "compose" ]; then
     # Clean decrypted staging on the named exports volume (path is fixed uuid4-hex, prefix-checked).
     "${compose[@]}" run --rm -T --no-deps backend sh -s -- \

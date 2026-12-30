@@ -1,0 +1,253 @@
+/* Phone Advanced Documents — chosen Option D2 (#1317 follow-up).
+   Scoped to Advanced mobile wrappers; desktop Advanced stays untouched. */
+
+.docs-adv-mobile-sticky {
+  position: sticky;
+  top: -1rem;
+  z-index: 30;
+  background: var(--bg);
+  padding: 6px 0 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.docs-filter-controls.docs-adv-mobile-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 0;
+  margin: 0;
+}
+.docs-adv-mobile-bar [hidden] {
+  display: none !important;
+}
+.docs-adv-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.docs-adv-cmd-row > .docs-query-combobox {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+}
+.docs-adv-mobile-bar .docs-query-label,
+.docs-adv-mobile-bar .docs-query-hint {
+  display: none;
+}
+.docs-adv-mobile-bar .docs-query {
+  margin: 0;
+}
+.docs-adv-mobile-bar .docs-query-control {
+  box-sizing: border-box;
+  height: 36px;
+  min-height: 36px;
+  margin-top: 0;
+  border-radius: 8px;
+  padding: 2px 8px;
+}
+.docs-adv-mobile-bar .docs-query-control input {
+  min-height: 28px;
+  font-size: 15px;
+}
+.docs-adv-mobile-bar .docs-applied-filters {
+  margin-top: 6px;
+}
+.docs-adv-mobile-bar .docs-below-controls {
+  flex: 0 0 auto;
+}
+
+.docs-adv-band {
+  margin-top: 6px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+}
+
+/* Sort 2-col grid */
+.adv-m-sort-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.adv-m-sort-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 8px 9px;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.adv-m-sort-btn.active {
+  border-color: var(--accent);
+  background: var(--selected-fill);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* View + Fields band */
+.adv-m-view-band {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.adv-m-fields {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.adv-m-fields-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  flex: 1 1 auto;
+}
+.adv-m-fields-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+/* Instant filter band */
+.docs-adv-filter-band .docs-adv-filter-scroll {
+  max-height: 36vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.docs-adv-filter-band .docs-filter-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.docs-adv-filter-band .docs-filter-group {
+  margin: 0;
+  padding: 7px 8px;
+}
+.docs-adv-filter-band .docs-status-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+}
+.docs-adv-filter-band .docs-simple-band-foot {
+  margin-top: 8px;
+}
+
+/* Tools band */
+.adv-m-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.adv-m-reproc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.adv-m-reproc-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.adv-m-reproc-row button,
+.adv-m-tool-btn {
+  height: 34px;
+  min-height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  padding: 0 10px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.adv-m-tools-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.adv-m-select-all-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.adv-m-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+/* Sticky bottom selection dock — sits inside main.app-main flow above StatusBar & MobileBottomNav */
+.adv-m-bulk-dock {
+  position: sticky;
+  bottom: -1.5rem;
+  z-index: 40;
+  margin: 8px 0 -6px;
+  padding: 7px 10px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px 10px 0 0;
+  box-shadow: 0 -8px 24px var(--shadow, rgba(0, 0, 0, 0.4));
+}
+.adv-m-dock-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.adv-m-dock-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+}
+.adv-m-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.adv-m-dock-actions::-webkit-scrollbar {
+  display: none;
+}
+.adv-m-dock-actions button,
+.adv-m-dock-actions select {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11.5px;
+  padding: 0 9px;
+  white-space: nowrap;
+}
+.adv-m-dock-actions select {
+  max-width: 175px;
+}
+.adv-m-dock-actions button.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}

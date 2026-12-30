@@ -77,6 +77,7 @@ def test_jwt_users_get_their_role_user_id_and_actor_id(tmp_path: Path) -> None:
             "role": role,
             "no_egress": True,
             "platform_admin": False,
+            "drp_operator": False,
             "maintenance": False,
         }
 

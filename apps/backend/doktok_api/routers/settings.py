@@ -108,6 +108,7 @@ from pydantic import Field as PydField
 from doktok_api import drp_support
 from doktok_api.dependencies import (
     AdminUser,
+    DrpOperator,
     PlatformAdmin,
     Tenant,
     get_app_settings_repository,
@@ -1085,7 +1086,7 @@ def get_drp_history(
 @router.post("/drp/drill", response_model=DrillTriggerResponse)
 def trigger_drp_drill(
     request: Request,
-    tenant: PlatformAdmin,
+    tenant: DrpOperator,
     repo: Repo,
     audit: Audit,
     payload: DrillRequestBody | None = None,
@@ -1243,7 +1244,7 @@ def get_drp_restore_points(
 
 @router.post("/drp/restore-points/refresh", response_model=DrpSimpleResponse)
 def refresh_drp_restore_points(
-    request: Request, tenant: PlatformAdmin, audit: Audit
+    request: Request, tenant: DrpOperator, audit: Audit
 ) -> DrpSimpleResponse:
     """Queue an out-of-band refresh of restore-points.json via the root systemd path unit."""
     settings = request.app.state.settings
@@ -1277,7 +1278,7 @@ def refresh_drp_restore_points(
 def trigger_drp_backup(
     body: DrpBackupRequest,
     request: Request,
-    tenant: PlatformAdmin,
+    tenant: DrpOperator,
     repo: Repo,
     audit: Audit,
 ) -> DrpBackupTriggerResponse:
@@ -1359,7 +1360,7 @@ def _resolve_recovery_point(
 
 @router.post("/drp/recovery/preview", response_model=RecoveryPreviewResponse)
 def preview_drp_recovery(
-    body: RecoveryPreviewRequest, request: Request, tenant: PlatformAdmin
+    body: RecoveryPreviewRequest, request: Request, tenant: DrpOperator
 ) -> RecoveryPreviewResponse:
     """Non-destructively preview a point-in-time recovery and mint its bound HMAC preview token."""
     _ = tenant
@@ -1424,7 +1425,7 @@ def preview_drp_recovery(
 def apply_drp_recovery(
     body: RecoveryApplyRequest,
     request: Request,
-    tenant: PlatformAdmin,
+    tenant: DrpOperator,
     audit: Audit,
 ) -> RestoreResult:
     """Queue a DESTRUCTIVE point-in-time recovery request for the root host helper.
@@ -1612,7 +1613,7 @@ def _record_portable(
 
 @router.post("/backup/export", response_model=BackupExportInfo)
 def start_backup_export(
-    request: Request, tenant: PlatformAdmin, audit: Audit, background: BackgroundTasks
+    request: Request, tenant: DrpOperator, audit: Audit, background: BackgroundTasks
 ) -> BackupExportInfo:
     """Start an ASYNC portable backup build and return immediately with status='building' (M12
     portable backup, Phase 1). Single-flight + rate-limited: 429 if a build is already running or
@@ -1687,7 +1688,7 @@ def start_backup_export(
 
 @router.get("/backup/export/status", response_model=BackupExportInfo)
 def get_backup_export_status(
-    request: Request, tenant: PlatformAdmin, export_id: str | None = Query(None)
+    request: Request, tenant: DrpOperator, export_id: str | None = Query(None)
 ) -> BackupExportInfo:
     """Poll the status of a portable backup build. With ``export_id`` returns that build; otherwise
     the most recent one. 404 if there is no matching build (M12 portable backup, Phase 1)."""
@@ -1709,7 +1710,7 @@ def get_backup_export_status(
 def download_backup_export(
     export_id: str,
     request: Request,
-    tenant: PlatformAdmin,
+    tenant: DrpOperator,
     audit: Audit,
     body: BackupExportDownloadRequest,
 ) -> StreamingResponse:
@@ -1871,7 +1872,7 @@ def _record_restore(
 @router.post("/backup/restore/preview", response_model=RestorePreview)
 async def preview_backup_restore(
     request: Request,
-    tenant: PlatformAdmin,
+    tenant: DrpOperator,
     audit: Audit,
     file: Annotated[UploadFile, File()],
     passphrase: Annotated[str, Form(min_length=12, max_length=1024)],
@@ -1985,7 +1986,7 @@ def apply_backup_restore(
     staged_id: str,
     body: RestoreApplyRequest,
     request: Request,
-    tenant: PlatformAdmin,
+    tenant: DrpOperator,
     audit: Audit,
 ) -> RestoreResult:
     """Trigger the DESTRUCTIVE apply of a PRE-VALIDATED staged archive (M12 portable restore Phase

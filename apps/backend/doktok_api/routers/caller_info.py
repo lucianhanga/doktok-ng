@@ -18,7 +18,12 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from doktok_api import drp_support
-from doktok_api.dependencies import Tenant, get_app_settings_repository, resolve_caller_role
+from doktok_api.dependencies import (
+    Tenant,
+    caller_is_drp_operator,
+    get_app_settings_repository,
+    resolve_caller_role,
+)
 
 router = APIRouter(prefix="/api/v1/caller", tags=["caller"])
 
@@ -31,6 +36,7 @@ class CallerInfo(BaseModel):
     role: str
     no_egress: bool
     platform_admin: bool = False
+    drp_operator: bool = False
     maintenance: bool = False
 
 
@@ -44,5 +50,6 @@ def get_caller_info(request: Request, tenant: Tenant, repo: Repo) -> CallerInfo:
         role=role.value,
         no_egress=effective_tenant_no_egress(repo, tenant.tenant_id, settings),
         platform_admin=bool(tenant.platform_admin and role_at_least(role, Role.ADMIN)),
+        drp_operator=caller_is_drp_operator(request, tenant),
         maintenance=drp_support.maintenance_active(settings.backup_dir),
     )

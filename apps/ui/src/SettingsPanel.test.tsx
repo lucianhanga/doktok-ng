@@ -1,9 +1,12 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { SettingsPanel } from "./SettingsPanel";
 import { clearSession } from "./session";
 
+beforeEach(() => {
+  localStorage.removeItem("doktok-ui-mode");
+});
 afterEach(() => {
   clearSession();
   vi.restoreAllMocks();
@@ -101,6 +104,9 @@ const HISTORY = {
 
 // Per-test overrides for the new DRP/backup endpoints; reset by each mockApi() call.
 let historyResponse: unknown = HISTORY;
+let callerInfoBody: Record<string, unknown> = {
+  user_id: "u1", actor_id: "user:u1", role: "admin", no_egress: false, platform_admin: false, drp_operator: false, maintenance: false,
+};
 let drillResponder: () => Response = () =>
   new Response(
     JSON.stringify({ accepted: true, detail: "Drill requested.", last_drill_at: null }),
@@ -184,6 +190,7 @@ function mockApi() {
   aiPutResponder = null;
   overrideResponder = () => new Response(JSON.stringify(aiResponse), { status: 200 });
   historyResponse = HISTORY;
+  callerInfoBody = { user_id: "u1", actor_id: "user:u1", role: "admin", no_egress: false, platform_admin: false, drp_operator: false, maintenance: false };
   drillResponder = () =>
     new Response(
       JSON.stringify({ accepted: true, detail: "Drill requested.", last_drill_at: null }),
@@ -274,6 +281,15 @@ function mockApi() {
         );
       if (url.endsWith("/settings/ocr") && method === "GET")
         return new Response(JSON.stringify({ ocr_concurrency: 4 }), { status: 200 });
+      if (url.includes("/api/v1/caller/info"))
+        return new Response(JSON.stringify(callerInfoBody), { status: 200 });
+      if (url.includes("/settings/drp/restore-points") && method === "GET")
+        return new Response(JSON.stringify({
+          source_available: true,
+          updated_at: "2026-06-17T00:00:00Z",
+          local: [],
+          azure: [],
+        }), { status: 200 });
       if (url.endsWith("/settings/drp") && method === "GET")
         return new Response(JSON.stringify(DRP), { status: 200 });
       if (url.endsWith("/settings/ocr") && method === "PUT")
@@ -399,40 +415,37 @@ test("shows the device-aware OCR recommendation hint", async () => {
   expect(screen.getByText(/rapidocr @ 2 parallel/i)).toBeInTheDocument();
 });
 
-test("shows the read-only DRP section with backup status and config", async () => {
+test("shows the DRP Option B status overview on its Settings sub-tab", async () => {
   mockApi();
   render(<SettingsPanel />);
-  // DRP lives on its own sub-tab now (keeps the Save button out of the middle).
   await waitFor(() => expect(screen.getByRole("tab", { name: "DRP" })).toBeInTheDocument());
   fireEvent.click(screen.getByRole("tab", { name: "DRP" }));
-  await waitFor(() =>
-    expect(screen.getByRole("heading", { name: /Disaster Recovery Plan/i })).toBeInTheDocument(),
-  );
-  // Leg states + config surfaced; secrets shown as presence only.
-  expect(screen.getByText("stale")).toBeInTheDocument(); // offsite leg
-  expect(screen.getByText("/var/lib/doktok/backups")).toBeInTheDocument();
-  expect(screen.getByText(/doktok-backups · immutable/)).toBeInTheDocument();
-  expect(screen.getByText("not configured")).toBeInTheDocument(); // azure creds
+  await waitFor(() => expect(screen.getByText("Local (4h)")).toBeInTheDocument());
+  expect(screen.getByText("Azure (24h)")).toBeInTheDocument();
+  expect(screen.getByText("Backup overdue")).toBeInTheDocument(); // offsite fixture is stale
+  expect(screen.getByText(/platform administrator required/i)).toBeInTheDocument(); // non-operator read-only
 });
 
-async function openDrp() {
+async function openDrpAdvanced() {
   await waitFor(() => expect(screen.getByRole("tab", { name: "DRP" })).toBeInTheDocument());
   fireEvent.click(screen.getByRole("tab", { name: "DRP" }));
+  const advLink = await screen.findByRole("button", { name: "Advanced" });
+  fireEvent.click(advLink);
 }
 
-test("renders the backup history table newest-first with event rows", async () => {
+test("renders the backup history compact rows and expands event details", async () => {
   mockApi();
   render(<SettingsPanel />);
-  await openDrp();
-  await waitFor(() =>
-    expect(screen.getByRole("heading", { name: "Backup history" })).toBeInTheDocument(),
-  );
-  // Both events render, with their leg badges, sizes and details.
-  expect(screen.getByText("restic snapshot complete")).toBeInTheDocument();
-  expect(screen.getByText("azure unreachable")).toBeInTheDocument();
+  await openDrpAdvanced();
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Backup history" })).toBeInTheDocument());
   expect(screen.getByText("662 MiB")).toBeInTheDocument();
-  // The short backup id (first 8 of the hex hash) is shown.
-  expect(screen.getByText("a1b2c3d4")).toBeInTheDocument();
+  const rowBtn = screen.getByText("662 MiB").closest("button") as HTMLElement;
+  fireEvent.click(rowBtn);
+  expect(screen.getByText("restic snapshot complete")).toBeInTheDocument();
+  expect(screen.getByText(/a1b2c3d4/)).toBeInTheDocument();
+  const azRow = screen.getByText("Azure", { selector: ".drp2-log-mid span" }).closest("button") as HTMLElement;
+  fireEvent.click(azRow);
+  expect(screen.getByText("azure unreachable")).toBeInTheDocument();
 });
 
 test("shows the neutral empty state when no backup history exists", async () => {
@@ -445,7 +458,7 @@ test("shows the neutral empty state when no backup history exists", async () => 
     events: [],
   };
   render(<SettingsPanel />);
-  await openDrp();
+  await openDrpAdvanced();
   await waitFor(() => expect(screen.getByText("No backup history yet.")).toBeInTheDocument());
 });
 
@@ -453,18 +466,23 @@ test("shows a prominent integrity warning when the log fails its check", async (
   mockApi();
   historyResponse = { ...HISTORY, integrity_ok: false };
   render(<SettingsPanel />);
-  await openDrp();
-  await waitFor(() =>
-    expect(screen.getByText(/integrity check failed/i)).toBeInTheDocument(),
-  );
+  await openDrpAdvanced();
+  await waitFor(() => expect(screen.getByText(/integrity check failed/i)).toBeInTheDocument());
 });
 
-// ---- Portable backup (Phase 1: download) ----
-
-// ---- Portable restore (Phase 2b: validate + apply an uploaded archive — DESTRUCTIVE) ----
-
-// (The restore/export/drill action flows were removed from the UI in #700; their helpers went
-// with them.)
+test("DRP non-operator callers get status + history only, with no restore/export/drill controls (#700)", async () => {
+  mockApi();
+  render(<SettingsPanel />);
+  await openDrpAdvanced();
+  await screen.findByRole("heading", { name: "Backup history" });
+  expect(screen.queryByRole("button", { name: "Back up now" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Restore…" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open Local backup details and actions" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Open Portable archive details and actions" }));
+  const dialog = await screen.findByRole("dialog", { name: "Portable archive" });
+  expect(within(dialog).queryByRole("button", { name: "Export & download" })).toBeNull();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+});
 
 // ---- No-egress gate (Settings -> AI models) ----
 
@@ -711,23 +729,6 @@ test("the tenant key Test button probes the typed key (#719)", async () => {
   await waitFor(() =>
     expect(screen.getByText(/valid - 50 models available/)).toBeInTheDocument(),
   );
-});
-
-test("DRP shows status and history but no drill/export/restore actions (#700)", async () => {
-  mockApi();
-  render(<SettingsPanel />);
-  fireEvent.click(await screen.findByRole("tab", { name: "DRP" }));
-  await waitFor(() =>
-    expect(
-      screen.getByText(/Backup export, restore, and drills run on the host console/),
-    ).toBeInTheDocument(),
-  );
-  // Status + history stay readable; the action sections are gone.
-  expect(screen.getByText("Files (restic)")).toBeInTheDocument();
-  expect(screen.getByText("Backup history")).toBeInTheDocument();
-  expect(screen.queryByText("Recovery drill")).not.toBeInTheDocument();
-  expect(screen.queryByText("Portable backup")).not.toBeInTheDocument();
-  expect(screen.queryByText("Restore from a backup file")).not.toBeInTheDocument();
 });
 
 // ---- Tenant override picker default layer (#721) ----

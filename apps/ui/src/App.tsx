@@ -420,7 +420,9 @@ export default function App() {
             {view === "activity" && (
               <ActivityPanel onOpenDocument={setOpenDoc} focusId={activityFocusId} />
             )}
-            {view === "settings" && <SettingsPanel />}
+            {view === "settings" && (
+              <SettingsPanel mode={uiMode} onChangeUiMode={changeUiMode} />
+            )}
             {view === "admin" && <AdminPanel />}
           </div>
         </div>

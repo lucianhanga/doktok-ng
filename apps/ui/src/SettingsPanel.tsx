@@ -6,12 +6,9 @@ import {
   ApiError,
   deleteTenantAiOverride,
   fetchAiSettings,
-  fetchDrpHistory,
-  fetchDrpStatus,
   fetchModelCatalog,
   fetchOcrRecommendation,
   fetchOcrSettings,
-  formatDuration,
   putTenantAiOverride,
   testOllamaUrl,
   testOpenAiKey,
@@ -22,339 +19,14 @@ import {
   type EgressViolation,
   type PurposeEgressStatus,
   type TenantAiSettingsUpdate,
-  type BackupEvent,
-  type BackupLegStatus,
-  type DrpHistoryResponse,
-  type DrpStatusResponse,
   type ModelCatalog,
   type ModelOption,
   type OcrRecommendation,
   type OcrSettings,
 } from "./api";
 
-function relAge(seconds: number | null): string {
-  if (seconds == null) return "never";
-  if (seconds < 90) return `${seconds}s ago`;
-  if (seconds < 5400) return `${Math.round(seconds / 60)} min ago`;
-  if (seconds < 172800) return `${Math.round(seconds / 3600)} h ago`;
-  return `${Math.round(seconds / 86400)} d ago`;
-}
-
-// Relative age from an ISO timestamp (the backup log stores absolute `ts`, not an age in seconds),
-// reusing relAge so the history table reads the same as the status cards. Returns "" for an
-// unparseable/empty timestamp so the caller can omit the cell.
-function relAgeFromTs(ts: string): string {
-  if (!ts) return "";
-  const ms = Date.parse(ts);
-  if (Number.isNaN(ms)) return "";
-  return relAge(Math.max(0, Math.round((Date.now() - ms) / 1000)));
-}
-
-// Full absolute timestamp for the hover title on the relative time. Falls back to the raw string.
-function absoluteTs(ts: string): string {
-  if (!ts) return "";
-  const ms = Date.parse(ts);
-  if (Number.isNaN(ms)) return ts;
-  return new Date(ms).toLocaleString();
-}
-
-// Map a backup-log event to its colour class + display word. Colour is never the only signal: each
-// row also shows the word (and the badge/leg), so it stays legible for colour-blind users.
-function eventClass(event: string): "drp-event-pass" | "drp-event-fail" | "drp-event-neutral" {
-  if (event === "success" || event === "drill_pass") return "drp-event-pass";
-  if (event === "failure" || event === "drill_fail") return "drp-event-fail";
-  return "drp-event-neutral";
-}
-
-// Backup history window: the append-only backup event log, newest first. Polls on the same 45s
-// cadence as the status cards (and re-fetches immediately after a drill is triggered, via the
-// bumped `refreshKey`). source_available=false is a neutral empty state (fresh install); a failed
-// integrity check is surfaced as a prominent danger banner above the table.
-type LegFilter = "" | "files" | "pg" | "offsite" | "drill" | "prune";
-
-function BackupHistory({ refreshKey }: { refreshKey: number }) {
-  const [history, setHistory] = useState<DrpHistoryResponse | null>(null);
-  const [err, setErr] = useState(false);
-  const [leg, setLeg] = useState<LegFilter>("");
-
-  useEffect(() => {
-    let active = true;
-    const load = () => {
-      fetchDrpHistory(200, leg || undefined)
-        .then((h) => active && (setHistory(h), setErr(false)))
-        .catch(() => active && setErr(true));
-    };
-    load();
-    const id = setInterval(load, 45000);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
-  }, [leg, refreshKey]);
-
-  return (
-    <div className="drp-history">
-      <div className="drp-history-head">
-        <h4>Backup history</h4>
-        <label className="drp-history-filter">
-          Leg{" "}
-          <select
-            aria-label="Filter backup history by leg"
-            value={leg}
-            onChange={(e) => setLeg(e.target.value as LegFilter)}
-          >
-            <option value="">All</option>
-            <option value="files">files</option>
-            <option value="pg">pg</option>
-            <option value="offsite">offsite</option>
-            <option value="drill">drill</option>
-            <option value="prune">prune</option>
-          </select>
-        </label>
-      </div>
-      {err && (
-        <p role="alert" className="status-error">
-          Could not load backup history.
-        </p>
-      )}
-      {history && !history.integrity_ok && (
-        <p role="alert" className="drp-integrity-alert">
-          Backup history integrity check failed — the log may be tampered or corrupt.
-        </p>
-      )}
-      {history && !history.source_available ? (
-        <p role="status" className="muted">
-          No backup history yet.
-        </p>
-      ) : history && history.events.length === 0 ? (
-        <p role="status" className="muted">
-          No backup events{leg ? ` for ${leg}` : ""} yet.
-        </p>
-      ) : history ? (
-        <>
-          <div className="drp-history-scroll">
-            <table className="drp-history-table">
-              <thead>
-                <tr>
-                  <th scope="col">Time</th>
-                  <th scope="col">Leg</th>
-                  <th scope="col">Event</th>
-                  <th scope="col" className="drp-num">
-                    Size
-                  </th>
-                  <th scope="col" className="drp-num">
-                    Items
-                  </th>
-                  <th scope="col" className="drp-num">
-                    Duration
-                  </th>
-                  <th scope="col">Backup ID</th>
-                  <th scope="col">Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.events.map((ev, i) => (
-                  <BackupHistoryRow key={ev.seq ?? `${ev.ts}-${ev.leg}-${ev.event}-${i}`} ev={ev} />
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {history.truncated && (
-            <p className="drp-history-foot muted">
-              Showing the latest {history.total_returned}; older events were rotated out.
-            </p>
-          )}
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-function BackupHistoryRow({ ev }: { ev: BackupEvent }) {
-  const rel = relAgeFromTs(ev.ts);
-  const duration = formatDuration(ev.duration_ms);
-  const shortId = /^[0-9a-f]{12,}$/.test(ev.backup_id) ? ev.backup_id.slice(0, 8) : ev.backup_id;
-  return (
-    <tr>
-      <td>
-        {rel ? (
-          <span title={absoluteTs(ev.ts)}>{rel}</span>
-        ) : (
-          <span title={absoluteTs(ev.ts)}>{ev.ts}</span>
-        )}
-      </td>
-      <td>
-        <span className={`drp-badge drp-leg-${ev.leg}`}>{ev.leg}</span>
-      </td>
-      <td className={eventClass(ev.event)}>
-        <span aria-hidden="true" className="drp-event-glyph">
-          {eventClass(ev.event) === "drp-event-pass"
-            ? "✔"
-            : eventClass(ev.event) === "drp-event-fail"
-              ? "✖"
-              : "•"}
-        </span>{" "}
-        {ev.event}
-      </td>
-      <td className="drp-num">{ev.size || ""}</td>
-      <td className="drp-num">{ev.item_count != null ? ev.item_count.toLocaleString() : ""}</td>
-      <td className="drp-num">{duration ?? ""}</td>
-      <td className="drp-mono" title={ev.backup_id || undefined}>
-        {shortId || ""}
-      </td>
-      <td className="drp-detail-cell" title={ev.detail || undefined}>
-        {ev.detail || ""}
-      </td>
-    </tr>
-  );
-}
-
-// Read-only Disaster Recovery Plan section (#368). Surfaces backup freshness + config; recovery is
-// performed on the host (this never runs backups or exposes secrets). The backup-history window and
-// the recovery-drill panel are added under the status/config (backup/DRP hardening epic).
-function DrpSection() {
-  const [drp, setDrp] = useState<DrpStatusResponse | null>(null);
-  const [err, setErr] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const load = () => {
-      fetchDrpStatus()
-        .then((d) => active && (setDrp(d), setErr(false)))
-        .catch(() => active && setErr(true));
-    };
-    load();
-    const id = setInterval(load, 45000);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
-  }, []);
-
-  // restic snapshot ids are long hex hashes — show the short form (like git) but keep the full id
-  // in the tooltip. pgBackRest labels (e.g. 20260625-120000F) are already short, so leave them.
-  const shortId = (id: string) => (/^[0-9a-f]{12,}$/.test(id) ? id.slice(0, 8) : id);
-
-  const legCard = (label: string, s: BackupLegStatus | undefined, target: string) => {
-    const state = s?.state ?? "unknown";
-    const hasMetrics = !!(s && (s.size || s.file_count != null || s.backup_id));
-    return (
-      <div className={`drp-card drp-card-${state}`} key={label}>
-        <div className="drp-card-head">
-          <span className="drp-card-title">{label}</span>
-          <span className={`drp-badge drp-${state}`}>{state}</span>
-        </div>
-        <div className="drp-card-age">{relAge(s?.age_seconds ?? null)}</div>
-        <dl className="drp-metrics">
-          {s?.size ? (
-            <>
-              <dt>Size</dt>
-              <dd>{s.size}</dd>
-            </>
-          ) : null}
-          {s?.file_count != null ? (
-            <>
-              <dt>Files</dt>
-              <dd>{s.file_count.toLocaleString()}</dd>
-            </>
-          ) : null}
-          {s?.backup_id ? (
-            <>
-              <dt>ID</dt>
-              <dd className="drp-mono" title={s.backup_id}>
-                {shortId(s.backup_id)}
-              </dd>
-            </>
-          ) : null}
-          <dt>Target RPO</dt>
-          <dd>{target}</dd>
-        </dl>
-        {!hasMetrics && state !== "unknown" ? (
-          <div className="drp-card-detail muted">{s?.detail || "no metrics reported"}</div>
-        ) : null}
-      </div>
-    );
-  };
-
-  const yn = (b: boolean) => (b ? "configured" : "not configured");
-
-  return (
-    <div className="settings-section">
-      <h3>DRP — Disaster Recovery Plan</h3>
-      <p className="muted">
-        How this deployment is backed up and recovered. Backups are staged locally and shipped offsite
-        to Azure; configuration and recovery are managed on the host, so this view is read-only. To
-        restore, see the backup-and-recovery runbook and the <code>doktok-worker repair</code> /{" "}
-        <code>quiesce</code> tools.
-      </p>
-      {err && (
-        <p role="alert" className="status-error">
-          Could not load DRP status.
-        </p>
-      )}
-      {drp && !drp.status.status_source_available && (
-        <p role="status" className="muted">
-          No backup status reported yet (the backup jobs have not run, or the status source is
-          unavailable).
-        </p>
-      )}
-      {drp && (
-        <>
-          <h4>Backup status</h4>
-          <div className="drp-grid">
-            {legCard("Files (restic)", drp.status.files, "15 min")}
-            {legCard("Postgres (pgBackRest)", drp.status.pg, "1 min")}
-            {legCard("Offsite (Azure)", drp.status.offsite, "1 h")}
-            {legCard("Last restore drill", drp.status.drill, "monthly")}
-          </div>
-          {drp.status.wal_lag_seconds != null && (
-            <p className="drp-wal muted">
-              WAL shipping lag: <strong>{drp.status.wal_lag_seconds}s</strong> (continuous archiving
-              keeps Postgres recoverable to within this window)
-            </p>
-          )}
-          <h4>Targets &amp; configuration</h4>
-          <div className="settings-purpose">
-            <div className="settings-row">
-              <span>RPO / RTO</span>
-              <span className="muted">
-                files {Math.round(drp.config.rpo_files_seconds / 60)} min · Postgres{" "}
-                {drp.config.rpo_pg_seconds}s · RTO ~{Math.round(drp.config.rto_seconds / 3600)} h
-              </span>
-            </div>
-            <div className="settings-row">
-              <span>Local repository</span>
-              <span className="muted">
-                {drp.config.repo_location || "—"}
-                {drp.config.deploy_mode ? ` · ${drp.config.deploy_mode} mode` : ""}
-              </span>
-            </div>
-            <div className="settings-row">
-              <span>Azure container</span>
-              <span className="muted">
-                {drp.config.azure_container || "—"} ·{" "}
-                {drp.config.immutability_enabled ? "immutable" : "not immutable"}
-              </span>
-            </div>
-            <div className="settings-row">
-              <span>Encryption keys</span>
-              <span className="muted">{yn(drp.config.encryption_keys_configured)}</span>
-            </div>
-            <div className="settings-row">
-              <span>Azure credentials</span>
-              <span className="muted">{yn(drp.config.azure_credentials_configured)}</span>
-            </div>
-          </div>
-        </>
-      )}
-      <p className="muted settings-platform-hint">
-        Backup export, restore, and drills run on the host console (scripts) - this view is
-        monitoring only.
-      </p>
-      <BackupHistory refreshKey={0} />
-    </div>
-  );
-}
+import { DrpPanel } from "./DrpPanel";
+import type { UiMode } from "./mode";
 
 // Per-purpose Ollama server URL override with reset-to-default + a pre-save reachability test
 // (M13 #369). Blank field = inherit the default (shown as the placeholder). The test goes through the
@@ -795,7 +467,13 @@ function OpenAiTestRow() {
   );
 }
 
-export function SettingsPanel() {
+export function SettingsPanel({
+  mode,
+  onChangeUiMode,
+}: {
+  mode?: UiMode;
+  onChangeUiMode?: (mode: UiMode) => void;
+}) {
   // The tenant card edits the TENANT override (epic #708); the console owns the default layers
   // (Server defaults card, read-only) and the global stack + OCR (console-only).
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
@@ -1048,7 +726,7 @@ export function SettingsPanel() {
             DRP
           </button>
         </nav>
-        <div className="settings-pane">
+        <div className={tab === "drp" ? "settings-pane settings-pane-drp" : "settings-pane"}>
           <h3 className="settings-pane-title">{paneTitle}</h3>
           <div className="account-settings-trigger">
             <button
@@ -1596,7 +1274,7 @@ export function SettingsPanel() {
           </div>
         ))}
 
-          {tab === "drp" && <DrpSection />}
+          {tab === "drp" && <DrpPanel mode={mode} onChangeUiMode={onChangeUiMode} />}
         </div>
       </div>
       {changePwOpen && <ChangePasswordModal onClose={() => setChangePwOpen(false)} />}

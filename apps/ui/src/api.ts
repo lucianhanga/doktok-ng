@@ -1293,6 +1293,13 @@ export interface DrpStatus {
   drill: BackupLegStatus;
   wal_lag_seconds: number | null;
   status_source_available: boolean;
+  offsite_files?: BackupLegStatus;
+  offsite_db?: BackupLegStatus;
+  next_local_at?: string | null;
+  next_azure_at?: string | null;
+  maintenance?: boolean;
+  active_backup?: string | null;
+  recovery_kit_ok?: boolean | null;
 }
 
 export interface DrpConfig {
@@ -1306,6 +1313,9 @@ export interface DrpConfig {
   immutability_enabled: boolean;
   encryption_keys_configured: boolean;
   azure_credentials_configured: boolean;
+  local_schedule_label?: string;
+  azure_schedule_label?: string;
+  versioning_enabled?: boolean;
 }
 
 export interface DrpStatusResponse {
@@ -1381,8 +1391,12 @@ export class DrillRejectedError extends Error {
 
 /** Request an on-demand recovery drill. Resolves with the server response on 200; throws
  * DrillRejectedError on 429 (pending/cooldown) so the caller can warn instead of error. */
-export async function triggerDrill(): Promise<DrillTriggerResponse> {
-  const response = await fetch("/api/v1/settings/drp/drill", { method: "POST" });
+export async function triggerDrill(scope: "local" | "azure" | "all" = "all"): Promise<DrillTriggerResponse> {
+  const response = await fetch("/api/v1/settings/drp/drill", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope }),
+  });
   if (response.status === 429) {
     let detail = "A drill is already pending or in its cooldown window.";
     try {
@@ -1558,6 +1572,150 @@ export interface RestoreStatus {
   finished_at: string | null;
   detail: string;
   restore_id: string;
+  kind?: string;
+  progress?: number | null;
+  steps?: { key: string; label: string; state: string }[];
+}
+
+// ---- Scheduled-backup DRP controls & point-in-time recovery (#1348 / #1349) ----
+
+export interface LocalRestorePoint {
+  id: string;
+  short_id: string;
+  files_snapshot_id: string | null;
+  created_at: string | null;
+  age_seconds: number | null;
+  size_bytes: number | null;
+  migration_head: string;
+  secrets_key_match: boolean;
+}
+
+export interface AzureRestorePoint {
+  id: string;
+  created_at: string | null;
+  age_seconds: number | null;
+  manifest_blob: string;
+  archive_blob: string;
+  archive_bytes: number;
+  archive_sha256: string;
+  migration_head: string;
+  secrets_key_match: boolean;
+}
+
+export type RestorePoint =
+  | (LocalRestorePoint & { source: "local" })
+  | (AzureRestorePoint & { source: "azure" });
+
+export interface RestorePointsResponse {
+  source_available: boolean;
+  updated_at: string | null;
+  local: LocalRestorePoint[];
+  azure: AzureRestorePoint[];
+}
+
+export function fetchRestorePoints(
+  source?: "local" | "azure",
+  signal?: AbortSignal,
+): Promise<RestorePointsResponse> {
+  const q = source ? `?source=${source}` : "";
+  return getJson<RestorePointsResponse>(`/api/v1/settings/drp/restore-points${q}`, signal);
+}
+
+export async function refreshRestorePoints(): Promise<{ accepted: boolean; detail: string }> {
+  return sendJson<{ accepted: boolean; detail: string }>(
+    "/api/v1/settings/drp/restore-points/refresh",
+    "POST",
+  );
+}
+
+/** Error from a DRP action endpoint carrying the server's human-readable detail (409/422/429/403). */
+export class DrpActionError extends Error {
+  readonly detail: string;
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "DrpActionError";
+    this.detail = message;
+    this.status = status;
+  }
+}
+
+async function postDrpAction<T>(url: string, body?: unknown): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) {
+    let detail = `Request failed (${response.status})`;
+    try {
+      const payload = (await response.json()) as { detail?: unknown };
+      if (typeof payload.detail === "string" && payload.detail) detail = payload.detail;
+      else if (Array.isArray(payload.detail) && payload.detail.length) detail = "Invalid request (check inputs)";
+    } catch {
+      // keep fallback message
+    }
+    throw new DrpActionError(detail, response.status);
+  }
+  return (await response.json()) as T;
+}
+
+export function runDrpBackup(
+  leg: "local" | "azure",
+): Promise<{ accepted: boolean; leg: string; detail: string; request_id: string }> {
+  return postDrpAction("/api/v1/settings/drp/backup", { leg });
+}
+
+export type RecoveryScope = "database" | "files" | "both";
+
+export interface RecoveryPreviewResponse {
+  ok: boolean;
+  preview_token: string;
+  source: string;
+  point_id: string;
+  scope: string;
+  point_label: string;
+  secrets_key_match: boolean;
+  free_disk_bytes: number | null;
+  estimated_bytes: number | null;
+  warnings: string[];
+  steps: string[];
+  confirmation: string;
+}
+
+export function previewPointRecovery(
+  body: { source: "local" | "azure"; point_id: string; scope: RecoveryScope },
+  signal?: AbortSignal,
+): Promise<RecoveryPreviewResponse> {
+  return fetch("/api/v1/settings/drp/recovery/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  }).then(async (response) => {
+    if (!response.ok) {
+      let detail = `Request failed (${response.status})`;
+      try {
+        const payload = (await response.json()) as { detail?: unknown };
+        if (typeof payload.detail === "string" && payload.detail) detail = payload.detail;
+      } catch {
+        // keep fallback
+      }
+      throw new DrpActionError(detail, response.status);
+    }
+    return (await response.json()) as RecoveryPreviewResponse;
+  });
+}
+
+export function applyPointRecovery(body: {
+  source: "local" | "azure";
+  point_id: string;
+  scope: RecoveryScope;
+  preview_token: string;
+  confirm: true;
+  confirmation: string;
+}): Promise<RestoreResult> {
+  return postDrpAction("/api/v1/settings/drp/recovery/apply", body);
 }
 
 /** Thrown by previewRestore on HTTP 413: the uploaded archive exceeds the restore size limit. */
@@ -3247,6 +3405,9 @@ export interface CallerInfo {
   actor_id: string;
   role: string;
   no_egress: boolean;
+  platform_admin?: boolean;
+  drp_operator?: boolean;
+  maintenance?: boolean;
 }
 
 /** Non-sensitive caller identity/posture readable by any authenticated caller (#1223). */

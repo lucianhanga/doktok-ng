@@ -1,0 +1,16 @@
+[Unit]
+Description=DokTok daily Azure backup (versioned objects sync + encrypted DB archive)
+Documentation=https://github.com/lucianhanga/doktok-ng/blob/main/deploy/systemd/README.md
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/doktok
+EnvironmentFile=/etc/doktok/backup.env
+ExecStart=/opt/doktok/deploy/azure-daily-backup.sh
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=100%
+MemoryMax=512M
+TimeoutStartSec=7200

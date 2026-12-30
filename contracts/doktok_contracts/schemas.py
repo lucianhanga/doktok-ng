@@ -2064,9 +2064,11 @@ class DrpStatus(BaseModel):
 class DrpConfig(BaseModel):
     """Static DR config (host/account owned; read-only in the UI). Secrets are presence-only."""
 
-    rpo_files_seconds: int = 900
-    rpo_pg_seconds: int = 60
-    rpo_offsite_seconds: int = 3600
+    # Matches the scheduled local 4-hourly restic snapshots and daily Azure backup cadence
+    # (_leg_status treats age > 3x RPO as stale: 12h files/pg, 72h offsite).
+    rpo_files_seconds: int = 14400
+    rpo_pg_seconds: int = 14400
+    rpo_offsite_seconds: int = 86400
     rto_seconds: int = 14400
     deploy_mode: str = "host"  # host | compose - the topology backups run in (M12 #377)
     repo_location: str = ""

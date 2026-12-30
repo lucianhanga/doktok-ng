@@ -1,3 +1,4 @@
+# DEPRECATED: retired by doktok-local-backup.timer (see README.md).
 [Unit]
 Description=Run the DokTok files + pg full backup weekly
 

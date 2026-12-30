@@ -1,3 +1,4 @@
+# DEPRECATED: retired by doktok-azure-backup.timer (see README.md).
 [Unit]
 Description=Push the DokTok backup repo to Azure Blob hourly, incremental (offsite leg, GFS)
 

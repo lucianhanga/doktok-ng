@@ -1,3 +1,4 @@
+# DEPRECATED: legacy WAL/base-backup checker retired at local 4h cutover (see README.md).
 [Unit]
 Description=Run DokTok backup freshness check every 30 minutes
 

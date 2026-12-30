@@ -55,14 +55,14 @@ def test_states_derived_from_sentinels() -> None:
     repo.backup_status = {
         "files": {"ok": True, "last_run_at": _iso(now), "detail": "restic"},
         "pg": {"ok": False, "last_run_at": _iso(now), "detail": "failed"},
-        "offsite": {"ok": True, "last_run_at": _iso(now - timedelta(hours=10)), "detail": "sync"},
+        "offsite": {"ok": True, "last_run_at": _iso(now - timedelta(hours=80)), "detail": "sync"},
     }
     body = _client(repo).get("/api/v1/settings/drp", headers=AUTH).json()
     s = body["status"]
     assert s["status_source_available"] is True
     assert s["files"]["state"] == "ok"
     assert s["pg"]["state"] == "failed"
-    assert s["offsite"]["state"] == "stale"  # 10h > 3x the 1h offsite RPO
+    assert s["offsite"]["state"] == "stale"  # 80h > 3x the 24h daily offsite RPO
     assert s["drill"]["state"] == "unknown"  # absent leg
 
 

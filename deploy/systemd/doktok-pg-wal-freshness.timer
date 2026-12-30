@@ -1,3 +1,4 @@
+# DEPRECATED: retired at local 4h pg_dump cutover (clobbers pg.json from pgBackRest).
 [Unit]
 Description=Stamp the DokTok pg WAL recovery point every minute
 

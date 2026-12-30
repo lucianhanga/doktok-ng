@@ -1,132 +1,95 @@
-# Backup scheduling via systemd timers (M12 DEVOPS-B3)
+# Backup scheduling via systemd timers
 
-Host-level timers run the backup scripts on a cadence, **resource-capped** so they never starve OCR
-or ingestion on the 8 GB box, with `OnFailure=` alerting. Host timers (not a compose sidecar) keep
-RAM free except for the few seconds a job runs. Review-grade: install these on the box.
+Host timers run the backup scripts on a schedule with resource caps and `OnFailure` hooks. All
+units run as **root** (`User=` unset), `WorkingDirectory=/opt/doktok`, and load
+`EnvironmentFile=/etc/doktok/backup.env`. Full architecture, Azure lifecycle JSON, restore and
+cutover runbook: [`docs/operations/backup-and-recovery.md`](../../docs/operations/backup-and-recovery.md).
 
-Secrets/config come from `/etc/doktok/backup.env` (root-owned, `chmod 600`):
+## Active timers (installed by `deploy/install-systemd.sh`)
+
+| Timer | `OnCalendar` | `ExecStart` | Purpose |
+|---|---|---|---|
+| `doktok-local-backup.timer` | `*-*-* 00,04,08,12,16,20:10:00` (`Persistent=true`) | `/opt/doktok/deploy/backup-local.sh` | Local 4-hourly restic: `pg_dump` → `/backups/pg-restic`, `docs.active` (no thumbnails) → `/backups/files` |
+| `doktok-azure-backup.timer` | `*-*-* 03:30:00` (`Persistent=true`) | `/opt/doktok/deploy/azure-daily-backup.sh` | Daily AzCopy sync to `objects/` + streamed AES-256-CBC/zstd DB archive to `db/` |
+| `doktok-backup-pg-logical.timer` (retained) | weekly Sun 04:30 | `deploy/backup-pg-logical.sh` | Weekly portable logical dump safety net (`0600`, `UMask=0077`) |
+| `doktok-restore-drill.timer` (legacy drill script) | weekly Sun 03:00 | `deploy/restore-drill.sh` | Legacy drill (see note below) |
+
+`doktok-restore-drill.timer` and `doktok-restore-drill-ondemand.path` still run the legacy
+`deploy/restore-drill.sh` (pgBackRest/files staging drill). For cutover and DRP verification of the
+**new** local + Azure backups use `deploy/verify-backup-restore.sh` (isolated scratch container +
+scratch files dir, always cleans up). Check whether the legacy drill fits your post-cutover policy
+before relying on its sentinel.
+
+`doktok-azure-backup.service` uses
+`TimeoutStartSec=7200` because the initial ~11 GB AzCopy seed upload can take 20–60 min.
+`doktok-local-backup.service` uses `MemoryMax=1G`, `TimeoutStartSec=3600`, `Nice=10`.
+
+`deploy/install-systemd.sh` (run as root, requires `/etc/doktok/backup.env`):
+1. Disables (`disable --now`) legacy timers `doktok-azure-sync.timer`, `doktok-backup-diff.timer`,
+   `doktok-backup-full.timer`, `doktok-pg-wal-freshness.timer`, `doktok-check-backup.timer` and stops
+   their active oneshot `.service`s so an old run cannot overlap cutover.
+2. Installs new `doktok-local-backup.{service,timer}` and `doktok-azure-backup.{service,timer}`
+   (plus retained logical/drill/portable-restore units), runs `systemctl daemon-reload`, and enables
+   `--now` the new timers.
+3. Provisions `<DOKTOK_BACKUP_DIR>/status/requests` for backend uid `10001` (`ensure_status_requests_dir`).
+
+Old unit files (`doktok-azure-sync.*`, `doktok-backup-diff.*`, `doktok-backup-full.*`,
+`doktok-pg-wal-freshness.*`, `doktok-check-backup.*`) remain in `deploy/systemd/` marked deprecated
+here — they are intentionally not enabled by `install-systemd.sh`. Manual retirement if not using
+`install-systemd.sh`:
+
+```bash
+sudo systemctl disable --now doktok-azure-sync.timer doktok-backup-diff.timer doktok-backup-full.timer \
+    doktok-pg-wal-freshness.timer doktok-check-backup.timer
+sudo systemctl stop doktok-azure-sync.service doktok-backup-diff.service doktok-backup-full.service || true
+sudo systemctl daemon-reload
+sudo systemctl list-timers 'doktok-*'
 ```
-DOKTOK_DEPLOY_MODE=compose          # compose (containerized box) or host (dev/test)
-DOKTOK_BACKUP_DIR=/var/lib/doktok/backups
-DOKTOK_FILES_ROOT=/var/lib/doktok/files
-DOKTOK_RESTIC_PASSWORD=...
-DOKTOK_PGBACKREST_CIPHER_PASS=...
-DOKTOK_AZURE_ACCOUNT=...   DOKTOK_AZURE_CONTAINER=...   DOKTOK_AZURE_SAS=...
-DOKTOK_AZURE_SAS_PRUNE=...   # host-only, delete-capable: the forget/prune step only (#827)
+
+## `/etc/doktok/backup.env` (root:root `0600`)
+
+```dotenv
+DOKTOK_RESTIC_PASSWORD=...            # local restic repos (pg-restic + files)
+DOKTOK_AZURE_ACCOUNT=doktokng
+DOKTOK_AZURE_CONTAINER=doktok-backups
+DOKTOK_AZURE_SAS=...                  # rcwl sync SAS — NO Delete needed by any new script
+DOKTOK_ARCHIVE_KEY=...                # AES-256-CBC + zstd daily DB archive passphrase
+# Optional:
+# DOKTOK_BACKUP_DIR=/opt/doktok/backups
+# DOKTOK_COMPOSE_ENV_FILE=/opt/doktok/.env
+# AZCOPY_BIN=/opt/doktok/bin/azcopy    # default; must be executable
 ```
-(The restic/pgBackRest passphrases must ALSO be stored off the box - a repo is useless without them.)
 
-## Install (shipped units)
+Notes:
+- `DOKTOK_AZURE_SAS_PRUNE` is **not** needed or read by `backup-local.sh` or `azure-daily-backup.sh`.
+  Azure cleanup is 100% server-side Lifecycle Management (versions cannot be deleted by either SAS
+  `d` alone — `x` version-delete is absent). Never delete by `versionid` from scripts.
+- Both scripts acquire the **shared** `acquire_backup_lock` flock (`DOKTOK_BACKUP_LOCK_FILE`, default
+  `/run/doktok-backup.lock` with fallback to `$STATUS_DIR/.backup.lock`), so overlapping timer/manual
+  invocations exit 0 cleanly without touching status sentinels.
+- `pg-wal-freshness.sh` is kept on disk for legacy dev boxes only — on prod it is disabled at cutover
+  because it overwrites `pg.json` from `pgbackrest info` with a 3 h base-age assumption.
+- Keep offline copies of `DOKTOK_RESTIC_PASSWORD` and `DOKTOK_ARCHIVE_KEY`.
 
-The core timers ship as real unit files in this directory and are installed by
-`deploy/install-systemd.sh` (run as root on the box, after writing `/etc/doktok/backup.env`):
+## Manual runs / logs
 
-```
-sudo ./deploy/install-systemd.sh
+`EnvironmentFile=` only applies under systemd. For manual runs under `sudo`, load `backup.env` into the environment first (values are never echoed):
+
+```bash
+cd /opt/doktok
+sudo bash -c 'set -a; source /etc/doktok/backup.env; set +a; exec /opt/doktok/deploy/backup-local.sh'
+sudo bash -c 'set -a; source /etc/doktok/backup.env; set +a; exec /opt/doktok/deploy/azure-daily-backup.sh'
+sudo bash -c 'set -a; source /etc/doktok/backup.env; set +a; exec /opt/doktok/deploy/verify-backup-restore.sh --with-files'
+journalctl -u doktok-local-backup.service -n 100 --no-pager
+journalctl -u doktok-azure-backup.service -n 100 --no-pager
 systemctl list-timers 'doktok-*'
 ```
 
-It also provisions `<DOKTOK_BACKUP_DIR>/status/requests` owned `10001:10001` mode `0750` (and `status`
-mode `0755`) so the backend container's uid 10001 can drop request files (#1140 M4; Docker's automatic
-bind-mount dir creation would otherwise create a root-owned `0755` dir the backend cannot write).
-
-It installs `doktok-backup-diff.timer` (hourly), `doktok-backup-full.timer` (weekly),
-`doktok-backup-pg-logical.timer` (weekly Sun 04:30, `umask 0077` + `0600` dumps), `doktok-check-backup.timer`
-(every 30 min, checks WAL + pg base-backup recency/errors separately, #1140 M3),
-`doktok-pg-wal-freshness.timer` (every minute), `doktok-azure-sync.timer` (hourly - the
-incremental offsite restic sync, #827), `doktok-restore-drill.timer` (weekly Sun 03:00), and
-the `doktok-restore-drill-ondemand.path` (on-demand drill trigger). All run from
-`WorkingDirectory=/opt/doktok` and read
-`/etc/doktok/backup.env`, so they honour `DOKTOK_DEPLOY_MODE`: in **compose** mode the backup units
-call the mode-aware `deploy/backup.sh` (files via the `backup-runner` container + pg via
-`docker compose exec db pgbackrest`); in **host** mode the same script runs the host backup tools.
-They run as **root** because compose mode needs Docker access and the status sentinels are
-root-owned. `doktok-restore-drill.timer` (weekly) and the on-demand `doktok-restore-drill-ondemand.path`
-are shipped units installed the same way (the path-unit is enabled `--now`; the drill `.service` units
-are triggered by the timer/path, so they are installed but not enabled directly). The check-backup /
-ollama-autostop units are documented below and installed the same way (copy the example
-unit blocks into `/etc/systemd/system/`).
-
-### pg WAL-freshness (DRP)
-
-The pg leg's RPO is ~60s (continuous WAL archiving), but base backups only run hourly/weekly, so the
-pg sentinel would flap "stale" between them. `doktok-pg-wal-freshness.timer` runs
-`deploy/pg-wal-freshness.sh` every minute: it stamps the pg sentinel's `last_run_at` to the last
-archived WAL time (the real recovery point) and records `wal_lag_s`, preserving the base backup's
-`size`/`backup_id` metrics. `archive_timeout=60` on the db (set in `docker-compose.prod.yml`) forces
-a WAL switch each minute so an idle DB still keeps the recovery point fresh.
-
-Shared `[Service]` shape of the shipped backup units (`doktok-backup-diff`/`doktok-backup-full`):
-`Type=oneshot`, `WorkingDirectory=/opt/doktok`, `EnvironmentFile=/etc/doktok/backup.env`, `Nice=10`,
-`IOSchedulingClass=idle`, `CPUQuota=100%`, `MemoryMax=512M`, and `After=/Requires=docker.service`.
-They run as **root** (no `User=`) because compose mode needs Docker access and the status sentinels
-are written `0644` by root. The per-minute `doktok-pg-wal-freshness` service is lighter
-(`Nice=10`, `MemoryMax=128M`, no `CPUQuota`/IO cap - it only runs a single `psql` query). The
-example units further below add a `User=doktok` / `OnFailure=doktok-backup-alert@%n.service` pattern
-for the host-mode / optional timers; the shipped compose-mode units omit both.
-
-## Cadence
-| Timer | Schedule | Runs |
-|---|---|---|
-| doktok-backup-diff | hourly | `deploy/backup.sh diff` (files + pg differential, mode-aware) |
-| doktok-backup-full | weekly (Sun 03:00) | `deploy/backup.sh full` (files + pg full, mode-aware) |
-| doktok-pg-wal-freshness | every 1 min | `deploy/pg-wal-freshness.sh` (stamps the pg WAL recovery point) |
-| doktok-backup-files | every 15 min | `deploy/backup-files.sh` (host-mode only; compose uses backup-diff) |
-| doktok-backup-pg | hourly (diff) + weekly full | `deploy/backup-pg.sh diff` / `full` (host-mode only) |
-| doktok-backup-pg-logical | weekly (Sun 04:30, shipped) | `deploy/backup-pg-logical.sh` (portable logical safety-net, 0600) |
-| doktok-azure-sync | hourly | `deploy/azure-sync.sh` |
-| doktok-check-backup | every 30 min (shipped) | `deploy/check-backup-freshness.sh` (checks WAL + base backup separately) |
-| doktok-restore-drill | weekly (Sun 03:00) | `deploy/restore-drill.sh` (shipped unit; records drill sentinel + history) |
-| doktok-restore-drill-ondemand | on request file | `deploy/restore-drill.sh` (triggered by the backend dropping `status/requests/drill.request`) |
-| doktok-restore-import-ondemand | on request file | `deploy/restore-import.sh <staged_id>` (DESTRUCTIVE portable restore; triggered by the backend dropping `status/requests/restore.request` after a successful preview) |
-| doktok-ollama-autostop | every 2 min | `deploy/ollama-autostop.sh` (stop/start the Ollama container by need, M16 #374) |
-
-## Example unit (files snapshot) — the rest follow the same shape
-
-`/etc/systemd/system/doktok-backup-files.service`
-```ini
-[Unit]
-Description=DokTok files_root backup (restic)
-[Service]
-Type=oneshot
-User=doktok
-WorkingDirectory=/opt/doktok
-EnvironmentFile=/etc/doktok/backup.env
-ExecStart=/opt/doktok/deploy/backup-files.sh
-Nice=10
-IOSchedulingClass=idle
-CPUQuota=100%
-MemoryMax=512M
-OnFailure=doktok-backup-alert@%n.service
-```
-`/etc/systemd/system/doktok-backup-files.timer`
-```ini
-[Unit]
-Description=Run the DokTok files_root backup every 15 minutes
-[Timer]
-OnCalendar=*:0/15
-Persistent=true
-[Install]
-WantedBy=timers.target
-```
-
-Other services swap `Description`/`ExecStart`:
-- `doktok-backup-pg.service` -> `ExecStart=/opt/doktok/deploy/backup-pg.sh diff` (+ a `-full` variant `OnCalendar=Sun 03:00`)
-- `doktok-azure-sync.service` -> `ExecStart=/opt/doktok/deploy/azure-sync.sh` (shipped unit,
-  installed by `install-systemd.sh`; timer `OnCalendar=hourly` - the incremental restic
-  transport uploads only churn, so the 1h offsite RPO is cheap, #827)
-- `doktok-check-backup.service` -> `ExecStart=/opt/doktok/deploy/check-backup-freshness.sh` (timer `OnCalendar=*:0/30`)
-- `doktok-restore-drill.service` -> `ExecStart=/opt/doktok/deploy/restore-drill.sh` (shipped; timer `OnCalendar=Sun 03:00`)
-- `doktok-ollama-autostop.service` -> `ExecStart=/opt/doktok/deploy/ollama-autostop.sh` (timer
-  `OnCalendar=*:0/2`). Needs Docker access (run as a user in the `docker` group, not the sandboxed
-  `doktok` user) since it runs `docker compose start/stop ollama`.
-
-`doktok-backup-alert@.service` is a oneshot that sends a notification (email/webhook) for any failed
-backup unit, e.g. `ExecStart=/opt/doktok/deploy/notify.sh "%i failed"`.
-
-Prune/expire runs inside the backup scripts (restic forget --prune; pgBackRest retention), and the
-offsite sync prunes its Azure restic repos in the same scheduled run (forget --prune under the
-host-only prune SAS, #827) - there is no immutable offsite copy to keep prune away from.
+Prerequisites on prod host: `python3` (stdlib; SAS read from env, never argv), `zstd`, `openssl`
+(OpenSSL 3, supports `-pass env:VAR`), `curl`, `docker compose` with service `db` (pg_dump) and
+`backup-runner` (restic + `/data/files:ro` + `/backups` mounts) and `backend` (`/data/files` mount).
+Host does **not** need `restic` or `az` installed. Official `azcopy` Linux binary is placed at
+`/opt/doktok/bin/azcopy` by the operator (`AZCOPY_BIN` overrides).
 
 ## Restore drill (scheduled + on-demand)
 

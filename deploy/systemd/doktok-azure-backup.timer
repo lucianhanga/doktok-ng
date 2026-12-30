@@ -1,0 +1,9 @@
+[Unit]
+Description=DokTok daily Azure backup (objects/ AzCopy sync + db/ encrypted archive)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

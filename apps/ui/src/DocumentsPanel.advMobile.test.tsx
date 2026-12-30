@@ -158,25 +158,30 @@ test("phone Advanced Layout band switches view and toggles Fields without closin
   expect((screen.getByRole("checkbox", { name: "Summary" }) as HTMLInputElement).checked).toBe(!before);
 });
 
-test("phone Advanced Filter band instant-applies on committed prefs and Done collapses", async () => {
+test("phone Advanced Filter button opens modal dialog that applies draft via Show documents", async () => {
   mockMatchMedia(true);
   const fetchMock = mockFetch();
   render(<DocumentsPanel mode="advanced" />);
   await screen.findByText("Chair invoice");
 
+  const row = document.querySelector(".docs-adv-cmd-row")!;
+  expect(within(row as HTMLElement).getByRole("button", { name: "Tags" })).toBeInTheDocument();
+  expect(within(row as HTMLElement).getByRole("button", { name: "Filters" })).toBeInTheDocument();
+
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  const panel = screen.getByRole("region", { name: "Filters panel" });
-  fireEvent.click(within(panel).getByRole("checkbox", { name: "Failed" }));
+  const dialog = screen.getByRole("dialog", { name: "Filters" });
+  expect(screen.queryByRole("region", { name: "Filters panel" })).toBeNull();
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Failed" }));
+
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("status=failed"))).toBe(false);
+  expect(within(dialog).queryByRole("group", { name: "Tags" })).toBeNull();
+  fireEvent.click(within(dialog).getByRole("button", { name: /Show .* documents/ }));
 
   await waitFor(() =>
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("status=failed"))).toBe(true),
   );
-  expect(screen.getByRole("region", { name: "Filters panel" })).toBeInTheDocument();
-  expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
-
-  fireEvent.click(within(panel).getByRole("button", { name: "Done" }));
-  expect(screen.queryByRole("region", { name: "Filters panel" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Filters (1)" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Filters (1)" })).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("checkbox", { name: "Failed" })).not.toBeInTheDocument();
 });
 
 test("phone Advanced Tools band hosts Reprocess all, Refresh, Select all loaded; bottom dock runs bulk actions", async () => {

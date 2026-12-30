@@ -117,6 +117,7 @@ function deferred<T>() {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  localStorage.clear();
 });
 
 test("the trigger counts active facets and every applied value has a removable chip", () => {
@@ -191,17 +192,18 @@ test.each([
   expect(onChange).toHaveBeenCalledWith(expected);
 });
 
-test("desktop multi-select keeps OR within an attribute and AND across attributes", () => {
+test("modal multi-select drafts on desktop too and commits on Show documents", () => {
   const { onChange } = renderControls(
     prefs({ query: "invoice", statuses: ["active"], categories: ["Invoices"] }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Filters (3)" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
-  expect(onChange).toHaveBeenLastCalledWith(
-    prefs({ query: "invoice", statuses: ["active", "failed"], categories: ["Invoices"] }),
-  );
+  const dialog = screen.getByRole("dialog", { name: "Filters" });
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Failed" }));
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: /Receipts 2/ }));
+  expect(onChange).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole("checkbox", { name: /Receipts 2/ }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /Show .* documents/ }));
+  expect(onChange).toHaveBeenCalledTimes(1);
   expect(onChange).toHaveBeenLastCalledWith(
     prefs({
       query: "invoice",
@@ -219,26 +221,22 @@ test("mobile Cancel discards the draft and Apply commits once with the debounced
 
   fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
   const dialog = screen.getByRole("dialog", { name: "Filters" });
-  fireEvent.change(screen.getByLabelText("Search documents"), {
-    target: { value: "discarded" },
-  });
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Failed" }));
   await screen.findByRole("button", { name: "Show 12 documents" });
   expect(onChange).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(dialog).not.toBeVisible();
 
   fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
-  expect(screen.getByLabelText("Search documents")).toHaveValue("before");
-  fireEvent.change(screen.getByLabelText("Search documents"), {
-    target: { value: "after" },
-  });
+  expect(within(dialog).getByRole("checkbox", { name: "Failed" })).not.toBeChecked();
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Failed" }));
   fireEvent.click(await screen.findByRole("button", { name: "Show 12 documents" }));
   expect(onChange).toHaveBeenCalledTimes(1);
-  expect(onChange).toHaveBeenCalledWith(prefs({ query: "after" }));
+  expect(onChange).toHaveBeenCalledWith(prefs({ query: "before", statuses: ["failed"] }));
   expect(count).toHaveBeenCalled();
 });
 
-test("a stale mobile count is aborted and cannot replace the newest draft count", async () => {
+test("a stale modal count is aborted and cannot replace the newest draft count", async () => {
   mobile();
   const first = deferred<number>();
   const second = deferred<number>();
@@ -251,10 +249,9 @@ test("a stale mobile count is aborted and cannot replace the newest draft count"
   });
 
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  const query = screen.getByLabelText("Search documents");
-  fireEvent.change(query, { target: { value: "a" } });
+  const dialog = screen.getByRole("dialog", { name: "Filters" });
   await waitFor(() => expect(count).toHaveBeenCalledTimes(1));
-  fireEvent.change(query, { target: { value: "ab" } });
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Failed" }));
   await waitFor(() => expect(count).toHaveBeenCalledTimes(2));
   expect(signals[0].aborted).toBe(true);
 
@@ -557,129 +554,77 @@ test("chip removal does not submit or open suggestions and broadens the next req
   expect(lastUrl.searchParams.getAll("token")).toEqual(["Acme"]);
 });
 
-test("mobile token chips stay in the draft until Apply", async () => {
-  mobile();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () =>
-      new Response(JSON.stringify([{ value: "Acme", document_count: 4 }]), { status: 200 }),
-    ),
+test("modal Clear all resets draft non-tag filters while keeping tags and Cancel discards", () => {
+  const { onChange } = renderControls(
+    prefs({ statuses: ["failed"], categories: ["Invoices"], tags: [TAG.id], tagMatch: "any", needsAttention: true }),
   );
-  const { onChange } = renderControls();
-  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  const query = screen.getByRole("combobox", { name: "Search documents" });
-  fireEvent.change(query, { target: { value: "Ac" } });
-  fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
-  expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+  const dialog = screen.getByRole("dialog", { name: "Filters" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Clear all" }));
+  expect(within(dialog).getByRole("checkbox", { name: "Failed" })).not.toBeChecked();
+  expect(within(dialog).getByRole("checkbox", { name: /Invoices/ })).not.toBeChecked();
+  expect(within(dialog).getByRole("checkbox", { name: "Needs attention" })).not.toBeChecked();
   expect(onChange).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(onChange).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  expect(screen.queryByRole("button", { name: "Remove token: Acme" })).not.toBeInTheDocument();
-  expect(screen.getByRole("combobox", { name: "Search documents" })).toHaveValue("");
-
-  fireEvent.change(screen.getByRole("combobox", { name: "Search documents" }), {
-    target: { value: "Ac" },
-  });
-  fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
-  fireEvent.click(await screen.findByRole("button", { name: "Show 3 documents" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+  const reopened = screen.getByRole("dialog", { name: "Filters" });
+  fireEvent.click(within(reopened).getByRole("button", { name: "Clear all" }));
+  fireEvent.click(within(reopened).getByRole("button", { name: /Show .* documents/ }));
   expect(onChange).toHaveBeenCalledTimes(1);
-  expect(onChange).toHaveBeenCalledWith(prefs({ tokens: ["Acme"], tokenMatch: "all" }));
+  expect(onChange).toHaveBeenCalledWith(
+    prefs({ tags: [TAG.id], tagMatch: "any" }),
+  );
 });
 
 
-test("desktop grouped filter panel has structured groups, actions, and focus restoration", () => {
+test("Filter modal has structured Option A groups without Tags, mode label, and focus restore", () => {
   renderControls();
   const trigger = screen.getByRole("button", { name: "Filters" });
   fireEvent.click(trigger);
   const dialog = screen.getByRole("dialog", { name: "Filters" });
 
   expect(within(dialog).getByRole("heading", { name: "Filters" })).toBeInTheDocument();
-  expect(within(dialog).getByText("Refine the current document set")).toBeInTheDocument();
+  expect(within(dialog).getByText("Advanced")).toBeInTheDocument();
   expect(within(dialog).getByRole("button", { name: "Close filters" })).toBeInTheDocument();
   expect(within(dialog).getByRole("group", { name: "Status" })).toBeInTheDocument();
   expect(within(dialog).getByRole("group", { name: "Category" })).toBeInTheDocument();
-  expect(within(dialog).getByRole("group", { name: "Tags" })).toBeInTheDocument();
-  expect(within(dialog).getByRole("group", { name: "Document health" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("group", { name: "Health" })).toBeInTheDocument();
+  expect(within(dialog).queryByRole("group", { name: "Tags" })).toBeNull();
 
-  const footer = document.querySelector<HTMLElement>(".docs-filter-panel-footer");
+  const footer = dialog.querySelector<HTMLElement>(".docs-fm-foot");
   expect(footer).not.toBeNull();
   expect(within(footer!).getByRole("button", { name: "Clear all" })).toBeInTheDocument();
-  expect(within(footer!).getByRole("button", { name: "Done" })).toBeInTheDocument();
+  expect(within(footer!).getByRole("button", { name: /Show .* documents/ })).toBeInTheDocument();
 
-  fireEvent.click(within(footer!).getByRole("button", { name: "Done" }));
-  expect(dialog).toHaveAttribute("data-open", "false");
+  fireEvent.click(within(footer!).getByRole("button", { name: "Cancel" }));
+  expect(dialog).not.toBeVisible();
   expect(trigger).toHaveFocus();
 });
 
-test("native popover toggle events synchronize state and allow one-click reopen", () => {
-  const prototype = HTMLElement.prototype;
-  const names = ["popover", "showPopover", "hidePopover"] as const;
-  const originals = names.map((name) => Object.getOwnPropertyDescriptor(prototype, name));
-  let nativeOpen = false;
-  Object.defineProperty(prototype, "popover", { configurable: true, value: "auto" });
-  Object.defineProperty(prototype, "showPopover", { configurable: true, value: vi.fn(() => { nativeOpen = true; }) });
-  Object.defineProperty(prototype, "hidePopover", { configurable: true, value: vi.fn(() => { nativeOpen = false; }) });
-
-  try {
-    renderControls();
-    const trigger = screen.getByRole("button", { name: "Filters" });
-    fireEvent.click(trigger);
-    const dialog = document.querySelector<HTMLElement>(".docs-filter-popover")!;
-    Object.defineProperty(dialog, "matches", {
-      configurable: true,
-      value: (selector: string) => selector === ":popover-open" ? nativeOpen : false,
-    });
-
-    nativeOpen = false;
-    fireEvent(dialog, new Event("toggle"));
-    expect(dialog).toHaveAttribute("data-open", "false");
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(within(dialog).queryByRole("heading", { name: "Filters" })).not.toBeInTheDocument();
-
-    fireEvent.click(trigger);
-    expect(dialog).toHaveAttribute("data-open", "true");
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-  } finally {
-    names.forEach((name, index) => {
-      const descriptor = originals[index];
-      if (descriptor) Object.defineProperty(prototype, name, descriptor);
-      else delete (prototype as unknown as Record<string, unknown>)[name];
-    });
-  }
-});
-
-test("desktop uses the native Popover API when it is available", () => {
-  const prototype = HTMLElement.prototype;
-  const names = ["popover", "showPopover", "hidePopover"] as const;
-  const originals = names.map((name) => Object.getOwnPropertyDescriptor(prototype, name));
-  const showPopover = vi.fn();
-  const hidePopover = vi.fn();
-  Object.defineProperty(prototype, "popover", { configurable: true, value: "auto" });
-  Object.defineProperty(prototype, "showPopover", { configurable: true, value: showPopover });
-  Object.defineProperty(prototype, "hidePopover", { configurable: true, value: hidePopover });
-
+test("Filter modal calls native showModal when available", () => {
+  const proto = HTMLDialogElement.prototype;
+  const original = Object.getOwnPropertyDescriptor(proto, "showModal");
+  const showModal = vi.fn(function (this: HTMLDialogElement) {
+    this.setAttribute("open", "");
+  });
+  Object.defineProperty(proto, "showModal", { configurable: true, value: showModal });
   try {
     renderControls();
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-    expect(showPopover).toHaveBeenCalledTimes(1);
-    expect(document.querySelector(".docs-filter-popover")).toHaveAttribute("data-fallback", "false");
+    expect(showModal).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog", { name: "Filters" })).toBeInTheDocument();
   } finally {
-    names.forEach((name, index) => {
-      const descriptor = originals[index];
-      if (descriptor) Object.defineProperty(prototype, name, descriptor);
-      else delete (prototype as unknown as Record<string, unknown>)[name];
-    });
+    if (original) Object.defineProperty(proto, "showModal", original);
+    else delete (proto as unknown as Record<string, unknown>).showModal;
   }
 });
 
-
-test("Escape closes the mobile draft and aborts its pending count", async () => {
+test("Escape (cancel event) closes the modal draft and aborts its pending count", async () => {
   mobile();
   const pending = deferred<number>();
   let signal: AbortSignal | undefined;
-  const { count } = renderControls(prefs(), {
+  const { onChange, count } = renderControls(prefs(), {
     count: (_draft, requestSignal) => {
       signal = requestSignal;
       return pending.promise;
@@ -687,16 +632,17 @@ test("Escape closes the mobile draft and aborts its pending count", async () => 
   });
 
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  fireEvent.change(screen.getByLabelText("Search documents"), { target: { value: "draft" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
   await waitFor(() => expect(count).toHaveBeenCalledTimes(1));
   const dialog = screen.getByRole("dialog", { name: "Filters" });
   fireEvent(dialog, new Event("cancel", { cancelable: true }));
 
   expect(dialog).not.toBeVisible();
   expect(signal?.aborted).toBe(true);
+  expect(onChange).not.toHaveBeenCalled();
 });
 
-test("media-query transitions reset open overlays and abort the mobile count", async () => {
+test("media-query transitions reset open overlays and abort the modal count", async () => {
   const media = responsiveMobile(true);
   const pending = deferred<number>();
   let signal: AbortSignal | undefined;
@@ -708,17 +654,18 @@ test("media-query transitions reset open overlays and abort the mobile count", a
   });
 
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  fireEvent.change(screen.getByLabelText("Search documents"), { target: { value: "draft" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
   await waitFor(() => expect(count).toHaveBeenCalledTimes(1));
 
   media.set(false);
   expect(signal?.aborted).toBe(true);
+  expect(screen.queryByRole("checkbox", { name: "Failed" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  expect(screen.getByRole("checkbox", { name: "Failed" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Failed" })).not.toBeChecked();
 
   media.set(true);
   expect(screen.getByRole("button", { name: "Filters" })).toHaveAttribute("aria-expanded", "false");
-  expect(document.querySelector(".docs-filter-dialog")).not.toBeVisible();
+  expect(document.querySelector(".docs-filter-modal")).not.toBeVisible();
 
   media.set(false);
   expect(screen.getByRole("button", { name: "Filters" })).toHaveAttribute("aria-expanded", "false");
@@ -726,14 +673,17 @@ test("media-query transitions reset open overlays and abort the mobile count", a
 });
 
 
-test("desktop fallback Done restores focus to the Filters trigger", () => {
+test("desktop Cancel and Close buttons restore focus to the Filters trigger", () => {
   renderControls();
   const trigger = screen.getByRole("button", { name: "Filters" });
   fireEvent.click(trigger);
-  fireEvent.click(screen.getByRole("button", { name: "Done" }));
-
-  expect(screen.queryByRole("button", { name: "Done" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(trigger).toHaveFocus();
+
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "Close filters" }));
+  expect(trigger).toHaveFocus();
+  expect(screen.queryByRole("checkbox", { name: "Failed" })).not.toBeInTheDocument();
 });
 
 test("mobile fallback Cancel restores focus to the Filters trigger", async () => {
@@ -757,59 +707,39 @@ test("compact desktop search has a visible label and an accessible scope hint", 
   expect(input).toHaveAccessibleDescription("Title, filename, or entities");
 });
 
-test("desktop fallback Escape closes Filters and restores trigger focus", () => {
+test("desktop modal cancel event closes Filters and restores trigger focus", () => {
   renderControls();
   const trigger = screen.getByRole("button", { name: "Filters" });
   fireEvent.click(trigger);
   const dialog = screen.getByRole("dialog", { name: "Filters" });
-  expect(dialog).toHaveAttribute("data-fallback", "true");
-  screen.getByRole("checkbox", { name: "Failed" }).focus();
+  within(dialog).getByRole("checkbox", { name: "Failed" }).focus();
 
-  fireEvent.keyDown(dialog, { key: "Escape" });
+  fireEvent(dialog, new Event("cancel", { cancelable: true }));
 
-  expect(screen.queryByRole("button", { name: "Done" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "Failed" })).not.toBeInTheDocument();
   expect(trigger).toHaveAttribute("aria-expanded", "false");
   expect(trigger).toHaveFocus();
 });
 
-test("filter panel uses mockup option-list wrappers and right-aligned count badges (#892)", () => {
+test("Filter modal uses 2-col grid rows and right-aligned category counts (#892)", () => {
   renderControls();
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
 
-  const optionLists = document.querySelectorAll(".docs-filter-option-list");
-  expect(optionLists.length).toBeGreaterThanOrEqual(3);
-  const counts = [...document.querySelectorAll(".docs-filter-count")].map((el) => el.textContent);
+  const dialog = screen.getByRole("dialog", { name: "Filters" });
+  expect(dialog.querySelectorAll(".docs-fm-grid").length).toBeGreaterThanOrEqual(3);
+  const counts = [...dialog.querySelectorAll(".docs-fm-count")].map((el) => el.textContent);
   expect(counts).toContain("2");
   expect(screen.getByRole("checkbox", { name: /Receipts 2/ })).toBeInTheDocument();
 });
 
 
-test("Status filter offers Processing and commits status=processing (#894)", () => {
+test("Status filter offers Processing and commits status=processing on Apply (#894)", () => {
   const { onChange } = renderControls(prefs({}));
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "Processing" }));
+  const dialog = screen.getByRole("dialog", { name: "Filters" });
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Processing" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /Show .* documents/ }));
   expect(onChange).toHaveBeenLastCalledWith(prefs({ statuses: ["processing"] }));
-});
-
-test("desktop popover footer Clear all clears and closes the panel with focus back on Filters (#881)", () => {
-  const onClearAll = vi.fn();
-  render(
-    <DocumentsFilterControls
-      prefs={prefs({ categories: ["Receipts"] })}
-      categories={CATEGORIES}
-      tags={[TAG]}
-      loading={false}
-      onChange={() => undefined}
-      onClearAll={onClearAll}
-      count={async () => 1}
-    />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
-  const popover = document.querySelector(".docs-filter-popover")!;
-  fireEvent.click(within(popover as HTMLElement).getByRole("button", { name: "Clear all" }));
-  expect(onClearAll).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole("button", { name: /Filters/ })).toHaveAttribute("aria-expanded", "false");
-  expect(popover).toHaveAttribute("data-open", "false");
 });
 
 test("token-only filtering shows removable token chips in the search input (#881)", () => {
@@ -827,21 +757,27 @@ test("removing an applied chip restores focus to the next chip or Filters trigge
   await waitFor(() => expect(screen.getByRole("button", { name: "Filters" })).toHaveFocus());
 });
 
-test("focus moving outside the open desktop filter popover closes it without stealing focus (#884)", () => {
-  renderControls();
-  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  const outside = document.querySelector(".docs-query-control input") as HTMLElement;
-  act(() => outside.focus());
-  expect(document.querySelector(".docs-filter-popover")).toHaveAttribute("data-open", "false");
-  expect(outside).toHaveFocus();
+test("opening Tags closes the Filter modal and discards its draft", () => {
+  renderControls(prefs({ tags: [TAG.id] }));
+  fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
+  const filterDialog = screen.getByRole("dialog", { name: "Filters" });
+  fireEvent.click(within(filterDialog).getByRole("checkbox", { name: "Failed" }));
+
+  fireEvent.click(screen.getByRole("button", { name: `Tags (1)` }));
+  expect(filterDialog).not.toBeVisible();
+  expect(screen.getByRole("dialog", { name: "Tags" })).toBeVisible();
+  expect(screen.queryByRole("checkbox", { name: "Failed" })).not.toBeInTheDocument();
 });
 
-test("Needs attention sits in the Status section so it is visible without scrolling", () => {
+test("Needs attention sits in the Health section and applies on commit", () => {
   const { onChange } = renderControls();
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  const statusFieldset = screen.getByText("Status", { selector: "legend" }).closest("fieldset")!;
-  const checkbox = within(statusFieldset).getByRole("checkbox", { name: "Needs attention" });
+  const dialog = screen.getByRole("dialog", { name: "Filters" });
+  const healthGroup = within(dialog).getByRole("group", { name: "Health" });
+  const checkbox = within(healthGroup).getByRole("checkbox", { name: "Needs attention" });
   expect(checkbox).not.toBeChecked();
   fireEvent.click(checkbox);
+  expect(onChange).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: /Show .* documents/ }));
   expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ needsAttention: true }));
 });

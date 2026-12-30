@@ -1,0 +1,479 @@
+/* Documents Filter modal (Option A) + standalone Tags picker and Tags icon button. */
+
+.docs-filter-controls .docs-tags-btn {
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  position: relative;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.docs-filter-controls .docs-tags-btn.active,
+.docs-filter-controls .docs-tags-btn[aria-expanded="true"] {
+  background: var(--selected-fill);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.docs-filter-controls .docs-tags-btn .docs-simple-ic-count {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 15px;
+  height: 15px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 3px;
+}
+
+dialog.docs-filter-modal {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: min(42rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  height: auto;
+  max-height: min(85dvh, 46rem);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 18px 48px var(--shadow, rgba(0, 0, 0, 0.4));
+  overflow: hidden;
+}
+dialog.docs-filter-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+dialog.docs-filter-modal:modal {
+  overscroll-behavior: contain;
+}
+dialog.docs-filter-modal::backdrop {
+  background: rgba(0, 0, 0, 0.52);
+  overscroll-behavior: contain;
+}
+
+dialog.docs-tag-dialog {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: min(28rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  height: auto;
+  max-height: min(82dvh, 38rem);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 18px 48px var(--shadow, rgba(0, 0, 0, 0.4));
+  overflow: hidden;
+}
+dialog.docs-tag-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+dialog.docs-tag-dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog.docs-tag-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.52);
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 48rem) {
+  dialog.docs-filter-modal {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+    border: 0;
+  }
+  dialog.docs-tag-dialog {
+    position: fixed;
+    inset: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    top: auto;
+    width: 100%;
+    max-width: 100%;
+    height: min(76dvh, 38rem);
+    max-height: none;
+    margin: 0;
+    border-radius: 16px 16px 0 0;
+    border: 1px solid var(--border-strong);
+    border-bottom: 0;
+  }
+}
+
+.docs-fm-head {
+  flex: 0 0 auto;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 50px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  box-sizing: border-box;
+}
+.docs-fm-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+.docs-fm-mode {
+  font-size: 10.5px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+.docs-fm-spacer {
+  flex: 1 1 auto;
+}
+
+.docs-fm-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px 16px;
+}
+
+.docs-fm-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  box-sizing: border-box;
+}
+.docs-fm-foot-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+dialog.docs-filter-modal button,
+dialog.docs-tag-dialog button {
+  font-family: inherit;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+dialog.docs-filter-modal .docs-fm-link,
+dialog.docs-tag-dialog .docs-fm-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 6px;
+  min-height: 32px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+dialog.docs-filter-modal .docs-fm-link:hover,
+dialog.docs-tag-dialog .docs-fm-link:hover {
+  background: var(--hover-fill);
+}
+dialog.docs-filter-modal .docs-fm-close,
+dialog.docs-tag-dialog .docs-fm-close {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+dialog.docs-filter-modal .docs-fm-clear,
+dialog.docs-tag-dialog .docs-fm-clear {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 2px;
+  min-height: 32px;
+  border-radius: 6px;
+}
+dialog.docs-filter-modal .docs-fm-clear:hover,
+dialog.docs-tag-dialog .docs-fm-clear:hover {
+  color: var(--text);
+}
+dialog.docs-filter-modal .docs-fm-ghost,
+dialog.docs-tag-dialog .docs-fm-ghost {
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-size: 12px;
+  min-height: 34px;
+  white-space: nowrap;
+}
+dialog.docs-filter-modal .docs-fm-primary,
+dialog.docs-tag-dialog .docs-fm-primary {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 34px;
+  white-space: nowrap;
+}
+
+/* Option A flat hairline group sections — no card boxes around groups */
+.docs-fm-sec {
+  margin-bottom: 12px;
+}
+.docs-fm-sec:last-child {
+  margin-bottom: 0;
+}
+.docs-fm-sec-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 0 0 5px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+.docs-fm-sel-count {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--accent);
+}
+.docs-fm-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 12px;
+}
+.docs-fm-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.docs-fm-check-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.docs-fm-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+dialog.docs-filter-modal input[type="checkbox"],
+dialog.docs-tag-dialog input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  min-height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.docs-fm-empty {
+  margin: 4px 0;
+  font-size: 12px;
+}
+
+dialog.docs-filter-modal input.docs-fm-input,
+dialog.docs-tag-dialog input.docs-fm-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  min-height: 32px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  padding: 0 9px;
+  margin: 0 0 8px;
+}
+
+/* Customize Simple groups view */
+.docs-fm-cz-help {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.docs-fm-cz-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+.docs-fm-cz-label {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  min-height: 30px;
+}
+dialog.docs-filter-modal .docs-fm-cz-move {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+dialog.docs-filter-modal .docs-fm-cz-move:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+dialog.docs-filter-modal .docs-fm-cz-reset {
+  margin-top: 12px;
+}
+
+/* Tags picker rows & match segmented control */
+.docs-tag-match-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.docs-tag-match-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.docs-tag-match-seg {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+dialog.docs-tag-dialog .docs-tag-match-seg button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 12px;
+  min-height: 28px;
+  font-size: 12px;
+}
+dialog.docs-tag-dialog .docs-tag-match-seg button + button {
+  border-left: 1px solid var(--border);
+}
+dialog.docs-tag-dialog .docs-tag-match-seg button.active,
+dialog.docs-tag-dialog .docs-tag-match-seg button[aria-pressed="true"] {
+  background: var(--selected-fill);
+  color: var(--accent);
+  font-weight: 600;
+}
+.docs-tag-pick-list {
+  display: flex;
+  flex-direction: column;
+}
+dialog.docs-tag-dialog .docs-tag-pick-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 9px 2px;
+  min-height: 40px;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+dialog.docs-tag-dialog .docs-tag-pick-row:hover {
+  background: var(--hover-fill);
+}
+.docs-tag-pick-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+.docs-tag-pick-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.docs-tag-pick-count {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.docs-tag-pick-check {
+  flex: 0 0 18px;
+  width: 18px;
+  text-align: center;
+  color: var(--accent);
+  font-weight: 700;
+}

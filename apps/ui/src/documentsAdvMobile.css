@@ -118,30 +118,6 @@
   color: var(--text);
 }
 
-/* Instant filter band */
-.docs-adv-filter-band .docs-adv-filter-scroll {
-  max-height: 36vh;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-.docs-adv-filter-band .docs-filter-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.docs-adv-filter-band .docs-filter-group {
-  margin: 0;
-  padding: 7px 8px;
-}
-.docs-adv-filter-band .docs-status-options {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 10px;
-}
-.docs-adv-filter-band .docs-simple-band-foot {
-  margin-top: 8px;
-}
-
 /* Tools band */
 .adv-m-tools {
   display: flex;

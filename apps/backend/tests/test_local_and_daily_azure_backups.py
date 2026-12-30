@@ -69,8 +69,7 @@ def sandbox(tmp_path: Path) -> dict[str, Any]:
     )
     kit_backup_env = tmp_path / "kit-backup.env"
     kit_backup_env.write_text(
-        "DOKTOK_RESTIC_PASSWORD=kit-backup-pw-xyz\n"
-        "DOKTOK_AZURE_ACCOUNT=doktokng\n",
+        "DOKTOK_RESTIC_PASSWORD=kit-backup-pw-xyz\nDOKTOK_AZURE_ACCOUNT=doktokng\n",
         encoding="utf-8",
     )
     env["DOKTOK_KIT_ENV_FILE"] = str(kit_env)

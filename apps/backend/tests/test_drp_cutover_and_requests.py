@@ -234,9 +234,7 @@ def test_restore_points_restic_cmd_json_override(tmp_path: Path) -> None:
     )
     status_dir = tmp_path / "st"
     cmd_json = json.dumps([sys.executable, str(fake)])
-    proc = _run_index(
-        ["--status-dir", str(status_dir), "--restic-cmd-json", cmd_json]
-    )
+    proc = _run_index(["--status-dir", str(status_dir), "--restic-cmd-json", cmd_json])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     data = json.loads((status_dir / "restore-points.json").read_text())
     assert len(data["local"]) == 1
@@ -348,9 +346,11 @@ def test_restore_points_strict_and_request_file_unlink_safety(tmp_path: Path) ->
     fail_restic = tmp_path / "fail_restic.sh"
     _write_exe(fail_restic, "#!/usr/bin/env bash\nexit 7\n")
     strict_args = [
-        "--status-dir", str(status_dir),
+        "--status-dir",
+        str(status_dir),
         "--strict",
-        "--restic-cmd-json", json.dumps(["bash", str(fail_restic)]),
+        "--restic-cmd-json",
+        json.dumps(["bash", str(fail_restic)]),
     ]
     assert _run_index(strict_args).returncode != 0
     assert _run_index(strict_args[0:2] + strict_args[3:]).returncode == 0
@@ -363,14 +363,17 @@ def test_restore_points_strict_and_request_file_unlink_safety(tmp_path: Path) ->
     check_script = tmp_path / "check_unlinked.sh"
     _write_exe(
         check_script,
-        f"#!/usr/bin/env bash\n"
-        f"if [ -e '{req}' ]; then echo STILL_THERE; else echo []; fi\n",
+        f"#!/usr/bin/env bash\nif [ -e '{req}' ]; then echo STILL_THERE; else echo []; fi\n",
     )
     # `STILL_THERE` is invalid JSON (local fails) if not unlinked first; `[]` means unlinked first.
     proc = _run_index(
         [
-            "--status-dir", str(status_dir), "--request-file", str(req),
-            "--restic-cmd-json", json.dumps(["bash", str(check_script)]),
+            "--status-dir",
+            str(status_dir),
+            "--request-file",
+            str(req),
+            "--restic-cmd-json",
+            json.dumps(["bash", str(check_script)]),
         ]
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -577,9 +580,7 @@ sys.exit(0)
         encoding="utf-8",
     )
     backup_env = tmp_path / "backup.env"
-    backup_env_initial = (
-        f"DOKTOK_BACKUP_DIR={backup_root}\nCUSTOM_KEEP_LINE=keepme123\n"
-    )
+    backup_env_initial = f"DOKTOK_BACKUP_DIR={backup_root}\nCUSTOM_KEEP_LINE=keepme123\n"
     backup_env.write_text(backup_env_initial, encoding="utf-8")
     backup_env.chmod(0o600)
 
@@ -668,8 +669,7 @@ def test_cutover_check_dry_run_json_and_zero_side_effects(cut_sandbox: dict[str,
     for secret in (CUT_RESTIC_SECRET, CUT_SAS_SECRET, CUT_SECRETS_KEY):
         assert secret not in proc.stdout and secret not in proc.stderr
     assert (
-        cut_sandbox["backup_env"].read_text(encoding="utf-8")
-        == cut_sandbox["backup_env_initial"]
+        cut_sandbox["backup_env"].read_text(encoding="utf-8") == cut_sandbox["backup_env_initial"]
     )
     assert not Path(cut_sandbox["env"]["AZCOPY_BIN"]).exists()
     assert not cut_sandbox["log"].exists()
@@ -689,8 +689,7 @@ def test_cutover_apply_requires_root_without_override(cut_sandbox: dict[str, Any
     assert proc.returncode != 0
     assert "root" in (proc.stdout + proc.stderr)
     assert (
-        cut_sandbox["backup_env"].read_text(encoding="utf-8")
-        == cut_sandbox["backup_env_initial"]
+        cut_sandbox["backup_env"].read_text(encoding="utf-8") == cut_sandbox["backup_env_initial"]
     )
 
 
@@ -699,7 +698,8 @@ def test_cutover_apply_idempotent_key_wal_and_backup_order(cut_sandbox: dict[str
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     save_lines = [
-        ln for ln in proc.stdout.splitlines()
+        ln
+        for ln in proc.stdout.splitlines()
         if ln.startswith("SAVE THIS OFFLINE (DOKTOK_ARCHIVE_KEY): ")
     ]
     assert len(save_lines) == 1
@@ -744,9 +744,7 @@ def test_cutover_apply_idempotent_key_wal_and_backup_order(cut_sandbox: dict[str
 
     # --keep-pgbackrest-wal skips archive_mode change.
     cut_sandbox["log"].write_text("", encoding="utf-8")
-    proc3 = _run_cutover(
-        cut_sandbox, ["--apply", "--allow-non-root", "--keep-pgbackrest-wal"]
-    )
+    proc3 = _run_cutover(cut_sandbox, ["--apply", "--allow-non-root", "--keep-pgbackrest-wal"])
     assert proc3.returncode == 0, proc3.stdout + proc3.stderr
     log3 = cut_sandbox["log"].read_text()
     assert "archive_mode = 'off'" not in log3
@@ -791,8 +789,12 @@ def test_secrets_fp_cli_with_custom_env_name_never_prints_secret(tmp_path: Path)
     secret_val = "super-private-token-value-42"
     proc = subprocess.run(
         [
-            sys.executable, str(SECRETS_FP_SCRIPT),
-            "--name", "MY_OTHER_SECRET", "--dotenv", "/nonexistent",
+            sys.executable,
+            str(SECRETS_FP_SCRIPT),
+            "--name",
+            "MY_OTHER_SECRET",
+            "--dotenv",
+            "/nonexistent",
         ],
         env=dict(os.environ, MY_OTHER_SECRET=secret_val, DOKTOK_DOTENV_FILE="/nonexistent"),
         capture_output=True,

@@ -127,8 +127,15 @@ def _compose_restic_cmd(repo: str, tag: str) -> list[str]:
         ".env" if (REPO_ROOT / ".env").is_file() else ".env.production"
     )
     cmd += [
-        "--env-file", env_file, "run", "--rm", "-T",
-        "-e", "RESTIC_PASSWORD", "backup-runner", "restic",
+        "--env-file",
+        env_file,
+        "run",
+        "--rm",
+        "-T",
+        "-e",
+        "RESTIC_PASSWORD",
+        "backup-runner",
+        "restic",
     ]
     cmd += ["-r", repo, "snapshots", "--json", "--tag", tag]
     return cmd
@@ -218,9 +225,7 @@ def _build_local(args: argparse.Namespace, status_dir: Path) -> list[dict[str, A
     if args.pg_meta_json:
         raw_meta = _load_json_arg(args.pg_meta_json)
         if isinstance(raw_meta, dict):
-            meta_by_id = {
-                str(k): v for k, v in raw_meta.items() if isinstance(v, dict)
-            }
+            meta_by_id = {str(k): v for k, v in raw_meta.items() if isinstance(v, dict)}
 
     if args.local_snapshots_json:
         raw = _load_json_arg(args.local_snapshots_json)

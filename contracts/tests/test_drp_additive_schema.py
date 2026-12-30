@@ -49,9 +49,9 @@ def test_literal_and_strict_confirm_validation() -> None:
         "scope": "both",
         "preview_token": "a" * 64,
     }
-    assert RecoveryApplyRequest(**good, confirm=True).confirm is True
+    assert RecoveryApplyRequest.model_validate({**good, "confirm": True}).confirm is True
     for bad_confirm in ("true", 1, None):
         with pytest.raises(ValidationError):
-            RecoveryApplyRequest(**good, confirm=bad_confirm)  # type: ignore[arg-type]
+            RecoveryApplyRequest.model_validate({**good, "confirm": bad_confirm})
     with pytest.raises(ValidationError):
-        RecoveryApplyRequest(**{**good, "point_id": "../etc"}, confirm=True)
+        RecoveryApplyRequest.model_validate({**good, "point_id": "../etc", "confirm": True})

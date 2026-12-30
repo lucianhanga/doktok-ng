@@ -3274,29 +3274,163 @@ function stubPhoneViewport() {
 }
 
 
-test("Phone tiles (#1292 P2): single bottom-right ⤢ button opens preview modal, tile tap opens Document View, no laptop hover layer", async () => {
+test("Phone tiles (Option A): light checkbox, bottom-left fav + status, bottom-right Tags + open-new, tile tap opens Document View", async () => {
   stubPhoneViewport();
   const onOpen = vi.fn();
-  mockDocs([doc({ id: "a", original_filename: "phone.pdf", title: "Phone Doc" })]);
+  const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+  const base = mockDocs(
+    [doc({ id: "a", original_filename: "phone.pdf", title: "Phone Doc", document_date: "2026-02-10" })],
+    [],
+    [],
+    [],
+    { a: [{ id: "t1", name: "Casa", color: "teal" }] },
+    { favorites: ["a"], stats: { a: { entity_count: 0, chunk_count: 0, category: "Invoices" } } },
+  );
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/v1/documents/favorites:bulk")) {
+      return new Response(JSON.stringify({ updated: 1 }), { status: 200 });
+    }
+    return base(input);
+  });
+  vi.stubGlobal("fetch", fetchMock);
   render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
   await openSimpleThumbnails();
 
   const card = await screen.findByRole("article", { name: "Phone Doc" });
+  expect(card).toHaveClass("doc-card-phone");
   expect(card.querySelector(".thumb-hover-layer")).toBeNull();
-  expect(card.querySelectorAll(".phone-mini-expand")).toHaveLength(1);
+  expect(card.querySelectorAll(".phone-mini-expand")).toHaveLength(0);
+  expect(card.querySelector(".doc-fav-star")).toBeNull();
+  expect(within(card).getByText("Ready", { selector: ".status-micro" })).toBeVisible();
 
-  fireEvent.click(within(card).getByRole("button", { name: "Expand preview of Phone Doc" }));
-  const modal = await screen.findByRole("dialog", { name: "Mock document preview modal" });
-  expect(modal).toHaveAttribute("data-doc-id", "a");
+  const blGroup = card.querySelector(".doc-tile-acts-bl") as HTMLElement;
+  expect(blGroup).not.toBeNull();
+  expect(within(blGroup).getByRole("button", { name: "Remove Phone Doc from favorites" })).toHaveAttribute("aria-pressed", "true");
+  expect(blGroup.querySelector(".status-micro")).not.toBeNull();
+
+  const brGroup = card.querySelector(".doc-tile-acts-br") as HTMLElement;
+  expect(brGroup).not.toBeNull();
+  expect(within(brGroup).getByRole("button", { name: "Edit tags for Phone Doc" })).toBeVisible();
+  const openNewBtn = within(brGroup).getByRole("button", { name: "Open Phone Doc in new tab" });
+
+  fireEvent.click(openNewBtn);
+  expect(openSpy).toHaveBeenCalledTimes(1);
+  const [openUrl, openTarget] = openSpy.mock.calls[0];
+  expect(String(openUrl)).toContain("#/documents?doc=a");
+  expect(openTarget).toBe("_blank");
   expect(onOpen).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole("button", { name: "Close preview modal" }));
+  fireEvent.click(within(blGroup).getByRole("button", { name: "Remove Phone Doc from favorites" }));
   await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "Mock document preview modal" })).not.toBeInTheDocument(),
+    expect(within(card).getByRole("button", { name: "Add Phone Doc to favorites" })).toHaveAttribute("aria-pressed", "false"),
   );
+  expect(
+    (fetchMock.mock.calls as unknown as [RequestInfo | URL, RequestInit?][]).some(([u, init]) =>
+      String(u).includes("/api/v1/documents/favorites:bulk") && String(init?.body).includes('"favorite":false'),
+    ),
+  ).toBe(true);
+
+  // Selection checkbox still works via its native input
+  const cb = within(card).getByLabelText("Select phone.pdf") as HTMLInputElement;
+  fireEvent.click(cb);
+  await waitFor(() => expect(cb.checked).toBe(true));
 
   fireEvent.click(within(card).getByRole("button", { name: "Open Phone Doc preview" }));
   expect(onOpen).toHaveBeenCalledWith("a");
+});
+
+function mockPhoneTagApis() {
+  stubPhoneViewport();
+  const tag1 = { id: "t1", tenant_id: "dev", name: "Casa", normalized: "casa", description: "", color: "teal", status: "active", merged_into: null, scope: "tenant", owner_user_id: null, created_at: "2026-01-01T00:00:00Z", updated_at: null, document_count: 3 };
+  const tag2 = { ...tag1, id: "t2", name: "Ferrari", normalized: "ferrari", color: "red", document_count: 5 };
+  const base = mockDocs(
+    [doc({ id: "a", original_filename: "phone.pdf", title: "Phone Doc" })],
+    [],
+    [],
+    [],
+    { a: [{ id: "t1", name: "Casa", color: "teal" }] },
+  );
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/v1/tags" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { name: string; color: string };
+      const created = { ...tag1, id: "t9", name: body.name, normalized: body.name.toLowerCase(), color: body.color };
+      return new Response(JSON.stringify(created), { status: 201 });
+    }
+    if (url.startsWith("/api/v1/tags")) return new Response(JSON.stringify([tag1, tag2]), { status: 200 });
+    if (url.includes("/api/v1/documents/tags:bulk")) return new Response(JSON.stringify({ updated: 1 }), { status: 200 });
+    return base(input);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+test("Phone tile Tags button opens tag editor sheet, toggles tags and saves via tags:bulk with Undo toast", async () => {
+  const fetchMock = mockPhoneTagApis();
+  render(<DocumentsPanel mode="simple" />);
+  await openSimpleThumbnails();
+  const card = await screen.findByRole("article", { name: "Phone Doc" });
+
+  fireEvent.click(within(card).getByRole("button", { name: "Edit tags for Phone Doc" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit tags" });
+  const casaBtn = within(dialog).getByRole("button", { name: /Casa/ });
+  const ferrariBtn = within(dialog).getByRole("button", { name: /Ferrari/ });
+  expect(casaBtn).toHaveAttribute("aria-pressed", "true");
+  expect(ferrariBtn).toHaveAttribute("aria-pressed", "false");
+
+  // Diacritic/case-insensitive pool filter narrows chips
+  fireEvent.change(within(dialog).getByLabelText("Filter tags"), { target: { value: "ferr" } });
+  expect(within(dialog).queryByRole("button", { name: /Casa/ })).toBeNull();
+  expect(within(dialog).getByRole("button", { name: /Ferrari/ })).toBeInTheDocument();
+  fireEvent.change(within(dialog).getByLabelText("Filter tags"), { target: { value: "" } });
+
+  fireEvent.click(within(dialog).getByRole("button", { name: /Ferrari/ }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /Casa/ }));
+  const doneBtns = within(dialog).getAllByRole("button", { name: "Done" });
+  fireEvent.click(doneBtns[doneBtns.length - 1]);
+
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit tags" })).toBeNull());
+  const bulkCalls = (fetchMock.mock.calls as unknown as [RequestInfo | URL, RequestInit?][]).filter(([u, init]) =>
+    String(u).includes("/api/v1/documents/tags:bulk") && init?.method === "POST",
+  );
+  expect(bulkCalls).toHaveLength(1);
+  const body = JSON.parse(String(bulkCalls[0][1]?.body)) as { document_ids: string[]; add: string[]; remove: string[] };
+  expect(body.document_ids).toEqual(["a"]);
+  expect(body.add).toEqual(["t2"]);
+  expect(body.remove).toEqual(["t1"]);
+
+  await within(card).findByText("Ferrari");
+  expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+});
+
+test("Phone tag editor sheet creates a new tag and includes it on Done", async () => {
+  const fetchMock = mockPhoneTagApis();
+  render(<DocumentsPanel mode="simple" />);
+  await openSimpleThumbnails();
+  const card = await screen.findByRole("article", { name: "Phone Doc" });
+
+  fireEvent.click(within(card).getByRole("button", { name: "Edit tags for Phone Doc" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit tags" });
+  fireEvent.change(within(dialog).getByLabelText("New tag name"), { target: { value: "Scanned 2026" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+
+  const chip = await within(dialog).findByRole("button", { name: /Scanned 2026/ });
+  await waitFor(() => expect(chip).toHaveAttribute("aria-pressed", "true"));
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Clear all tags" }));
+  expect(chip).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(chip);
+
+  fireEvent.click(within(dialog).getAllByRole("button", { name: "Done" })[0]);
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit tags" })).toBeNull());
+  const bulkCalls = (fetchMock.mock.calls as unknown as [RequestInfo | URL, RequestInit?][]).filter(([u, init]) =>
+    String(u).includes("/api/v1/documents/tags:bulk") && init?.method === "POST",
+  );
+  expect(bulkCalls).toHaveLength(1);
+  const body = JSON.parse(String(bulkCalls[0][1]?.body)) as { add: string[]; remove: string[] };
+  expect(body.add).toEqual(["t9"]);
+  expect(body.remove).toEqual(["t1"]);
 });
 
 

@@ -469,7 +469,12 @@ def test_azure_daily_success_streams_encrypted_archive_and_syncs_objects(
 
         # openssl/zstd fakes are passthrough cat in the sandbox -> kit bytes are the raw tar stream.
         with tarfile.open(fileobj=io.BytesIO(sink.blobs[kit_blob]), mode="r:") as tf:
-            members = {m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()}
+            members: dict[str, bytes] = {}
+            for m in tf.getmembers():
+                if m.isfile():
+                    ef = tf.extractfile(m)
+                    assert ef is not None
+                    members[m.name] = ef.read()
         assert set(members) == {"env/doktok.env", "env/backup.env"}
         assert members["env/doktok.env"] == Path(env["DOKTOK_KIT_ENV_FILE"]).read_bytes()
         assert members["env/backup.env"] == Path(env["DOKTOK_KIT_BACKUP_ENV_FILE"]).read_bytes()

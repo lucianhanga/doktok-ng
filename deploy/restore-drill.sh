@@ -160,7 +160,7 @@ cleanup() {
     local rc=$?
     trap - EXIT INT TERM
     case "${SCRATCH_NAME:-}" in
-        doktok-drill-pg-*) docker rm -f "$SCRATCH_NAME" >/dev/null 2>&1 || true ;;
+        doktok-drill-pg-*) docker rm -fv "$SCRATCH_NAME" >/dev/null 2>&1 || true ;;
     esac
     case "${WORK_DIR:-}" in
         */doktok-drill.*) [ -n "${WORK_DIR}" ] && rm -rf -- "$WORK_DIR" ;;

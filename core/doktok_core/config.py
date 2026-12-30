@@ -181,6 +181,10 @@ class Settings(BaseSettings):
     # Explicit break-glass override: restore a staged archive whose manifest HMAC cannot be verified
     # with this box's DOKTOK_SECRETS_KEY (member SHA-256 hashes are STILL verified). Default off.
     backup_restore_break_glass: bool = False
+    # Opt-in DRP-only UI operator policy (#1348): when enabled by host env, a logged-in session
+    # JWT user with role ADMIN may call DRP/portable-backup endpoints (never tenant provisioning or
+    # global settings, which stay PlatformAdmin-only). Default False preserves #700 host-only rules.
+    drp_allow_admin_jwt: bool = False
     # Deployment topology for backups/DRP (M12 #377): "host" (dev/test run directly on the host) or
     # "compose" (staging/prod containerized). The orchestrator runs backups accordingly; the DRP
     # panel surfaces this so it is honest about what's wired per environment.

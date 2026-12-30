@@ -76,6 +76,9 @@ def test_jwt_users_get_their_role_user_id_and_actor_id(tmp_path: Path) -> None:
             "actor_id": uid,
             "role": role,
             "no_egress": True,
+            "platform_admin": False,
+            "drp_operator": False,
+            "maintenance": False,
         }
 
 
@@ -120,3 +123,19 @@ def test_no_egress_reflects_override_and_global_lock(tmp_path: Path) -> None:
 def test_unauthenticated_rejected(tmp_path: Path) -> None:
     client = _client(tmp_path)
     assert client.get(URL).status_code == 401
+
+
+def test_platform_admin_and_maintenance_flags(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    jwt_admin = client.get(URL, headers=_bearer_jwt("u_admin")).json()
+    assert jwt_admin["role"] == "admin" and jwt_admin["platform_admin"] is False
+
+    static_body = client.get(URL, headers={"Authorization": "Bearer tok-admin"}).json()
+    assert static_body["platform_admin"] is True and static_body["maintenance"] is False
+
+    status_dir = tmp_path / "backups" / "status"
+    status_dir.mkdir(parents=True)
+    (status_dir / "maintenance.flag").write_text("", encoding="utf-8")
+    resp = client.get(URL, headers={"Authorization": "Bearer tok-admin"})
+    assert resp.status_code == 200
+    assert resp.json()["maintenance"] is True and resp.json()["platform_admin"] is True

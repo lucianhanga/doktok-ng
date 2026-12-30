@@ -825,3 +825,40 @@ def test_cutover_aborts_when_archive_mode_still_on(cut_sandbox: dict[str, Any]) 
     # compose yaml parameterization test
     compose_text = (Path(__file__).resolve().parents[3] / "docker-compose.prod.yml").read_text()
     assert "archive_mode=${DOKTOK_PG_ARCHIVE_MODE:-on}" in compose_text
+
+
+def test_cutover_verify_now_exports_backup_env_before_pipeline(
+    cut_sandbox: dict[str, Any],
+) -> None:
+    first = _run_cutover(cut_sandbox, ["--apply", "--allow-non-root"])
+    assert first.returncode == 0, first.stdout + first.stderr
+
+    # Operator later runs the standalone prune/verify mode (fresh process env without secrets).
+    tmp = Path(cut_sandbox["tmp"])
+    seen_log = tmp / "env_seen.log"
+    for label, extra in (
+        ("step-local", "${DOKTOK_RESTIC_PASSWORD:-}"),
+        ("step-azure", "${DOKTOK_ARCHIVE_KEY:-}|${DOKTOK_AZURE_SAS:-}"),
+    ):
+        _write_exe(
+            tmp / f"{label}.sh",
+            "#!/usr/bin/env bash\n"
+            f'printf "ENV {label} val=%s\n" "{extra}" >> "{seen_log}"\n'
+            "exit 0\n",
+        )
+    cut_sandbox["log"].write_text("", encoding="utf-8")
+    proc = _run_cutover(
+        cut_sandbox,
+        ["--verify-now", "--prune-legacy", "--allow-non-root"],
+        extra_env={"CONFIRM_PRUNE_LEGACY": "pg"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    text = seen_log.read_text(encoding="utf-8")
+    # Both secret values came from backup.env into the child scripts' environment.
+    assert f"ENV step-local val={CUT_RESTIC_SECRET}" in text
+    az_line = next(ln for ln in text.splitlines() if ln.startswith("ENV step-azure "))
+    val = az_line.split("val=", 1)[1]
+    parts = val.split("|")
+    assert len(parts) == 2 and parts[0] and parts[1]  # archive key and SAS both non-empty
+    log = cut_sandbox["log"].read_text()
+    assert "STEP step-verify" in log

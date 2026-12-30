@@ -18,7 +18,7 @@ from doktok_core.security.sessions import issue_access_token
 from doktok_core.settings.inmemory import InMemoryAppSettingsRepository
 from fastapi.testclient import TestClient
 
-JWT_SECRET = "drp-operator-jwt-test-secret-key-32b"
+JWT_SECRET = "drp-operator-jwt-test-secret-key-32b"  # pragma: allowlist secret
 
 
 @pytest.fixture(autouse=True)

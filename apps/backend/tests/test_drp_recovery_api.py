@@ -24,8 +24,8 @@ from doktok_core.security.sessions import issue_access_token
 from doktok_core.settings.inmemory import InMemoryAppSettingsRepository
 from fastapi.testclient import TestClient
 
-JWT_SECRET = "drp-recovery-api-test-jwt-secret-32b"
-SECRET = "drp-secrets-key-value-0123456789abcdef"
+JWT_SECRET = "drp-recovery-api-test-jwt-secret-32b"  # pragma: allowlist secret
+SECRET = "drp-secrets-key-value-0123456789abcdef"  # pragma: allowlist secret
 PLATFORM_AUTH = {"Authorization": "Bearer tok-platform"}
 PREVIEW_URL = "/api/v1/settings/drp/recovery/preview"
 APPLY_URL = "/api/v1/settings/drp/recovery/apply"
@@ -178,10 +178,7 @@ def test_preview_404_422_key_mismatch_and_auth(
         == 403
     )
     assert (
-        client.post(
-            PREVIEW_URL, json={"source": "local", "point_id": LOCAL_ID}
-        ).status_code
-        == 401
+        client.post(PREVIEW_URL, json={"source": "local", "point_id": LOCAL_ID}).status_code == 401
     )
     assert (
         client.post(
@@ -362,9 +359,7 @@ def test_apply_key_mismatch_pending_maintenance_and_non_platform(
     mismatch = client.post(APPLY_URL, json=mismatch_body, headers=PLATFORM_AUTH)
     assert mismatch.status_code == 409 and not req_file.exists()
 
-    non_platform_apply = client.post(
-        APPLY_URL, json=_valid_apply(client), headers=_jwt("u_admin")
-    )
+    non_platform_apply = client.post(APPLY_URL, json=_valid_apply(client), headers=_jwt("u_admin"))
     assert non_platform_apply.status_code == 403
     assert not req_file.exists()
 

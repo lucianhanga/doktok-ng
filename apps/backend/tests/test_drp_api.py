@@ -161,9 +161,7 @@ def test_offsite_sublegs_keys_and_schedule_from_new_sentinels(tmp_path: Path) ->
     assert next_local.minute == 10 and next_local.hour % 4 == 0
 
     # Legacy offsite sentinel without split keys falls back to offsite leg status.
-    repo.backup_status = {
-        "offsite": {"ok": True, "last_run_at": _iso(now), "detail": "legacy"}
-    }
+    repo.backup_status = {"offsite": {"ok": True, "last_run_at": _iso(now), "detail": "legacy"}}
     legacy = client.get("/api/v1/settings/drp", headers=AUTH).json()["status"]
     assert legacy["offsite_files"]["state"] == legacy["offsite"]["state"]
     assert legacy["offsite_db"]["state"] == legacy["offsite"]["state"]
@@ -193,7 +191,7 @@ def test_restore_points_index_listing_filter_limit_and_key_match(tmp_path: Path)
 
     from doktok_core.backup.fingerprint import secrets_key_fingerprint
 
-    secret = "restore-points-secret-key-0123456789"
+    secret = "restore-points-secret-key-0123456789"  # pragma: allowlist secret
     fp = secrets_key_fingerprint(secret)
     now = datetime.now(UTC)
     status_dir = tmp_path / "status"
@@ -254,9 +252,7 @@ def test_restore_points_index_listing_filter_limit_and_key_match(tmp_path: Path)
     ).json()
     assert len(only_local["local"]) == 1 and only_local["azure"] == []
     assert (
-        client.get(
-            "/api/v1/settings/drp/restore-points?source=bogus", headers=AUTH
-        ).status_code
+        client.get("/api/v1/settings/drp/restore-points?source=bogus", headers=AUTH).status_code
         == 422
     )
     assert (

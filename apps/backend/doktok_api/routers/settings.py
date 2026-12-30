@@ -875,8 +875,13 @@ def _offsite_subleg(
     ok = ok_raw if isinstance(ok_raw, bool) else bool(offsite.get("ok"))
     at_raw = offsite.get(at_key)
     last_run_at = at_raw if isinstance(at_raw, str) and at_raw else offsite.get("last_run_at")
-    detail = ("objects sync ok" if leg == "files" else "db archive ok") if ok else str(
-        offsite.get("detail") or ("objects sync failed" if leg == "files" else "db archive failed")
+    detail = (
+        ("objects sync ok" if leg == "files" else "db archive ok")
+        if ok
+        else str(
+            offsite.get("detail")
+            or ("objects sync failed" if leg == "files" else "db archive failed")
+        )
     )
     size = drp_support.human_bytes(offsite.get(bytes_key)) or str(offsite.get("size") or "")
     synthetic: dict[str, object] = {
@@ -1391,9 +1396,7 @@ def preview_drp_recovery(
     if body.source == "azure":
         estimated = _int_or_none(entry.get("archive_bytes"))
         if body.scope in ("files", "both"):
-            warnings.append(
-                "files restore downloads Azure objects to the files volume via azcopy"
-            )
+            warnings.append("files restore downloads Azure objects to the files volume via azcopy")
     steps = ["Pre-restore local safety snapshot", "Enter maintenance mode & quiesce worker"]
     if body.scope in ("database", "both"):
         steps.append("Restore database from point")

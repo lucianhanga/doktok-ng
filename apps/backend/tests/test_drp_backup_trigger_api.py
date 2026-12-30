@@ -22,7 +22,7 @@ from doktok_core.security.sessions import issue_access_token
 from doktok_core.settings.inmemory import InMemoryAppSettingsRepository
 from fastapi.testclient import TestClient
 
-JWT_SECRET = "drp-backup-trigger-test-jwt-secret-32b"
+JWT_SECRET = "drp-backup-trigger-test-jwt-secret-32b"  # pragma: allowlist secret
 PLATFORM_AUTH = {"Authorization": "Bearer tok-platform"}
 BACKUP_URL = "/api/v1/settings/drp/backup"
 REFRESH_URL = "/api/v1/settings/drp/restore-points/refresh"
@@ -74,9 +74,7 @@ def test_backup_auth_and_platform_admin_required(
 ) -> None:
     client, status_dir, _ = _build(tmp_path, monkeypatch)
     assert client.post(BACKUP_URL, json={"leg": "local"}).status_code == 401
-    non_platform = client.post(
-        BACKUP_URL, json={"leg": "local"}, headers=_tenant_admin_jwt()
-    )
+    non_platform = client.post(BACKUP_URL, json={"leg": "local"}, headers=_tenant_admin_jwt())
     assert non_platform.status_code == 403
     assert not (status_dir / "requests" / "backup.request").exists()
 
@@ -124,9 +122,7 @@ def test_backup_active_sentinel_units_and_bad_leg(
     assert running.status_code == 429 and "running" in running.json()["detail"]
 
     stale_ts = (datetime.now(UTC) - timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    active_path.write_text(
-        json.dumps({"leg": "local", "started_at": stale_ts}), encoding="utf-8"
-    )
+    active_path.write_text(json.dumps({"leg": "local", "started_at": stale_ts}), encoding="utf-8")
     stale_ok = client.post(BACKUP_URL, json={"leg": "azure"}, headers=PLATFORM_AUTH)
     assert stale_ok.status_code == 200 and stale_ok.json()["leg"] == "azure"
     (status_dir / "requests" / "backup.request").unlink()
@@ -161,9 +157,7 @@ def test_restore_points_refresh_pending_and_auth(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, status_dir, _ = _build(tmp_path, monkeypatch)
-    assert (
-        client.post(REFRESH_URL, headers=_tenant_admin_jwt()).status_code == 403
-    )
+    assert client.post(REFRESH_URL, headers=_tenant_admin_jwt()).status_code == 403
     first = client.post(REFRESH_URL, headers=PLATFORM_AUTH)
     assert first.status_code == 200 and first.json()["accepted"] is True
     req_file = status_dir / "requests" / "refresh-points.request"

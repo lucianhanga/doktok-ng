@@ -64,6 +64,7 @@ legacy_units=(
     doktok-backup-full.service doktok-backup-full.timer
     doktok-pg-wal-freshness.service doktok-pg-wal-freshness.timer
     doktok-check-backup.service doktok-check-backup.timer
+    doktok-backup-pg-logical.service doktok-backup-pg-logical.timer
 )
 for u in "${legacy_units[@]}"; do
     case "$u" in
@@ -79,7 +80,6 @@ done
 units=(
     doktok-local-backup.service doktok-local-backup.timer
     doktok-azure-backup.service doktok-azure-backup.timer
-    doktok-backup-pg-logical.service doktok-backup-pg-logical.timer
     doktok-restore-drill.service doktok-restore-drill.timer
     doktok-restore-drill-ondemand.service doktok-restore-drill-ondemand.path
     doktok-restore-import-ondemand.service doktok-restore-import-ondemand.path
@@ -122,7 +122,6 @@ systemctl daemon-reload
 # their timer/path, so they are installed but not enabled directly.
 for t in \
     doktok-local-backup.timer doktok-azure-backup.timer \
-    doktok-backup-pg-logical.timer \
     doktok-restore-drill.timer doktok-restore-drill-ondemand.path \
     doktok-restore-import-ondemand.path \
     doktok-backup-ondemand.path doktok-refresh-points.path doktok-recovery-ondemand.path; do

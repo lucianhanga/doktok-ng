@@ -456,15 +456,17 @@ if [ "$MODE_APPLY" -eq 1 ]; then
     # 4. Retire legacy timers/services + install new systemd units.
     legacy_timers=(
         doktok-azure-sync.timer doktok-backup-diff.timer doktok-backup-full.timer
-        doktok-pg-wal-freshness.timer doktok-check-backup.timer
+        doktok-pg-wal-freshness.timer doktok-check-backup.timer doktok-backup-pg-logical.timer
     )
     legacy_services=(
         doktok-azure-sync.service doktok-backup-diff.service doktok-backup-full.service
         doktok-pg-wal-freshness.service doktok-check-backup.service
     )
-    systemctl disable --now "${legacy_timers[@]}" || true
+    for t in "${legacy_timers[@]}"; do
+        systemctl disable --now "$t" >/dev/null 2>&1 || true
+    done
     for s in "${legacy_services[@]}"; do
-        systemctl stop "$s" || true
+        systemctl stop "$s" >/dev/null 2>&1 || true
     done
 
     BACKUP_ENV_FILE="$BACKUP_ENV_FILE" DOKTOK_BACKUP_ENV_FILE="$BACKUP_ENV_FILE" \

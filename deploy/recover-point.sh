@@ -15,7 +15,7 @@
 #      worker, stop backup timers (remember which were active to restart ONLY those), terminate
 #      other DB sessions. Timers restarted only if previously active.
 #   3. Database restore (scope database/both): stage verified PGDMP dump (0600, host WORK_DIR),
-#      same-mode rollback pg_dump, pg_restore --clean --if-exists, migrate forward, ANALYZE.
+#      same-mode rollback pg_dump, search_path-safe SQL-stream restore (--clean), migrate forward, ANALYZE.
 #   4. Files restore (scope files/both): stage verified non-empty tree, atomic .old.<tag> content
 #      swap inside the doktok-files named volume (/data/files).
 #   5. Verify + finish: document count sanity + backend /health retry, worker + quiesce off +
@@ -209,12 +209,16 @@ _pg_terminate_others() {
 
 _pg_restore_stream() {
     local dump_file="$1"
-    "${compose[@]}" exec -T db pg_restore --clean --if-exists --no-owner --no-privileges \
-        -U "$PG_USER" -d "$PG_DB" <"$dump_file"
+    local restore_base psql_base
+    restore_base="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${compose[@]}" exec -T db pg_restore)"
+    psql_base="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${compose[@]}" exec -T db psql -U "$PG_USER" -d "$PG_DB")"
+    python3 "$DEPLOY_DIR/pg_restore_sql.py" --clean --dump-file "$dump_file" \
+        --pg-user "$PG_USER" --pg-db "$PG_DB" \
+        --pg-restore-cmd-json "$restore_base" --psql-cmd-json "$psql_base"
 }
 
 _pg_reset_schema_for_rollback() {
-    local sql="DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO PUBLIC; CREATE EXTENSION IF NOT EXISTS vector;"
+    local sql="DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO PUBLIC; CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS unaccent;"
     "${compose[@]}" exec -T db psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -c "$sql" >/dev/null
 }
 
@@ -501,11 +505,10 @@ PY
         >"${WORK_DIR}/rollback-db.dump" || fail_restore "could not create local rollback pg_dump"
     chmod 600 "${WORK_DIR}/rollback-db.dump"
 
-    "${compose[@]}" exec -T db psql -U "$PG_USER" -d "$PG_DB" -c \
-        "CREATE EXTENSION IF NOT EXISTS vector" >/dev/null
+    "${compose[@]}" exec -T db psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -c \
+        "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS unaccent;" >/dev/null
     db_touched=1
-    "${compose[@]}" exec -T db pg_restore --clean --if-exists --no-owner --no-privileges \
-        -U "$PG_USER" -d "$PG_DB" <"${WORK_DIR}/db.dump"
+    _pg_restore_stream "${WORK_DIR}/db.dump"
     "${compose[@]}" run --rm -T --no-deps backend python -m doktok_api migrate >/dev/null
     "${compose[@]}" exec -T db psql -U "$PG_USER" -d "$PG_DB" -c "ANALYZE" >/dev/null
     mark_step db done

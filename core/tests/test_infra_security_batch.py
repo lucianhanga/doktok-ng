@@ -450,7 +450,7 @@ def test_restore_import_verification_and_atomic_rollback(
     repo = tmp_path / "repo"
     deploy_dir = repo / "deploy"
     deploy_dir.mkdir(parents=True)
-    for name in ("lib.sh", "restore-import.sh"):
+    for name in ("lib.sh", "restore-import.sh", "pg_restore_sql.py"):
         shutil.copy(REPO_ROOT / "deploy" / name, deploy_dir / name)
     # Script cds to tmp_path/repo; PYTHONPATH appends the worktree paths passed below.
     # our real worktree core/contracts (passed via PYTHONPATH below).
@@ -503,7 +503,30 @@ done
 """
     _write_exe(
         fake_bin / "psql",
-        pw_guard + "exit 0\n",
+        pw_guard
+        + f"""
+case " $* " in
+    *" -f "*)
+        sql="$(cat)"
+        case "$sql" in
+            *"set_config('search_path', '', false)"*) exit 97 ;;
+        esac
+        case "$sql" in
+            *"set_config('search_path', 'public, pg_catalog', false)"*) ;;
+            *) exit 98 ;;
+        esac
+        count_file="{log_dir}/pg_restore_count"
+        n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
+        echo "$n" > "$count_file"
+        printf "%s\\n" "$sql" > "{log_dir}/pg_restore_stdin_$n.sql"
+        if [ "${{FAIL_PG_RESTORE:-0}}" = "1" ] && [ "$n" -eq 1 ]; then
+            echo "ERROR: simulated psql apply failure" >&2
+            exit 5
+        fi
+        ;;
+esac
+exit 0
+""",
     )
     _write_exe(
         fake_bin / "pg_dump",
@@ -512,14 +535,13 @@ done
     _write_exe(
         fake_bin / "pg_restore",
         pw_guard
-        + f"""
-count_file="{log_dir}/pg_restore_count"
-n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
-echo "$n" > "$count_file"
-cat > "{log_dir}/pg_restore_stdin_$n.bin"
-if [ "${{FAIL_PG_RESTORE:-0}}" = "1" ] && [ "$n" -eq 1 ]; then
-    exit 5
-fi
+        + """
+case " $* " in
+    *" -f "*) ;;
+    *) exit 96 ;;
+esac
+cat >/dev/null
+printf "SELECT pg_catalog.set_config('search_path', '', false);\\nSELECT 42;\\n"
 exit 0
 """,
     )
@@ -579,7 +601,8 @@ exit 0
     (log_dir / "systemctl.log").unlink(missing_ok=True)
     fail = _run(["bash", str(deploy_dir / "restore-import.sh"), staged_id], env=env, cwd=repo)
     assert fail.returncode == 1, fail.stdout + fail.stderr
-    assert (log_dir / "pg_restore_count").read_text().strip() == "2"  # import + rollback restore
+    assert (log_dir / "pg_restore_count").read_text().strip() == "2"  # import + rollback apply
+    assert "public, pg_catalog" in (log_dir / "pg_restore_stdin_2.sql").read_text()
     assert (live_root / "tenant1" / "doc.txt").read_text(encoding="utf-8") == "prior-live-bytes"
     assert (tmp_path / "backups" / "status" / "maintenance.flag").is_file()
     sys_log2 = (log_dir / "systemctl.log").read_text(encoding="utf-8")

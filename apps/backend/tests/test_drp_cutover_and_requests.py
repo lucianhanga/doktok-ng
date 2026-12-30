@@ -862,3 +862,81 @@ def test_cutover_verify_now_exports_backup_env_before_pipeline(
     assert len(parts) == 2 and parts[0] and parts[1]  # archive key and SAS both non-empty
     log = cut_sandbox["log"].read_text()
     assert "STEP step-verify" in log
+
+
+def _env_upsert_python_src() -> str:
+    text = CUTOVER_SCRIPT.read_text(encoding="utf-8")
+    start = text.index("_env_upsert_json() {")
+    body_start = text.index("<<'EOF'\n", start) + len("<<'EOF'\n")
+    body_end = text.index("\nEOF\n", body_start) + 1
+    return text[body_start:body_end]
+
+
+def test_env_upsert_preserves_existing_owner_and_mode_and_new_file(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / ".env"
+    target.write_text("KEEP=yes\nCHANGE=old\n", encoding="utf-8")
+    target.chmod(0o640)
+    before = target.stat()
+
+    updates = json.dumps({"CHANGE": "new", "ADDED": "1"})
+    env = dict(os.environ, SUDO_UID="424242", SUDO_GID="424242")
+    proc = subprocess.run(
+        ["python3", "-c", _env_upsert_python_src(), str(target)],
+        env=dict(env, CUTOVER_UPDATES_JSON=updates),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    st = target.stat()
+    assert st.st_uid == before.st_uid == os.geteuid()
+    assert st.st_gid == before.st_gid
+    assert stat.S_IMODE(st.st_mode) == 0o640
+    assert "CHANGE=new" in target.read_text() and "KEEP=yes" in target.read_text()
+
+    new_target = tmp_path / "new-backup.env"
+    proc2 = subprocess.run(
+        ["python3", "-c", _env_upsert_python_src(), str(new_target)],
+        env=dict(env, CUTOVER_UPDATES_JSON=json.dumps({"A": "b"})),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc2.returncode == 0, proc2.stderr
+    assert stat.S_IMODE(new_target.stat().st_mode) == 0o600
+    assert new_target.stat().st_uid == os.geteuid()
+    assert new_target.read_text(encoding="utf-8") == "A=b\n"
+    assert list(tmp_path.glob(".backup-env.*.tmp")) == []
+
+
+def test_env_upsert_simulated_root_chowns_existing_and_sudo_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / ".env"
+    target.write_text("A=1\n", encoding="utf-8")
+    target.chmod(0o600)
+    chown_calls: list[tuple[str, int, int]] = []
+
+    def fake_chown(path: str | os.PathLike[str], uid: int, gid: int) -> None:
+        chown_calls.append((str(path), uid, gid))
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chown", fake_chown)
+    monkeypatch.setenv("SUDO_UID", "12345")
+    monkeypatch.setenv("SUDO_GID", "12346")
+    monkeypatch.setenv("CUTOVER_UPDATES_JSON", json.dumps({"A": "2"}))
+    monkeypatch.setattr(sys, "argv", ["env_upsert", str(target)])
+
+    namespace: dict[str, Any] = {"__name__": "env_upsert_test"}
+    exec(compile(_env_upsert_python_src(), "env_upsert", "exec"), namespace)
+    assert chown_calls and chown_calls[-1][1:] == (target.stat().st_uid, target.stat().st_gid)
+
+    chown_calls.clear()
+    new_target = tmp_path / "brand-new.env"
+    monkeypatch.setattr(sys, "argv", ["env_upsert", str(new_target)])
+    exec(compile(_env_upsert_python_src(), "env_upsert", "exec"), namespace)
+    assert chown_calls and chown_calls[-1][1:] == (12345, 12346)
+    assert stat.S_IMODE(new_target.stat().st_mode) == 0o600
+    assert list(tmp_path.glob(".backup-env.*.tmp")) == []

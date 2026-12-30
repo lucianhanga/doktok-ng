@@ -255,7 +255,7 @@ def _make_import_sandbox(
     repo = tmp_path / "repo"
     deploy_dir = repo / "deploy"
     deploy_dir.mkdir(parents=True)
-    for name in ("lib.sh", "restore-import.sh"):
+    for name in ("lib.sh", "restore-import.sh", "pg_restore_sql.py"):
         shutil.copy(DEPLOY / name, deploy_dir / name)
     for bname in ("backup.sh", "backup-local.sh"):
         backup_script = deploy_dir / bname
@@ -271,22 +271,60 @@ def _make_import_sandbox(
     _write_exe(fake_bin / "doktok-worker", f'printf "%s\\n" "$*" >> "{worker_log}"\nexit 0\n')
     _write_exe(fake_bin / "systemctl", f'printf "%s\\n" "$*" >> "{systemctl_log}"\nexit 0\n')
     _write_exe(fake_bin / "python", "exit 0\n")
-    _write_exe(fake_bin / "psql", "cat >/dev/null 2>&1 || true\nexit 0\n")
+    _write_exe(
+        fake_bin / "psql",
+        f"""
+case " $* " in
+    *" -f "*)
+        sql="$(cat)"
+        case "$sql" in
+            *"set_config('search_path', '', false)"*)
+                echo "ERROR: unreplaced empty search_path reached psql" >&2
+                exit 97
+                ;;
+        esac
+        case "$sql" in
+            *"set_config('search_path', 'public, pg_catalog', false)"*) ;;
+            *)
+                echo "ERROR: missing public search_path in applied SQL" >&2
+                exit 98
+                ;;
+        esac
+        count_file="{logs}/pg_restore_count"
+        n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
+        echo "$n" > "$count_file"
+        printf "%s\\n" "$sql" > "{logs}/applied_sql_$n.sql"
+        mode="${{PG_RESTORE_FAIL_MODE:-never}}"
+        if [ "$mode" = "all" ] || {{ [ "$mode" = "first" ] && [ "$n" -eq 1 ]; }}; then
+            echo "ERROR: simulated psql apply failure $n" >&2
+            exit 5
+        fi
+        exit 0
+        ;;
+esac
+exit 0
+""",
+    )
     _write_exe(
         fake_bin / "pg_dump",
         f'printf "%s\\n" "$@" >> "{logs}/pg_dump_args.log"\nprintf "prior-db-dump"\nexit 0\n',
     )
     _write_exe(
         fake_bin / "pg_restore",
-        f"""
+        """
+case " $* " in
+    *" -f "*) ;;
+    *) echo "expected -f - conversion mode, got $*" >&2; exit 96 ;;
+esac
 cat >/dev/null
-count_file="{logs}/pg_restore_count"
-n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
-echo "$n" > "$count_file"
-mode="${{PG_RESTORE_FAIL_MODE:-never}}"
-if [ "$mode" = "all" ] || {{ [ "$mode" = "first" ] && [ "$n" -eq 1 ]; }}; then
-    exit 5
+if [ "${PG_RESTORE_FAIL_STAGE1:-0}" = "1" ]; then
+    echo "FATAL: simulated pg_restore conversion failure" >&2
+    exit 9
 fi
+cat <<'SQL'
+SELECT pg_catalog.set_config('search_path', '', false);
+CREATE TABLE fake_restored_table(id integer);
+SQL
 exit 0
 """,
     )
@@ -364,6 +402,38 @@ def test_import_pg_dump_clean_flags_and_rollback_success_restarts_worker(
     assert "start doktok-backup-diff.timer" in sys_log
     st = json.loads((status / "restore.json").read_text())
     assert st["state"] == "failed"
+    assert (tmp_path / "logs" / "pg_restore_count").read_text().strip() == "2"
+    for apply_sql in ("applied_sql_1.sql", "applied_sql_2.sql"):
+        text_sql = (tmp_path / "logs" / apply_sql).read_text()
+        assert "set_config('search_path', 'public, pg_catalog', false)" in text_sql
+        assert "set_config('search_path', '', false)" not in text_sql
+
+
+def test_import_stage1_pg_restore_failure_rolls_back(tmp_path: Path) -> None:
+    repo, _, env, worker_log, _ = _make_import_sandbox(tmp_path)
+    staged_id = "ab" * 16
+    _stage_dummy_archive(env, tmp_path, staged_id)
+    env["PG_RESTORE_FAIL_STAGE1"] = "1"
+    # Stage-1 failure affects rollback conversion too; disable after first conversion via counter.
+    pg_restore_bin = Path(env["PATH"].split(":")[0]) / "pg_restore"
+    text = pg_restore_bin.read_text(encoding="utf-8")
+    text = text.replace(
+        'if [ "${PG_RESTORE_FAIL_STAGE1:-0}" = "1" ]; then',
+        f'cfile="{tmp_path}/logs/stage1_calls"\n'
+        'cn=$(( $(cat "$cfile" 2>/dev/null || echo 0) + 1 ))\n'
+        'echo "$cn" > "$cfile"\n'
+        'if [ "${PG_RESTORE_FAIL_STAGE1:-0}" = "1" ] && [ "$cn" -eq 1 ]; then',
+    )
+    pg_restore_bin.write_text(text, encoding="utf-8")
+    worker_log.write_text("")
+    proc = _run(["bash", str(repo / "deploy" / "restore-import.sh"), staged_id], env, cwd=repo)
+    assert proc.returncode == 1, proc.stderr.decode()
+    assert "pipeline stage 1" in proc.stderr.decode()
+    # Rollback psql apply (apply #1, since main conversion emitted nothing? main failed before SQL)
+    # succeeded and DB rollback path ran (maintenance still left ON for human per #1228).
+    status = Path(env["DOKTOK_BACKUP_DIR"]) / "status"
+    assert (status / "maintenance.flag").is_file()
+    assert "quiesce --off" in worker_log.read_text(encoding="utf-8")
 
 
 def test_fail_restore_db_rollback_failure_keeps_worker_timers_stopped(tmp_path: Path) -> None:

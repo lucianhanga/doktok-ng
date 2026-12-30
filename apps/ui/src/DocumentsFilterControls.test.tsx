@@ -35,7 +35,10 @@ function prefs(overrides: Partial<DocumentsUiPrefs> = {}): DocumentsUiPrefs {
 
 function renderControls(
   committed: DocumentsUiPrefs = prefs(),
-  options: { count?: (draft: DocumentsUiPrefs, signal: AbortSignal) => Promise<number> } = {},
+  options: {
+    count?: (draft: DocumentsUiPrefs, signal: AbortSignal) => Promise<number>;
+    inlineSearchOnMobile?: boolean;
+  } = {},
 ) {
   const onChange = vi.fn();
   const onClearAll = vi.fn();
@@ -50,6 +53,7 @@ function renderControls(
         categories={CATEGORIES}
         tags={[TAG]}
         loading={false}
+        inlineSearchOnMobile={options.inlineSearchOnMobile}
         onChange={(next) => {
           onChange(next);
           setCurrent(next);
@@ -311,6 +315,41 @@ test("consecutive selections start with an empty input and scope the next sugges
   expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Remove token: Beta" })).toBeInTheDocument();
   expect(query).toHaveValue("");
+});
+
+test("mobile inline search (Simple mode) commits selected tokens and removals immediately", async () => {
+  mobile();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://x");
+      const value = url.searchParams.get("prefix") === "Be" ? "Beta" : "Acme";
+      return new Response(JSON.stringify([{ value, document_count: 4 }]), { status: 200 });
+    }),
+  );
+  const { onChange } = renderControls(prefs(), { inlineSearchOnMobile: true });
+
+  const query = screen.getByRole("combobox", { name: "Search documents" });
+  fireEvent.change(query, { target: { value: "Ac" } });
+  fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
+
+  expect(onChange).toHaveBeenLastCalledWith(prefs({ tokens: ["Acme"], tokenMatch: "all" }));
+  expect(screen.getByRole("button", { name: "Remove token: Acme" })).toBeInTheDocument();
+
+  fireEvent.change(query, { target: { value: "Be" } });
+  fireEvent.click(await screen.findByRole("option", { name: /Beta/ }));
+  expect(screen.getByRole("button", { name: "Remove token: Beta" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove token: Acme" }));
+  expect(onChange).toHaveBeenLastCalledWith(prefs({ tokens: ["Beta"], tokenMatch: "all" }));
+  expect(screen.queryByRole("button", { name: "Remove token: Acme" })).toBeNull();
+
+  fireEvent.change(query, { target: { value: "rechnung" } });
+  await waitFor(() =>
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: "rechnung" }),
+    ),
+  );
 });
 
 test("clicking empty space in the query control focuses the input", () => {

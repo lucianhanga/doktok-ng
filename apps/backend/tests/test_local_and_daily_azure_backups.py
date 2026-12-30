@@ -65,11 +65,12 @@ def sandbox(tmp_path: Path) -> dict[str, Any]:
     (tmp_path / ".env").write_text("", encoding="utf-8")
     kit_env = tmp_path / "kit-dotenv.env"
     kit_env.write_text(
-        "DOKTOK_SECRETS_KEY='kit-secret-key-ABC123'\nAPP_PORT=8000\n", encoding="utf-8"
+        "DOKTOK_SECRETS_KEY='kit-secret-key-ABC123'\nAPP_PORT=8000\n",
+        encoding="utf-8",  # pragma: allowlist secret
     )
     kit_backup_env = tmp_path / "kit-backup.env"
     kit_backup_env.write_text(
-        "DOKTOK_RESTIC_PASSWORD=kit-backup-pw-xyz\nDOKTOK_AZURE_ACCOUNT=doktokng\n",
+        "DOKTOK_RESTIC_PASSWORD=kit-backup-pw-xyz\nDOKTOK_AZURE_ACCOUNT=doktokng\n",  # pragma: allowlist secret
         encoding="utf-8",
     )
     env["DOKTOK_KIT_ENV_FILE"] = str(kit_env)
@@ -208,7 +209,7 @@ if sub and sub[0] == "run":
         if "snapshots" in rargs:
             import json as _json
             print(_json.dumps([{{
-                "id": "cafebabe1234567890abcdef1234567890abcd",
+                "id": "cafebabe1234567890abcdef1234567890abcd",  # pragma: allowlist secret
                 "short_id": "cafebabe",
                 "time": "2026-12-30T12:00:00Z",
                 "summary": {{"total_bytes_processed": 2048}},

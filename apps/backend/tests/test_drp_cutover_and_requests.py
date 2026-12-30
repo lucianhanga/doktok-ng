@@ -34,7 +34,9 @@ INDEX_SCRIPT = DEPLOY_DIR / "restore_points_index.py"
 CONSUMER_SCRIPT = DEPLOY_DIR / "consume_backup_request.py"
 CUTOVER_SCRIPT = DEPLOY_DIR / "cutover-backup-v2.sh"
 
-SECRET_FP_VAL = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+SECRET_FP_VAL = (
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"  # pragma: allowlist secret
+)
 
 
 def _load(name: str, path: Path) -> Any:
@@ -79,7 +81,7 @@ def test_read_secret_key_env_then_dotenv_and_cli_never_leaks(tmp_path: Path) -> 
     dotenv = tmp_path / ".env"
     dotenv.write_text(
         "# comment line\n"
-        "export DOKTOK_SECRETS_KEY = 'quoted-dotenv-key-123'\n"
+        "export DOKTOK_SECRETS_KEY = 'quoted-dotenv-key-123'\n"  # pragma: allowlist secret
         'DOUBLE_Q="double-quoted-456"\n'
         "UNQUOTED=plain789 # trailing space preserved inside\n",
         encoding="utf-8",
@@ -485,9 +487,9 @@ def test_consume_backup_request_valid_unlinks_before_running_and_propagates_rc(
 
 # --------------------------- cutover-backup-v2.sh ---------------------------
 
-CUT_RESTIC_SECRET = "cut-restic-pw-SuperSecret-777"
-CUT_SAS_SECRET = "sv=2026-02-06&sr=c&sig=CutSasSecret%2B999"
-CUT_SECRETS_KEY = "cut-doktok-secrets-key-SuperSecret-888"
+CUT_RESTIC_SECRET = "cut-restic-pw-SuperSecret-777"  # pragma: allowlist secret
+CUT_SAS_SECRET = "sv=2026-02-06&sr=c&sig=CutSasSecret%2B999"  # pragma: allowlist secret
+CUT_SECRETS_KEY = "cut-doktok-secrets-key-SuperSecret-888"  # pragma: allowlist secret
 
 
 @pytest.fixture
@@ -786,7 +788,7 @@ def test_cutover_prune_legacy_confirmation_and_safe_deletion(cut_sandbox: dict[s
 
 
 def test_secrets_fp_cli_with_custom_env_name_never_prints_secret(tmp_path: Path) -> None:
-    secret_val = "super-private-token-value-42"
+    secret_val = "super-private-token-value-42"  # pragma: allowlist secret
     proc = subprocess.run(
         [
             sys.executable,

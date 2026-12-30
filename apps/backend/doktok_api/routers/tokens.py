@@ -23,7 +23,8 @@ def suggest(
     token: Annotated[list[str] | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 10,
 ) -> list[TokenSuggestion]:
-    """Tokens starting with ``prefix`` (case-insensitive), narrowed to docs with all ``token``."""
+    """Tokens containing ``prefix`` (case-insensitive, exact/prefix matches ranked higher),
+    narrowed to docs with all ``token``."""
     return repo.suggest_tokens(tenant.tenant_id, prefix, selected=token or [], limit=limit)
 
 

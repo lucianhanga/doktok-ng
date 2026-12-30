@@ -1453,7 +1453,7 @@ class PostgresEntityRepository:
         limit: int = 10,
     ) -> list[TokenSuggestion]:
         cache_key = (
-            "suggest-v2",
+            "suggest-v3",
             tenant_id,
             prefix,
             tuple(fold_search_text(s) for s in (selected or [])),
@@ -1467,23 +1467,45 @@ class PostgresEntityRepository:
             folded_selected = list(dict.fromkeys(fold_search_text(s) for s in (selected or [])))
             alias_folds = alias_token_folds(prefix)
             use_fuzzy = len(fq) >= 4
-            # Tier 0: folded prefix; Tier 1: folded contains / cross-lingual alias / trigram fuzzy.
-            vfold_expr = "doktok_fold(normalized_value)"
-            match_clauses = [f"{vfold_expr} LIKE %s"]
-            tier1_params: list[Any] = [like_prefix]
+            vfold = "doktok_fold(normalized_value)"
+
+            match_clauses: list[str] = []
+            match_params: list[Any] = []
             if fq:
-                match_clauses.append(f"{vfold_expr} LIKE %s")
-                tier1_params.append(like_contains)
+                match_clauses.extend([f"{vfold} LIKE %s", f"{vfold} LIKE %s"])
+                match_params.extend([like_prefix, like_contains])
             if alias_folds:
-                match_clauses.append(f"{vfold_expr} = ANY(%s)")
-                tier1_params.append(alias_folds)
-            sim_sel = "NULL::float AS sim"
-            sim_params: list[Any] = []
+                match_clauses.append(f"{vfold} = ANY(%s)")
+                match_params.append(alias_folds)
             if use_fuzzy:
-                match_clauses.append(f"{vfold_expr} %% %s")
-                tier1_params.append(fq)
-                sim_sel = f"similarity({vfold_expr}, %s) AS sim"
-                sim_params.append(fq)
+                match_clauses.append(f"{vfold} %% %s")
+                match_params.append(fq)
+
+            sp: list[Any] = []
+            if fq:
+                whens = [
+                    f"WHEN {vfold} = %s THEN 100000.0",
+                    f"WHEN {vfold} LIKE %s THEN 1150.0",
+                ]
+                sp.extend([fq, like_prefix])
+                if alias_folds:
+                    whens.append(f"WHEN {vfold} = ANY(%s) THEN 1400.0")
+                    sp.append(alias_folds)
+                whens.append(f"WHEN {vfold} LIKE %s THEN 1000.0")
+                sp.append(like_contains)
+                if use_fuzzy:
+                    whens.append(f"ELSE similarity({vfold}, %s) * 1150.0")
+                    sp.append(fq)
+                else:
+                    whens.append("ELSE 0.0")
+                score_sql = (
+                    f"(CASE {' '.join(whens)} END) "
+                    f"+ LEAST(COUNT(DISTINCT document_id), 1000) * 0.5 - LENGTH({vfold}) * 0.5"
+                )
+                order_sql = "score DESC, dc DESC, value ASC"
+            else:
+                score_sql = "0.0"
+                order_sql = "dc DESC, value ASC"
 
             # Exclude selected folded tokens in WHERE too
             excl_sql = ""
@@ -1502,25 +1524,22 @@ class PostgresEntityRepository:
                     "HAVING COUNT(DISTINCT doktok_fold(normalized_value)) = %s) "
                 )
                 base_params.extend([tenant_id, folded_selected, len(folded_selected)])
-            select_list = (
-                "SELECT normalized_value AS value, COUNT(DISTINCT document_id) AS dc, "
-                "CASE WHEN doktok_fold(normalized_value) LIKE %s THEN 0 ELSE 1 END AS tier, "
-                f"{sim_sel}"
-            )
-            sp: list[Any] = [like_prefix, *sim_params]
             where_sql = "tenant_id=%s"
             wp: list[Any] = [tenant_id]
             if folded_selected:
                 where_sql += " AND document_id IN (SELECT document_id FROM matching)"
-            where_sql += f" AND ({' OR '.join(match_clauses)})"
-            wp.extend(tier1_params)
+            if match_clauses:
+                where_sql += f" AND ({' OR '.join(match_clauses)})"
+                wp.extend(match_params)
             if excl_sql:
                 where_sql += excl_sql
                 wp.extend(excl_params)
             sql = (
-                f"{cte}SELECT * FROM ({select_list} FROM document_entities WHERE {where_sql} "
-                "GROUP BY normalized_value, doktok_fold(normalized_value)) s "
-                "ORDER BY tier ASC, dc DESC, sim DESC NULLS LAST, value ASC LIMIT %s"
+                f"{cte}SELECT value, dc FROM ("
+                "SELECT normalized_value AS value, COUNT(DISTINCT document_id) AS dc, "
+                f"{score_sql} AS score FROM document_entities WHERE {where_sql} "
+                f"GROUP BY normalized_value, {vfold}"
+                f") s ORDER BY {order_sql} LIMIT %s"
             )
             params = [*base_params, *sp, *wp, limit]
             with self._db.connection() as conn, conn.transaction():

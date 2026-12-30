@@ -165,8 +165,7 @@ class InMemoryEntityRepository:
         alias_folds = set(alias_token_folds(prefix))
         use_fuzzy = len(fq) >= 4
         docs: dict[str, set[str]] = {}
-        tiers: dict[str, int] = {}
-        sims: dict[str, float] = {}
+        bases: dict[str, float] = {}
         for e in self.entities:
             if e.tenant_id != tenant_id or not e.normalized_value:
                 continue
@@ -176,33 +175,39 @@ class InMemoryEntityRepository:
             vf = fold_search_text(value)
             if vf in folded_selected:
                 continue
-            tier = None
-            sim = 0.0
-            if fq and vf.startswith(fq):
-                tier = 0
-            elif (fq and fq in vf) or (vf in alias_folds):
-                tier = 1
+            base: float | None = None
+            if not fq:
+                base = 0.0
+            elif vf == fq:
+                base = 100000.0
+            elif vf.startswith(fq):
+                base = 1150.0
+            elif vf in alias_folds:
+                base = 1400.0
+            elif fq in vf:
+                base = 1000.0
             elif use_fuzzy:
-                sim = difflib.SequenceMatcher(None, vf, fq).ratio()
-                if sim >= 0.4:
-                    tier = 1
-            if tier is None:
+                ratio = difflib.SequenceMatcher(None, vf, fq).ratio()
+                if ratio >= 0.4:
+                    base = ratio * 1150.0
+            if base is None:
                 continue
             docs.setdefault(value, set()).add(e.document_id)
-            prev_t = tiers.get(value, 9)
-            tiers[value] = min(prev_t, tier)
-            sims[value] = max(sims.get(value, 0.0), sim)
+            bases[value] = max(bases.get(value, 0.0), base)
         suggestions = [
             TokenSuggestion(value=value, document_count=len(doc_ids))
             for value, doc_ids in docs.items()
         ]
-        suggestions.sort(
-            key=lambda s: (
-                tiers[s.value],
-                -s.document_count if tiers[s.value] == 0 else -sims[s.value],
-                s.value,
-            )
-        )
+        if fq:
+            scores = {
+                value: bases[value]
+                + min(len(doc_ids), 1000) * 0.5
+                - len(fold_search_text(value)) * 0.5
+                for value, doc_ids in docs.items()
+            }
+            suggestions.sort(key=lambda s: (-scores[s.value], -s.document_count, s.value))
+        else:
+            suggestions.sort(key=lambda s: (-s.document_count, s.value))
         return suggestions[:limit]
 
     def documents_for_tokens(

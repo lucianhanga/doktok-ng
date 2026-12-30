@@ -112,6 +112,13 @@ function normalizeLegacyHash(): void {
   window.history.replaceState(null, "", window.location.pathname + window.location.search + target + query);
 }
 
+function docIdFromHash(hash: string): string | null {
+  const qIdx = hash.indexOf("?");
+  if (qIdx < 0) return null;
+  const id = new URLSearchParams(hash.slice(qIdx + 1)).get("doc");
+  return id && id.trim() ? id : null;
+}
+
 function isKgWindowHash(): boolean {
   const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0] ?? "";
   return raw === "kg-window";
@@ -132,7 +139,7 @@ export default function App() {
   // Simple/advanced UI detail level (#848): persisted, simple is the default.
   const [uiMode, setUiMode] = useState<UiMode>(loadUiMode);
   const [ovAdvStickySlot, setOvAdvStickySlot] = useState<HTMLDivElement | null>(null);
-  const [openDoc, setOpenDoc] = useState<string | null>(null);
+  const [openDoc, setOpenDoc] = useState<string | null>(() => docIdFromHash(window.location.hash));
   const [pendingSearchAst, setPendingSearchAst] = useState<SearchGroup | null>(null);
   const [searchAstNonce, setSearchAstNonce] = useState(0);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
@@ -194,7 +201,7 @@ export default function App() {
       normalizeLegacyHash();
       setKgWindow(isKgWindowHash());
       const next = viewFromHash();
-      setOpenDoc(null);
+      setOpenDoc(docIdFromHash(window.location.hash));
       if (next !== "documents") setDocsFilterLink(null);
       if (next !== "activity") setActivityFocusId(null);
       if (next === "chat") setChatUnread(false);

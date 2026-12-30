@@ -54,11 +54,13 @@ import { currentUser } from "./session";
 import type { UiMode } from "./mode";
 import { loadJSON, saveJSON } from "./persist";
 import { TagChip } from "./TagsPanel";
-import { PhoneExpandButton, RowHoverActions, TileHoverActions } from "./TileHoverActions";
+import { RowHoverActions, TileHoverActions } from "./TileHoverActions";
+import { DocTagsEditor, type DocTagRef } from "./DocTagsEditor";
 import { downloadFile } from "./authMedia";
 import { ActionToast } from "./ActionToast";
 import "./documentsSimple.css";
 import "./documentsAdvMobile.css";
+import "./documentsTileControls.css";
 import { StatusMicroBadge } from "./StatusMicroBadge";
 import { ThumbTagStack } from "./ThumbTagStack";
 import { tagChipStyle, tagColor } from "./tagPalette";
@@ -929,6 +931,8 @@ function DocumentCard({
   onClickTag,
   tagCounts,
   favorite = false,
+  onEditTags,
+  onToggleFavorite,
 }: {
   doc: DokDocument;
   features: DocumentFeature[];
@@ -954,6 +958,8 @@ function DocumentCard({
   onClickTag?: (tagId: string) => void;
   tagCounts?: Record<string, number>;
   favorite?: boolean;
+  onEditTags?: (id: string) => void;
+  onToggleFavorite?: (id: string) => void;
 }) {
   const thumbFeatureStatus = features.find((f) => f.feature === "thumbnail")?.status ?? "";
   const thumbCacheKey = `${doc.ingested_at ?? doc.created_at}:${doc.status}${thumbFeatureStatus ? `:${thumbFeatureStatus}` : ""}`;
@@ -967,6 +973,7 @@ function DocumentCard({
   const isAdvanced = mode === "advanced";
   const cardClass = [
     "doc-card-grid",
+    isPhone ? "doc-card-phone" : "",
     `doc-card-size-${thumbSize}`,
     selectionEnabled && selected ? "selected" : "",
     selectionEnabled && anySelected ? "bulk-active" : "",
@@ -1042,7 +1049,7 @@ function DocumentCard({
             />
           </label>
         )}
-        {healthBadge}
+        {!isPhone && healthBadge}
         <ThumbTagStack
           tags={tags}
           docCounts={tagCounts}
@@ -1051,7 +1058,67 @@ function DocumentCard({
           onTagClick={onClickTag}
           docsTopOffset
         />
-        {onExpand && isPhone && <PhoneExpandButton title={title} onExpand={() => onExpand(doc)} />}
+        {isPhone && (
+          <>
+            <div className="doc-tile-acts doc-tile-acts-bl">
+              {onToggleFavorite && (
+                <button
+                  type="button"
+                  className={`doc-tile-act-sq doc-tile-fav-btn${favorite ? " fav-on" : ""}`}
+                  aria-label={favorite ? `Remove ${title} from favorites` : `Add ${title} to favorites`}
+                  aria-pressed={favorite}
+                  title="Favorite"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFavorite(doc.id);
+                  }}
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill={favorite ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.2L8 11.4l-3.8 2.1.7-4.2-3.1-3 4.3-.6z" />
+                  </svg>
+                </button>
+              )}
+              {healthBadge}
+            </div>
+            <div className="doc-tile-acts doc-tile-acts-br">
+              {onEditTags && (
+                <button
+                  type="button"
+                  className="doc-tile-act-sq doc-tile-tags-btn"
+                  aria-label={`Edit tags for ${title}`}
+                  title="Edit tags"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditTags(doc.id);
+                  }}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M2.3 7.6V2.5h5.1l6.1 6.1-4.9 4.9-6.1-6.1z" />
+                    <circle cx="5.2" cy="5.2" r="0.9" fill="currentColor" stroke="none" />
+                  </svg>
+                </button>
+              )}
+              <button
+                type="button"
+                className="doc-tile-act-sq doc-tile-open-new-btn"
+                aria-label={`Open ${title} in new tab`}
+                title="Open in new tab"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  window.open(
+                    `${window.location.pathname}${window.location.search}#/documents?doc=${encodeURIComponent(doc.id)}`,
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                }}
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9.5 2.5H13.5V6.5M13.5 2.5L7.5 8.5M6.5 3.5H3.5C2.7 3.5 2.5 3.8 2.5 4.5V12.5C2.5 13.2 2.7 13.5 3.5 13.5H11.5C12.2 13.5 12.5 13.2 12.5 12.5V9.5" />
+                </svg>
+              </button>
+            </div>
+          </>
+        )}
         {onExpand && !isPhone && (
           <TileHoverActions
             title={title}
@@ -1066,7 +1133,7 @@ function DocumentCard({
         </span>
       )}
       <div className="doc-card-body">
-        {favorite && (
+        {favorite && !isPhone && (
           <span className="doc-fav-star" title="Favorite" aria-label="Favorite">★</span>
         )}
         <h3 className="doc-card-heading" id={titleId}>
@@ -1091,7 +1158,17 @@ function DocumentCard({
             <p className="doc-card-fail-reason" title={failureFullMessage(doc) ?? undefined}>{failureCodeLabel(doc)}</p>
           </div>
         )}
-        {thumbSize === "s" ? (
+        {isPhone && !isAdvanced ? (
+          <p className="doc-card-meta-line doc-card-phone-sub">
+            <span>{category || <span className="muted">-</span>}</span>
+            <span className="dotsep" aria-hidden="true">·</span>
+            {doc.document_date ? (
+              <time dateTime={doc.document_date}>{formatDate(doc.document_date)}</time>
+            ) : (
+              <span className="muted">-</span>
+            )}
+          </p>
+        ) : thumbSize === "s" ? (
           <>
             {secondaryUnidentifiable && (
               <div className="doc-card-status-row">{secondaryUnidentifiable}</div>
@@ -2140,6 +2217,7 @@ export function DocumentsPanel({
   const [bulkTagOpen, setBulkTagOpen] = useState(false);
   const [favToast, setFavToast] = useState<{ message: string; undo: () => Promise<void> } | null>(null);
   const [favUndoBusy, setFavUndoBusy] = useState(false);
+  const [tagEditDocId, setTagEditDocId] = useState<string | null>(null);
   const [bulkTagApplying, setBulkTagApplying] = useState(false);
 
   function closeBulkTags() {
@@ -2809,6 +2887,75 @@ export function DocumentsPanel({
     } finally {
       setBulkProgress(null);
       endBusy();
+    }
+  }
+
+  function setFavoritesInState(ids: string[], value: boolean) {
+    setState((prev) => {
+      if (prev.kind !== "ok") return prev;
+      const next = new Set(prev.favorites);
+      for (const id of ids) {
+        if (value) next.add(id);
+        else next.delete(id);
+      }
+      return { ...prev, favorites: next };
+    });
+  }
+
+  async function toggleOneFavorite(docId: string) {
+    if (state.kind !== "ok") return;
+    const nextVal = !state.favorites.has(docId);
+    try {
+      await runFavoriteChunks([docId], nextVal);
+      setFavoritesInState([docId], nextVal);
+      setFavToast({
+        message: nextVal ? "Added to favorites" : "Removed from favorites",
+        undo: async () => {
+          await runFavoriteChunks([docId], !nextVal);
+          setFavoritesInState([docId], !nextVal);
+        },
+      });
+    } catch (err: unknown) {
+      setNotice(`Favorite update failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    }
+  }
+
+  const tagEditDoc =
+    tagEditDocId && state.kind === "ok"
+      ? state.docs.find((d) => d.id === tagEditDocId) ?? null
+      : null;
+
+  async function applyDocTags(docId: string, nextTags: DocTagRef[]) {
+    if (state.kind !== "ok") return;
+    setTagEditDocId(null);
+    const prevTags = state.tags[docId] ?? [];
+    const prevIds = new Set(prevTags.map((t) => t.id));
+    const nextIds = new Set(nextTags.map((t) => t.id));
+    const add = [...nextIds].filter((id) => !prevIds.has(id));
+    const remove = [...prevIds].filter((id) => !nextIds.has(id));
+    if (add.length === 0 && remove.length === 0) return;
+    const setDocTags = (tags: { id: string; name: string; color: string }[]) => {
+      setState((prev) =>
+        prev.kind !== "ok" ? prev : { ...prev, tags: { ...prev.tags, [docId]: tags } },
+      );
+    };
+    const nextResolved = nextTags.map((t) => {
+      const known = tagCatalog.find((c) => c.id === t.id);
+      return { id: t.id, name: known?.name ?? t.name, color: known?.color ?? t.color };
+    });
+    try {
+      await bulkUpdateDocumentTags([docId], add, remove);
+      setDocTags(nextResolved);
+      setFavToast({
+        message: "Tags updated",
+        undo: async () => {
+          await bulkUpdateDocumentTags([docId], remove, add);
+          setDocTags(prevTags);
+        },
+      });
+    } catch (err: unknown) {
+      setDocTags(prevTags);
+      setNotice(`Tag update failed: ${err instanceof Error ? err.message : "unknown error"}`);
     }
   }
 
@@ -3594,6 +3741,17 @@ export function DocumentsPanel({
 
         </>
       )}
+      {tagEditDoc && (
+        <DocTagsEditor
+          key={tagEditDoc.id}
+          docTitle={tagEditDoc.title ?? tagEditDoc.original_filename}
+          catalog={tagCatalog}
+          currentTags={state.kind === "ok" ? (state.tags[tagEditDoc.id] ?? []) : []}
+          onTagCreated={(tag) => setTagCatalog((prev) => (prev.some((t) => t.id === tag.id) ? prev : [...prev, tag]))}
+          onTagsSynced={(tags) => setTagCatalog(tags)}
+          onCommit={(nextTags) => void applyDocTags(tagEditDoc.id, nextTags)}
+        />
+      )}
       {bulkTagOpen && (
         <BulkTagDialog
           count={selected.size}
@@ -3829,7 +3987,9 @@ export function DocumentsPanel({
                         processing={state.processing[doc.id]}
                         category={state.stats[doc.id]?.category}
                         mode={mode}
-                        favorite={mode === "simple" && state.kind === "ok" && state.favorites.has(doc.id)}
+                        favorite={state.kind === "ok" && state.favorites.has(doc.id)}
+                        onEditTags={isPhone ? setTagEditDocId : undefined}
+                        onToggleFavorite={isPhone ? (id) => void toggleOneFavorite(id) : undefined}
                         selected={selected.has(doc.id)}
                         selectionEnabled={true}
                         onToggle={toggle}

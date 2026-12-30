@@ -880,3 +880,47 @@ test("Tags promoted to main menu (#1104) and legacy #/insights/tags redirects to
   expect(tagsTab).toHaveAttribute("aria-selected", "true");
   expect(screen.queryByRole("tab", { name: "map" })).toBeNull();
 });
+
+test("deep-link #/documents?doc=<id> opens DocumentDetail on load and reacts to hash changes", async () => {
+  localStorage.clear();
+  const doc0 = {
+    id: "d0",
+    original_filename: "d0.pdf",
+    detected_mime: "application/pdf",
+    title: null,
+    status: "active",
+    created_at: "2026-06-10T00:00:00Z",
+    metadata: {},
+  };
+  window.history.replaceState(null, "", "#/documents?doc=d0");
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/v1/documents/d0/detail") {
+      return new Response(JSON.stringify({
+        document: doc0,
+        features: [],
+        categories: [],
+        entities: { total: 0, by_type: [], top: [] },
+        content: { length: 0, excerpt: "" },
+        recent_activity: [],
+      }), { status: 200 });
+    }
+    if (url.includes("/api/v1/documents/d0/relations")) {
+      return new Response(JSON.stringify({ entities: [], relations: [] }), { status: 200 });
+    }
+    if (url.includes("/health")) return new Response(JSON.stringify(HEALTH), { status: 200 });
+    if (url.includes("/api/v1/stats")) return new Response(JSON.stringify({ documents: 1, jobs: {}, entities: 0 }), { status: 200 });
+    if (url.includes("/api/v1/documents?")) return new Response(JSON.stringify({ items: [doc0], total: 1, next_cursor: null }), { status: 200 });
+    return new Response("[]", { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: /d0\.pdf/ })).toBeInTheDocument();
+
+  window.location.hash = "#/overview";
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Back to documents/ })).toBeNull());
+
+  window.location.hash = "#/documents?doc=d0";
+  await waitFor(() => expect(screen.getByRole("button", { name: /Back to documents/ })).toBeInTheDocument());
+});

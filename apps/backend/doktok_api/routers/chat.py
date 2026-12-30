@@ -11,6 +11,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Collection, Generator, Iterator, Sequence
 from contextlib import suppress
+from datetime import date
 from typing import Annotated, Any, cast
 
 from doktok_contracts.ports import ChatThreadRepository
@@ -34,12 +35,9 @@ from doktok_contracts.schemas import (
     TurnMetrics,
 )
 from doktok_core.aggregation import (
-    aggregation_answer,
     count_answer,
     count_documents,
-    looks_like_aggregation,
     parse_count_intent,
-    route_to_intent,
 )
 from doktok_core.aggregation.enumeration import (
     looks_like_enumeration,
@@ -55,6 +53,13 @@ from doktok_core.aggregation.query_plan import (
     passes_aggregate_gate,
     plan_document_aggregate,
 )
+from doktok_core.aggregation.scoped_plan import (
+    find_and_verify_candidate_docs,
+    looks_like_money_aggregation,
+    passes_scope_gate,
+    plan_scoped_aggregate,
+    run_scoped_aggregation,
+)
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.chat.agentic import AgenticBudget
 from doktok_core.chat.agentic_pai import run_agentic_pai_stream
@@ -63,7 +68,7 @@ from doktok_core.chat.corpus_asr import CorpusHints
 from doktok_core.chat.deep import run_deep_stream
 from doktok_core.chat.escalation import is_rejection_feedback, rejection_streak
 from doktok_core.chat.language import detect_question_language, resolve_answer_language
-from doktok_core.chat.pipeline_common import drain_answer
+from doktok_core.chat.pipeline_common import drain_answer, format_history_labeled
 from doktok_core.chat.quick import run_quick_stream
 from doktok_core.chat.summary import compact_history as compact_history
 from doktok_core.chat.summary import prepare_context
@@ -144,24 +149,61 @@ def _try_count(question: str, http_request: Request, tenant_id: str) -> RagAnswe
         return None
 
 
-def _try_aggregation(question: str, http_request: Request, tenant_id: str) -> RagAnswer | None:
-    """Deterministic beyond-RAG answer for a total/count question, or None to fall back to RAG.
+def _scoped_sql_runner(
+    http_request: Request,
+) -> Callable[[str, Sequence[Any]], list[dict[str, Any]]]:
+    """Parameterized read-only SQL runner with a 15s statement_timeout for candidate discovery."""
+    from psycopg.rows import dict_row
 
-    Best-effort: any failure (model, records, or even dependency resolution) returns None so the
-    chat endpoint always degrades to semantic RAG rather than erroring.
+    from doktok_api.dependencies import _get_database
+
+    def _run(sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
+        with _get_database(http_request).connection() as conn, conn.transaction():
+            conn.execute("SET LOCAL statement_timeout = '15s'")
+            cur = conn.cursor(row_factory=dict_row)
+            return [dict(r) for r in cur.execute(sql, tuple(params)).fetchall()]
+
+    return _run
+
+
+def _try_aggregation(question: str, http_request: Request, tenant_id: str) -> RagAnswer | None:
+    """Scoped money aggregation shortcut (Phase 1), or None to fall back to normal chat/RAG.
+
+    Fail closed: an unmapped or unnarrowed money plan NEVER falls back to legacy unguarded
+    ``direction='debit'`` sums. Best-effort: any exception returns None so chat still answers.
     """
-    if not looks_like_aggregation(question):
+    if not looks_like_money_aggregation(question):
         return None
     try:
-        intent = route_to_intent(question, get_chat_model(http_request))
-        if intent is None:
+        model = get_chat_model(http_request)
+        state = getattr(http_request, "state", None)
+        history_text = (
+            str(getattr(state, "scoped_money_history", "") or "") if state is not None else ""
+        )
+        plan = plan_scoped_aggregate(question, model, today=date.today(), history_text=history_text)
+        if plan is None:
             return None
-        result = get_record_repository(http_request).aggregate(tenant_id, intent)
-        if result.count == 0:  # not actually an aggregation hit; let RAG try
+        ok, reason = passes_scope_gate(plan)
+        if not ok:
+            logger.debug("money aggregation plan failed scope gate: %s", reason)
             return None
-        return aggregation_answer(intent, result, get_document_repository(http_request), tenant_id)
+        candidate_doc_ids: list[str] | None = None
+        if plan.topic_terms:
+            verified_ids, truncated = find_and_verify_candidate_docs(
+                plan, _scoped_sql_runner(http_request), model, tenant_id
+            )
+            if truncated or not verified_ids:
+                return None
+            candidate_doc_ids = verified_ids
+        return run_scoped_aggregation(
+            plan,
+            candidate_doc_ids,
+            get_record_repository(http_request),
+            tenant_id,
+            get_document_repository(http_request),
+        )
     except Exception:  # noqa: BLE001 - routing is additive; never break chat
-        logger.debug("aggregation routing failed; falling back to RAG", exc_info=True)
+        logger.debug("scoped money aggregation failed; falling back to RAG", exc_info=True)
         return None
 
 
@@ -247,10 +289,15 @@ def _try_structured(
     doc_agg = _try_document_aggregate(question, http_request, tenant_id, history, answer_language)
     if doc_agg is not None:
         return doc_agg
+    with suppress(Exception):
+        http_request.state.scoped_money_history = format_history_labeled(history)
     return _try_aggregation(question, http_request, tenant_id)
 
 
 def _structured_trace_steps(answer: RagAnswer) -> list[TraceStep]:
+    custom_steps = getattr(answer, "steps", None)
+    if custom_steps:
+        return list(custom_steps)
     return [
         TraceStep(
             kind="count",

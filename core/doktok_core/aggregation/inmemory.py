@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 
 from doktok_contracts.schemas import (
     CONFIDENCE_HIGH,
@@ -18,13 +19,19 @@ from doktok_contracts.schemas import (
     RecordTypeCount,
 )
 
+from doktok_core.search_fold import fold_search_text
+
 _MIN_DATE = date.min
 _TOP_MERCHANTS = 5
 
 
 class InMemoryRecordRepository:
-    def __init__(self) -> None:
+    def __init__(self, document_repo: Any | None = None) -> None:
         self._records: dict[tuple[str, str], list[ExtractedRecord]] = {}
+        self._document_repo = document_repo
+
+    def set_document_repository(self, document_repo: Any) -> None:
+        self._document_repo = document_repo
 
     def replace_for_document(
         self, tenant_id: str, document_id: str, records: list[ExtractedRecord]
@@ -126,18 +133,59 @@ class InMemoryRecordRepository:
             norm = r.merchant_normalized
             return norm is not None and merchant in norm.replace(" ", "")
 
-        matched = [
-            r
-            for (tid, _), recs in self._records.items()
-            if tid == tenant_id
-            for r in recs
-            if (intent.record_type is None or r.record_type == intent.record_type)
-            and (intent.direction is None or r.direction == intent.direction)
-            and (intent.currency is None or r.currency == intent.currency)
-            and (intent.date_from is None or (r.occurred_on and r.occurred_on >= intent.date_from))
-            and (intent.date_to is None or (r.occurred_on and r.occurred_on <= intent.date_to))
-            and merchant_ok(r)
+        doc_ids = set(intent.document_ids) if intent.document_ids is not None else None
+        text_terms = [
+            fold_search_text(t.strip()) for t in (intent.text_terms or []) if t and t.strip()
         ]
+        exclude_terms = [
+            fold_search_text(t.strip()) for t in (intent.exclude_terms or []) if t and t.strip()
+        ]
+        doc_date_basis = intent.time_basis == "document_date"
+        doc_cache: dict[str, Any] = {}
+
+        def doc_for(doc_id: str) -> Any:
+            if self._document_repo is None:
+                return None
+            if doc_id not in doc_cache:
+                doc_cache[doc_id] = self._document_repo.get(tenant_id, doc_id)
+            return doc_cache[doc_id]
+
+        def text_ok(r: ExtractedRecord) -> bool:
+            folded = fold_search_text(f"{r.description or ''} {r.raw_text or ''}")
+            if text_terms and not any(t in folded for t in text_terms):
+                return False
+            return not any(t in folded for t in exclude_terms)
+
+        matched: list[ExtractedRecord] = []
+        for (tid, _), recs in self._records.items():
+            if tid != tenant_id:
+                continue
+            for r in recs:
+                if intent.record_type is not None and r.record_type != intent.record_type:
+                    continue
+                if intent.direction is not None and r.direction != intent.direction:
+                    continue
+                if intent.currency is not None and r.currency != intent.currency:
+                    continue
+                basis_date = r.occurred_on
+                if doc_date_basis:
+                    d = doc_for(r.document_id)
+                    basis_date = d.document_date if d is not None else None
+                if intent.date_from is not None and not (
+                    basis_date and basis_date >= intent.date_from
+                ):
+                    continue
+                if intent.date_to is not None and not (basis_date and basis_date <= intent.date_to):
+                    continue
+                if doc_ids is not None and r.document_id not in doc_ids:
+                    continue
+                if intent.materialize_limit > 0 and self._document_repo is not None:
+                    d = doc_for(r.document_id)
+                    if d is None or d.status != "active":
+                        continue
+                if not merchant_ok(r) or not text_ok(r):
+                    continue
+                matched.append(r)
         totals: dict[str | None, list[int]] = {}
         for r in matched:
             bucket = totals.setdefault(r.currency, [0, 0])
@@ -150,9 +198,20 @@ class InMemoryRecordRepository:
         samples = sorted(matched, key=lambda r: r.occurred_on or _MIN_DATE, reverse=True)[
             : intent.sample_limit
         ]
+        materialized: list[ExtractedRecord] = []
+        rows_truncated = False
+        if intent.materialize_limit > 0:
+            ordered = sorted(
+                matched,
+                key=lambda r: (r.occurred_on is None, r.occurred_on or _MIN_DATE, r.id),
+            )
+            rows_truncated = len(ordered) > intent.materialize_limit
+            materialized = [r.model_copy(deep=True) for r in ordered[: intent.materialize_limit]]
         return AggregationResult(
             operation=intent.operation,
             count=len(matched),
             by_currency=buckets,
             samples=[r.model_copy(deep=True) for r in samples],
+            materialized_rows=materialized,
+            rows_truncated=rows_truncated,
         )

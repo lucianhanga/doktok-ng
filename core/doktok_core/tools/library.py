@@ -439,6 +439,21 @@ class AggregateTransactionsTool:
         self._documents = documents
 
     def run(self, tenant_id: str, args: AggregateArgs) -> ToolResult:
+        merchant_ok = bool(args.merchant and args.merchant.strip())
+        bounded_dates = bool(
+            args.date_from and args.date_to and 0 <= (args.date_to - args.date_from).days <= 366
+        )
+        if not merchant_ok and not bounded_dates:
+            return ToolResult(
+                self.name,
+                summary=(
+                    "Unfiltered global transaction sums are disabled. Provide a merchant/payee "
+                    "or an explicit date range spanning at most 366 days, or use document search "
+                    "tools to find the relevant invoices first."
+                ),
+                data={"count": 0, "operation": args.operation, "refused": True},
+                citations=[],
+            )
         intent = AggregationIntent(
             operation="count" if args.operation == "count" else "sum",
             merchant=args.merchant,

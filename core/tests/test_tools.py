@@ -173,3 +173,41 @@ def test_graph_lookup_tool_returns_triples() -> None:
     gateway = _gateway(GraphLookupTool(cast(GraphRetriever, FakeGraph())))
     result = gateway.invoke("t", "graph_lookup", {"question": "who employs Stefan"})
     assert result.ok and "EMPLOYED_BY" in result.summary and result.data["triples"] == 1
+
+
+def test_aggregate_transactions_tool_refuses_unscoped_global_sum() -> None:
+    gateway = _gateway(AggregateTransactionsTool(cast(RecordRepository, FakeRecords()), _docs([])))
+    result = gateway.invoke(
+        "t", "aggregate_transactions", {"operation": "sum", "direction": "debit"}
+    )
+    assert result.ok and result.data.get("refused") is True
+    assert "merchant" in result.summary.lower() or "date" in result.summary.lower()
+
+    wide = gateway.invoke(
+        "t",
+        "aggregate_transactions",
+        {"operation": "sum", "date_from": "2025-01-01", "date_to": "2026-12-31"},
+    )
+    assert wide.ok and wide.data.get("refused") is True
+
+
+def test_aggregate_transactions_tool_allows_merchant_or_bounded_dates() -> None:
+    gateway = _gateway(AggregateTransactionsTool(cast(RecordRepository, FakeRecords()), _docs([])))
+    by_merchant = gateway.invoke(
+        "t",
+        "aggregate_transactions",
+        {"operation": "sum", "merchant": "Hoefner", "direction": "debit"},
+    )
+    assert by_merchant.ok and not by_merchant.data.get("refused") and by_merchant.data["count"] == 3
+
+    by_dates = gateway.invoke(
+        "t",
+        "aggregate_transactions",
+        {
+            "operation": "sum",
+            "direction": "debit",
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-31",
+        },
+    )
+    assert by_dates.ok and not by_dates.data.get("refused")

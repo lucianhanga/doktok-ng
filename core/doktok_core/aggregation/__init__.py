@@ -12,6 +12,7 @@ from doktok_core.aggregation.inmemory import InMemoryRecordRepository
 from doktok_core.aggregation.records import (
     normalize_merchant,
     normalize_transaction,
+    parse_amount_checked,
     parse_amount_minor,
 )
 from doktok_core.aggregation.router import (
@@ -31,6 +32,7 @@ __all__ = [
     "looks_like_count",
     "normalize_merchant",
     "normalize_transaction",
+    "parse_amount_checked",
     "parse_amount_minor",
     "parse_count_intent",
     "route_to_intent",

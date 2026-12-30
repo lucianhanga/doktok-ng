@@ -1195,6 +1195,16 @@ class AggregationIntent(BaseModel):
     date_from: date | None = None
     date_to: date | None = None
     sample_limit: int = Field(default=10, ge=0, le=100)  # provenance rows to return
+    # None = unscoped by document; explicit [] = match nothing.
+    document_ids: list[str] | None = None
+    # OR substring match (diacritic-folded) over description + raw_text.
+    text_terms: list[str] | None = None
+    # Rows matching ANY of these terms (folded) are excluded.
+    exclude_terms: list[str] | None = None
+    # "payment_date" filters r.occurred_on; "document_date" filters d.document_date.
+    time_basis: str = "payment_date"
+    # 0 = legacy SQL SUM + sample_limit samples; >0 also materializes rows (active docs only).
+    materialize_limit: int = Field(default=0, ge=0, le=2000)
 
 
 class AggregationBucket(BaseModel):
@@ -1212,6 +1222,8 @@ class AggregationResult(BaseModel):
     count: int = 0
     by_currency: list[AggregationBucket] = Field(default_factory=list)
     samples: list[ExtractedRecord] = Field(default_factory=list)
+    materialized_rows: list[ExtractedRecord] = Field(default_factory=list)
+    rows_truncated: bool = False
 
 
 class Category(BaseModel):

@@ -505,6 +505,31 @@ export function DocumentsFilterControls({
     });
   }
 
+  function commitInlineQuery(query: string) {
+    commit({ ...prefs, query });
+  }
+
+  function commitInlineToken(token: string, query: string) {
+    commit({
+      ...prefs,
+      query,
+      tokens: [
+        ...(prefs.tokens ?? []).filter((item) => item.toLowerCase() !== token.toLowerCase()),
+        token,
+      ],
+      tokenMatch: prefs.tokenMatch ?? "all",
+    });
+  }
+
+  function removeInlineToken(token: string) {
+    const tokens = (prefs.tokens ?? []).filter((item) => item !== token);
+    commit({
+      ...prefs,
+      tokens,
+      tokenMatch: tokens.length > 0 ? (prefs.tokenMatch ?? "all") : "all",
+    });
+  }
+
   function toggleTagMatch(tagMatch: TokenMatch) {
     update((current) => ({ ...current, tagMatch }));
   }
@@ -662,9 +687,9 @@ export function DocumentsFilterControls({
           value={prefs.query}
           tokens={legacyTokens}
           immediate={false}
-          onChange={updateQuery}
-          onSelectToken={selectToken}
-          onRemoveToken={removeToken}
+          onChange={commitInlineQuery}
+          onSelectToken={commitInlineToken}
+          onRemoveToken={removeInlineToken}
         />
       )}
 

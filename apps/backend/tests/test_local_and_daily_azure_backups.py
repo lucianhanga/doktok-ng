@@ -65,14 +65,12 @@ def sandbox(tmp_path: Path) -> dict[str, Any]:
     (tmp_path / ".env").write_text("", encoding="utf-8")
     kit_env = tmp_path / "kit-dotenv.env"
     kit_env.write_text(
-        "DOKTOK_SECRETS_KEY='kit-secret-key-ABC123'\nAPP_PORT=8000\n",
-        encoding="utf-8",  # pragma: allowlist secret
-    )
-    kit_backup_env = tmp_path / "kit-backup.env"
-    kit_backup_env.write_text(
-        "DOKTOK_RESTIC_PASSWORD=kit-backup-pw-xyz\nDOKTOK_AZURE_ACCOUNT=doktokng\n",  # pragma: allowlist secret
+        "DOKTOK_SECRETS_KEY='kit-secret-key-ABC123'\nAPP_PORT=8000\n",  # pragma: allowlist secret
         encoding="utf-8",
     )
+    kit_backup_env = tmp_path / "kit-backup.env"
+    kit_pw_line = "DOKTOK_RESTIC_PASSWORD=kit-backup-pw-xyz\n"  # pragma: allowlist secret
+    kit_backup_env.write_text(kit_pw_line + "DOKTOK_AZURE_ACCOUNT=doktokng\n", encoding="utf-8")
     env["DOKTOK_KIT_ENV_FILE"] = str(kit_env)
     env["DOKTOK_KIT_BACKUP_ENV_FILE"] = str(kit_backup_env)
     env["DOKTOK_DOTENV_FILE"] = str(kit_env)
@@ -328,7 +326,8 @@ def test_backup_local_success_writes_compatible_sentinels_and_retention(
     assert idx_path.exists()
     assert stat.S_IMODE(idx_path.stat().st_mode) == 0o644
     idx = json.loads(idx_path.read_text())
-    assert idx["local"][0]["id"] == "cafebabe1234567890abcdef1234567890abcd"
+    expected_id = "cafebabe1234567890abcdef1234567890abcd"  # pragma: allowlist secret
+    assert idx["local"][0]["id"] == expected_id
 
 
 def test_backup_local_pg_dump_failure_marks_pg_failed_even_if_restic_exits_0(

@@ -16,7 +16,7 @@ export interface UserHistoryPanelProps {
 }
 
 /**
- * Admin per-user history detail (#1203): lazy-mounted ONLY for the selected user by AdminPanel.
+ * Admin per-user history detail (#1203): lazy-mounted ONLY for the selected user by AdminUsersPanel.
  * Renders search history (delete one / clear all with confirm), viewed-document activity, and
  * metadata-only summary counts. Never renders chat message bodies or memory text.
  */

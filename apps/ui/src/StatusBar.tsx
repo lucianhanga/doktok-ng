@@ -90,7 +90,7 @@ export function StatusBar({ compact = false }: { compact?: boolean }) {
               <em>"Keep data on this host"</em> is unchecked), purposes configured to use{" "}
               <strong>remote</strong> providers (e.g. OpenAI, or an Ollama server on another machine)
               may <strong className="info-danger">send your document text off this machine</strong>.
-              Turn it <strong>on</strong> in Settings to force everything to stay local.
+              Turn it <strong>on</strong> in Admin → Model Stack to force everything to stay local.
             </InfoHint>
           </span>
         )}

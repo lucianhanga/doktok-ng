@@ -68,7 +68,7 @@ test("clears aria-current while detail is open and shows unread dot only when Ch
   expect(screen.queryByLabelText("new answer")).not.toBeInTheDocument();
 });
 
-test("opens More sheet with Insights/Activity/Settings/Admin links and closes on item click", () => {
+test("opens More sheet with Insights/Activity/Admin links and closes on item click", () => {
   const { container, onNavClick } = renderNav();
   fireEvent.click(screen.getByRole("button", { name: "More sections" }));
   const dialog = container.querySelector("dialog.mobile-more-sheet") as HTMLDialogElement;
@@ -89,10 +89,8 @@ test("opens More sheet with Insights/Activity/Settings/Admin links and closes on
     "href",
     "#/activity",
   );
-  expect(within(dialog).getByRole("link", { name: "Settings" })).toHaveAttribute(
-    "href",
-    "#/settings",
-  );
+  expect(within(dialog).queryByRole("link", { name: "Settings" })).toBeNull();
+  expect(within(dialog).getAllByRole("link")).toHaveLength(7);
   expect(within(dialog).getByRole("link", { name: "Admin" })).toHaveAttribute(
     "href",
     "#/admin",

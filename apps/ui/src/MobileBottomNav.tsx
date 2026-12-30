@@ -17,14 +17,13 @@ export type SectionId =
   | "insights"
   | "chat"
   | "activity"
-  | "settings"
   | "admin"
   | "favorites"
   | "history"
   | "search";
 
 // bottom4 shell (#1034, chosen in Epic #1032 Round 3): Overview, Documents, Chat + More.
-// Activity lives inside the More sheet together with Insights, Settings, and Admin.
+// Activity lives inside the More sheet together with Insights and Admin.
 const MAIN_ITEMS: { id: SectionId; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "documents", label: "Documents" },
@@ -38,7 +37,6 @@ const MORE_ITEMS: { id: SectionId; label: string }[] = [
   { id: "memory", label: "Memory" },
   { id: "insights", label: "Insights" },
   { id: "activity", label: "Activity" },
-  { id: "settings", label: "Settings" },
   { id: "admin", label: "Admin" },
 ];
 
@@ -105,13 +103,6 @@ function NavIcon({ id }: { id: SectionId | "more" }) {
       return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
           <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
-        </svg>
-      );
-    case "settings":
-      return (
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-          <circle cx="12" cy="12" r="3.2" />
-          <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1" />
         </svg>
       );
     case "admin":

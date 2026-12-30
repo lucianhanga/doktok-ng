@@ -4,22 +4,57 @@
 # copies the unit files from deploy/systemd/, reloads systemd, and enables --now the timers. Run as
 # root on the deployment box (the units need Docker access in compose mode and write the root-owned
 # status sentinels). Expects /etc/doktok/backup.env to exist (see deploy/systemd/README.md).
+# Renders PathExists= in every installed .path unit from DOKTOK_BACKUP_DIR in backup.env because
+# systemd .path units cannot interpolate EnvironmentFile.
 #
+# Overrides (for tests / cutover): BACKUP_ENV_FILE (or DOKTOK_BACKUP_ENV_FILE), SYSTEMD_UNIT_DIR.
 #   sudo DOKTOK_REPO=/opt/doktok ./deploy/install-systemd.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+env_file="${BACKUP_ENV_FILE:-${DOKTOK_BACKUP_ENV_FILE:-/etc/doktok/backup.env}}"
+unit_dir="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+
+backup_dir="$(
+    python3 - "$env_file" "${DOKTOK_BACKUP_DIR:-}" <<'EOF'
+import sys
+from pathlib import Path
+
+def parse(p: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        out[k.strip()] = v
+    return out
+
+vals = parse(Path(sys.argv[1]))
+print(sys.argv[2] or vals.get("DOKTOK_BACKUP_DIR") or "/var/lib/doktok/backups")
+EOF
+)"
+export DOKTOK_BACKUP_DIR="$backup_dir"
 source deploy/lib.sh
 
-[ "$(id -u)" -eq 0 ] || {
+if [ "$(id -u)" -ne 0 ] && [ -z "${SYSTEMD_UNIT_DIR:-}" ]; then
     err "run as root (the units need Docker + write the root-owned status dir)"
     exit 1
-}
+fi
 
-env_file="/etc/doktok/backup.env"
 [ -f "$env_file" ] || {
     err "missing ${env_file} - create it first (see deploy/systemd/README.md)"
     exit 1
 }
+
+mkdir -p "$unit_dir"
 
 # Retire legacy timers that conflict with Azure Blob Versioning or stamp pgBackRest WAL state into
 # pg.json (which local 4-hourly pg_dump restic snapshots no longer use).
@@ -48,9 +83,37 @@ units=(
     doktok-restore-drill.service doktok-restore-drill.timer
     doktok-restore-drill-ondemand.service doktok-restore-drill-ondemand.path
     doktok-restore-import-ondemand.service doktok-restore-import-ondemand.path
+    doktok-backup-ondemand.service doktok-backup-ondemand.path
+    doktok-refresh-points.service doktok-refresh-points.path
+    doktok-recovery-ondemand.service doktok-recovery-ondemand.path
 )
 for u in "${units[@]}"; do
-    install -m 0644 "deploy/systemd/${u}" "/etc/systemd/system/${u}"
+    src="deploy/systemd/${u}"
+    dst="${unit_dir}/${u}"
+    if [[ "$u" == *.path ]]; then
+        python3 - "$src" "$dst" "$backup_dir" <<'EOF'
+import sys
+from pathlib import Path
+
+src, dst, backup_dir = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3].rstrip("/")
+lines = src.read_text(encoding="utf-8").splitlines()
+out: list[str] = []
+found = False
+for line in lines:
+    if line.startswith("PathExists="):
+        req_name = line.split("=", 1)[1].strip().rsplit("/", 1)[-1]
+        out.append(f"PathExists={backup_dir}/status/requests/{req_name}")
+        found = True
+    else:
+        out.append(line)
+if not found:
+    raise SystemExit(f"no PathExists= line found in {src}")
+dst.write_text("\n".join(out) + "\n", encoding="utf-8")
+EOF
+        chmod 0644 "$dst"
+    else
+        install -m 0644 "$src" "$dst"
+    fi
     ok "installed ${u}"
 done
 
@@ -61,7 +124,8 @@ for t in \
     doktok-local-backup.timer doktok-azure-backup.timer \
     doktok-backup-pg-logical.timer \
     doktok-restore-drill.timer doktok-restore-drill-ondemand.path \
-    doktok-restore-import-ondemand.path; do
+    doktok-restore-import-ondemand.path \
+    doktok-backup-ondemand.path doktok-refresh-points.path doktok-recovery-ondemand.path; do
     systemctl enable --now "$t"
     ok "enabled ${t}"
 done

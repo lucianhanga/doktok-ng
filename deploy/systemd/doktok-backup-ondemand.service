@@ -1,0 +1,16 @@
+[Unit]
+Description=DokTok on-demand backup (consumes backup.request, then runs backup leg)
+Documentation=https://github.com/lucianhanga/doktok-ng/blob/main/deploy/systemd/README.md
+After=docker.service
+Requires=docker.service
+StartLimitIntervalSec=600
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/doktok
+EnvironmentFile=/etc/doktok/backup.env
+ExecStart=/usr/bin/python3 /opt/doktok/deploy/consume_backup_request.py ${DOKTOK_BACKUP_DIR}/status/requests/backup.request
+Nice=10
+IOSchedulingClass=best-effort
+MemoryMax=2G

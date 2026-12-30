@@ -9,8 +9,8 @@ cutover runbook: [`docs/operations/backup-and-recovery.md`](../../docs/operation
 
 | Timer | `OnCalendar` | `ExecStart` | Purpose |
 |---|---|---|---|
-| `doktok-local-backup.timer` | `*-*-* 00,04,08,12,16,20:10:00` (`Persistent=true`) | `/opt/doktok/deploy/backup-local.sh` | Local 4-hourly restic: `pg_dump` → `/backups/pg-restic`, `docs.active` (no thumbnails) → `/backups/files` |
-| `doktok-azure-backup.timer` | `*-*-* 03:30:00` (`Persistent=true`) | `/opt/doktok/deploy/azure-daily-backup.sh` | Daily AzCopy sync to `objects/` + streamed AES-256-CBC/zstd DB archive to `db/` |
+| `doktok-local-backup.timer` | `*-*-* 00,04,08,12,16,20:10:00` (`Persistent=true`) | `/opt/doktok/deploy/backup-local.sh` | Local 4-hourly restic: `pg_dump` → `/backups/pg-restic`, `docs.active` (thumbnails **included** locally) → `/backups/files` |
+| `doktok-azure-backup.timer` | `*-*-* 03:30:00` (`Persistent=true`) | `/opt/doktok/deploy/azure-daily-backup.sh` | Daily AzCopy sync to `objects/` (thumbnails excluded) + streamed AES-256-CBC/zstd DB archive to `db/` + encrypted Recovery Kit to `kit/kit-<TS>.tar.gz.enc` |
 | `doktok-backup-pg-logical.timer` (retained) | weekly Sun 04:30 | `deploy/backup-pg-logical.sh` | Weekly portable logical dump safety net (`0600`, `UMask=0077`) |
 | `doktok-restore-drill.timer` (legacy drill script) | weekly Sun 03:00 | `deploy/restore-drill.sh` | Legacy drill (see note below) |
 
@@ -28,9 +28,13 @@ before relying on its sentinel.
 1. Disables (`disable --now`) legacy timers `doktok-azure-sync.timer`, `doktok-backup-diff.timer`,
    `doktok-backup-full.timer`, `doktok-pg-wal-freshness.timer`, `doktok-check-backup.timer` and stops
    their active oneshot `.service`s so an old run cannot overlap cutover.
-2. Installs new `doktok-local-backup.{service,timer}` and `doktok-azure-backup.{service,timer}`
-   (plus retained logical/drill/portable-restore units), runs `systemctl daemon-reload`, and enables
-   `--now` the new timers.
+2. Installs `doktok-local-backup.{service,timer}` and `doktok-azure-backup.{service,timer}`
+   (plus retained logical/drill/portable-restore units) and the on-demand pairs
+   `doktok-backup-ondemand.{service,path}`, `doktok-refresh-points.{service,path}` and
+   `doktok-recovery-ondemand.{service,path}`. Every installed `.path` unit gets its `PathExists=`
+   rendered from `DOKTOK_BACKUP_DIR` in `BACKUP_ENV_FILE` (default `/etc/doktok/backup.env`) into
+   `${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/<unit>` (`0644`). Runs `systemctl daemon-reload` and
+   enables `--now` all timers and on-demand `.path` units.
 3. Provisions `<DOKTOK_BACKUP_DIR>/status/requests` for backend uid `10001` (`ensure_status_requests_dir`).
 
 Old unit files (`doktok-azure-sync.*`, `doktok-backup-diff.*`, `doktok-backup-full.*`,
@@ -110,9 +114,9 @@ drops a fixed, argument-free request file:
 ```
 
 `doktok-restore-drill-ondemand.path` watches that file (`PathExists=`). systemd `.path` units cannot
-interpolate `EnvironmentFile`, so the shipped unit HARDCODES the documented default
-`/var/lib/doktok/backups/status/requests/drill.request`; if you set a non-default `DOKTOK_BACKUP_DIR`
-in `/etc/doktok/backup.env`, edit `PathExists=` to match. When the file appears, the matching oneshot
+interpolate `EnvironmentFile`, so the repo file carries the default `/var/lib/doktok/backups/...` and
+`deploy/install-systemd.sh` renders the installed unit's `PathExists=` from `DOKTOK_BACKUP_DIR` in
+`backup.env` automatically. When the file appears, the matching oneshot
 `doktok-restore-drill-ondemand.service` (a) DELETES the request file first (`ExecStartPre=rm -f`) so a
 failed drill can't loop, then (b) runs the drill under `flock -n /run/doktok-restore-drill.lock`
 (root-side single-flight, so an on-demand run and the weekly timer can never overlap). The service
@@ -136,8 +140,8 @@ the archive was already decrypted into staging at preview time):
 <DOKTOK_BACKUP_DIR>/status/requests/restore.request
 ```
 
-`doktok-restore-import-ondemand.path` watches that file (`PathExists=`, HARDCODED default
-`/var/lib/doktok/backups/status/requests/restore.request` - edit it if `DOKTOK_BACKUP_DIR` differs).
+`doktok-restore-import-ondemand.path` watches that file (`PathExists=` rendered by
+`install-systemd.sh` to `<DOKTOK_BACKUP_DIR>/status/requests/restore.request`).
 The oneshot `doktok-restore-import-ondemand.service` (a) reads the staged_id out of the request file,
 (b) DELETES the request file first so a failed restore can't loop, then (c) runs
 `deploy/restore-import.sh <staged_id>` under `flock -n /run/doktok-restore-import.lock`
@@ -163,3 +167,47 @@ prior files tree, restarts worker + timers in deterministic order, and LEAVES `m
 human (the system never comes back half-restored or left with services stopped). The backend polls progress via
 `GET /api/v1/settings/backup/restore/status`, which reads `status/restore.json` (OUTSIDE Postgres,
 because the DB is being rewritten mid-restore).
+
+## DRP v2 on-demand request units and cutover
+
+All three `.path` units below get `PathExists=` rendered by `install-systemd.sh` from `DOKTOK_BACKUP_DIR`:
+
+- **On-demand backup**: backend drops `<DOKTOK_BACKUP_DIR>/status/requests/backup.request`
+  (`{"leg":"local"|"azure","request_id":"<32hex>","requested_at":"<iso>","actor":"..."}`).
+  `doktok-backup-ondemand.service` runs `deploy/consume_backup_request.py`, which validates `leg`
+  strictly, **unlinks the request file before running anything** (even on malformed JSON / bad leg),
+  then executes `deploy/backup-local.sh` or `deploy/azure-daily-backup.sh` with no shell.
+- **Refresh restore-points index**: `<STATUS_DIR>/requests/refresh-points.request` (`{}`).
+  `doktok-refresh-points.service` runs `deploy/restore_points_index.py --strict --request-file ...`.
+  The script only unlinks a clean path ending in `requests/refresh-points.request` (rejecting `..` or
+  any other path without deletion), unlinks it before refreshing, and atomically writes
+  `<STATUS_DIR>/restore-points.json` (`0644`).
+- **Point recovery (destructive, Agent B scripts)**:
+  `<STATUS_DIR>/requests/recovery.request`. `doktok-recovery-ondemand.service` runs
+  `ExecStartPre=/usr/bin/python3 /opt/doktok/deploy/validate_recovery_request.py .../recovery.request /run/doktok-recovery-current.json`
+  then `ExecStart=/opt/doktok/deploy/recover-point.sh /run/doktok-recovery-current.json`
+  (`StartLimitIntervalSec=3600`, `StartLimitBurst=1`). Validation and recovery communicate via the
+  JSON file argument, never via a systemd `EnvironmentFile=` written mid-start.
+
+### Active backup indicator and sentinels
+
+While holding `acquire_backup_lock`, `backup-local.sh` (`leg:"local"`) and `azure-daily-backup.sh`
+(`leg:"azure"`) maintain `<STATUS_DIR>/active-backup.json` (`{"leg","started_at"}`, removed on exit via
+`trap ... EXIT`). A lock-skipped run never touches it. `pg.json` also records `source:"local-restic"`,
+`duration_ms`, `migration_head` and `secrets_key_fingerprint`; `offsite.json` records the sync/archive
+flags and timestamps plus `recovery_kit_ok` / `recovery_kit_blob`. The Azure kit blobs under `kit/`
+expire after 14 days via the `recovery-kit-keep-14d` lifecycle rule (`azure-lifecycle-policy.json`).
+
+### Host cutover to backup v2
+
+`deploy/cutover-backup-v2.sh` defaults to `--check` (read-only dry run printing preflight checks and
+planned actions; never prints secret values). `--apply` (as root, or `--allow-non-root` for test
+harnesses) installs pinned AzCopy, generates `DOKTOK_ARCHIVE_KEY` into `/etc/doktok/backup.env` if
+missing (printing `SAVE THIS OFFLINE (DOKTOK_ARCHIVE_KEY): ...` **once** on generation only), copies
+`DOKTOK_RESTIC_PASSWORD` from `.env` when missing, retires legacy timers and runs `install-systemd.sh`,
+retires pgBackRest WAL archiving (`archive_mode=off` + DB restart unless `--keep-pgbackrest-wal` is
+passed), runs `backup-local.sh`, `azure-daily-backup.sh` and
+`verify-backup-restore.sh --sample-hashes 20` (stopping on any failure). Legacy `<BACKUP_DIR>/pg` is
+only removed with `--prune-legacy` combined with `--apply` (or `--verify-now`) after verification,
+with `pg-restic` and Azure `db/manifest-*` checks passing, and
+`CONFIRM_PRUNE_LEGACY=pg` set in the environment.

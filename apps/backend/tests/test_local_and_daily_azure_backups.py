@@ -63,6 +63,22 @@ def sandbox(tmp_path: Path) -> dict[str, Any]:
         "MOCK_DOCS_ACTIVE_DIRS": "/data/files/t1/docs.active\n/data/files/t2/docs.active",
     }
     (tmp_path / ".env").write_text("", encoding="utf-8")
+    kit_env = tmp_path / "kit-dotenv.env"
+    kit_env.write_text(
+        "DOKTOK_SECRETS_KEY='kit-secret-key-ABC123'\nAPP_PORT=8000\n", encoding="utf-8"
+    )
+    kit_backup_env = tmp_path / "kit-backup.env"
+    kit_backup_env.write_text(
+        "DOKTOK_RESTIC_PASSWORD=kit-backup-pw-xyz\n"
+        "DOKTOK_AZURE_ACCOUNT=doktokng\n",
+        encoding="utf-8",
+    )
+    env["DOKTOK_KIT_ENV_FILE"] = str(kit_env)
+    env["DOKTOK_KIT_BACKUP_ENV_FILE"] = str(kit_backup_env)
+    env["DOKTOK_DOTENV_FILE"] = str(kit_env)
+    # Point default index Azure queries at a closed local port so unit tests never hit real Azure;
+    # daily Azure tests override DOKTOK_AZURE_BASE_URL with their local BlobSink base_url.
+    env["DOKTOK_AZURE_BASE_URL"] = "http://127.0.0.1:1"
     files_src = Path(env["MOCK_DOCKER_FILES_SOURCE"])
     for tenant in ("t1", "t2"):
         docs = files_src / tenant / "docs.active" / "doc1"
@@ -120,6 +136,12 @@ if sub and sub[0] == "exec":
     if cmd and cmd[0] == "pg_dump":
         with open(log_path, "a", encoding="utf-8") as fh:
             fh.write("PG_DUMP " + " ".join(cmd) + "\\n")
+        active_p = os.path.join(os.environ["DOKTOK_BACKUP_DIR"], "status", "active-backup.json")
+        if os.path.exists(active_p):
+            import json as _json
+            leg = _json.loads(open(active_p).read()).get("leg", "?")
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write("ACTIVE_BACKUP_SEEN " + str(leg) + "\\n")
         if os.environ.get("FAIL_PG_DUMP") == "1":
             sys.stdout.buffer.write(b"partial-dump")
             sys.exit(1)
@@ -183,6 +205,15 @@ if sub and sub[0] == "run":
         if "forget" in rargs:
             if os.environ.get("FAIL_FORGET") == "1":
                 sys.exit(1)
+            sys.exit(0)
+        if "snapshots" in rargs:
+            import json as _json
+            print(_json.dumps([{{
+                "id": "cafebabe1234567890abcdef1234567890abcd",
+                "short_id": "cafebabe",
+                "time": "2026-12-30T12:00:00Z",
+                "summary": {{"total_bytes_processed": 2048}},
+            }}]))
             sys.exit(0)
         sys.exit(0)
     sys.exit(0)
@@ -263,7 +294,9 @@ def test_backup_local_success_writes_compatible_sentinels_and_retention(
     assert "--format=custom" in log and "--compress=0" in log
     assert "pg-restic" in log
     assert "--stdin" in log and "--stdin-filename pg-" in log and "--tag pg-dump" in log
-    assert "--exclude=thumbnails" in log or "--exclude thumbnails" in log
+    # Thumbnails are INCLUDED in the local restic snapshot (only excluded from Azure sync).
+    assert "--exclude=thumbnails" not in log and "--exclude thumbnails" not in log
+    assert "--exclude=.DS_Store" in log
     assert "--keep-last 12" in log and "--keep-daily 7" in log and "--keep-weekly 4" in log
     assert "RESTIC_STDIN_BYTES" in log
     # password travels via env only, never in restic argv
@@ -274,10 +307,28 @@ def test_backup_local_success_writes_compatible_sentinels_and_retention(
     pg_base = _status(sandbox["env"], "pg_base")
     assert pg["ok"] is True and pg["base_backup_ok"] is True and pg["base_backup_at"]
     assert pg["backup_id"] == "cafebabe123456"
+    assert pg["source"] == "local-restic"
+    assert isinstance(pg["duration_ms"], int) and pg["duration_ms"] >= 0
+    assert pg["migration_head"] == "0077_user_document_favorites"
+    assert isinstance(pg["secrets_key_fingerprint"], str)
+    assert len(pg["secrets_key_fingerprint"]) == 64
+    assert "kit-secret-key-ABC123" not in sandbox["log"].read_text()
+
     assert files["ok"] is True and files["backup_id"] == "cafebabe123456"
+    assert isinstance(files["duration_ms"], int) and files["duration_ms"] >= 0
+    assert "thumbnails included" in files["detail"]
     assert pg_base["ok"] is True
+    # active-backup.json existed while the backup held the lock and was removed on exit.
+    assert "ACTIVE_BACKUP_SEEN local" in log
+    active_p = Path(sandbox["env"]["DOKTOK_BACKUP_DIR"]) / "status" / "active-backup.json"
+    assert not active_p.exists()
     hist = (Path(sandbox["env"]["DOKTOK_BACKUP_DIR"]) / "status" / "history.jsonl").read_text()
     assert '"leg":"pg"' in hist and '"leg":"files"' in hist
+    idx_path = Path(sandbox["env"]["DOKTOK_BACKUP_DIR"]) / "status" / "restore-points.json"
+    assert idx_path.exists()
+    assert stat.S_IMODE(idx_path.stat().st_mode) == 0o644
+    idx = json.loads(idx_path.read_text())
+    assert idx["local"][0]["id"] == "cafebabe1234567890abcdef1234567890abcd"
 
 
 def test_backup_local_pg_dump_failure_marks_pg_failed_even_if_restic_exits_0(
@@ -390,11 +441,43 @@ def test_azure_daily_success_streams_encrypted_archive_and_syncs_objects(
             and off.get("files_sync_ok") is True
             and off.get("db_archive_ok") is True
         )
+        assert "kit ok" in off["detail"]
+        assert off["files_sync_at"] and off["db_archive_at"]
+        assert off["files_synced_bytes"] > 0
+        assert off["archive_key_configured"] is True and off["restic_key_configured"] is True
+        assert off["versioning_enabled"] is True
+        assert off["archive_blob"] and off["manifest_blob"]
+        assert off["db_archive_bytes"] > 0
+        assert len(off["secrets_key_fingerprint"]) == 64
+        assert not (Path(env["DOKTOK_BACKUP_DIR"]) / "status" / "active-backup.json").exists()
+        assert "ACTIVE_BACKUP_SEEN azure" in sandbox["log"].read_text()
 
         manifests = [n for n in sink.blobs if n.startswith("db/manifest-")]
         assert len(manifests) == 1
         manifest = json.loads(sink.blobs[manifests[0]])
-        assert manifest["pg_archive_blob"].startswith("db/pg-")
+        assert manifest["secrets_key_fingerprint"] == off["secrets_key_fingerprint"]
+        assert off["archive_blob"] == manifest["pg_archive_blob"]
+        assert off["manifest_blob"] == manifests[0]
+        assert off["db_archive_bytes"] == manifest["pg_archive_bytes"]
+
+        # Recovery Kit was uploaded encrypted and never staged unencrypted on disk.
+        kit_blob = off["recovery_kit_blob"]
+        assert off["recovery_kit_ok"] is True
+        assert kit_blob.startswith("kit/kit-") and kit_blob.endswith(".tar.gz.enc")
+        assert kit_blob in sink.blobs
+        import io
+        import tarfile
+
+        # openssl/zstd fakes are passthrough cat in the sandbox -> kit bytes are the raw tar stream.
+        with tarfile.open(fileobj=io.BytesIO(sink.blobs[kit_blob]), mode="r:") as tf:
+            members = {m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()}
+        assert set(members) == {"env/doktok.env", "env/backup.env"}
+        assert members["env/doktok.env"] == Path(env["DOKTOK_KIT_ENV_FILE"]).read_bytes()
+        assert members["env/backup.env"] == Path(env["DOKTOK_KIT_BACKUP_ENV_FILE"]).read_bytes()
+        for p in Path(env["DOKTOK_BACKUP_DIR"]).rglob("*"):
+            if p.is_file():
+                assert b"kit-backup-pw-xyz" not in p.read_bytes()
+                assert b"kit-secret-key-ABC123" not in p.read_bytes()
         assert manifest["pg_archive_blob"].endswith(".pgdump.zst.enc")
         archive = sink.blobs[manifest["pg_archive_blob"]]
         assert manifest["pg_archive_bytes"] == len(archive) and len(archive) > 0
@@ -463,6 +546,27 @@ def test_azure_daily_pg_dump_failure_fails_pipeline_no_manifest(sandbox: dict[st
         sink.close()
 
 
+def test_azure_daily_missing_env_file_skips_kit_without_failing_offsite(
+    sandbox: dict[str, Any],
+) -> None:
+    sink = BlobSink()
+    try:
+        env = dict(
+            sandbox["env"],
+            DOKTOK_AZURE_BASE_URL=sink.base_url,
+            DOKTOK_FILES_SOURCE=str(Path(sandbox["env"]["MOCK_DOCKER_FILES_SOURCE"])),
+            DOKTOK_KIT_BACKUP_ENV_FILE=str(Path(sandbox["tmp"]) / "nonexistent-backup.env"),
+        )
+        proc = _run_script(DAILY_SCRIPT, env)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        off = _status(env, "offsite")
+        assert off["ok"] is True and off["files_sync_ok"] is True and off["db_archive_ok"] is True
+        assert off["recovery_kit_ok"] is False and off["recovery_kit_blob"] == ""
+        assert not [n for n in sink.blobs if n.startswith("kit/")]
+    finally:
+        sink.close()
+
+
 def test_azure_daily_missing_azcopy_binary_fails_cleanly(sandbox: dict[str, Any]) -> None:
     sink = BlobSink()
     try:
@@ -505,6 +609,11 @@ def test_backup_local_fresh_repo_init_and_lock_skip(sandbox: dict[str, Any]) -> 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "init" in sandbox["log"].read_text()
 
+    # A lock-skipped run must NEVER touch the lock holder's active-backup.json.
+    active_p = Path(env["DOKTOK_BACKUP_DIR"]) / "status" / "active-backup.json"
+    active_p.parent.mkdir(parents=True, exist_ok=True)
+    active_p.write_text('{"leg":"azure","started_at":"2026-12-30T00:00:00Z"}\n')
+
     fd = os.open(env["DOKTOK_BACKUP_LOCK_FILE"], os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -513,9 +622,23 @@ def test_backup_local_fresh_repo_init_and_lock_skip(sandbox: dict[str, Any]) -> 
         assert p2.returncode == 0
         assert "skipping" in (p2.stdout + p2.stderr)
         assert "pg_dump" not in sandbox["log"].read_text()
+        assert json.loads(active_p.read_text())["leg"] == "azure"
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+
+
+def test_backup_local_failure_removes_active_backup_and_never_sets_ok(
+    sandbox: dict[str, Any],
+) -> None:
+    proc = _run_script(LOCAL_SCRIPT, dict(sandbox["env"], FAIL_PG_DUMP="1", FAIL_RESTIC="1"))
+    assert proc.returncode != 0
+    active_p = Path(sandbox["env"]["DOKTOK_BACKUP_DIR"]) / "status" / "active-backup.json"
+    assert not active_p.exists()
+    pg = _status(sandbox["env"], "pg")
+    assert pg["ok"] is False and pg["base_backup_ok"] is False
+    assert pg["source"] == "local-restic" and isinstance(pg["duration_ms"], int)
+    assert _status(sandbox["env"], "files")["ok"] is False
 
 
 def test_compare_table_counts_strict_and_tolerant() -> None:
@@ -543,4 +666,7 @@ def test_azure_daily_missing_secret_writes_honest_offsite_json(
     assert "unbound variable" not in proc.stderr
     off = _status(env, "offsite")
     assert off["ok"] is False and missing_var in off["detail"]
+    assert off["archive_key_configured"] is (missing_var != "DOKTOK_ARCHIVE_KEY")
+    assert off["versioning_enabled"] is True
+    assert off["restic_key_configured"] is True
     assert not sandbox["log"].exists() or "pg_dump" not in sandbox["log"].read_text()

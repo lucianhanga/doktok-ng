@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for a DokTok restore-points index refresh request file
+Documentation=https://github.com/lucianhanga/doktok-ng/blob/main/deploy/systemd/README.md
+
+[Path]
+PathExists=/var/lib/doktok/backups/status/requests/refresh-points.request
+Unit=doktok-refresh-points.service
+
+[Install]
+WantedBy=paths.target

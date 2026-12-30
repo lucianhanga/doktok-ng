@@ -294,3 +294,201 @@
 .docs-adv-top-wrap {
   display: contents;
 }
+
+/* Simple Option A: full-width search + Filter/Sort/Layout icon buttons with inline bands */
+.docs-top-slot-contents {
+  display: contents;
+}
+.docs-simple-panel .docs-filter-controls.docs-simple-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 0;
+  margin: 0;
+}
+.docs-simple-panel .docs-simple-bar [hidden] {
+  display: none !important;
+}
+.docs-simple-bar .docs-simple-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.docs-simple-panel .docs-simple-cmd-row > .docs-query-combobox {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+}
+.docs-simple-bar .docs-query-label,
+.docs-simple-bar .docs-query-hint {
+  display: none;
+}
+.docs-simple-panel .docs-simple-bar .docs-query-control {
+  height: 36px;
+  min-height: 36px;
+  margin-top: 0;
+  border-radius: 8px;
+  padding: 2px 8px;
+}
+.docs-simple-panel .docs-simple-bar .docs-query-control input {
+  min-height: 28px;
+  font-size: 15px;
+}
+.docs-simple-cmd-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.docs-simple-ic-btn {
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  position: relative;
+  cursor: pointer;
+}
+.docs-simple-ic-btn.active,
+.docs-simple-ic-btn[aria-expanded="true"] {
+  background: var(--selected-fill);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.docs-simple-ic-count {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 15px;
+  height: 15px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 3px;
+}
+.docs-simple-band {
+  margin-top: 6px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+  width: 100%;
+}
+.docs-simple-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.docs-simple-inline-lbl {
+  font-size: 11.5px;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.docs-simple-chip-scroll {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.docs-simple-chip-scroll::-webkit-scrollbar {
+  display: none;
+}
+.docs-simple-sort-chip {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  padding: 5px 8px;
+  min-height: 28px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.docs-simple-sort-chip.active,
+.docs-simple-sort-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected-fill);
+  color: var(--accent);
+  font-weight: 600;
+}
+.docs-simple-view-seg button[aria-pressed="true"] {
+  background: var(--selected-fill);
+  color: var(--accent);
+}
+.docs-simple-view-seg button {
+  width: 34px;
+  height: 28px;
+}
+.docs-simple-band-statuses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.docs-simple-check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 7px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.docs-simple-check-pill:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--selected-fill);
+  color: var(--accent);
+}
+.docs-simple-band-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.docs-simple-band-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.docs-simple-done-btn {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 12px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.docs-simple-below-count {
+  padding: 7px 0 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

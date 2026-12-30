@@ -18,6 +18,11 @@ beforeEach(() => {
   localStorage.setItem("doktok.docs.ui", JSON.stringify({ version: 2, view: "list" }));
 });
 
+function openSimpleThumbnails() {
+  fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+  fireEvent.click(screen.getByRole("button", { name: "2 per row" }));
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -1616,9 +1621,8 @@ test("Simple Option E: selection banner Tag/Favorite/Delete/Download without rei
   render(<DocumentsPanel mode="simple" />);
   await screen.findByText("report.pdf");
 
-  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
-  expect(screen.getByRole("tab", { name: "Tiles" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "false");
+  expect(screen.getByRole("button", { name: "Layout" })).toHaveAttribute("aria-expanded", "false");
+  expect(document.querySelector(".docs-simple-below-count")).toHaveTextContent("1 of 1 documents");
   expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
 
   fireEvent.click(screen.getByLabelText("Select report.pdf"));
@@ -1632,11 +1636,12 @@ test("Simple Option E: selection banner Tag/Favorite/Delete/Download without rei
   expect(within(toolbar).queryByRole("button", { name: "Reprocess" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Reprocess all documents" })).toBeNull();
 
-  // Sticky whole top block wraps tabs, filter controls, meta row and selection banner
+  // Sticky top block wraps search, icon bar and selection banner; count line stays below sticky
   const sticky = document.querySelector(".docs-simple-sticky-top") as HTMLElement;
   expect(sticky).not.toBeNull();
   expect(sticky.contains(toolbar)).toBe(true);
-  expect(sticky.contains(screen.getByRole("tab", { name: "Tiles" }))).toBe(true);
+  expect(sticky.contains(screen.getByRole("button", { name: "Layout" }))).toBe(true);
+  expect(sticky.contains(document.querySelector(".docs-simple-below-count"))).toBe(false);
 
   vi.spyOn(window, "confirm").mockReturnValue(true);
   fireEvent.click(within(toolbar).getByRole("button", { name: "Delete" }));
@@ -1647,7 +1652,7 @@ test("Simple Option E: selection banner Tag/Favorite/Delete/Download without rei
   );
 });
 
-test("Simple sorts via Sort sheet dialog rather than the Document header", async () => {
+test("Simple sorts via inline Sort chips and auto-collapses rather than the Document header", async () => {
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   const { container } = render(<DocumentsPanel mode="simple" />);
   await screen.findByText("report.pdf");
@@ -1661,13 +1666,37 @@ test("Simple sorts via Sort sheet dialog rather than the Document header", async
   expect(fetchMock.mock.calls.length).toBe(callCount);
   expect(fetchMock.mock.calls.some(([input]) => String(input).includes("sort=title"))).toBe(false);
 
-  fireEvent.click(screen.getByRole("button", { name: "Sort by" }));
-  const dialog = screen.getByRole("dialog", { name: "Sort documents" });
-  fireEvent.click(within(dialog).getByRole("button", { name: /Title A–Z/ }));
-  expect(screen.queryByRole("dialog", { name: "Sort documents" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Sort" }));
+  const group = screen.getByRole("group", { name: "Sort options" });
+  fireEvent.click(within(group).getByRole("button", { name: "Title A–Z" }));
+  expect(screen.queryByRole("group", { name: "Sort options" })).toBeNull();
   await waitFor(() =>
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("sort=title"))).toBe(true),
   );
+});
+
+test("Simple Option A: icon bar expands inline Filter/Layout bands with direct apply and collapse", async () => {
+  const fetchMock = mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
+  render(<DocumentsPanel mode="simple" />);
+  await screen.findByText("report.pdf");
+
+  expect(screen.queryByRole("tab", { name: "Tiles" })).toBeNull();
+  expect(document.querySelector(".docs-simple-below-count")).toHaveTextContent("1 of 1 documents");
+
+  fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+  const quick = screen.getByRole("region", { name: "Quick filters" });
+  fireEvent.click(within(quick).getByRole("checkbox", { name: "Processing" }));
+  await waitFor(() =>
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("status=processing"))).toBe(true),
+  );
+  expect(quick).toBeInTheDocument();
+  fireEvent.click(within(quick).getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("region", { name: "Quick filters" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+  fireEvent.click(screen.getByRole("button", { name: "List view" }));
+  expect(screen.queryByRole("group", { name: "View layout" })).toBeNull();
+  await screen.findByRole("button", { name: "Layout" });
 });
 
 test("mode changes preserve query state and all loaded pages", async () => {
@@ -1770,7 +1799,7 @@ test.each([
     },
   );
   render(<DocumentsPanel mode="simple" />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
+  await openSimpleThumbnails();
 
   await waitFor(() =>
     expect(screen.getByText(health, { selector: ".status-micro" })).toBeVisible(),
@@ -1798,7 +1827,7 @@ test("Simple thumbnail articles keep only essential fields and native open contr
     { stats: { a: { entity_count: 2, chunk_count: 3, category: "Invoices" } } },
   );
   render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
+  await openSimpleThumbnails();
 
   const card = await screen.findByRole("article", { name: "Report" });
   expect(within(card).getByRole("heading", { name: "Report" })).toBeVisible();
@@ -1833,10 +1862,8 @@ test("Simple thumbnail image failure falls back to a native MIME button after 40
       }),
     );
     render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
-    for (let i = 0; i < 10 && !screen.queryByRole("tab", { name: "Tiles" }); i++) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
-    }
-    fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    openSimpleThumbnails();
 
     // 404 retries at 2s/6s/15s (~23s total) before onError latches the fallback glyph.
     for (let i = 0; i < 50; i++) {
@@ -1888,10 +1915,8 @@ test("thumbnail fallback recovers automatically once doc status changes and thum
     vi.stubGlobal("fetch", fetchMock);
 
     render(<DocumentsPanel mode="simple" />);
-    for (let i = 0; i < 10 && !screen.queryByRole("tab", { name: "Tiles" }); i++) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
-    }
-    fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    openSimpleThumbnails();
 
     for (let i = 0; i < 50; i++) {
       await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
@@ -1964,8 +1989,9 @@ test("Load more reuses already loaded thumbnails from cache without re-downloadi
 test("Simple per-row choice persists without exposing Advanced field choices (#1317)", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   const { unmount } = render(<DocumentsPanel mode="simple" />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
-  fireEvent.click(screen.getAllByRole("button", { name: "1 per row" })[0]);
+  await openSimpleThumbnails();
+  fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+  fireEvent.click(screen.getByRole("button", { name: "1 per row" }));
   expect(localStorage.getItem("doktok.docs.phonePerRow")).toBe("1");
   expect(screen.queryByRole("radio", { name: "Large thumbnails" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Fields" })).toBeNull();
@@ -1973,7 +1999,6 @@ test("Simple per-row choice persists without exposing Advanced field choices (#1
 
   render(<DocumentsPanel mode="simple" />);
   await screen.findByText("report.pdf");
-  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
   expect(screen.getByRole("grid", { name: "Documents thumbnail grid" })).toHaveAttribute("aria-colcount", "1");
 });
 
@@ -2423,7 +2448,7 @@ test("Simple document-date explanations remain available without a tooltip", asy
   await screen.findByText("report.pdf");
   expect(screen.getByText(explanation, { selector: ".visually-hidden" })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
+  await openSimpleThumbnails();
   await screen.findByRole("article", { name: "report.pdf" });
   expect(screen.getByText(explanation, { selector: ".visually-hidden" })).toBeInTheDocument();
 });
@@ -3244,7 +3269,7 @@ test("Phone tiles (#1292 P2): single bottom-right ⤢ button opens preview modal
   const onOpen = vi.fn();
   mockDocs([doc({ id: "a", original_filename: "phone.pdf", title: "Phone Doc" })]);
   render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
+  await openSimpleThumbnails();
 
   const card = await screen.findByRole("article", { name: "Phone Doc" });
   expect(card.querySelector(".thumb-hover-layer")).toBeNull();
@@ -3272,20 +3297,19 @@ test("Phone thumbnails offer 1 per row and 2 per row choice and persist it (#103
     doc({ id: "b", original_filename: "b.pdf", title: "Doc B" }),
   ]);
   render(<DocumentsPanel mode="simple" />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
-  const group = await screen.findByRole("group", { name: "Cards per row" });
-  const btn1 = within(group).getByRole("button", { name: "1 per row" });
-  const btn2 = within(group).getByRole("button", { name: "2 per row" });
-  expect(btn2).toHaveAttribute("aria-pressed", "true");
-
-  fireEvent.click(btn1);
+  await openSimpleThumbnails();
+  fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+  const group = await screen.findByRole("group", { name: "View layout" });
+  expect(within(group).getByRole("button", { name: "2 per row" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(within(group).getByRole("button", { name: "1 per row" }));
   await waitFor(() =>
     expect(screen.getByRole("grid", { name: "Documents thumbnail grid" })).toHaveAttribute("aria-colcount", "1"),
   );
   expect(document.querySelector(".docs-grid-row")).toHaveStyle({ gridTemplateColumns: "repeat(1, minmax(0, 1fr))" });
   expect(localStorage.getItem("doktok.docs.phonePerRow")).toBe("1");
 
-  fireEvent.click(btn2);
+  fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+  fireEvent.click(screen.getByRole("button", { name: "2 per row" }));
   await waitFor(() =>
     expect(screen.getByRole("grid", { name: "Documents thumbnail grid" })).toHaveAttribute("aria-colcount", "2"),
   );
@@ -3299,6 +3323,10 @@ test("Status filter options render in a 2-column non-scrolling group (#1035)", a
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   render(<DocumentsPanel mode="simple" />);
   fireEvent.click(await screen.findByRole("button", { name: /Filters/ }));
+  const quick = await screen.findByRole("region", { name: "Quick filters" });
+  expect(within(quick).getByRole("checkbox", { name: "Needs attention" })).toBeInTheDocument();
+  expect(within(quick).getByRole("checkbox", { name: "Processing" })).toBeInTheDocument();
+  fireEvent.click(within(quick).getByRole("button", { name: "All filters…" }));
   const statusLegend = await screen.findByText("Status", { selector: "legend" });
   const list = statusLegend.closest("fieldset")!.querySelector(".docs-filter-option-list")!;
   expect(list.classList.contains("docs-status-options")).toBe(true);
@@ -3311,7 +3339,7 @@ test("Tile hover actions (#1292): Expand opens DocumentPreviewModal in place and
   const onOpen = vi.fn();
   mockDocs([doc({ id: "a", original_filename: "report.pdf", title: "Report" })]);
   render(<DocumentsPanel mode="simple" onOpenDocument={onOpen} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Tiles" }));
+  await openSimpleThumbnails();
 
   const card = await screen.findByRole("article", { name: "Report" });
   expect(card.querySelector(".thumb-hover-veil")).not.toBeNull();
@@ -3390,11 +3418,13 @@ test("Simple shows server favorite stars from list sidecar and Select all on thi
   mockDocs([doc({ id: "a", original_filename: "a.pdf" }), doc({ id: "b", original_filename: "b.pdf" })], [], [], [], {}, { favorites: ["a"] });
   render(<DocumentsPanel mode="simple" />);
   await screen.findByText("a.pdf");
-  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
+  await openSimpleThumbnails();
   await waitFor(() => expect(document.querySelectorAll(".doc-fav-star").length).toBe(1));
 
-  fireEvent.click(screen.getByRole("tab", { name: "List" }));
-  fireEvent.click(screen.getByRole("tab", { name: "Tiles" }));
+  fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+  fireEvent.click(screen.getByRole("button", { name: "List view" }));
+  fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+  fireEvent.click(screen.getByRole("button", { name: "2 per row" }));
   fireEvent.click(screen.getByLabelText("Select a.pdf"));
   fireEvent.click(screen.getByRole("button", { name: "Select all on this page" }));
   expect(screen.getByText("2 selected")).toBeInTheDocument();

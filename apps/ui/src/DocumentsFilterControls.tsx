@@ -37,6 +37,10 @@ type DocumentsFilterControlsProps = {
   /** Simple mode: show inline search input next to Filters even on phone viewports (#1317). */
   inlineSearchOnMobile?: boolean;
   belowControls?: ReactNode;
+  /** Simple Option A: full-width search + Filter/Sort/Layout icon buttons expanding inline bands. */
+  simpleBar?: boolean;
+  simpleViewIcon?: ReactNode;
+  renderSimplePanel?: (panel: "sort" | "view", close: () => void) => ReactNode;
 };
 
 function useMobileFilters(): boolean {
@@ -313,10 +317,15 @@ export function DocumentsFilterControls({
   actions,
   inlineSearchOnMobile = false,
   belowControls,
+  simpleBar = false,
+  simpleViewIcon,
+  renderSimplePanel,
 }: DocumentsFilterControlsProps) {
   const mobile = useMobileFilters();
   const [desktopOpen, setDesktopOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [simplePanel, setSimplePanel] = useState<"filter" | "sort" | "view" | null>(null);
+  const simpleRootRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<DocumentsUiPrefs>(prefs);
   const [draftCount, setDraftCount] = useState<number | null>(null);
   const desktopRef = useRef<HTMLDivElement>(null);
@@ -346,7 +355,27 @@ export function DocumentsFilterControls({
     setDesktopOpen(false);
     setMobileOpen(false);
     setDraftCount(null);
-  }, [mobile]);
+    setSimplePanel(null);
+  }, [mobile, simpleBar]);
+
+  useEffect(() => {
+    if (!simpleBar || !simplePanel) return;
+    function onPointerDown(event: PointerEvent) {
+      const target = event.target as Node | null;
+      if (target && simpleRootRef.current && !simpleRootRef.current.contains(target)) {
+        setSimplePanel(null);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setSimplePanel(null);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [simpleBar, simplePanel]);
 
   useEffect(() => {
     if (nativePopover || !desktopOpen) return;
@@ -680,23 +709,135 @@ export function DocumentsFilterControls({
     </div>
   );
 
+  const filterCount = chips.length + legacyTokens.length;
+
+  function openAllFilters() {
+    setSimplePanel(null);
+    if (mobile) openMobile();
+    else toggleDesktop();
+  }
+
+  const simpleFilterBand = simpleBar && simplePanel === "filter" ? (
+    <div className="docs-simple-band docs-simple-filter-band" role="region" aria-label="Quick filters">
+      <div className="docs-simple-band-statuses">
+        {STATUSES.map((status) => (
+          <label key={status} className="docs-simple-check-pill">
+            <input
+              type="checkbox"
+              checked={prefs.statuses.includes(status)}
+              onChange={() =>
+                commit({ ...prefs, statuses: toggleValue(prefs.statuses, status) })
+              }
+            />
+            <span>{status[0].toUpperCase() + status.slice(1)}</span>
+          </label>
+        ))}
+        <label className="docs-simple-check-pill">
+          <input
+            type="checkbox"
+            checked={prefs.needsAttention}
+            onChange={(event) => commit({ ...prefs, needsAttention: event.target.checked })}
+          />
+          <span>Needs attention</span>
+        </label>
+      </div>
+      <div className="docs-simple-band-foot">
+        <button type="button" className="link-button" onClick={openAllFilters}>
+          All filters…
+        </button>
+        <span className="docs-simple-band-actions">
+          <button type="button" className="link-button" onClick={onClearAll}>
+            Clear all
+          </button>
+          <button type="button" className="docs-simple-done-btn" onClick={() => setSimplePanel(null)}>
+            Done
+          </button>
+        </span>
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <div className="docs-filter-controls" aria-busy={loading}>
-      {(inlineSearchOnMobile || !mobile) && (
-        <QueryInput
-          value={prefs.query}
-          tokens={legacyTokens}
-          immediate={false}
-          onChange={commitInlineQuery}
-          onSelectToken={commitInlineToken}
-          onRemoveToken={removeInlineToken}
-        />
+    <div
+      ref={simpleRootRef}
+      className={simpleBar ? "docs-filter-controls docs-simple-bar" : "docs-filter-controls"}
+      aria-busy={loading}
+    >
+      {simpleBar ? (
+        <div className="docs-simple-cmd-row">
+          <QueryInput
+            value={prefs.query}
+            tokens={legacyTokens}
+            immediate={false}
+            onChange={commitInlineQuery}
+            onSelectToken={commitInlineToken}
+            onRemoveToken={removeInlineToken}
+          />
+          <div className="docs-simple-cmd-btns">
+            <button
+              type="button"
+              className={`docs-simple-ic-btn${simplePanel === "filter" ? " active" : ""}`}
+              aria-label={`Filters${filterCount > 0 ? ` (${filterCount})` : ""}`}
+              aria-expanded={simplePanel === "filter"}
+              title="Filters"
+              onClick={() => setSimplePanel((p) => (p === "filter" ? null : "filter"))}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2 3.2h12L9.6 8.4v3.9L6.4 13.6V8.4L2 3.2z" />
+              </svg>
+              {filterCount > 0 && <span className="docs-simple-ic-count" aria-hidden="true">{filterCount}</span>}
+            </button>
+            <button
+              type="button"
+              className={`docs-simple-ic-btn${simplePanel === "sort" ? " active" : ""}`}
+              aria-label="Sort"
+              aria-expanded={simplePanel === "sort"}
+              title="Sort"
+              onClick={() => setSimplePanel((p) => (p === "sort" ? null : "sort"))}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4.5 3v10M4.5 3L2.5 5M4.5 3l2 2M11.5 13V3M11.5 13l2-2M11.5 13l-2-2" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className={`docs-simple-ic-btn${simplePanel === "view" ? " active" : ""}`}
+              aria-label="Layout"
+              aria-expanded={simplePanel === "view"}
+              title="Layout"
+              onClick={() => setSimplePanel((p) => (p === "view" ? null : "view"))}
+            >
+              {simpleViewIcon}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="docs-top-slot-contents">
+          {(inlineSearchOnMobile || !mobile) && (
+            <QueryInput
+              value={prefs.query}
+              tokens={legacyTokens}
+              immediate={false}
+              onChange={commitInlineQuery}
+              onSelectToken={commitInlineToken}
+              onRemoveToken={removeInlineToken}
+            />
+          )}
+        </div>
+      )}
+
+      {simpleFilterBand}
+      {simpleBar && (simplePanel === "sort" || simplePanel === "view") && renderSimplePanel && (
+        <div className="docs-simple-band docs-simple-sv-band">
+          {renderSimplePanel(simplePanel, () => setSimplePanel(null))}
+        </div>
       )}
 
       <div className="docs-filter-disclosure" ref={desktopRef}>
         <button
           ref={triggerRef}
           type="button"
+          hidden={simpleBar || undefined}
           aria-expanded={mobile ? mobileOpen : desktopOpen}
           aria-haspopup="dialog"
           aria-label={`Filters${chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}`}
@@ -747,7 +888,7 @@ export function DocumentsFilterControls({
         )}
       </div>
 
-      {actions && <div className="docs-filter-actions">{actions}</div>}
+      {!simpleBar && actions && <div className="docs-filter-actions">{actions}</div>}
 
       {chips.length > 0 && (
         <div className="docs-applied-filters">

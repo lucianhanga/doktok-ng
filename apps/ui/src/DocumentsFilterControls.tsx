@@ -20,10 +20,66 @@ import {
   migrateDocumentsUiPrefs,
   type DocumentsUiPrefs,
 } from "./documentsState";
+import { loadJSON, saveJSON } from "./persist";
+import { tagColor } from "./tagPalette";
+import "./documentsFilterModal.css";
 
 export const MOBILE_QUERY = "(max-width: 48rem), (pointer: coarse)";
 const STATUSES = ["active", "processing", "failed", "quarantined", "duplicate"] as const;
 const EMPTY_TOKENS: string[] = [];
+
+export type FilterGroupId = "category" | "status" | "health";
+export type SimpleFilterGroups = {
+  order: FilterGroupId[];
+  simpleVisible: Record<FilterGroupId, boolean>;
+};
+
+export const SIMPLE_FILTER_GROUPS_KEY = "doktok.docs.simpleFilterGroups.v1";
+const FILTER_GROUP_IDS: FilterGroupId[] = ["category", "status", "health"];
+export const DEFAULT_SIMPLE_FILTER_GROUPS: SimpleFilterGroups = {
+  order: ["category", "status", "health"],
+  simpleVisible: { category: true, status: true, health: true },
+};
+
+const GROUP_LABELS: Record<FilterGroupId, string> = {
+  category: "Category",
+  status: "Status",
+  health: "Health",
+};
+
+export function sanitizeSimpleFilterGroups(value: unknown): SimpleFilterGroups {
+  const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const rawOrder = Array.isArray(raw.order) ? raw.order : [];
+  const order: FilterGroupId[] = [];
+  for (const item of rawOrder) {
+    if (
+      typeof item === "string" &&
+      (FILTER_GROUP_IDS as string[]).includes(item) &&
+      !order.includes(item as FilterGroupId)
+    ) {
+      order.push(item as FilterGroupId);
+    }
+  }
+  for (const id of DEFAULT_SIMPLE_FILTER_GROUPS.order) {
+    if (!order.includes(id)) order.push(id);
+  }
+  const rawVisible = (
+    raw.simpleVisible && typeof raw.simpleVisible === "object" ? raw.simpleVisible : {}
+  ) as Record<string, unknown>;
+  const simpleVisible: Record<FilterGroupId, boolean> = {
+    ...DEFAULT_SIMPLE_FILTER_GROUPS.simpleVisible,
+  };
+  for (const id of FILTER_GROUP_IDS) {
+    if (typeof rawVisible[id] === "boolean") simpleVisible[id] = rawVisible[id];
+  }
+  return { order, simpleVisible };
+}
+
+export function loadSimpleFilterGroups(): SimpleFilterGroups {
+  return sanitizeSimpleFilterGroups(
+    loadJSON<unknown>(SIMPLE_FILTER_GROUPS_KEY, DEFAULT_SIMPLE_FILTER_GROUPS),
+  );
+}
 
 type DocumentsFilterControlsProps = {
   prefs: DocumentsUiPrefs;
@@ -37,11 +93,11 @@ type DocumentsFilterControlsProps = {
   /** Simple mode: show inline search input next to Filters even on phone viewports (#1317). */
   inlineSearchOnMobile?: boolean;
   belowControls?: ReactNode;
-  /** Simple Option A: full-width search + Filter/Sort/Layout icon buttons expanding inline bands. */
+  /** Simple Option A: full-width search + Tags/Filter/Sort/Layout icon buttons. */
   simpleBar?: boolean;
   simpleViewIcon?: ReactNode;
   renderSimplePanel?: (panel: "sort" | "view", close: () => void) => ReactNode;
-  /** Phone Advanced (D2): single command row + inline Sort/View/Tools bands + instant filter band. */
+  /** Phone Advanced (D2): single command row + inline Sort/View/Tools bands + modal filter. */
   advMobileBar?: boolean;
   renderAdvMobilePanel?: (panel: "sort" | "view" | "tools", close: () => void) => ReactNode;
 };
@@ -309,6 +365,13 @@ function toggleValue(values: string[], value: string): string[] {
   return values.includes(value) ? values.filter((item) => item !== value) : [...values, value];
 }
 
+function foldText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
 export function DocumentsFilterControls({
   prefs,
   categories,
@@ -327,29 +390,27 @@ export function DocumentsFilterControls({
   renderAdvMobilePanel,
 }: DocumentsFilterControlsProps) {
   const mobile = useMobileFilters();
-  const [desktopOpen, setDesktopOpen] = useState(false);
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const [simplePanel, setSimplePanel] = useState<"filter" | "sort" | "view" | null>(null);
-  const [advPanel, setAdvPanel] = useState<"filter" | "sort" | "view" | "tools" | null>(null);
-  const simpleRootRef = useRef<HTMLDivElement>(null);
-  const [draft, setDraft] = useState<DocumentsUiPrefs>(prefs);
+  const [simplePanel, setSimplePanel] = useState<"sort" | "view" | null>(null);
+  const [advPanel, setAdvPanel] = useState<"sort" | "view" | "tools" | null>(null);
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [draft, setDraft] = useState<DocumentsUiPrefs>(() => migrateDocumentsUiPrefs(prefs));
   const [draftCount, setDraftCount] = useState<number | null>(null);
-  const desktopRef = useRef<HTMLDivElement>(null);
-  const disclosureRef = useRef<HTMLDivElement>(null);
+  const [catSearch, setCatSearch] = useState("");
+  const [tagSearch, setTagSearch] = useState("");
+  const [groupConfig, setGroupConfig] = useState<SimpleFilterGroups>(loadSimpleFilterGroups);
+  const simpleRootRef = useRef<HTMLDivElement>(null);
   const chipsListRef = useRef<HTMLUListElement>(null);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const filterDialogRef = useRef<HTMLDialogElement>(null);
+  const tagDialogRef = useRef<HTMLDialogElement>(null);
+  const filterTriggerRef = useRef<HTMLButtonElement>(null);
+  const tagTriggerRef = useRef<HTMLButtonElement>(null);
+  const filterOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const tagOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const wasFilterOpenRef = useRef(false);
+  const wasTagOpenRef = useRef(false);
   const countGeneration = useRef(0);
-  const titleId = useId();
-  const matchName = useId();
-  const nativePopover = useMemo(
-    () =>
-      typeof HTMLElement !== "undefined" &&
-      "popover" in HTMLElement.prototype &&
-      typeof HTMLElement.prototype.showPopover === "function" &&
-      typeof HTMLElement.prototype.hidePopover === "function",
-    [],
-  );
   const legacyTokens = prefs.tokens ?? EMPTY_TOKENS;
 
   const commit = useCallback(
@@ -358,11 +419,12 @@ export function DocumentsFilterControls({
   );
 
   useEffect(() => {
-    setDesktopOpen(false);
-    setMobileOpen(false);
-    setDraftCount(null);
     setSimplePanel(null);
     setAdvPanel(null);
+    setFilterModalOpen(false);
+    setCustomizeOpen(false);
+    setTagPickerOpen(false);
+    setDraftCount(null);
   }, [mobile, simpleBar, advMobileBar]);
 
   useEffect(() => {
@@ -404,62 +466,71 @@ export function DocumentsFilterControls({
   }, [advMobileBar, advPanel]);
 
   useEffect(() => {
-    if (nativePopover || !desktopOpen) return;
-    function outside(event: MouseEvent) {
-      if (desktopRef.current && !desktopRef.current.contains(event.target as Node)) {
-        setDesktopOpen(false);
-      }
-    }
-    function keydown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setDesktopOpen(false);
-      triggerRef.current?.focus({ preventScroll: true });
-    }
-    document.addEventListener("mousedown", outside);
-    document.addEventListener("keydown", keydown);
-    return () => {
-      document.removeEventListener("mousedown", outside);
-      document.removeEventListener("keydown", keydown);
-    };
-  }, [desktopOpen, nativePopover]);
-
-  useEffect(() => {
-    if (!desktopOpen || mobile) return;
-    function onFocusIn(event: FocusEvent) {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (disclosureRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
-      if (nativePopover) disclosureRef.current?.hidePopover?.();
-      setDesktopOpen(false);
-    }
-    document.addEventListener("focusin", onFocusIn);
-    return () => document.removeEventListener("focusin", onFocusIn);
-  }, [desktopOpen, mobile, nativePopover]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
+    const dialog = filterDialogRef.current;
     if (!dialog) return;
-    if (mobileOpen && !dialog.open) {
-      try {
-        dialog.showModal();
-      } catch {
-        dialog.setAttribute("open", "");
+    if (filterModalOpen) {
+      if (!dialog.open) {
+        try {
+          dialog.showModal();
+        } catch {
+          dialog.setAttribute("open", "");
+        }
       }
-    } else if (!mobileOpen && dialog.open) {
-      if (typeof dialog.close === "function") dialog.close();
-      else dialog.removeAttribute("open");
-      triggerRef.current?.focus({ preventScroll: true });
+    } else {
+      if (dialog.open) {
+        if (typeof dialog.close === "function") dialog.close();
+        else dialog.removeAttribute("open");
+      }
+      if (wasFilterOpenRef.current) filterOpenerRef.current?.focus({ preventScroll: true });
     }
-  }, [mobileOpen]);
+    wasFilterOpenRef.current = filterModalOpen;
+  }, [filterModalOpen]);
 
   useEffect(() => {
-    if (!mobileOpen) return;
+    const dialog = tagDialogRef.current;
+    if (!dialog) return;
+    if (tagPickerOpen) {
+      if (!dialog.open) {
+        try {
+          dialog.showModal();
+        } catch {
+          dialog.setAttribute("open", "");
+        }
+      }
+    } else {
+      if (dialog.open) {
+        if (typeof dialog.close === "function") dialog.close();
+        else dialog.removeAttribute("open");
+      }
+      if (wasTagOpenRef.current) tagOpenerRef.current?.focus({ preventScroll: true });
+    }
+    wasTagOpenRef.current = tagPickerOpen;
+  }, [tagPickerOpen]);
+
+  const draftCountPrefs = useMemo(
+    () => ({
+      ...prefs,
+      statuses: draft.statuses,
+      categories: draft.categories,
+      needsAttention: draft.needsAttention,
+      unidentifiable: draft.unidentifiable,
+    }),
+    [
+      prefs,
+      draft.statuses,
+      draft.categories,
+      draft.needsAttention,
+      draft.unidentifiable,
+    ],
+  );
+
+  useEffect(() => {
+    if (!filterModalOpen) return;
     const generation = ++countGeneration.current;
     const controller = new AbortController();
     setDraftCount(null);
     const timer = setTimeout(() => {
-      count(draft, controller.signal)
+      count(draftCountPrefs, controller.signal)
         .then((value) => {
           if (!controller.signal.aborted && countGeneration.current === generation) {
             setDraftCount(value);
@@ -475,89 +546,103 @@ export function DocumentsFilterControls({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [count, draft, mobileOpen]);
+  }, [count, draftCountPrefs, filterModalOpen]);
+
+  function openFilterModal(opener: HTMLButtonElement | null) {
+    filterOpenerRef.current = opener;
+    setGroupConfig(loadSimpleFilterGroups());
+    setDraft(migrateDocumentsUiPrefs(prefs));
+    setCatSearch("");
+    setCustomizeOpen(false);
+    setSimplePanel(null);
+    setAdvPanel(null);
+    setTagPickerOpen(false);
+    setFilterModalOpen(true);
+  }
+
+  function closeFilterModal() {
+    setFilterModalOpen(false);
+    setCustomizeOpen(false);
+  }
+
+  function applyFilterModal() {
+    commit({
+      ...prefs,
+      statuses: draft.statuses,
+      categories: draft.categories,
+      needsAttention: draft.needsAttention,
+      unidentifiable: draft.unidentifiable,
+    });
+    closeFilterModal();
+  }
+
+  function clearDraftNonTag() {
+    setDraft((current) => ({
+      ...current,
+      statuses: [],
+      categories: [],
+      needsAttention: false,
+      unidentifiable: false,
+    }));
+  }
+
+  function openTagPicker(opener: HTMLButtonElement | null) {
+    tagOpenerRef.current = opener;
+    setTagSearch("");
+    setSimplePanel(null);
+    setAdvPanel(null);
+    setFilterModalOpen(false);
+    setCustomizeOpen(false);
+    setTagPickerOpen(true);
+  }
+
+  function closeTagPicker() {
+    setTagPickerOpen(false);
+  }
+
+  function saveGroupConfig(next: SimpleFilterGroups) {
+    const clean = sanitizeSimpleFilterGroups(next);
+    saveJSON(SIMPLE_FILTER_GROUPS_KEY, clean);
+    setGroupConfig(clean);
+  }
+
+  function toggleGroupVisible(id: FilterGroupId) {
+    saveGroupConfig({
+      ...groupConfig,
+      simpleVisible: { ...groupConfig.simpleVisible, [id]: !groupConfig.simpleVisible[id] },
+    });
+  }
+
+  function moveGroup(id: FilterGroupId, delta: -1 | 1) {
+    const index = groupConfig.order.indexOf(id);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= groupConfig.order.length) return;
+    const order = [...groupConfig.order];
+    order[index] = order[target];
+    order[target] = id;
+    saveGroupConfig({ ...groupConfig, order });
+  }
+
+  function toggleTagId(tagId: string) {
+    const nextTags = toggleValue(prefs.tags, tagId);
+    commit({
+      ...prefs,
+      tags: nextTags,
+      tagMatch: nextTags.length ? prefs.tagMatch : "all",
+    });
+  }
+
+  function setTagMatch(tagMatch: TokenMatch) {
+    commit({ ...prefs, tagMatch });
+  }
 
   function removeChipWithFocus(index: number, remove: () => void) {
     remove();
     setTimeout(() => {
       const buttons = chipsListRef.current?.querySelectorAll<HTMLButtonElement>("button");
       if (buttons && buttons.length > 0) buttons[Math.min(index, buttons.length - 1)].focus();
-      else triggerRef.current?.focus({ preventScroll: true });
+      else filterTriggerRef.current?.focus({ preventScroll: true });
     }, 0);
-  }
-
-  function toggleDesktop() {
-    const next = !desktopOpen;
-    setDesktopOpen(next);
-    const disclosure = disclosureRef.current;
-    if (!nativePopover) {
-      if (!next) triggerRef.current?.focus({ preventScroll: true });
-      return;
-    }
-    if (!disclosure) return;
-    if (next) disclosure.showPopover();
-    else {
-      disclosure.hidePopover();
-      triggerRef.current?.focus({ preventScroll: true });
-    }
-  }
-
-  useEffect(() => {
-    if (!nativePopover) return;
-    const element = disclosureRef.current;
-    if (!element) return;
-    function handleToggle(event: Event) {
-      const target = event.currentTarget as HTMLElement;
-      const isOpen = target.matches(":popover-open");
-      setDesktopOpen(isOpen);
-      if (!isOpen && target.contains(document.activeElement)) {
-        triggerRef.current?.focus({ preventScroll: true });
-      }
-    }
-    element.addEventListener("toggle", handleToggle);
-    return () => element.removeEventListener("toggle", handleToggle);
-  }, [nativePopover, mobile]);
-
-  function openMobile() {
-    setDraft(migrateDocumentsUiPrefs(prefs));
-    setMobileOpen(true);
-  }
-
-  function closeMobile() {
-    setMobileOpen(false);
-    triggerRef.current?.focus({ preventScroll: true });
-  }
-
-  function update(updater: (current: DocumentsUiPrefs) => DocumentsUiPrefs) {
-    if (mobile && !advMobileBar) setDraft((current) => migrateDocumentsUiPrefs(updater(current)));
-    else commit(updater(prefs));
-  }
-
-  function updateQuery(query: string) {
-    update((current) => ({ ...current, query }));
-  }
-
-  function selectToken(token: string, query: string) {
-    update((current) => ({
-      ...current,
-      query,
-      tokens: [
-        ...(current.tokens ?? []).filter((item) => item.toLowerCase() !== token.toLowerCase()),
-        token,
-      ],
-      tokenMatch: current.tokenMatch ?? "all",
-    }));
-  }
-
-  function removeToken(token: string) {
-    update((current) => {
-      const tokens = (current.tokens ?? []).filter((item) => item !== token);
-      return {
-        ...current,
-        tokens,
-        tokenMatch: tokens.length > 0 ? (current.tokenMatch ?? "all") : "all",
-      };
-    });
   }
 
   function commitInlineQuery(query: string) {
@@ -585,11 +670,9 @@ export function DocumentsFilterControls({
     });
   }
 
-  function toggleTagMatch(tagMatch: TokenMatch) {
-    update((current) => ({ ...current, tagMatch }));
-  }
-
-  const tagName = (id: string) => tags.find((tag) => tag.id === id)?.name ?? id;
+  const tagList = Array.isArray(tags) ? tags : [];
+  const categoryList = Array.isArray(categories) ? categories : [];
+  const tagName = (id: string) => tagList.find((tag) => tag.id === id)?.name ?? id;
   const chips = [
     ...(prefs.query
       ? [{ id: "query", label: `Search: ${prefs.query}`, removeLabel: `Remove query: ${prefs.query}`, remove: () => commit({ ...prefs, query: "" }) }]
@@ -623,166 +706,134 @@ export function DocumentsFilterControls({
       : []),
   ];
 
-  const current = mobile && !advMobileBar ? draft : prefs;
   const categoryValues = [
-    ...categories.map((category) => ({ name: category.name, count: category.document_count })),
-    ...current.categories
-      .filter((selected) => !categories.some((category) => category.name === selected))
+    ...categoryList.map((category) => ({ name: category.name, count: category.document_count })),
+    ...draft.categories
+      .filter((selected) => !categoryList.some((category) => category.name === selected))
       .map((name) => ({ name, count: null })),
   ];
-
-  const fields = (
-    <div className="docs-filter-fields">
-      <fieldset className="docs-filter-group">
-        <legend>Status</legend>
-        <div className="docs-filter-option-list docs-status-options">
-          {STATUSES.map((status) => (
-            <label key={status}>
-              <input
-                type="checkbox"
-                checked={current.statuses.includes(status)}
-                onChange={() => update((value) => ({ ...value, statuses: toggleValue(value.statuses, status) }))}
-              />
-              <span className="docs-filter-option-text">{status[0].toUpperCase() + status.slice(1)}</span>
-            </label>
-          ))}
-          <label title="Documents with a failed feature, not ones still processing">
-            <input
-              type="checkbox"
-              checked={current.needsAttention}
-              onChange={(event) => update((value) => ({ ...value, needsAttention: event.target.checked }))}
-            />
-            <span className="docs-filter-option-text">Needs attention</span>
-          </label>
-        </div>
-      </fieldset>
-
-      {categoryValues.length > 0 && (
-        <fieldset className="docs-filter-group">
-          <legend>Category</legend>
-          <div className="docs-filter-option-list">
-            {categoryValues.map((category) => (
-              <label key={category.name}>
-                <input
-                  type="checkbox"
-                  checked={current.categories.includes(category.name)}
-                  onChange={() => update((value) => ({ ...value, categories: toggleValue(value.categories, category.name) }))}
-                />
-                <span className="docs-filter-option-text">{category.name}</span>
-                {category.count !== null && (
-                  <>
-                    {" "}
-                    <span className="docs-filter-count">{category.count}</span>
-                  </>
-                )}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      )}
-
-      {tags.length > 0 && (
-        <fieldset className="docs-filter-group docs-filter-group-wide">
-          <legend>Tags</legend>
-          <div role="radiogroup" aria-label="Tag match mode" className="docs-tag-match">
-            <label>
-              <input
-                type="radio"
-                name={matchName}
-                checked={current.tagMatch === "all"}
-                onChange={() => toggleTagMatch("all")}
-              />
-              <span>All</span>
-            </label>
-            <label>
-              <input
-                type="radio"
-                name={matchName}
-                checked={current.tagMatch === "any"}
-                onChange={() => toggleTagMatch("any")}
-              />
-              <span>Any</span>
-            </label>
-          </div>
-          <div className="docs-filter-option-list">
-            {tags.map((tag) => (
-              <label key={tag.id}>
-                <input
-                  type="checkbox"
-                  checked={current.tags.includes(tag.id)}
-                  onChange={() => update((value) => ({ ...value, tags: toggleValue(value.tags, tag.id) }))}
-                />
-                <span className="docs-filter-option-text">{tag.name}</span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      )}
-
-      <fieldset className="docs-filter-group docs-filter-group-wide">
-        <legend>Document health</legend>
-        <div className="docs-filter-option-list">
-          <label title="Extraction succeeded but the content is not meaningful">
-            <input
-              type="checkbox"
-              checked={current.unidentifiable}
-              onChange={(event) => update((value) => ({ ...value, unidentifiable: event.target.checked }))}
-            />
-            <span className="docs-filter-option-text">Unidentifiable</span>
-          </label>
-        </div>
-      </fieldset>
-    </div>
+  const filteredCategories = categoryValues.filter((category) =>
+    foldText(category.name).includes(foldText(catSearch.trim())),
   );
+  const filteredTags = tagList.filter((tag) => foldText(tag.name).includes(foldText(tagSearch.trim())));
 
   const filterCount = chips.length + legacyTokens.length;
+  const selectedTagCount = prefs.tags.length;
 
-  function openAllFilters() {
-    setSimplePanel(null);
-    if (mobile) openMobile();
-    else toggleDesktop();
-  }
+  const groupOrderToRender = simpleBar
+    ? groupConfig.order.filter((id) => groupConfig.simpleVisible[id])
+    : groupConfig.order;
 
-  const simpleFilterBand = simpleBar && simplePanel === "filter" ? (
-    <div className="docs-simple-band docs-simple-filter-band" role="region" aria-label="Quick filters">
-      <div className="docs-simple-band-statuses">
-        {STATUSES.map((status) => (
-          <label key={status} className="docs-simple-check-pill">
+  function renderGroupSection(id: FilterGroupId) {
+    if (id === "category") {
+      return (
+        <div key={id} className="docs-fm-sec" role="group" aria-label="Category">
+          <h3 className="docs-fm-sec-h">
+            <span>Category</span>
+            {draft.categories.length > 0 && (
+              <span className="docs-fm-sel-count">{draft.categories.length} selected</span>
+            )}
+          </h3>
+          <input
+            type="search"
+            className="docs-fm-input"
+            placeholder="Filter categories…"
+            aria-label="Filter categories"
+            value={catSearch}
+            onChange={(event) => setCatSearch(event.target.value)}
+          />
+          <div className="docs-fm-grid">
+            {filteredCategories.map((category) => (
+              <label key={category.name} className="docs-fm-check">
+                <input
+                  type="checkbox"
+                  checked={draft.categories.includes(category.name)}
+                  onChange={() =>
+                    setDraft((current) => ({
+                      ...current,
+                      categories: toggleValue(current.categories, category.name),
+                    }))
+                  }
+                />
+                <span className="docs-fm-check-name">{category.name}</span>
+                {category.count !== null && <span className="docs-fm-count">{category.count}</span>}
+              </label>
+            ))}
+          </div>
+          {filteredCategories.length === 0 && (
+            <p className="docs-fm-empty muted">No categories match.</p>
+          )}
+        </div>
+      );
+    }
+    if (id === "status") {
+      return (
+        <div key={id} className="docs-fm-sec" role="group" aria-label="Status">
+          <h3 className="docs-fm-sec-h">
+            <span>Status</span>
+            {draft.statuses.length > 0 && (
+              <span className="docs-fm-sel-count">{draft.statuses.length} selected</span>
+            )}
+          </h3>
+          <div className="docs-fm-grid">
+            {STATUSES.map((status) => (
+              <label key={status} className="docs-fm-check">
+                <input
+                  type="checkbox"
+                  checked={draft.statuses.includes(status)}
+                  onChange={() =>
+                    setDraft((current) => ({
+                      ...current,
+                      statuses: toggleValue(current.statuses, status),
+                    }))
+                  }
+                />
+                <span className="docs-fm-check-name">{status[0].toUpperCase() + status.slice(1)}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      );
+    }
+    const healthSelected = (draft.needsAttention ? 1 : 0) + (draft.unidentifiable ? 1 : 0);
+    return (
+      <div key={id} className="docs-fm-sec" role="group" aria-label="Health">
+        <h3 className="docs-fm-sec-h">
+          <span>Health</span>
+          {healthSelected > 0 && <span className="docs-fm-sel-count">{healthSelected} selected</span>}
+        </h3>
+        <div className="docs-fm-grid">
+          <label className="docs-fm-check" title="Documents with a failed feature, not ones still processing">
             <input
               type="checkbox"
-              checked={prefs.statuses.includes(status)}
-              onChange={() =>
-                commit({ ...prefs, statuses: toggleValue(prefs.statuses, status) })
+              checked={draft.needsAttention}
+              onChange={(event) =>
+                setDraft((current) => ({ ...current, needsAttention: event.target.checked }))
               }
             />
-            <span>{status[0].toUpperCase() + status.slice(1)}</span>
+            <span className="docs-fm-check-name">Needs attention</span>
           </label>
-        ))}
-        <label className="docs-simple-check-pill">
-          <input
-            type="checkbox"
-            checked={prefs.needsAttention}
-            onChange={(event) => commit({ ...prefs, needsAttention: event.target.checked })}
-          />
-          <span>Needs attention</span>
-        </label>
+          <label className="docs-fm-check" title="Extraction succeeded but the content is not meaningful">
+            <input
+              type="checkbox"
+              checked={draft.unidentifiable}
+              onChange={(event) =>
+                setDraft((current) => ({ ...current, unidentifiable: event.target.checked }))
+              }
+            />
+            <span className="docs-fm-check-name">Unidentifiable</span>
+          </label>
+        </div>
       </div>
-      <div className="docs-simple-band-foot">
-        <button type="button" className="link-button" onClick={openAllFilters}>
-          All filters…
-        </button>
-        <span className="docs-simple-band-actions">
-          <button type="button" className="link-button" onClick={onClearAll}>
-            Clear all
-          </button>
-          <button type="button" className="docs-simple-done-btn" onClick={() => setSimplePanel(null)}>
-            Done
-          </button>
-        </span>
-      </div>
-    </div>
-  ) : null;
+    );
+  }
 
+  const tagSvg = (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.5 7.5V3h4.5l6 6-4.5 4.5-6-6z" />
+      <circle cx="5.5" cy="5.5" r="1" />
+    </svg>
+  );
   const funnelSvg = (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M2 3.2h12L9.6 8.4v3.9L6.4 13.6V8.4L2 3.2z" />
@@ -794,19 +845,26 @@ export function DocumentsFilterControls({
     </svg>
   );
 
-  const advFilterBand = advMobileBar && advPanel === "filter" ? (
-    <div className="docs-simple-band docs-adv-filter-band" role="region" aria-label="Filters panel">
-      <div className="docs-adv-filter-scroll">{fields}</div>
-      <div className="docs-simple-band-foot">
-        <button type="button" className="link-button" onClick={onClearAll}>
-          Clear all
-        </button>
-        <button type="button" className="docs-simple-done-btn" onClick={() => setAdvPanel(null)}>
-          Done
-        </button>
-      </div>
-    </div>
-  ) : null;
+  const tagsIconButton = (
+    <button
+      ref={tagTriggerRef}
+      type="button"
+      className={`docs-simple-ic-btn docs-tags-btn${selectedTagCount > 0 || tagPickerOpen ? " active" : ""}`}
+      aria-label={`Tags${selectedTagCount > 0 ? ` (${selectedTagCount})` : ""}`}
+      aria-expanded={tagPickerOpen}
+      aria-haspopup="dialog"
+      title="Tags"
+      onClick={(event) => {
+        if (tagPickerOpen) closeTagPicker();
+        else openTagPicker(event.currentTarget);
+      }}
+    >
+      {tagSvg}
+      {selectedTagCount > 0 && (
+        <span className="docs-simple-ic-count" aria-hidden="true">{selectedTagCount}</span>
+      )}
+    </button>
+  );
 
   return (
     <div
@@ -833,13 +891,19 @@ export function DocumentsFilterControls({
         )}
         {simpleBar && (
           <div className="docs-simple-cmd-btns">
+            {tagsIconButton}
             <button
+              ref={filterTriggerRef}
               type="button"
-              className={`docs-simple-ic-btn${simplePanel === "filter" ? " active" : ""}`}
+              className={`docs-simple-ic-btn${filterModalOpen || filterCount > 0 ? " active" : ""}`}
               aria-label={`Filters${filterCount > 0 ? ` (${filterCount})` : ""}`}
-              aria-expanded={simplePanel === "filter"}
+              aria-expanded={filterModalOpen}
+              aria-haspopup="dialog"
               title="Filters"
-              onClick={() => setSimplePanel((p) => (p === "filter" ? null : "filter"))}
+              onClick={(event) => {
+                if (filterModalOpen) closeFilterModal();
+                else openFilterModal(event.currentTarget);
+              }}
             >
               {funnelSvg}
               {filterCount > 0 && <span className="docs-simple-ic-count" aria-hidden="true">{filterCount}</span>}
@@ -868,13 +932,19 @@ export function DocumentsFilterControls({
         )}
         {advMobileBar && (
           <div className="docs-simple-cmd-btns">
+            {tagsIconButton}
             <button
+              ref={filterTriggerRef}
               type="button"
-              className={`docs-simple-ic-btn${advPanel === "filter" ? " active" : ""}`}
+              className={`docs-simple-ic-btn${filterModalOpen || filterCount > 0 ? " active" : ""}`}
               aria-label={`Filters${filterCount > 0 ? ` (${filterCount})` : ""}`}
-              aria-expanded={advPanel === "filter"}
+              aria-expanded={filterModalOpen}
+              aria-haspopup="dialog"
               title="Filters"
-              onClick={() => setAdvPanel((p) => (p === "filter" ? null : "filter"))}
+              onClick={(event) => {
+                if (filterModalOpen) closeFilterModal();
+                else openFilterModal(event.currentTarget);
+              }}
             >
               {funnelSvg}
               {filterCount > 0 && <span className="docs-simple-ic-count" aria-hidden="true">{filterCount}</span>}
@@ -913,75 +983,39 @@ export function DocumentsFilterControls({
             </button>
           </div>
         )}
+        {!simpleBar && !advMobileBar && tagsIconButton}
       </div>
 
-      {simpleFilterBand}
-      {advFilterBand}
       {simpleBar && (simplePanel === "sort" || simplePanel === "view") && renderSimplePanel && (
         <div className="docs-simple-band docs-simple-sv-band">
           {renderSimplePanel(simplePanel, () => setSimplePanel(null))}
         </div>
       )}
-      {advMobileBar && advPanel && advPanel !== "filter" && renderAdvMobilePanel && (
+      {advMobileBar && advPanel && renderAdvMobilePanel && (
         <div className="docs-simple-band docs-adv-band">
           {renderAdvMobilePanel(advPanel, () => setAdvPanel(null))}
         </div>
       )}
 
-      <div className="docs-filter-disclosure" ref={desktopRef}>
-        <button
-          ref={triggerRef}
-          type="button"
-          hidden={simpleBar || advMobileBar || undefined}
-          aria-expanded={mobile ? mobileOpen : desktopOpen}
-          aria-haspopup="dialog"
-          aria-label={`Filters${chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}`}
-          onClick={mobile ? openMobile : toggleDesktop}
-        >
-          <span aria-hidden="true">⚙</span>
-          <span className="docs-action-label">Filters</span>
-          {chips.length + legacyTokens.length > 0 ? ` (${chips.length + legacyTokens.length})` : ""}
-        </button>
-        {!mobile && (
-          <div
-            ref={disclosureRef}
-            popover="auto"
-            role="dialog"
-            aria-label="Filters"
-            className="docs-filter-popover"
-            data-fallback={!nativePopover}
-            data-open={desktopOpen}
+      {!simpleBar && !advMobileBar && (
+        <div className="docs-filter-disclosure">
+          <button
+            ref={filterTriggerRef}
+            type="button"
+            aria-expanded={filterModalOpen}
+            aria-haspopup="dialog"
+            aria-label={`Filters${filterCount > 0 ? ` (${filterCount})` : ""}`}
+            onClick={(event) => {
+              if (filterModalOpen) closeFilterModal();
+              else openFilterModal(event.currentTarget);
+            }}
           >
-            {desktopOpen && (
-              <>
-                <header className="docs-filter-panel-header">
-                  <div>
-                    <h2>Filters</h2>
-                    <p>Refine the current document set</p>
-                  </div>
-                  <button type="button" aria-label="Close filters" onClick={toggleDesktop}>×</button>
-                </header>
-                <div className="docs-filter-panel-body">{fields}</div>
-                <footer className="docs-filter-panel-footer">
-                  <button
-                    type="button"
-                    className="link-button"
-                    onClick={() => {
-                      onClearAll();
-                      if (nativePopover) disclosureRef.current?.hidePopover?.();
-                      setDesktopOpen(false);
-                      triggerRef.current?.focus({ preventScroll: true });
-                    }}
-                  >
-                    Clear all
-                  </button>
-                  <button type="button" onClick={toggleDesktop}>Done</button>
-                </footer>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+            <span aria-hidden="true">⚙</span>
+            <span className="docs-action-label">Filters</span>
+            {filterCount > 0 ? ` (${filterCount})` : ""}
+          </button>
+        </div>
+      )}
 
       {!simpleBar && !advMobileBar && actions && <div className="docs-filter-actions">{actions}</div>}
 
@@ -1007,52 +1041,213 @@ export function DocumentsFilterControls({
 
       {belowControls && <div className="docs-below-controls">{belowControls}</div>}
 
-      {mobile && !advMobileBar && (
-        <dialog
-          ref={dialogRef}
-          className="docs-filter-dialog"
-          aria-labelledby={titleId}
-          onCancel={(event) => {
-            event.preventDefault();
-            closeMobile();
-          }}
-          onClose={() => setMobileOpen(false)}
-        >
-          {mobileOpen && (
-            <>
-              <header className="docs-filter-dialog-head">
-                <h2 id={titleId}>Filters</h2>
-                <button type="button" aria-label="Close filters" onClick={closeMobile}>×</button>
-              </header>
-              <div className="docs-filter-dialog-body">
-                {!inlineSearchOnMobile && (
-                  <QueryInput
-                  value={draft.query}
-                  tokens={draft.tokens ?? EMPTY_TOKENS}
-                  immediate
-                  onChange={updateQuery}
-                  onSelectToken={selectToken}
-                  onRemoveToken={removeToken}
-                />
-                )}
-                {fields}
-              </div>
-              <footer className="docs-filter-dialog-actions">
-                <button type="button" onClick={closeMobile}>Cancel</button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    commit(draft);
-                    closeMobile();
-                  }}
-                >
+      <dialog
+        ref={filterDialogRef}
+        className="docs-filter-modal"
+        role="dialog"
+        aria-label="Filters"
+        onCancel={(event) => {
+          event.preventDefault();
+          closeFilterModal();
+        }}
+        onClose={() => {
+          if (filterModalOpen) setFilterModalOpen(false);
+        }}
+      >
+        {filterModalOpen && (
+          <>
+            <header className="docs-fm-head">
+              {customizeOpen && simpleBar ? (
+                <>
+                  <button type="button" className="docs-fm-link" onClick={() => setCustomizeOpen(false)}>
+                    ← Back
+                  </button>
+                  <h2 className="docs-fm-title">Simple groups</h2>
+                </>
+              ) : (
+                <>
+                  <h2 className="docs-fm-title">Filters</h2>
+                  <span className="docs-fm-mode">{simpleBar ? "Simple" : "Advanced"}</span>
+                </>
+              )}
+              <span className="docs-fm-spacer" />
+              {simpleBar && !customizeOpen && (
+                <button type="button" className="docs-fm-link" onClick={() => setCustomizeOpen(true)}>
+                  ⚙ Groups
+                </button>
+              )}
+              <button type="button" className="docs-fm-close" aria-label="Close filters" onClick={closeFilterModal}>
+                ×
+              </button>
+            </header>
+            <div className="docs-fm-body">
+              {customizeOpen && simpleBar ? (
+                <div className="docs-fm-customize">
+                  <p className="docs-fm-cz-help">
+                    Choose which filter groups appear in Simple and their order. Advanced always shows all groups. Tags are not in filter groups.
+                  </p>
+                  {groupConfig.order.map((id, index) => {
+                    const label = GROUP_LABELS[id];
+                    return (
+                      <div key={id} className="docs-fm-cz-row">
+                        <label className="docs-fm-cz-label">
+                          <input
+                            type="checkbox"
+                            checked={groupConfig.simpleVisible[id]}
+                            onChange={() => toggleGroupVisible(id)}
+                          />
+                          <span>{label}</span>
+                        </label>
+                        <button
+                          type="button"
+                          className="docs-fm-cz-move"
+                          aria-label={`Move ${label} up`}
+                          disabled={index === 0}
+                          onClick={() => moveGroup(id, -1)}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="docs-fm-cz-move"
+                          aria-label={`Move ${label} down`}
+                          disabled={index === groupConfig.order.length - 1}
+                          onClick={() => moveGroup(id, 1)}
+                        >
+                          ↓
+                        </button>
+                      </div>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className="docs-fm-ghost docs-fm-cz-reset"
+                    onClick={() => saveGroupConfig(DEFAULT_SIMPLE_FILTER_GROUPS)}
+                  >
+                    Reset defaults
+                  </button>
+                </div>
+              ) : groupOrderToRender.length > 0 ? (
+                groupOrderToRender.map((id) => renderGroupSection(id))
+              ) : (
+                <p className="docs-fm-empty muted">No filter groups selected — use Groups to choose what appears in Simple.</p>
+              )}
+            </div>
+            <footer className="docs-fm-foot">
+              {customizeOpen && simpleBar ? (
+                <button type="button" className="docs-fm-link" onClick={() => setCustomizeOpen(false)}>
+                  Back to filters
+                </button>
+              ) : (
+                <button type="button" className="docs-fm-clear" onClick={clearDraftNonTag}>
+                  Clear all
+                </button>
+              )}
+              <div className="docs-fm-foot-acts">
+                <button type="button" className="docs-fm-ghost" onClick={closeFilterModal}>Cancel</button>
+                <button type="button" className="docs-fm-primary" onClick={applyFilterModal}>
                   {draftCount === null ? "Show … documents" : `Show ${draftCount} documents`}
                 </button>
-              </footer>
-            </>
-          )}
-        </dialog>
-      )}
+              </div>
+            </footer>
+          </>
+        )}
+      </dialog>
+
+      <dialog
+        ref={tagDialogRef}
+        className="docs-tag-dialog"
+        role="dialog"
+        aria-label="Tags"
+        onCancel={(event) => {
+          event.preventDefault();
+          closeTagPicker();
+        }}
+        onClose={() => {
+          if (tagPickerOpen) setTagPickerOpen(false);
+        }}
+      >
+        {tagPickerOpen && (
+          <>
+            <header className="docs-fm-head">
+              <h2 className="docs-fm-title">Tags</h2>
+              <span className="docs-fm-spacer" />
+              <button type="button" className="docs-fm-close" aria-label="Close tags" onClick={closeTagPicker}>
+                ×
+              </button>
+            </header>
+            <div className="docs-fm-body">
+              <div className="docs-tag-match-row">
+                <span className="docs-tag-match-label">Match selected tags:</span>
+                <div className="docs-tag-match-seg" role="group" aria-label="Tag match mode">
+                  <button
+                    type="button"
+                    className={prefs.tagMatch === "all" ? "active" : ""}
+                    aria-pressed={prefs.tagMatch === "all"}
+                    onClick={() => setTagMatch("all")}
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    className={prefs.tagMatch === "any" ? "active" : ""}
+                    aria-pressed={prefs.tagMatch === "any"}
+                    onClick={() => setTagMatch("any")}
+                  >
+                    Any
+                  </button>
+                </div>
+              </div>
+              <input
+                type="search"
+                className="docs-fm-input"
+                placeholder="Filter tags…"
+                aria-label="Filter tags"
+                value={tagSearch}
+                onChange={(event) => setTagSearch(event.target.value)}
+              />
+              <div className="docs-tag-pick-list">
+                {filteredTags.map((tag) => {
+                  const selected = prefs.tags.includes(tag.id);
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      className="docs-tag-pick-row"
+                      aria-pressed={selected}
+                      onClick={() => toggleTagId(tag.id)}
+                    >
+                      <span
+                        className="docs-tag-pick-dot"
+                        style={{ backgroundColor: tagColor(tag.color).dot }}
+                        aria-hidden="true"
+                      />
+                      <span className="docs-tag-pick-name">{tag.name}</span>
+                      <span className="docs-tag-pick-count">{tag.document_count}</span>
+                      <span className="docs-tag-pick-check" aria-hidden="true">{selected ? "✓" : ""}</span>
+                    </button>
+                  );
+                })}
+                {filteredTags.length === 0 && (
+                  <p className="docs-fm-empty muted">No tags match.</p>
+                )}
+              </div>
+            </div>
+            <footer className="docs-fm-foot">
+              <button
+                type="button"
+                className="docs-fm-clear"
+                onClick={() => commit({ ...prefs, tags: [] })}
+              >
+                Clear tags
+              </button>
+              <div className="docs-fm-foot-acts">
+                <button type="button" className="docs-fm-primary" onClick={closeTagPicker}>Done</button>
+              </div>
+            </footer>
+          </>
+        )}
+      </dialog>
     </div>
   );
 }

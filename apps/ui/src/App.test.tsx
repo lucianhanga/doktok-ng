@@ -111,7 +111,7 @@ test("Documents deep links resolve the tab and pass mode without remounting the 
   expect(screen.getByRole("button", { name: "Layout" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
   expect(screen.getByRole("checkbox", { name: "Failed" })).toBeChecked();
-  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  fireEvent.click(screen.getByRole("button", { name: /Show .* documents/ }));
   const search = screen.getByLabelText("Search documents");
   fireEvent.change(search, { target: { value: "keep this query" } });
 

@@ -165,6 +165,7 @@ test("shows the unidentifiable badge and filters by it", async () => {
   // Ticking the disclosed filter sends unidentifiable=true on the next documents query.
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.click(screen.getByLabelText("Unidentifiable"));
+  fireEvent.click(screen.getByRole("button", { name: /Show .* documents/ }));
   await waitFor(() =>
     expect(
       fetchMock.mock.calls.some(
@@ -320,6 +321,7 @@ test("shows a count line and sends needs_attention when the filter is toggled", 
 
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.click(screen.getByLabelText(/Needs attention/i));
+  fireEvent.click(screen.getByRole("button", { name: /Show .* documents/ }));
   await waitFor(() =>
     expect(
       fetchMock.mock.calls.some(([input]) => String(input).includes("needs_attention=true")),
@@ -1330,6 +1332,7 @@ test("the status filter persists across remounts (#522)", async () => {
   await screen.findByText("note.txt");
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
+  fireEvent.click(screen.getByRole("button", { name: /Show .* documents/ }));
   await waitFor(() =>
     expect(
       fetchMock.mock.calls.some(([u]) => String(u).includes("status=failed")),
@@ -1496,7 +1499,7 @@ test("tag badges stack on the thumbnail image and filter by tag on click (#549, 
 });
 
 
-test("the toolbar tag filter narrows the query with the match mode and persists (#549)", async () => {
+test("the Tags picker filters the query with the match mode and persists (#549)", async () => {
   const calls: { url: string; method: string; body?: string }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -1517,9 +1520,10 @@ test("the toolbar tag filter narrows the query with the match mode and persists 
     }),
   );
   render(<DocumentsPanel />);
-  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  fireEvent.click(await screen.findByRole("checkbox", { name: /Rome Trip/ }));
-  fireEvent.click(screen.getByRole("radio", { name: "Any" }));
+  fireEvent.click(screen.getByRole("button", { name: "Tags" }));
+  const dialog = await screen.findByRole("dialog", { name: "Tags" });
+  fireEvent.click(await within(dialog).findByRole("button", { name: /Rome Trip/ }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Any" }));
   await waitFor(() =>
     expect(
       calls.some((c) => c.url.includes("tag=t1") && c.url.includes("tag_match=any")),
@@ -1675,7 +1679,7 @@ test("Simple sorts via inline Sort chips and auto-collapses rather than the Docu
   );
 });
 
-test("Simple Option A: icon bar expands inline Filter/Layout bands with direct apply and collapse", async () => {
+test("Simple Option A: Filter opens modal dialog with draft apply while Layout stays inline", async () => {
   const fetchMock = mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   render(<DocumentsPanel mode="simple" />);
   await screen.findByText("report.pdf");
@@ -1684,14 +1688,15 @@ test("Simple Option A: icon bar expands inline Filter/Layout bands with direct a
   expect(document.querySelector(".docs-simple-below-count")).toHaveTextContent("1 of 1 documents");
 
   fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
-  const quick = screen.getByRole("region", { name: "Quick filters" });
-  fireEvent.click(within(quick).getByRole("checkbox", { name: "Processing" }));
+    const dialog = screen.getByRole("dialog", { name: "Filters" });
+  expect(screen.queryByRole("region", { name: "Quick filters" })).toBeNull();
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Processing" }));
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("status=processing"))).toBe(false);
+  fireEvent.click(within(dialog).getByRole("button", { name: /Show .* documents/ }));
   await waitFor(() =>
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("status=processing"))).toBe(true),
   );
-  expect(quick).toBeInTheDocument();
-  fireEvent.click(within(quick).getByRole("button", { name: "Done" }));
-  expect(screen.queryByRole("region", { name: "Quick filters" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Layout" }));
   fireEvent.click(screen.getByRole("button", { name: "List view" }));
@@ -2080,6 +2085,7 @@ test("desktop filter changes retain current rows without a scroll jump while the
 
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
+  fireEvent.click(screen.getByRole("button", { name: /Show .* documents/ }));
 
   expect(screen.getByText("current.pdf")).toBeInTheDocument();
   expect(document.querySelector(".docs-filter-controls")).toHaveAttribute("aria-busy", "true");
@@ -2480,6 +2486,7 @@ test("result summaries and polite announcements distinguish search, filters, and
 
   fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
+  fireEvent.click(screen.getByRole("button", { name: /Show .* documents/ }));
   await screen.findByText("Showing 1 of 1 document (search + filtered)");
   await waitFor(() => expect(announcement).toHaveTextContent("Results updated: Showing 1 of 1 document (search + filtered)"));
 
@@ -2496,6 +2503,7 @@ test("Processing status filter sends status=processing to the documents API (#89
   await screen.findByText("a.pdf");
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Processing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Show .* documents/ }));
   await waitFor(() =>
     expect(
       fetchMock.mock.calls.some(
@@ -2528,6 +2536,7 @@ test("stale select-all-matching response cannot restore selection after filters 
 
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
+  fireEvent.click(screen.getByRole("button", { name: /Show .* documents/ }));
   await screen.findByText("failed.pdf");
 
   await act(async () => {
@@ -2561,6 +2570,7 @@ test("changing filters after Load more does not double-fetch the first page (#88
   fetchMock.mockClear();
   fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Failed" }));
+  fireEvent.click(screen.getByRole("button", { name: /Show .* documents/ }));
   await screen.findByText("f0.pdf");
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
   const failedListCalls = fetchMock.mock.calls
@@ -3319,19 +3329,17 @@ test("Phone thumbnails offer 1 per row and 2 per row choice and persist it (#103
 });
 
 
-test("Status filter options render in a 2-column non-scrolling group (#1035)", async () => {
+test("Status filter options render in a 2-column grid in the Filter modal (#1035)", async () => {
   mockDocs([doc({ id: "a", original_filename: "report.pdf" })]);
   render(<DocumentsPanel mode="simple" />);
   fireEvent.click(await screen.findByRole("button", { name: /Filters/ }));
-  const quick = await screen.findByRole("region", { name: "Quick filters" });
-  expect(within(quick).getByRole("checkbox", { name: "Needs attention" })).toBeInTheDocument();
-  expect(within(quick).getByRole("checkbox", { name: "Processing" })).toBeInTheDocument();
-  fireEvent.click(within(quick).getByRole("button", { name: "All filters…" }));
-  const statusLegend = await screen.findByText("Status", { selector: "legend" });
-  const list = statusLegend.closest("fieldset")!.querySelector(".docs-filter-option-list")!;
-  expect(list.classList.contains("docs-status-options")).toBe(true);
-  expect(within(statusLegend.closest("fieldset") as HTMLElement).getByRole("checkbox", { name: "Needs attention" })).toBeInTheDocument();
-  expect(within(statusLegend.closest("fieldset") as HTMLElement).getByRole("checkbox", { name: "Processing" })).toBeInTheDocument();
+  const dialog = await screen.findByRole("dialog", { name: "Filters" });
+  const statusGroup = within(dialog).getByRole("group", { name: "Status" });
+  expect(statusGroup.querySelector(".docs-fm-grid")).not.toBeNull();
+  expect(within(statusGroup).getByRole("checkbox", { name: "Processing" })).toBeInTheDocument();
+  expect(within(statusGroup).getByRole("checkbox", { name: "Failed" })).toBeInTheDocument();
+  const healthGroup = within(dialog).getByRole("group", { name: "Health" });
+  expect(within(healthGroup).getByRole("checkbox", { name: "Needs attention" })).toBeInTheDocument();
 });
 
 

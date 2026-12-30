@@ -65,13 +65,14 @@ services:
       dockerfile: deploy/docker/db.Dockerfile
     image: ${DOKTOK_IMAGE_REGISTRY:-}doktok-ng-db:${DOKTOK_IMAGE_TAG:-latest}
     container_name: doktok-prod-db
-    # Continuous WAL archiving: archive_command runs pgBackRest archive-push inside this container.
+    # archive_mode is on by default for pgBackRest setups; new local-restic DRP cutover sets
+    # DOKTOK_PG_ARCHIVE_MODE=off in .env so pgBackRest WAL push stops permanently.
     command:
       - postgres
       - -c
       - wal_level=replica
       - -c
-      - archive_mode=on
+      - archive_mode=${DOKTOK_PG_ARCHIVE_MODE:-on}
       - -c
       - archive_command=pgbackrest --stanza=doktok archive-push %p
       - -c

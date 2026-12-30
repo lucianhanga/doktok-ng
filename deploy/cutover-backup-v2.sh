@@ -336,7 +336,7 @@ actions = [
     "Run deploy/install-systemd.sh (render PathExists from backup.env, enable new timers and .path units)",
 ]
 if retire:
-    actions.append("Retire pgBackRest WAL: psql ALTER SYSTEM SET archive_mode = 'off'; then docker compose up -d --no-deps db (restart required for archive_mode)")
+    actions.append("Retire pgBackRest WAL: psql ALTER SYSTEM SET archive_mode = 'off', persist DOKTOK_PG_ARCHIVE_MODE=off in .env (compose command param), recreate db and verify show archive_mode == off")
 else:
     actions.append("Keep pgBackRest WAL archiving enabled (--keep-pgbackrest-wal)")
 actions += [
@@ -494,8 +494,26 @@ if [ "$MODE_APPLY" -eq 1 ]; then
         echo "[cutover] setting archive_mode=off and restarting db container"
         "${compose[@]}" exec -T db psql -U doktok -d doktok \
             -c "ALTER SYSTEM SET archive_mode = 'off';"
+        if [ -f "$DOTENV_FILE" ]; then
+            _env_upsert_json "$DOTENV_FILE" '{"DOKTOK_PG_ARCHIVE_MODE":"off"}'
+            chmod 0600 "$DOTENV_FILE" || true
+        else
+            echo "error: $DOTENV_FILE missing - cannot persist DOKTOK_PG_ARCHIVE_MODE=off across container restarts" >&2
+            exit 1
+        fi
+        # Compose command changes -> container recreated with -c archive_mode=off (overrides command-line on next start).
         "${compose[@]}" up -d --no-deps db
-        echo "[cutover] archive_mode=off active. Legacy backups/pg is NOT deleted (use --prune-legacy after verification to remove it)."
+        am_off=0
+        for _ in $(seq 1 15); do
+            am_val="$("${compose[@]}" exec -T db psql -U doktok -d doktok -At -c "show archive_mode" 2>/dev/null | tr -d '[:space:]' || true)"
+            if [ "$am_val" = "off" ]; then am_off=1; break; fi
+            sleep 1
+        done
+        if [ "$am_off" -ne 1 ]; then
+            echo "error: archive_mode is '${am_val:-unknown}' (expected off) after db restart - aborting cutover before backups/prune" >&2
+            exit 1
+        fi
+        echo "[cutover] archive_mode=off verified active and persisted. Legacy backups/pg is NOT deleted (use --prune-legacy after verification)."
     else
         echo "[cutover] --keep-pgbackrest-wal set: leaving archive_mode unchanged"
     fi
@@ -593,7 +611,13 @@ if target != raw_target or os.path.basename(target) != "pg" or target == "/" or 
 if not os.path.isdir(target):
     print(f"legacy pg dir {target} already absent (idempotent)")
     raise SystemExit(0)
-shutil.rmtree(target)
-print(f"removed legacy pgBackRest repo {target} (pg-restic untouched)")
+# Keep the mountpoint directory itself (db container bind-mounts <BACKUP_DIR>/pg); delete contents only.
+for entry in os.listdir(target):
+    child = os.path.join(target, entry)
+    if os.path.isdir(child) and not os.path.islink(child):
+        shutil.rmtree(child)
+    else:
+        os.unlink(child)
+print(f"removed legacy pgBackRest repo contents in {target} (mountpoint dir kept; pg-restic untouched)")
 EOF
 fi

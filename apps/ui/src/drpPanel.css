@@ -206,7 +206,7 @@
 .drp2-log-main {
   width: 100%;
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) auto;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
   background: none;
@@ -341,4 +341,14 @@
   font: inherit;
   font-size: 12px;
   padding: 0 8px;
+}
+
+.drp2-log-main > span:first-child { white-space: nowrap; }
+
+/* Remove inner card box around DRP when active so phone DRP uses full width like Overview/Documents */
+.settings-pane.settings-pane-drp .settings-pane-title { display: none; }
+.settings-pane.settings-pane-drp .account-settings-trigger { margin: 0 0 8px; font-size: 12px; }
+.drp-panel .drp2-hero { margin-top: 6px; }
+@media (max-width: 640px) {
+  .settings-pane.settings-pane-drp { border: 0; padding: 0; border-radius: 0; }
 }

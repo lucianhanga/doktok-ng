@@ -726,7 +726,7 @@ export function SettingsPanel({
             DRP
           </button>
         </nav>
-        <div className="settings-pane">
+        <div className={tab === "drp" ? "settings-pane settings-pane-drp" : "settings-pane"}>
           <h3 className="settings-pane-title">{paneTitle}</h3>
           <div className="account-settings-trigger">
             <button

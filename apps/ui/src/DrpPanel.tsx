@@ -89,7 +89,8 @@ function fmtClock(tsIso: string | null | undefined): string {
   if (!tsIso) return "—";
   const d = new Date(tsIso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 export function fmtDateTimeLabel(tsIso: string | null | undefined): string {
@@ -653,7 +654,10 @@ function ExportFlow({
   const [downloading, setDownloading] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
   const aliveRef = useRef(true);
-  useEffect(() => () => { aliveRef.current = false; }, []);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   useEffect(() => {
     if (phase !== "building") return;
@@ -838,7 +842,10 @@ function ImportFlow({
   const [runId, setRunId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const aliveRef = useRef(true);
-  useEffect(() => () => { aliveRef.current = false; }, []);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   async function doValidate() {
     if (!file || pass.length < 12) return;

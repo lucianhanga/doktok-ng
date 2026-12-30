@@ -53,9 +53,11 @@ def test_transport_is_restic_end_to_end() -> None:
     # the compose files leg stages only when the virtiofs workaround is configured (#745) and
     # fails fast on a partial stage - never find -delete on an unguarded tree
     assert "set -e" in SYNC and '[ -n "${DOKTOK_FILES_STAGE_SRC:-}" ]' in SYNC
-    # compose mode stages the pg repo off the virtiofs bind mount before restic reads it (#745
-    # O_NOATIME/EIO workaround, same class as the files leg's staging)
-    assert "/tmp/pg-repo" in SYNC
+    # Linux compose mode NEVER copies the multi-GB pg repo into container /tmp (the 77 GB /tmp
+    # staging footgun); pg_src is backed up directly, Mac virtiofs staging is opt-in only.
+    assert "/tmp/pg-repo" not in SYNC
+    assert 'restic backup "$pg_src"' in SYNC
+    assert "DOKTOK_PG_STAGE_SRC" in SYNC
 
 
 def test_gfs_is_restic_forget_metadata_not_duplicate_bytes() -> None:

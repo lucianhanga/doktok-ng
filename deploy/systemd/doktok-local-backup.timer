@@ -1,0 +1,9 @@
+[Unit]
+Description=DokTok local restic backup every 4 hours (at :10, off daily Azure 03:30)
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:10:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

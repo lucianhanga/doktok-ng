@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 #
+# DEPRECATED (superseded by deploy/backup-local.sh + doktok-local-backup.timer for scheduled local
+# backups). Kept for manual/deploy safety snapshots and legacy PITR support; still tested by
+# test_backup_anomaly_guard.py.
+#
 # Orchestrate a full local-first backup (M12 #363): files_root (restic) + Postgres (pgBackRest) into
 # $DOKTOK_BACKUP_DIR. Called by deploy.yml before a deploy and by the systemd timers. Offsite sync to
 # Azure is a separate step (azure-sync.sh); the weekly logical safety-net is backup-pg-logical.sh.

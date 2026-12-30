@@ -1,47 +1,387 @@
-# Backup & recovery (local-first, Azure offsite)
+# Backup & recovery (DRP runbook)
 
-The running, low-RPO backup design for the hybrid deployment (M12). **Local-first:** every backup is
-staged into a local repository folder first, then a thin step ships it offsite to Azure Blob - so the
-whole engine works and is testable with no cloud account. See also
-[backup-restore-consistency.md](backup-restore-consistency.md) (the app-level guarantees) and the
-M12 epic (#366).
+## Active strategy: local 4h restic + daily Azure versioned objects/ + daily encrypted DB archive
 
-> **Visual guide:** open the [interactive animated backup & DRP guide](backup-architecture.html)
-> offline in a browser — self-contained HTML/SVG/JS with packet flow animations, a restic dedup
-> simulator, key-unlock demo, and a step-by-step disaster restore walkthrough. Key points are
-> summarized below in [Encryption, restic and off-box secrets](#encryption-restic-and-off-box-secrets-drp-essentials).
+> **Status (2026-12+):** this is the current production strategy. It replaces scheduled pgBackRest
+> backups (`doktok-backup-diff.timer`, `doktok-backup-full.timer`) and incremental restic-to-Azure
+> sync (`doktok-azure-sync.timer`). Sections under **Legacy reference** further down are kept only
+> for historical cutover context — do **not** re-enable retired timers.
 
-## Targets
+### Schedules and what runs
 
-| Data | RPO | Mechanism |
-|---|---|---|
-| Postgres | ~1 min | pgBackRest: continuous WAL archiving + base/diff backups (PITR) |
-| files_root | ~15 min | restic dedup snapshots (encrypted) |
-| Offsite (both) | ~1 h | `azure-sync.sh` incremental restic sync to Azure Blob (two repos, chunk dedup; ADR-0026) |
+| Timer | Schedule (`OnCalendar`) | Script | What it produces |
+|---|---|---|---|
+| `doktok-local-backup.timer` | `*-*-* 00,04,08,12,16,20:10:00` (every 4 h at :10) | `deploy/backup-local.sh` | Local restic snapshots: DB → `/backups/pg-restic` (container path = `<DOKTOK_BACKUP_DIR>/pg-restic`), files → `/backups/files` |
+| `doktok-azure-backup.timer` | `*-*-* 03:30:00` (`Persistent=true`) | `deploy/azure-daily-backup.sh` | Azure Blob `objects/<tenant>/docs.active/...` (plain files, versioned) and `db/pg-<TS>.pgdump.zst.enc` + `db/manifest-<TS>.json` |
 
-RTO ~2-4 h to a working stack (restore is bandwidth-bound from Azure; the offsite restic repos
-stay online in Hot - only the legacy pre-#827 tarballs ride a tiering lifecycle, and nothing a
-restore needs is in Archive).
+`OnCalendar` uses the **host local timezone** (on prod `cmp-02` configured to Europe/Berlin, so
+`03:30:00` is 03:30 CET/CEST — check with `timedatectl`). Local backups at `:10` never overlap the
+03:30 Azure run. Both scripts acquire the **shared backup lock** (`acquire_backup_lock` from
+`deploy/lib.sh`, `/run/doktok-backup.lock` or `$DOKTOK_BACKUP_DIR/status/.backup.lock`, `flock -n`)
+and **exit 0 cleanly** ("skipping this cycle") if another backup/restore holds it.
 
-## Architecture at a glance
+### 1. Local every-4-hour backups (`deploy/backup-local.sh`)
 
+- Runs restic inside the compose `backup-runner` container (`restic` is baked into that image;
+  host needs only `docker compose`, `python3` and bash). Secrets travel via env
+  (`-e RESTIC_PASSWORD` with host `RESTIC_PASSWORD` exported from `DOKTOK_RESTIC_PASSWORD`), never
+  in argv. Compose files/env follow existing `lib.sh` conventions (`DOKTOK_COMPOSE_FILES` default
+  `docker-compose.prod.yml`; `DOKTOK_COMPOSE_ENV_FILE` defaults to `.env` if present, else
+  `.env.production`).
+- **DB leg:** `docker compose ... exec -T db pg_dump -U doktok -d doktok --format=custom --compress=0`
+  piped straight on stdin to `restic -r /backups/pg-restic backup --stdin --stdin-filename pg-<stamp>.dump
+  --tag pg-dump --host doktok`. Uncompressed custom-format dump lets restic content-defined chunking
+  and compression deduplicate unchanged pages across runs. Repo auto-initialised if `cat config`
+  fails. `set -o pipefail` is active and pipeline exit status is checked explicitly (do not rely on
+  `set -e` inside functions called in `if` conditions): a failed `pg_dump` (even if restic exits 0 on
+  truncated stdin) or failed restic fails the leg, skips `forget`, sets `ok=false` and exits non-zero.
+  Broken-pipe failure of `pg_dump` when restic fails also fails the leg.
+- **DB retention** (only after successful backup, repo holds only `pg-dump` snapshots so no tag
+  filter needed): `restic forget --keep-last 12 --keep-daily 7 --keep-weekly 4 --prune`
+  (last 12 four-hourly snapshots ≈ 48 h, plus 7 daily and 4 weekly).
+- **Files leg:** lists non-empty `/data/files/<tenant>/docs.active` directories inside
+  `backup-runner` (the compose service mounts `doktok-files:/data/files:ro` and backups at `/backups`)
+  and snapshots them into the **existing local files restic repo `/backups/files`** with
+  `--tag files_root --host doktok --exclude=thumbnails` (plus `.DS_Store`/`Thumbs.db`).
+  Transient folders (`in.process`, `ingest`, `quarantine`, `duplicates`) are never snapshotted and
+  thumbnails are excluded. Retention after success: `restic forget --keep-last 12 --keep-daily 7
+  --keep-weekly 4 --prune`.
+- **DRP status compatibility (backend-only, no UI changes):** writes the existing sentinels in
+  `<DOKTOK_BACKUP_DIR>/status/` via `lib.sh`:
+  - `pg.json` through `update_pg_base_status` (`base_backup_ok`, `base_backup_at`, `base_backup_error_at`,
+    `backup_id`, `detail`) plus a locked patch setting `ok` and `last_run_at` so `_leg_status` reflects
+    the last 4h run; `pg_base.json` also written (`ok`, `last_run_at`, `base_backup_at`, `backup_id`).
+    Never reports `ok=true` on a failed leg.
+  - `files.json` (`ok`, `last_run_at`, `detail`, `size`, `file_count`, `backup_id`).
+  - Append-only hash-chained `history.jsonl` via `log_event` (`leg` = `pg` or `files`, allowed by
+    `_HISTORY_LEGS` in `settings.py`).
+  - `DrpConfig` RPO defaults (`contracts/doktok_contracts/schemas.py`) updated to 4 h files / 4 h pg /
+    24 h offsite so the backend DRP endpoint (`_leg_status` flags age > 3× RPO as stale) matches the
+    new cadence instead of showing 4-hourly legs "stale" after 45 min / 3 min.
+  - Legacy `doktok-pg-wal-freshness.timer` and `doktok-check-backup.timer` are retired at cutover:
+    the WAL timer rewrites `pg.json` from `pgbackrest info` and a 3 h base-age default, which would
+    clobber 4-hourly `pg_dump` status and mark it stale. (The db container's own pgBackRest WAL
+    `archive_command` is untouched and harmless to the new `pg.json`.)
+
+### 2. Daily Azure backup (`deploy/azure-daily-backup.sh`)
+
+Runs under the same backup lock. Never writes Azure restic repos (legacy restic sync to a versioned
+container is retired), never runs Azure `DELETE`, and never stages DB dumps or 77 GB copies in
+`/tmp` (or any local staging file). Both legs run independently; `offsite.json` records
+`ok=true` **only if both** legs succeed, otherwise `ok=false` with per-leg booleans
+(`files_sync_ok`, `db_archive_ok`) and a sanitized `detail`.
+
+#### 2a. Files object sync → prefix `objects/` (AzCopy)
+
+- `AZCOPY_BIN` (default `/opt/doktok/bin/azcopy`) must exist and be executable (or be on `PATH`);
+  missing binary fails the files leg with a clear message and honest `offsite.json`. Parent downloads
+  official Linux AzCopy to `/opt/doktok/bin/azcopy` on prod before starting.
+- Source root is the host mount path of `/data/files` resolved dynamically via
+  `docker inspect` on `docker compose ... ps -q backend` (never hardcoded volume name); non-root dev/
+  test can override with `DOKTOK_FILES_SOURCE`.
+- For every `<src_root>/<tenant>/docs.active` directory (non-empty):
+  ```
+  azcopy sync <docs_dir> https://doktokng.blob.core.windows.net/doktok-backups/objects/<tenant>/docs.active?<SAS> \
+      --recursive=true --delete-destination=false --overwrite=true \
+      --exclude-regex='(^|/)thumbnails(/|$)' --exclude-pattern='.DS_Store;Thumbs.db'
+  ```
+  - SAS URL format `<virtual-dir>?<SAS>` with container SAS (`sr=c`) follows `azcopy sync --help`.
+  - `--delete-destination=false` is mandatory: SAS has **no `d` (Delete)** permission and deleted
+    local documents must remain preserved in Azure (versioning also protects overwrites).
+  - `--overwrite=true` only overwrites conflicting files AzCopy already decided to upload — `sync`
+    compares source vs destination LMT/size and skips unchanged files, so unchanged files do not
+    create new versions.
+  - **Verified against real AzCopy 10.34.4:** `sync --help` flags confirmed (`--delete-destination`
+    true/false/prompt default false, `--overwrite` default true, `--recursive` default true,
+    `--exclude-pattern`, `--exclude-regex`, `--dry-run`). Tested `sync --dry-run` on a local tree with
+    `d1/thumbnails/t.jpg` against a local mock list endpoint: `--exclude-pattern 'thumbnails'` and
+    `'thumbnails/*;*/thumbnails/*'` still scheduled `d1/thumbnails/t.jpg`, whereas
+    **`--exclude-regex '(^|/)thumbnails(/|$)'` excluded it cleanly** while copying `original.pdf` and
+    `normalized/searchable.pdf`. (`--from-to LocalBlob` is only needed for non-Azure IP/HTTP test
+    endpoints; real `*.blob.core.windows.net` URLs are inferred automatically.)
+  - SAS is appended verbatim into a shell variable and never echoed; captured AzCopy error output
+    has `$DOKTOK_AZURE_SAS` and `sig=...` values redacted before logging. `set +x` at script start
+    prevents xtrace leaks.
+
+#### 2b. DB daily encrypted archive → prefix `db/` (`deploy/azure_blob_io.py` + `azure_db_manifest.py`)
+
+- Stream pipeline (zero local archive files):
+  ```
+  docker compose ... exec -T db pg_dump -U doktok -d doktok --format=custom --compress=0 \
+      | zstd -T0 -6 \
+      | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:ARCHIVE_PASS \
+      | python3 deploy/azure_blob_io.py upload-stream --account ... --container ... \
+            --blob db/pg-<TS>.pgdump.zst.enc --sas-env DOKTOK_AZURE_SAS
+  ```
+  - `ARCHIVE_PASS` exported from `DOKTOK_ARCHIVE_KEY` in subshell only → openssl `-pass env:ARCHIVE_PASS`
+    keeps passphrase out of `ps` argv (OpenSSL 3 on Debian supports `env:`). TS is
+    `YYYY-MM-DDTHHMMSSZ` UTC (lexicographically sortable and prefix-matches `YYYY-MM-DD`).
+  - `pipefail` + checked exit codes: failure in `pg_dump`, `zstd`, `openssl`, or the Python uploader
+    (including blocklist commit failure) fails the DB leg and skips manifest upload, so partial
+    uploads are never reported as `ok=true` and no manifest points at an incomplete dump.
+- `deploy/azure_blob_io.py` (stdlib only, Python 3.9+ compatible):
+  - Reads 8 MiB blocks (configurable `chunk_size`), base64 block IDs of equal byte length, `PUT
+    /{blob}?comp=block&blockid=<urlencoded>` (no `x-ms-blob-type` needed — verified 201). Retries 3×
+    with exponential backoff on HTTP 408/429/5xx and network errors; non-retryable 4xx fails fast.
+    Tracks streaming SHA-256 and byte count of ciphertext uploaded.
+  - Commits with `PUT /{blob}?comp=blocklist`, `Content-Type: application/xml`, `<BlockList><Latest>...`
+    and **NO `x-ms-blob-type` header** (verified live: sending it returns `400 InvalidHeaderValue` on
+    API version `2026-02-06`).
+  - **SAS URL rule:** own params encoded with `urllib.parse.urlencode`, then SAS appended verbatim
+    (`&` + `sas.lstrip("?")`) — never parse SAS into a dict and re-run `urlencode` (turns `%2B` into
+    `%252B` → `403 AuthenticationFailed`). Unit-tested with a local `http.server` asserting raw
+    `sig` unchanged.
+  - Small JSON manifest (`db/manifest-<TS>.json`) uses single `PUT /<blob>` with
+    `x-ms-blob-type: BlockBlob` and `Content-Type: application/json` (verified 201). Manifest
+    contents: `created_at`, `pg_archive_blob`, `pg_archive_bytes`, `pg_archive_sha256` (of uploaded
+    ciphertext), `cipher` (`aes-256-cbc pbkdf2-sha256 iter=200000 + zstd`), `git_commit` (short HEAD or
+    `"unknown"`), `migration_head` (`max(version)` from `schema_migrations`, best-effort), and
+    `table_counts` for `documents`, `tags`, `document_tags`, `chat_threads`, `chat_messages`,
+    `user_document_favorites`, `document_activity`, `users` — existence-filtered through one
+    `information_schema.tables` query so older schemas missing a table (e.g.
+    `user_document_favorites` before migration 0077) are handled cleanly, then one `UNION ALL`
+    count query over only existing tables.
+  - CLI secrets: `--sas-env DOKTOK_AZURE_SAS` reads SAS from env by variable name (SAS never in argv).
+  - Also provides `get_json`, `download_stream_to_file` (atomic temp sibling + `os.replace`, optional
+    SHA-256 check that deletes partial file on mismatch), `download_version` (`versionid` param via
+    our own urlencoded params), and namespace-agnostic `list_blobs` with `NextMarker` pagination.
+  - Restore/decrypt counterpart in `restore-backup.py`: `openssl enc -d -aes-256-cbc -pbkdf2 -iter
+    200000 -pass env:ARCHIVE_PASS` | `zstd -dc` | `pg_restore --no-owner --no-privileges`.
+
+### Azure versioning, SAS permissions, and retention rules
+
+- Storage account `doktokng` has **Blob Versioning enabled account-wide**, public access disabled.
+  Because versioning is account-wide, **never run old restic syncs to Azure** (`azure-sync.sh`,
+  `azure-sync-tarball.sh`, or legacy restic `make drp-selftest` offsite repos): their lock/pack
+  rewrites create versions and old prune SAS cannot delete versions.
+- Prefix layout in container `doktok-backups`:
+  - `objects/` → new plain PDF/file blobs (`objects/<tenant>/docs.active/...`), individually
+    downloadable from Azure Portal without decryption. Azure encrypts at rest server-side.
+  - `db/` → new daily encrypted DB archives + manifests, unique timestamped filenames (never
+    overwritten → Put Block List creates no extra versions).
+  - Legacy `pg/`, `files/`, `healthcheck/` (old restic repos / checks) — retired and purged by
+    lifecycle below; keep distinct from `db/` and `objects/`.
+- Sync SAS `DOKTOK_AZURE_SAS` permissions **`rcwl`** are **sufficient for all new jobs and restores**:
+  `r` read/download, `c` create, `w` write (Put Blob / Put Block / Put Block List / Put Block List
+  overwrite), `l` list. **No `d` Delete and no `a` Add** needed. `DOKTOK_AZURE_SAS_PRUNE` (`rcwdl`, no
+  `x` version-delete) is **never read** by new scripts — it cannot delete versions anyway (plain
+  DELETE = 202, DELETE by `versionid` = 403 `OperationNotAllowedOnAutomaticSnapshot`), which is why
+  **all Azure cleanup is server-side Lifecycle Management**.
+- Keep `objects/` versions in **Hot tier**:
+  - Do **not** add lifecycle `tierToCool` / `tierToArchive` rules on `objects/` (explicit tiering
+    charges full object length and loses cross-version block sharing; un-tiered billing counts
+    unique blocks once across versions).
+  - Do **not** add any version-delete rule on `objects/` (version age uses original creation date,
+    and accidental short version expiry destroys point-in-time rollback). Unchanged files are not
+    re-uploaded by `azcopy sync`, so unchanged files don't accumulate versions.
+- `db/` blobs use unique names so they are never overwritten and don't create versions; `baseBlob`
+  30-day delete keeps `db/` bounded.
+
+#### Exact lifecycle policy to apply on container `doktok-backups`
+
+Saved in repo as [`deploy/azure-lifecycle-policy.json`](../../deploy/azure-lifecycle-policy.json):
+
+```json
+{
+  "rules": [
+    {
+      "enabled": true,
+      "name": "db-daily-archives-30d",
+      "type": "Lifecycle",
+      "definition": {
+        "actions": {
+          "baseBlob": {
+            "delete": {
+              "daysAfterModificationGreaterThan": 30
+            }
+          }
+        },
+        "filters": {
+          "blobTypes": ["blockBlob"],
+          "prefixMatch": ["db/"]
+        }
+      }
+    },
+    {
+      "enabled": true,
+      "name": "purge-legacy-restic-and-healthcheck",
+      "type": "Lifecycle",
+      "definition": {
+        "actions": {
+          "baseBlob": {
+            "delete": {
+              "daysAfterModificationGreaterThan": 1
+            }
+          },
+          "snapshot": {
+            "delete": {
+              "daysAfterCreationGreaterThan": 1
+            }
+          },
+          "version": {
+            "delete": {
+              "daysAfterCreationGreaterThan": 1
+            }
+          }
+        },
+        "filters": {
+          "blobTypes": ["blockBlob"],
+          "prefixMatch": ["pg/", "files/", "healthcheck/"]
+        }
+      }
+    }
+  ]
+}
 ```
-ingest/worker ──> live system (db + files_root)
-        │  every 15 min (*/15 dev cron / host-mode files timer); hourly compose diff timer + weekly full
-        ▼
-local repo (./backups): restic files repo (AES-256) + pgBackRest repo (aes-256-cbc, WAL ~60s)
-        │  anomaly guard refuses to back up a destroyed DB (#747)
-        │  sentinels + append-only history feed the DRP panel; WAL freshness stamped every minute
-        ▼  hourly
-Azure Blob: two restic repos, azure:<container>:/files + :/pg (chunk-deduped; ADR-0026)
-        │   retention = restic forget/prune (7d/4w/12m/1y) over shared chunks
-        │   30d blob soft-delete + two-SAS split (sync SAS rwcl no-delete; prune SAS host-only);
-        │   audit enforces a minimum offsite snapshot count
-        ▼
-restore paths: restore.sh (local, PITR) | azure-fetch.sh -> restore.sh (offsite)
-             | rebuild-registry (files ahead of DB) | portable export/import (no containers)
-drills: no-risk verified drill (prod+dev, weekly + on-demand) + destructive dev loop (#755)
+
+- `db-daily-archives-30d`: deletes base blobs in `db/` 30 days after last modification.
+- `purge-legacy-restic-and-healthcheck`: deletes base blobs (1 day after modification), snapshots
+  (1 day after creation), **and versions** (1 day after creation) under legacy prefixes `pg/`,
+  `files/`, `healthcheck/`. Azure Lifecycle Management executes server-side with the storage
+  service's authority, so it purges the ~86 GiB of legacy versioned restic blobs **without needing
+  SAS `d` or `x` permissions**. Minimum lifecycle age Azure accepts is `1` day; Azure runs lifecycle
+  once every 24 hours, so allow ~24–48 h after applying for full reclamation, then check container
+  size / blob count in Portal. (`prefixMatch` uses `pg/` — distinct from new `db/` — and never
+  matches `objects/`.)
+- **Important:** applying a management policy replaces the policy on the storage account. Check any
+  existing rules first (`az storage account management-policy show --account-name doktokng
+  --resource-group <RG>`); if other rules must be kept, merge `rules` arrays. Apply via:
+  ```
+  az storage account management-policy create --account-name doktokng \
+      --resource-group <RG> --policy @deploy/azure-lifecycle-policy.json
+  ```
+  or Azure Portal → storage account `doktokng` → Lifecycle management → Code view (`{"rules": [...]}`).
+  Apply the legacy purge **after** cutover verification passes (see below).
+
+### Secrets and `/etc/doktok/backup.env`
+
+Root-owned `0600` file read by both systemd services (`EnvironmentFile=/etc/doktok/backup.env`):
+
+```dotenv
+DOKTOK_RESTIC_PASSWORD=...        # unlocks local restic repos pg-restic and files
+DOKTOK_AZURE_ACCOUNT=doktokng
+DOKTOK_AZURE_CONTAINER=doktok-backups
+DOKTOK_AZURE_SAS=...              # rcwl sync SAS (no Delete, no version-delete)
+DOKTOK_ARCHIVE_KEY=...            # long random passphrase for AES-256-CBC DB archive encryption
+# Optional overrides:
+# DOKTOK_BACKUP_DIR=/opt/doktok/backups
+# DOKTOK_COMPOSE_ENV_FILE=.env
+# AZCOPY_BIN=/opt/doktok/bin/azcopy
 ```
+
+Keep **offline copies of `DOKTOK_ARCHIVE_KEY` and `DOKTOK_RESTIC_PASSWORD`** (plus account/SAS
+recovery details) off the box — an encrypted `db/` archive or restic repo cannot be decrypted
+without its key. Note the legacy Settings → DRP panel boolean `encryption_keys_configured` also
+checks `pgbackrest_cipher_pass` presence (`settings.py`); existing env secret values are unchanged.
+
+### Restore commands (`deploy/restore-backup.py`)
+
+All restore modes refuse production by default:
+
+- `local-pg` requires explicit `--pg-container` AND matching `--confirm-restore-to <pg-container>`;
+  `doktok-prod-db` additionally requires `--allow-prod-container` (never pass it for verification).
+  Pipes `restic dump <snapshot> <dump-file>` into `docker exec -i <container> pg_restore -U ... -d ...`
+  and checks **both** process exit codes (never silently ignores broken pipes on either side).
+  Also lists snapshots (`--list`), `--dry-run`, restores into target DB after ensuring `vector`,
+  `pg_trgm`, `unaccent` extensions exist.
+- `local-files` restores a snapshot from `/backups/files` into an explicit `--target-dir` (refuses
+  `/` and cwd), recreating the snapshot's recorded path tree under that target dir.
+- `azure` mode:
+  - With neither `--pg-container` nor `--files-dest`: read-only inspection, prints latest (or
+    `--date YYYY-MM-DD`) manifest JSON without downloading or restoring anything.
+  - With `--pg-container` + `--confirm-restore-to`: finds matching `db/manifest-<TS>.json` via
+    `list_blobs("db/manifest-")` sorted descending, downloads `pg_archive_blob` to a scratch path
+    (auto-created `mktemp` dir or `--scratch-dir`) with streaming SHA-256 verification **and** byte
+    size check, decrypts + zstd-decompresses in a stream into `pg_restore --no-owner
+    --no-privileges` against `--pg-container`, and deletes scratch archive in `finally` even on
+    failure.
+  - With `--files-dest <scratch_dir>`: runs host `azcopy copy` from `.../objects/?<SAS>` (or
+    `objects/<tenant>/docs.active` with `--tenant`) into the target dir with `--recursive=true
+    --overwrite=true`. Errors are SAS-sanitized.
+- Single-file previous-version rollback (`objects/` versioned blobs): list versions in Portal or
+  Azure tooling to get `versionid`, then download that exact version without SAS on argv:
+  ```
+  python3 deploy/azure_blob_io.py download --blob objects/<tenant>/docs.active/<path> \
+      --version-id '<versionid>' --dest /tmp/restored-file.pdf --sas-env DOKTOK_AZURE_SAS
+  ```
+  (Uses `versionid` as our own urlencoded parameter with SAS appended verbatim.) Move the verified
+  file into place manually after checking its contents.
+
+### Cutover runbook on prod (parent executes; do NOT run from CI/Mac)
+
+1. **Prepare AzCopy binary** (official Linux x86_64 build matching host arch) at
+   `/opt/doktok/bin/azcopy` and `chmod 0755`. Verify `/opt/doktok/bin/azcopy --version` and
+   `openssl version` (OpenSSL 3) and `zstd --version`.
+2. **Add `DOKTOK_ARCHIVE_KEY`** (and confirm `DOKTOK_AZURE_SAS` is the `rcwl` SAS, `DOKTOK_AZURE_ACCOUNT`
+   `doktokng`, `DOKTOK_AZURE_CONTAINER` `doktok-backups`, `DOKTOK_RESTIC_PASSWORD` set) to
+   `/etc/doktok/backup.env`; store `DOKTOK_ARCHIVE_KEY` offline. Set
+   `DOKTOK_COMPOSE_ENV_FILE=/opt/doktok/.env` if not default (scripts auto-pick `.env`).
+3. **Retire legacy timers BEFORE enabling new ones** (shared lock is the second line of defense):
+   ```
+   sudo systemctl disable --now doktok-azure-sync.timer doktok-backup-diff.timer doktok-backup-full.timer \
+       doktok-pg-wal-freshness.timer doktok-check-backup.timer
+   sudo systemctl stop doktok-azure-sync.service doktok-backup-diff.service doktok-backup-full.service || true
+   ```
+   (`deploy/install-systemd.sh` does this automatically, installs the new units, enables the new
+   timers plus the retained weekly logical safety-net `doktok-backup-pg-logical.timer` and drill /
+   portable-restore on-demand path units.) Do not remove old unit files from repo — legacy tests and
+   manual rollback reference them; the README marks them retired.
+4. **Deploy new checkout + rebuild `backup-runner` image if needed** so restic is present (scripts run
+   `restic` binary directly via `compose run backup-runner restic`, so image's baked scripts aren't
+   used; `restic` must be installed in image — `deploy/docker/backup-runner.Dockerfile` installs it).
+5. **First runs manually and inspect sentinels** (systemd loads `EnvironmentFile=` automatically;
+   for manual runs under `sudo` source `/etc/doktok/backup.env` inside a root shell first):
+   ```
+   sudo bash -c 'set -a; source /etc/doktok/backup.env; set +a; exec /opt/doktok/deploy/backup-local.sh'
+   sudo bash -c 'set -a; source /etc/doktok/backup.env; set +a; exec /opt/doktok/deploy/azure-daily-backup.sh'
+   cat <DOKTOK_BACKUP_DIR>/status/pg.json <DOKTOK_BACKUP_DIR>/status/files.json <DOKTOK_BACKUP_DIR>/status/offsite.json
+   ```
+   Expect all `ok:true`, Azure `objects/<tenant>/docs.active/...` populated, `db/pg-...enc` + manifest
+   uploaded. Check `docker logs` / `journalctl -u doktok-local-backup.service`.
+6. **Isolated end-to-end verification before deleting anything old** (`deploy/verify-backup-restore.sh`):
+   ```
+   sudo bash -c 'set -a; source /etc/doktok/backup.env; set +a; exec /opt/doktok/deploy/verify-backup-restore.sh --with-files --strict-counts'
+   ```
+   - Creates ONE scratch Postgres container `doktok-verify-pg-<epoch>-<pid>` from the exact prod DB
+     image (`docker inspect doktok-prod-db` image, fallback `pgvector/pgvector:pg17`) with random
+     temp password and **no host port published**, databases `test_local` and `test_azure`, and
+     extensions `vector`, `pg_trgm`, `unaccent`.
+   - Restores fresh local restic dump into `test_local` and fresh Azure `db/` archive into
+     `test_azure` via `restore-backup.py` (explicit `--confirm-restore-to <scratch-name>`).
+   - Verifies `pg_isready`, extensions present, and compares table row counts across live DB
+     (`compose exec -T db psql` read-only `SELECT count(*)`), `test_local`, `test_azure`, and manifest
+     `table_counts` (Azure counts must match manifest within 2% or exact with `--strict-counts`;
+     non-empty live `documents` must not restore as 0).
+   - With `--with-files`: downloads `objects/` via azcopy into a scratch host dir and verifies exact
+     file count and byte total against `list_blobs("objects/")` inventory, plus SHA-256 of every
+     restored file against its live source counterpart (`--sample-hashes N` to sample N files).
+   - Trap ALWAYS (`EXIT`/`INT`/`TERM`) runs `docker rm -f` on the scratch container (name strictly
+     checked `doktok-verify-pg-*`) and removes the `mktemp` scratch dir. It **never** stops, removes,
+     or restores into `doktok-prod-db`, live `doktok` DB, or `doktok-files` volume.
+7. **Apply the Azure Lifecycle policy** above once verification passes to purge legacy `pg/`,
+   `files/`, `healthcheck/` blobs + versions server-side (~86 GiB; allow 24–48 h). Keep `doktok-backup-pg-logical.timer`
+   (weekly portable logical dump safety net) if desired; it is independent of pgBackRest WAL timers.
+8. **Old local backups / pgBackRest repo cleanup:** local `<DOKTOK_BACKUP_DIR>/pg` (pgBackRest repo)
+   and legacy Azure restic prefixes can be left to age out or be removed manually by the operator
+   *after* several good days of the new backups. Never delete `doktok-files` live data.
+
+### Thumbnails note
+
+Thumbnails (~0.40 GiB of the ~11.43 GiB volume; `docs.active` ~11.03 GiB) are cheap to regenerate and
+are excluded from both local restic snapshots (`--exclude=thumbnails`) and Azure `objects/` sync
+(`--exclude-regex '(^|/)thumbnails(/|$)'`). After a restore, regenerate missing thumbnails by
+re-running the `thumbnail` feature processor (feature re-run / reprocess API or normal document
+reprocessing from the backend). Original PDFs and normalized/searchable PDFs **are** backed up in
+both `objects/` and local files restic snapshots.
+
+---
+
+## Legacy reference (pgBackRest + Azure restic pipeline — superseded, retained for cutover only)
+
+Do not schedule or re-enable `doktok-azure-sync.timer`, `doktok-backup-diff.timer`,
+`doktok-backup-full.timer`, `doktok-pg-wal-freshness.timer`, or `doktok-check-backup.timer` on a
+versioned Azure account with the new strategy. `deploy/backup.sh` remains available only for
+explicit manual/deploy safety invocations.
 
 ## Layout
 

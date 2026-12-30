@@ -21,13 +21,30 @@ env_file="/etc/doktok/backup.env"
     exit 1
 }
 
-units=(
+# Retire legacy timers that conflict with Azure Blob Versioning or stamp pgBackRest WAL state into
+# pg.json (which local 4-hourly pg_dump restic snapshots no longer use).
+legacy_units=(
+    doktok-azure-sync.service doktok-azure-sync.timer
     doktok-backup-diff.service doktok-backup-diff.timer
     doktok-backup-full.service doktok-backup-full.timer
-    doktok-backup-pg-logical.service doktok-backup-pg-logical.timer
-    doktok-check-backup.service doktok-check-backup.timer
     doktok-pg-wal-freshness.service doktok-pg-wal-freshness.timer
-    doktok-azure-sync.service doktok-azure-sync.timer
+    doktok-check-backup.service doktok-check-backup.timer
+)
+for u in "${legacy_units[@]}"; do
+    case "$u" in
+        *.timer)
+            systemctl disable --now "$u" 2>/dev/null || true
+            ;;
+        *)
+            systemctl stop "$u" 2>/dev/null || true
+            ;;
+    esac
+done
+
+units=(
+    doktok-local-backup.service doktok-local-backup.timer
+    doktok-azure-backup.service doktok-azure-backup.timer
+    doktok-backup-pg-logical.service doktok-backup-pg-logical.timer
     doktok-restore-drill.service doktok-restore-drill.timer
     doktok-restore-drill-ondemand.service doktok-restore-drill-ondemand.path
     doktok-restore-import-ondemand.service doktok-restore-import-ondemand.path
@@ -41,9 +58,8 @@ systemctl daemon-reload
 # Timers + the on-demand .path get enabled --now; the drill/ondemand .service units are triggered by
 # their timer/path, so they are installed but not enabled directly.
 for t in \
-    doktok-backup-diff.timer doktok-backup-full.timer doktok-pg-wal-freshness.timer \
-    doktok-backup-pg-logical.timer doktok-check-backup.timer \
-    doktok-azure-sync.timer \
+    doktok-local-backup.timer doktok-azure-backup.timer \
+    doktok-backup-pg-logical.timer \
     doktok-restore-drill.timer doktok-restore-drill-ondemand.path \
     doktok-restore-import-ondemand.path; do
     systemctl enable --now "$t"

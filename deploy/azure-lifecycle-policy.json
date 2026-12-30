@@ -1,0 +1,50 @@
+{
+  "rules": [
+    {
+      "enabled": true,
+      "name": "db-daily-archives-30d",
+      "type": "Lifecycle",
+      "definition": {
+        "actions": {
+          "baseBlob": {
+            "delete": {
+              "daysAfterModificationGreaterThan": 30
+            }
+          }
+        },
+        "filters": {
+          "blobTypes": ["blockBlob"],
+          "prefixMatch": ["db/"]
+        }
+      }
+    },
+    {
+      "enabled": true,
+      "name": "purge-legacy-restic-and-healthcheck",
+      "type": "Lifecycle",
+      "definition": {
+        "actions": {
+          "baseBlob": {
+            "delete": {
+              "daysAfterModificationGreaterThan": 1
+            }
+          },
+          "snapshot": {
+            "delete": {
+              "daysAfterCreationGreaterThan": 1
+            }
+          },
+          "version": {
+            "delete": {
+              "daysAfterCreationGreaterThan": 1
+            }
+          }
+        },
+        "filters": {
+          "blobTypes": ["blockBlob"],
+          "prefixMatch": ["pg/", "files/", "healthcheck/"]
+        }
+      }
+    }
+  ]
+}

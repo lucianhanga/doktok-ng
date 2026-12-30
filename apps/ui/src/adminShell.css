@@ -1,0 +1,116 @@
+.app-admin-mount {
+  width: 100%;
+  min-width: 0;
+  color: var(--text);
+}
+
+.app-admin-mount .adm-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.app-admin-mount .adm-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.app-admin-mount .adm-pill svg {
+  flex: 0 0 auto;
+}
+
+.app-admin-mount .adm-pill:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.app-admin-mount .adm-pill.active {
+  background: var(--selected-fill);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.app-admin-mount .adm-body {
+  min-width: 0;
+  padding: 12px 12px 16px;
+}
+
+.app-admin-mount .adm-drp-host {
+  width: 100%;
+  min-width: 0;
+}
+
+.app-admin-mount .adm-drp-host .drp-panel {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+
+.app-admin-mount .adm-drp-host .drp-mode-toggle,
+.app-admin-mount .adm-drp-host [data-drp-mode-toggle] {
+  display: none !important;
+}
+
+.app-main:has(> .app-inner > .app-content > .app-admin-mount) {
+  padding-bottom: 0;
+}
+
+@media (max-width: 640px) {
+  .app-shell:has(.app-admin-mount .msp-savebar) .action-toast {
+    bottom: 146px;
+  }
+
+  .app-main:has(> .app-inner > .app-content > .app-admin-mount) > .app-inner {
+    width: 100%;
+    max-width: none;
+    margin-left: 0;
+    margin-right: 0;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .app-admin-mount .adm-subnav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+    width: 100%;
+    padding: 8px 12px;
+    box-sizing: border-box;
+  }
+
+  .app-admin-mount .adm-pill {
+    min-width: 0;
+    min-height: 34px;
+    gap: 4px;
+    padding: 6px 4px;
+    font-size: 11.5px;
+    overflow: hidden;
+  }
+
+  .app-admin-mount .adm-pill span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .app-admin-mount .adm-body {
+    padding: 10px 12px 14px;
+  }
+}

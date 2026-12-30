@@ -2,9 +2,9 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { AdminPanel } from "./AdminPanel";
+import { AdminUsersPanel } from "./AdminUsersPanel";
+import { _resetBackLayersForTests } from "./backLayers";
 import { ChangePasswordModal } from "./ChangePasswordModal";
-import { SettingsPanel } from "./SettingsPanel";
 import { clearSession, currentToken, setSession } from "./session";
 
 const CTX = {
@@ -47,6 +47,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  _resetBackLayersForTests();
   clearSession();
   vi.unstubAllGlobals();
 });
@@ -67,7 +68,16 @@ function stubAdmin(onCall?: (url: string, method: string, body: unknown) => Resp
   return fn;
 }
 
-test("AdminPanel shows last_active info and runs Revoke sessions confirm flow (default tokens untouched)", async () => {
+async function openMemberSheet(emailRe: RegExp) {
+  if (screen.queryByRole("dialog")) {
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+  await userEvent.click(await screen.findByRole("button", { name: emailRe }));
+  return screen.findByRole("dialog", { name: emailRe });
+}
+
+test("AdminUsersPanel shows last_active info and runs Revoke sessions confirm flow (default tokens untouched)", async () => {
   const revokeCalls: unknown[] = [];
   const fetchMock = stubAdmin((url, method, body) => {
     if (method === "POST" && url.includes("/revoke-sessions")) {
@@ -80,14 +90,13 @@ test("AdminPanel shows last_active info and runs Revoke sessions confirm flow (d
     return undefined;
   });
 
-  render(<AdminPanel />);
-  const aliceRow = await screen.findByRole("row", { name: /alice@a\.test/ });
-  expect(within(aliceRow).getByText(/Last active:/)).toBeInTheDocument();
-  expect(within(aliceRow).queryByText(/Last active: never/)).toBeNull();
-  const bobRow = screen.getByRole("row", { name: /bob@a\.test/ });
-  expect(within(bobRow).getByText(/Last active: never/)).toBeInTheDocument();
+  render(<AdminUsersPanel />);
+  const bobSheet = await openMemberSheet(/bob@a\.test/);
+  expect(within(bobSheet).getByText("Last active").nextElementSibling?.textContent).toBe("never");
+  const aliceSheet = await openMemberSheet(/alice@a\.test/);
+  expect(within(aliceSheet).getByText("Last active").nextElementSibling?.textContent).not.toBe("never");
 
-  await userEvent.click(within(aliceRow).getByRole("button", { name: "Revoke sessions" }));
+  await userEvent.click(within(aliceSheet).getByRole("button", { name: "Revoke sessions" }));
   const dialog = await screen.findByRole("dialog", { name: /Revoke sessions for alice@a\.test/ });
   expect(within(dialog).getByText(/logged out immediately/i)).toBeInTheDocument();
   const checkbox = within(dialog).getByLabelText("Also revoke user's API tokens");
@@ -116,14 +125,16 @@ test("AdminPanel Revoke sessions cancel sends nothing and checkbox opt-in revoke
     return undefined;
   });
 
-  render(<AdminPanel />);
-  const aliceRow = await screen.findByRole("row", { name: /alice@a\.test/ });
-  await userEvent.click(within(aliceRow).getByRole("button", { name: "Revoke sessions" }));
-  await screen.findByRole("dialog");
+  render(<AdminUsersPanel />);
+  let aliceSheet = await openMemberSheet(/alice@a\.test/);
+  await userEvent.click(within(aliceSheet).getByRole("button", { name: "Revoke sessions" }));
+  await screen.findByRole("dialog", { name: /Revoke sessions for alice@a\.test/ });
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(bodies).toEqual([]);
 
-  await userEvent.click(within(aliceRow).getByRole("button", { name: "Revoke sessions" }));
+  aliceSheet = await openMemberSheet(/alice@a\.test/);
+  await userEvent.click(within(aliceSheet).getByRole("button", { name: "Revoke sessions" }));
   const dialog2 = await screen.findByRole("dialog");
   await userEvent.click(within(dialog2).getByLabelText("Also revoke user's API tokens"));
   await userEvent.click(within(dialog2).getByRole("button", { name: "Revoke sessions" }));
@@ -193,20 +204,10 @@ test("ChangePasswordModal validates length/match locally, shows inline wrong-pas
   expect(within(dialog).getByLabelText("Confirm new password")).toHaveValue("");
 });
 
-test("Change password trigger is reachable from AdminPanel header and SettingsPanel for non-admin errors", async () => {
+test("Change password trigger is reachable from AdminUsersPanel header", async () => {
   stubAdmin();
-  render(<AdminPanel />);
-  await screen.findByRole("row", { name: /alice@a\.test/ });
+  render(<AdminUsersPanel />);
+  await screen.findByRole("heading", { name: "Tenant A" });
   await userEvent.click(screen.getByRole("button", { name: "Change password" }));
   expect(await screen.findByRole("dialog", { name: "Change password" })).toBeInTheDocument();
-
-  // SettingsPanel for a viewer: settings endpoints return 403, yet Change password is reachable.
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(JSON.stringify({ detail: "administrator role required" }), { status: 403 })),
-  );
-  render(<SettingsPanel />);
-  const triggers = screen.getAllByRole("button", { name: "Change password" });
-  await userEvent.click(triggers[triggers.length - 1]);
-  expect(await screen.findAllByRole("dialog", { name: "Change password" })).not.toHaveLength(0);
 });

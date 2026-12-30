@@ -1,7 +1,7 @@
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { ActivityPanel } from "./ActivityPanel";
-import { AdminPanel } from "./AdminPanel";
+import { AdminShell } from "./AdminShell";
 import { ChatPanel } from "./ChatPanel";
 import { ConversationalSearchPanel } from "./ConversationalSearchPanel";
 import { DocumentDetail } from "./DocumentDetail";
@@ -20,7 +20,6 @@ import { OverviewPanel } from "./OverviewPanel";
 import { QuickSearchPalette } from "./QuickSearchPalette";
 import { useQuickSearchShortcut } from "./useQuickSearchShortcut";
 import { useBackLayer } from "./backLayers";
-import { SettingsPanel } from "./SettingsPanel";
 import { StatusBar } from "./StatusBar";
 import { ModeToggle } from "./ModeToggle";
 import { ThemeToggle } from "./ThemeToggle";
@@ -66,7 +65,7 @@ function BackendDot() {
   );
 }
 
-type View = "overview" | "documents" | "chat" | "graph" | "memory" | "tags" | "insights" | "activity" | "settings" | "admin" | "favorites" | "history" | "search";
+type View = "overview" | "documents" | "chat" | "graph" | "memory" | "tags" | "insights" | "activity" | "admin" | "favorites" | "history" | "search";
 
 const TABS: { id: View; label: string }[] = [
   { id: "overview", label: "Overview" },
@@ -77,7 +76,6 @@ const TABS: { id: View; label: string }[] = [
   { id: "tags", label: "Tags" },
   { id: "insights", label: "Insights" },
   { id: "activity", label: "Activity" },
-  { id: "settings", label: "Settings" },
   { id: "admin", label: "Admin" },
 ];
 
@@ -90,6 +88,7 @@ const TAB_IDS = new Set<string>([...TABS.map((t) => t.id), "favorites", "history
 function viewFromHash(): View {
   const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0] ?? "";
   const first = raw.split("/")[0] ?? "";
+  if (first === "settings") return "admin";
   return TAB_IDS.has(first) ? (first as View) : "overview";
 }
 
@@ -100,6 +99,7 @@ const LEGACY_HASH_REDIRECTS: Record<string, string> = {
   "#/insights/duplicates": "#/graph/duplicates",
   "#/insights/family": "#/graph/family",
   "#/insights/memory": "#/memory",
+  "#/settings": "#/admin/model-stack",
 };
 
 function normalizeLegacyHash(): void {
@@ -420,10 +420,7 @@ export default function App() {
             {view === "activity" && (
               <ActivityPanel onOpenDocument={setOpenDoc} focusId={activityFocusId} />
             )}
-            {view === "settings" && (
-              <SettingsPanel mode={uiMode} onChangeUiMode={changeUiMode} />
-            )}
-            {view === "admin" && <AdminPanel />}
+            {view === "admin" && <AdminShell />}
           </div>
         </div>
       </main>

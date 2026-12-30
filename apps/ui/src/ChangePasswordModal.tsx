@@ -4,7 +4,7 @@ import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, changeOwnPassword } from "./a
 import "./accountApi.css";
 import { currentUser, setSession } from "./session";
 
-/** Self-service "Change password" modal (#1204), reachable from Settings and Admin panels without
+/** Self-service "Change password" modal (#1204), reachable from Admin Users (and legacy AdminPanel) without
  * route changes. Wrong current password shows an inline error (backend returns 400, never 401);
  * success swaps the session token to the freshly-minted JWT, keeps the user signed in, and clears
  * the password fields. */

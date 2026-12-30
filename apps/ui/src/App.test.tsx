@@ -23,7 +23,7 @@ const HEALTH: HealthStatus = {
 function mockRoutes() {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/resolution/status")) {
         return new Response(JSON.stringify({
@@ -53,6 +53,43 @@ function mockRoutes() {
       if (url.includes("/api/v1/chat/memories")) {
         return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
       }
+      const purpose = { provider: "ollama", model: "qwen3.6:27b", num_ctx: 8192, reasoning: "off" };
+      if (url.endsWith("/settings/ai/catalog")) {
+        return new Response(JSON.stringify({
+          pipeline: [], rag: [], ner: [], keg: [], quick: [], rerank: [], reasoning_levels: ["off"],
+        }), { status: 200 });
+      }
+      if (url.endsWith("/settings/ai/test-openai") || url.endsWith("/settings/ai/test-ollama")) {
+        return new Response(JSON.stringify({ ok: true, detail: "ok", model_present: true }), { status: 200 });
+      }
+      if (url.endsWith("/settings/ai") && (init?.method ?? "GET") === "GET") {
+        return new Response(JSON.stringify({
+          pipeline: purpose, rag: purpose, quick: purpose, ner: purpose, keg: purpose, rerank: purpose,
+          embedding: { ollama_base_url: null }, embedding_model: "qwen3-embedding:0.6b",
+        }), { status: 200 });
+      }
+      if (url.endsWith("/settings/ocr/recommendation")) {
+        return new Response(JSON.stringify({ engine: "rapidocr", concurrency: 2, reason: "CPU" }), { status: 200 });
+      }
+      if (url.endsWith("/settings/ocr")) {
+        return new Response(JSON.stringify({ ocr_concurrency: 2 }), { status: 200 });
+      }
+      if (url.includes("/settings/drp/history")) {
+        return new Response(JSON.stringify({ source_available: true, integrity_ok: true, truncated: false, total_returned: 0, events: [] }), { status: 200 });
+      }
+      if (url.includes("/settings/drp/restore-points")) {
+        return new Response(JSON.stringify({ source_available: true, local: [], azure: [] }), { status: 200 });
+      }
+      if (url.endsWith("/settings/drp")) {
+        return new Response(JSON.stringify({
+          read_only: true,
+          status: {
+            files: { state: "ok" }, pg: { state: "ok" }, offsite: { state: "ok" }, drill: { state: "unknown" },
+            status_source_available: true, maintenance: false,
+          },
+          config: { rpo_files_seconds: 14400, rpo_pg_seconds: 14400, rpo_offsite_seconds: 86400, rto_seconds: 14400 },
+        }), { status: 200 });
+      }
       // jobs / audit / search / entities
       return new Response(JSON.stringify([]), { status: 200 });
     }),
@@ -81,12 +118,32 @@ test("main-menu sections are real links so the browser can open them in a new ta
     ["Insights", "#/insights"],
     ["Chat", "#/chat"],
     ["Activity", "#/activity"],
-    ["Settings", "#/settings"],
+    ["Admin", "#/admin"],
   ] as const) {
     const link = screen.getByRole("tab", { name });
     expect(link.tagName).toBe("A");
     expect(link).toHaveAttribute("href", hash);
   }
+  expect(screen.queryByRole("tab", { name: "Settings" })).toBeNull();
+});
+
+test("legacy #/settings redirects to Admin Model Stack", async () => {
+  mockRoutes();
+  window.location.hash = "#/settings";
+  render(<App />);
+  await waitFor(() => expect(window.location.hash).toBe("#/admin/model-stack"));
+  expect(await screen.findByText("System, keys & policy")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: /Model Stack/ })).toHaveAttribute("aria-current", "page");
+});
+
+test("legacy #/settings redirects to Model Stack when AdminShell is already mounted", async () => {
+  mockRoutes();
+  window.location.hash = "#/admin/drp";
+  render(<App />);
+  await screen.findByTestId("drp-panel");
+  window.location.hash = "#/settings";
+  await waitFor(() => expect(window.location.hash).toBe("#/admin/model-stack"));
+  expect(await screen.findByText("System, keys & policy")).toBeInTheDocument();
 });
 
 test("opens directly on the section named in the URL hash (a fresh tab)", async () => {
@@ -428,7 +485,7 @@ test("phone shell renders slim header + bottom tab bar instead of tablist and na
   fireEvent.click(screen.getByRole("button", { name: "Close sections menu" }));
   await waitFor(() => expect(document.querySelector("dialog.mobile-more-sheet")).toBeNull());
 
-  // Reopen and navigate to Insights via the sheet link (SettingsPanel needs full AI settings mock).
+  // Reopen and navigate to Insights via the sheet link.
   fireEvent.click(screen.getByRole("button", { name: "More sections" }));
   fireEvent.click(document.querySelector('.mobile-more-sheet a[href="#/insights"]') as HTMLElement);
   await waitFor(() => expect(window.location.hash).toContain("insights"));

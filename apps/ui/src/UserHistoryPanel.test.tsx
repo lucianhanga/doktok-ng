@@ -2,11 +2,13 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { AdminPanel } from "./AdminPanel";
+import { AdminUsersPanel } from "./AdminUsersPanel";
+import { _resetBackLayersForTests } from "./backLayers";
 import { UserHistoryPanel } from "./UserHistoryPanel";
 import { clearSession } from "./session";
 
 afterEach(() => {
+  _resetBackLayersForTests();
   clearSession();
   vi.unstubAllGlobals();
 });
@@ -129,7 +131,7 @@ test("non-admin 403 response renders an error state with Retry", async () => {
   expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
 });
 
-test("AdminPanel History button lazy-loads only the selected user's history and manages it", async () => {
+test("AdminUsersPanel History button lazy-loads only the selected user's history and manages it", async () => {
   const historyUrls: string[] = [];
   const deleteUrls: string[] = [];
   const bobHistory = {
@@ -186,13 +188,15 @@ test("AdminPanel History button lazy-loads only the selected user's history and 
     }),
   );
 
-  render(<AdminPanel />);
-  await screen.findByRole("cell", { name: /alice@x\.com/ });
-  // No N+1 prefetch: AdminPanel mount loads zero user histories.
+  render(<AdminUsersPanel />);
+  await screen.findByRole("heading", { name: "T" });
+  await screen.findByRole("button", { name: /bob@x\.com/ });
+  // No N+1 prefetch: AdminUsersPanel mount loads zero user histories.
   expect(historyUrls).toHaveLength(0);
 
-  const bobRow = screen.getByRole("cell", { name: /bob@x\.com/ }).closest("tr")!;
-  await userEvent.click(within(bobRow).getByRole("button", { name: "History" }));
+  await userEvent.click(screen.getByRole("button", { name: /bob@x\.com/ }));
+  const bobSheet = await screen.findByRole("dialog", { name: /bob@x\.com/ });
+  await userEvent.click(within(bobSheet).getByRole("button", { name: "History" }));
 
   const dialog = await screen.findByRole("dialog", { name: /History — Bob/ });
   expect(await within(dialog).findByText("bob only query")).toBeInTheDocument();

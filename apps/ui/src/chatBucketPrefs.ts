@@ -322,7 +322,7 @@ export function setBucketViewMode(mode: "big" | "list"): void {
 
 /** Flush pending local edits, then pull latest server state into cache and notify subscribers. */
 export async function refreshFavoritesFromServer(): Promise<void> {
-  flushPreferencesNow();
+  await flushPreferencesNow();
   await hydratePreferences();
   window.dispatchEvent(new CustomEvent(EVENT_NAME));
 }

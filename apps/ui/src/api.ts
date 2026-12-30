@@ -2167,6 +2167,24 @@ export function bulkUpdateDocumentFavorites(
   });
 }
 
+/** All document ids favorited by the current principal (#1371), most recently favorited first. */
+export async function fetchFavoriteDocumentIds(signal?: AbortSignal): Promise<string[]> {
+  const res = await getJson<{ document_ids?: string[] }>("/api/v1/documents/favorites/ids", signal);
+  return Array.isArray(res.document_ids) ? res.document_ids : [];
+}
+
+/** Favorite documents for the current principal (#1371), most recently favorited first. */
+export function fetchFavoriteDocuments(
+  params?: { limit?: number; offset?: number },
+  signal?: AbortSignal,
+): Promise<{ items: DokDocument[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+  const suffix = qs.size ? `?${qs.toString()}` : "";
+  return getJson<{ items: DokDocument[]; total: number }>(`/api/v1/documents/favorites${suffix}`, signal);
+}
+
 /** A user-authored, timestamped note on a document (#736; immutable entry). */
 export interface DocumentNote {
   id: string;

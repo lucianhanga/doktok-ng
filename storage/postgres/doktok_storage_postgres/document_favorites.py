@@ -25,6 +25,16 @@ class PostgresDocumentFavoriteRepository:
             ).fetchall()
         return {str(r[0]) for r in rows}
 
+    def list_favorite_ids(self, tenant_id: str, user_id: str) -> list[str]:
+        with self._db.connection() as conn:
+            rows = conn.execute(
+                "SELECT document_id FROM user_document_favorites "
+                "WHERE tenant_id = %s AND user_id = %s "
+                "ORDER BY created_at DESC, document_id ASC",
+                (tenant_id, user_id),
+            ).fetchall()
+        return [str(r[0]) for r in rows]
+
     def set_favorites(
         self, tenant_id: str, user_id: str, document_ids: Sequence[str], favorite: bool
     ) -> int:

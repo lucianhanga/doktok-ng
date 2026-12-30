@@ -425,6 +425,19 @@ class DocumentIdSelection(BaseModel):
     truncated: bool = False
 
 
+class FavoriteIdsResponse(BaseModel):
+    """All favorited document ids for the current principal, most recently favorited first."""
+
+    document_ids: list[str] = Field(default_factory=list)
+
+
+class FavoriteDocumentsPage(BaseModel):
+    """Page of favorited documents for the current principal in favorites order."""
+
+    items: list[Document] = Field(default_factory=list)
+    total: int = 0
+
+
 class DocumentVersion(BaseModel):
     id: str
     tenant_id: str

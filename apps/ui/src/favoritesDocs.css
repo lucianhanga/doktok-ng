@@ -1,0 +1,119 @@
+.fav-docs-section {
+  margin-bottom: 16px;
+}
+
+.fav-docs-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.fav-docs-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.fav-docs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .fav-docs-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+}
+
+.fav-doc-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.fav-doc-card-thumb {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  background: var(--thumb-bg, rgba(127, 127, 127, 0.08));
+}
+
+.fav-doc-card-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.fav-doc-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.fav-doc-card-star {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid rgba(40, 50, 65, 0.16);
+  background: rgba(255, 255, 255, 0.92);
+  color: #e6a91a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+}
+
+.fav-doc-card-star:hover {
+  border-color: #e6a91a;
+}
+
+.fav-doc-card-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 7px 9px 9px;
+  cursor: pointer;
+  color: var(--text);
+  min-width: 0;
+}
+
+.fav-doc-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fav-doc-card-file {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fav-docs-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0 12px;
+  font-size: 12px;
+}

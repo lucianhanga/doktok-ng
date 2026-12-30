@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ActionToast } from "./ActionToast";
-import { documentThumbnailUrl, fetchDocument, type DokDocument } from "./api";
+import { documentThumbnailUrl, fetchDocument, fetchFavoriteDocuments, type DokDocument } from "./api";
+import { subscribeDocumentFavorites, writeDocumentFavorites } from "./documentFavorites";
+import "./favoritesDocs.css";
 import {
   addDocsToFavoriteBucket,
   getFavoriteBuckets,
@@ -277,6 +279,31 @@ export function FavoritesPanel({
   const [renameValue, setRenameValue] = useState("");
   const [pickerKey, setPickerKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; message: string; undo?: () => void } | null>(null);
+  const [docFavs, setDocFavs] = useState<DokDocument[]>([]);
+  const [docFavsLoading, setDocFavsLoading] = useState(true);
+  const [docFavsError, setDocFavsError] = useState<string | null>(null);
+  const [docFavsRetry, setDocFavsRetry] = useState(0);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setDocFavsLoading(true);
+    fetchFavoriteDocuments({ limit: 500 }, ctrl.signal)
+      .then((res) => {
+        setDocFavs(Array.isArray(res?.items) ? res.items : []);
+        setDocFavsError(null);
+      })
+      .catch((err: unknown) => {
+        if (!ctrl.signal.aborted) {
+          setDocFavsError(err instanceof Error ? err.message : "Could not load favorite documents");
+        }
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setDocFavsLoading(false);
+      });
+    return () => ctrl.abort();
+  }, [docFavsRetry]);
+
+  useEffect(() => subscribeDocumentFavorites(() => setDocFavsRetry((n) => n + 1)), []);
 
   useEffect(() => {
     const unsub = subscribeBucketPrefs(() => setFavs(getFavoriteBuckets()));
@@ -322,6 +349,36 @@ export function FavoritesPanel({
     else out.sort((a, b) => b.createdAt - a.createdAt);
     return out;
   }, [favs, search, sort, titleOf]);
+
+  const docFavsFiltered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return docFavs;
+    return docFavs.filter((d) => {
+      const title = (d.title || d.original_filename || "").toLowerCase();
+      const file = (d.original_filename || "").toLowerCase();
+      return title.includes(q) || file.includes(q);
+    });
+  }, [docFavs, search]);
+
+  function handleUnstarDoc(d: DokDocument) {
+    const title = d.title || d.original_filename || d.id;
+    const prev = docFavs;
+    setDocFavs((cur) => cur.filter((x) => x.id !== d.id));
+    writeDocumentFavorites([d.id], false)
+      .then(() => {
+        showUndoToast(`Removed ${title} from favorites`, () => {
+          void writeDocumentFavorites([d.id], true).catch(() => undefined);
+        });
+      })
+      .catch((err: unknown) => {
+        setDocFavs(prev);
+        setDocFavsRetry((n) => n + 1);
+        setToast({
+          id: Date.now(),
+          message: `Could not remove favorite: ${err instanceof Error ? err.message : "unknown error"}`,
+        });
+      });
+  }
 
   const selected = list.find((f) => f.key === selectedKey) ?? list[0] ?? null;
   const openPageFav = openPageKey ? favs.find((f) => f.key === openPageKey) ?? null : null;
@@ -518,7 +575,7 @@ export function FavoritesPanel({
     <section className="fav-page" aria-label="Favorites">
       <div className="fav-view-head">
         <h1 className="fav-h1">
-          Favorites <span className="fav-count">{list.length} {list.length === 1 ? "favorite" : "favorites"}</span>
+          Favorites <span className="fav-count">{list.length + docFavs.length} {list.length + docFavs.length === 1 ? "favorite" : "favorites"}</span>
         </h1>
       </div>
 
@@ -556,15 +613,77 @@ export function FavoritesPanel({
         </div>
       </div>
 
-      {list.length === 0 ? (
+      {docFavsFiltered.length > 0 && (
+        <section className="fav-docs-section" aria-label="Favorite documents">
+          <div className="fav-docs-head">
+            <h2 className="fav-docs-title">Documents</h2>
+            <span className="muted fav-docs-count">{docFavsFiltered.length}</span>
+          </div>
+          <div className="fav-docs-grid">
+            {docFavsFiltered.map((d) => {
+              const title = d.title || d.original_filename || d.id;
+              const fname = d.original_filename || title;
+              const ck = `${d.ingested_at ?? ""}:${(d as { activated_at?: string | null }).activated_at ?? ""}:${d.status ?? ""}`;
+              return (
+                <div key={d.id} className="fav-doc-card" data-doc-id={d.id}>
+                  <div className="fav-doc-card-thumb">
+                    <button
+                      type="button"
+                      className="fav-doc-card-open"
+                      onClick={() => onOpenDocument?.(d.id)}
+                      aria-label={`Open ${title}`}
+                      title={title}
+                    >
+                      <AuthImg
+                        cached
+                        cacheKey={ck}
+                        src={documentThumbnailUrl(d.id)}
+                        className="fav-doc-card-img"
+                        alt={title}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      className="fav-doc-card-star"
+                      onClick={() => handleUnstarDoc(d)}
+                      aria-label={`Remove ${title} from favorites`}
+                      title="Remove from favorites"
+                      aria-pressed="true"
+                    >
+                      {STAR_FILLED}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="fav-doc-card-caption"
+                    onClick={() => onOpenDocument?.(d.id)}
+                    title={title}
+                  >
+                    <span className="fav-doc-card-title">{title}</span>
+                    {fname !== title && <span className="muted fav-doc-card-file">{fname}</span>}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+      {docFavsError && docFavs.length === 0 && (
+        <div className="fav-docs-error" role="alert">
+          <span className="muted">Could not load favorite documents: {docFavsError}</span>
+          <button type="button" className="link-button" onClick={() => setDocFavsRetry((n) => n + 1)}>Retry</button>
+        </div>
+      )}
+
+      {list.length === 0 && docFavsFiltered.length === 0 && !docFavsLoading && !docFavsError ? (
         <div className="fav-empty">
           <p className="fav-empty-star" aria-hidden="true">☆</p>
           <p className="fav-empty-title">No favorites to show</p>
           <p className="muted fav-empty-hint">
-            Star a document above with “Favorite”, or in Simple chat tap <strong>Favorite</strong> on a document bucket to save it here.
+            Star a document with the ☆ button in Documents or Document view, or in Simple chat tap <strong>Favorite</strong> on a document bucket to save it here.
           </p>
         </div>
-      ) : (
+      ) : list.length === 0 ? null : (
         <>
           {/* Laptop B1 Balanced split */}
           <div className="fav-desktop-split">

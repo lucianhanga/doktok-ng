@@ -55,6 +55,8 @@ from doktok_contracts.schemas import (
     DocumentStatus,
     EntityType,
     EntityTypeCount,
+    FavoriteDocumentsPage,
+    FavoriteIdsResponse,
     FeatureStatus,
     LayoutLine,
     LayoutPage,
@@ -382,6 +384,44 @@ def list_document_ids(
         tag_match=tag_match,
     )
     return DocumentIdSelection(ids=ids, total=total, truncated=truncated)
+
+
+@router.get("/favorites/ids", response_model=FavoriteIdsResponse)
+def list_favorite_document_ids(tenant: Tenant, fav_repo: FavRepo) -> FavoriteIdsResponse:
+    return FavoriteIdsResponse(
+        document_ids=fav_repo.list_favorite_ids(tenant.tenant_id, memory_principal(tenant))
+    )
+
+
+@router.get("/favorites", response_model=FavoriteDocumentsPage)
+def list_favorite_documents(
+    tenant: Tenant,
+    repo: Repo,
+    fav_repo: FavRepo,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> FavoriteDocumentsPage:
+    """Return favorited documents for the current principal, most recently favorited first.
+
+    Declared above ``/{document_id}`` so the static paths are never captured as a document id.
+    """
+    ids = fav_repo.list_favorite_ids(tenant.tenant_id, memory_principal(tenant))
+    page_ids = ids[offset : offset + limit]
+    fetched = repo.get_many(tenant.tenant_id, page_ids) if page_ids else []
+    by_id = {d.id: d for d in fetched}
+    items: list[Document] = []
+    for doc_id in page_ids:
+        d = by_id.get(doc_id)
+        if d is None:
+            continue
+        sz = _size_bytes_for_list(d)
+        if sz is not None and (d.metadata or {}).get("size_bytes") != sz:
+            items.append(
+                d.model_copy(update={"metadata": {**(d.metadata or {}), "size_bytes": sz}})
+            )
+        else:
+            items.append(d)
+    return FavoriteDocumentsPage(items=items, total=len(ids))
 
 
 @router.get("/{document_id}", response_model=Document)

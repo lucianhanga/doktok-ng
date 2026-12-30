@@ -3573,3 +3573,26 @@ test("Simple shows server favorite stars from list sidecar and Select all on thi
   fireEvent.click(screen.getByRole("button", { name: "Unselect" }));
   expect(screen.queryByRole("toolbar", { name: "Actions for selected documents" })).toBeNull();
 });
+
+test("Laptop tiles expose star toggle wired to user_document_favorites (#1371)", async () => {
+  mockDocs(
+    [doc({ id: "lap1", original_filename: "laptop-doc.pdf", title: "Laptop Doc" })],
+    [],
+    [],
+    [],
+    {},
+    { favorites: [] },
+  );
+  render(<DocumentsPanel mode="simple" />);
+  await screen.findByText("Laptop Doc");
+  await openSimpleThumbnails();
+
+  const addBtn = await screen.findByRole("button", { name: "Add Laptop Doc to favorites" });
+  fireEvent.click(addBtn);
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Remove Laptop Doc from favorites" }),
+    ).toHaveAttribute("aria-pressed", "true"),
+  );
+  expect(document.querySelectorAll(".doc-fav-star").length).toBe(1);
+});

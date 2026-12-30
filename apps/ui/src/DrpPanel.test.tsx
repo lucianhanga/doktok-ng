@@ -119,7 +119,7 @@ function resetState() {
     points: { source_available: true, updated_at: isoAgo(10), local: [LP1, LP2], azure: [AP1] },
     pointPreview: {
       ok: true,
-      preview_token: "0123456789abcdef0123456789abcdef",
+      preview_token: "0123456789abcdef0123456789abcdef", // pragma: allowlist secret
       source: "local",
       point_id: LP1.id,
       scope: "both",

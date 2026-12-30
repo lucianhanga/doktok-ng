@@ -184,7 +184,6 @@ _files_sync() {
         if az_out="$("$az_bin" sync "$docs_dir" "$dest" \
             --recursive=true \
             --delete-destination=false \
-            --overwrite=true \
             --exclude-regex='(^|/)thumbnails(/|$)' \
             --exclude-pattern='.DS_Store;Thumbs.db' 2>&1)"; then
             t_ok=$((t_ok + 1))

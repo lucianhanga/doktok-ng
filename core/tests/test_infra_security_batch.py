@@ -741,7 +741,7 @@ def test_logical_backup_umask_and_password_off_argv(tmp_path: Path) -> None:
     assert "topsecretpw123" not in " ".join(rec["argv"])
     assert rec["pw"] == "topsecretpw123"  # pragma: allowlist secret
 
-    # Weekly logical systemd timer + service shipped and wired into install-systemd.sh.
+    # Logical unit files shipped for manual runs; timer retired inside install-systemd.sh.
     svc = (REPO_ROOT / "deploy" / "systemd" / "doktok-backup-pg-logical.service").read_text()
     assert "UMask=0077" in svc
     assert (REPO_ROOT / "deploy" / "systemd" / "doktok-backup-pg-logical.timer").is_file()

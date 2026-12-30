@@ -674,3 +674,18 @@ def test_azure_daily_missing_secret_writes_honest_offsite_json(
     assert off["versioning_enabled"] is True
     assert off["restic_key_configured"] is True
     assert not sandbox["log"].exists() or "pg_dump" not in sandbox["log"].read_text()
+
+
+def test_azcopy_sync_uses_only_real_sync_flags_no_overwrite_flag() -> None:
+    # Verified against real AzCopy 10.34.4 `azcopy sync --help` and real `azcopy sync --dry-run`:
+    # `sync` has NO `--overwrite` flag (that flag exists only on `azcopy copy`).
+    script = (Path(__file__).resolve().parents[3] / "deploy" / "azure-daily-backup.sh").read_text()
+    start = script.index('az_out="$("$az_bin" sync ')
+    end = script.index("2>&1)", start)
+    cmd_block = script[start:end]
+    assert not any("--overwrite" in tok for tok in cmd_block.split())
+    import re
+
+    allowed_flags = {"--recursive", "--delete-destination", "--exclude-regex", "--exclude-pattern"}
+    flags = set(re.findall(r"--[a-z-]+", cmd_block))
+    assert flags == allowed_flags, flags

@@ -112,17 +112,17 @@ container is retired), never runs Azure `DELETE`, and never stages DB dumps or 7
 - For every `<src_root>/<tenant>/docs.active` directory (non-empty):
   ```
   azcopy sync <docs_dir> https://doktokng.blob.core.windows.net/doktok-backups/objects/<tenant>/docs.active?<SAS> \
-      --recursive=true --delete-destination=false --overwrite=true \
+      --recursive=true --delete-destination=false \
       --exclude-regex='(^|/)thumbnails(/|$)' --exclude-pattern='.DS_Store;Thumbs.db'
   ```
   - SAS URL format `<virtual-dir>?<SAS>` with container SAS (`sr=c`) follows `azcopy sync --help`.
   - `--delete-destination=false` is mandatory: SAS has **no `d` (Delete)** permission and deleted
     local documents must remain preserved in Azure (versioning also protects overwrites).
-  - `--overwrite=true` only overwrites conflicting files AzCopy already decided to upload — `sync`
-    compares source vs destination LMT/size and skips unchanged files, so unchanged files do not
-    create new versions.
+  - AzCopy `sync` has **no `--overwrite` flag** (passing it fails with `unknown flag: --overwrite`);
+    `sync` compares source vs destination LMT/size and uploads only new/changed files (overwriting
+    conflicting blobs by default), so unchanged files do not create new versions.
   - **Verified against real AzCopy 10.34.4:** `sync --help` flags confirmed (`--delete-destination`
-    true/false/prompt default false, `--overwrite` default true, `--recursive` default true,
+    `true`/`false`/`prompt` default false (script passes `false` explicitly), `--recursive` default true,
     `--exclude-pattern`, `--exclude-regex`, `--dry-run`). Tested `sync --dry-run` on a local tree with
     `d1/thumbnails/t.jpg` against a local mock list endpoint: `--exclude-pattern 'thumbnails'` and
     `'thumbnails/*;*/thumbnails/*'` still scheduled `d1/thumbnails/t.jpg`, whereas

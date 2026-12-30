@@ -8,7 +8,12 @@ Modes:
   azure        Download + verify SHA-256 + decrypt zstd/AES-256-CBC DB archive into a target
                Postgres container (--pg-container + --confirm-restore-to), and/or restore
                objects/ via azcopy copy into --files-dest. With neither flag it only lists/
-               shows the matching manifest (read-only inspection).
+               shows the matching manifest (read-only inspection). --manifest-id selects an
+               exact YYYY-MM-DDTHHMMSSZ manifest timestamp (not just a calendar date).
+  stage        Non-destructive staging to a verified plaintext pg_dump custom-format file:
+               `stage local-pg --snapshot <id> --out <file>` or
+               `stage azure-db --manifest-id <TS> --out <file>`. Verifies PGDMP magic + size,
+               writes mode 0600 atomically, and NEVER runs pg_restore.
 
 Secrets: RESTIC_PASSWORD from DOKTOK_RESTIC_PASSWORD, SAS via --sas-env env var (never argv),
 archive passphrase via ARCHIVE_PASS env (never argv). Never prints SAS URLs or keys.
@@ -26,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +45,22 @@ sys.modules["azure_blob_io"] = bio
 _spec.loader.exec_module(bio)
 
 
+PGDMP_MAGIC = b"PGDMP"
+MANIFEST_ID_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z$")
+
+
 class RestoreError(RuntimeError):
     pass
+
+
+def _check_manifest_id(value: str) -> str:
+    if not MANIFEST_ID_RE.fullmatch(value or ""):
+        raise RestoreError("--manifest-id must be a YYYY-MM-DDTHHMMSSZ timestamp")
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H%M%SZ")
+    except ValueError as e:
+        raise RestoreError(f"invalid calendar manifest timestamp: {value}") from e
+    return value
 
 
 def _sanitize(text: str, secrets: list[str]) -> str:
@@ -101,6 +121,7 @@ def _pipeline(
     env: dict[str, str],
     secrets: list[str],
     stdin_file: Path | None = None,
+    stdout_fd: int | None = None,
 ) -> None:
     """Run a multi-stage pipeline checking EVERY stage's exit status (no pipefail blind spots)."""
     procs: list[subprocess.Popen[bytes]] = []
@@ -112,10 +133,14 @@ def _pipeline(
             for idx, cmd in enumerate(cmds):
                 src = prev_out if prev_out is not None else opened
                 is_last = idx == len(cmds) - 1
+                if is_last and stdout_fd is not None:
+                    out_target: Any = stdout_fd
+                else:
+                    out_target = subprocess.DEVNULL if is_last else subprocess.PIPE
                 p = subprocess.Popen(
                     cmd,
                     stdin=src,
-                    stdout=subprocess.DEVNULL if is_last else subprocess.PIPE,
+                    stdout=out_target,
                     stderr=err_files[idx],
                     env=env,
                 )
@@ -198,6 +223,15 @@ def _ensure_extensions(args: argparse.Namespace, secrets: list[str]) -> None:
         )
 
 
+def _local_dump_name(args: argparse.Namespace, cmd: list[str], env: dict[str, str]) -> str:
+    secrets = [os.environ.get("DOKTOK_RESTIC_PASSWORD", "")]
+    ls_out = _run_capture([*cmd, "ls", args.snapshot], env, secrets)
+    dumps = [ln.strip() for ln in ls_out.splitlines() if ln.strip().endswith(".dump")]
+    if not dumps and not args.stdin_filename:
+        raise RestoreError(f"no .dump stdin file found in snapshot {args.snapshot}")
+    return args.stdin_filename or dumps[0]
+
+
 def mode_local_pg(args: argparse.Namespace) -> int:
     secrets = [os.environ.get("DOKTOK_RESTIC_PASSWORD", "")]
     repo = args.pg_repo
@@ -210,12 +244,7 @@ def mode_local_pg(args: argparse.Namespace) -> int:
     if not args.list and not args.dry_run:
         _check_pg_target_guard(args)
 
-    ls_out = _run_capture([*cmd, "ls", args.snapshot], env, secrets)
-    dumps = [ln.strip() for ln in ls_out.splitlines() if ln.strip().endswith(".dump")]
-    if not dumps and not args.stdin_filename:
-        raise RestoreError(f"no .dump stdin file found in snapshot {args.snapshot}")
-    dump_name = args.stdin_filename or dumps[0]
-    dump_arg = dump_name
+    dump_arg = _local_dump_name(args, cmd, env)
     if args.dry_run:
         print(
             json.dumps(
@@ -251,13 +280,179 @@ def mode_local_files(args: argparse.Namespace) -> int:
         print(json.dumps({"target_dir": str(target), "snapshots": json.loads(out or "[]")}))
         return 0
     target.mkdir(parents=True, exist_ok=True)
-    _run_capture([*cmd, "restore", args.snapshot, "--target", str(target)], env, secrets)
+    if args.restic_cmd_json:
+        _run_capture([*cmd, "restore", args.snapshot, "--target", str(target)], env, secrets)
+    else:
+        if ":" in str(target):
+            raise RestoreError("target directory path must not contain ':' for volume binding")
+        compose_cmd = [
+            *_compose_base(),
+            "run",
+            "--rm",
+            "-T",
+            "-e",
+            "RESTIC_PASSWORD",
+            "-v",
+            f"{target}:/restore-target:rw",
+            "backup-runner",
+            "restic",
+            "-r",
+            args.files_repo,
+            "restore",
+            args.snapshot,
+            "--target",
+            "/restore-target",
+        ]
+        _run_capture(compose_cmd, env, secrets)
     print(json.dumps({"ok": True, "mode": "local-files", "target_dir": str(target)}))
     return 0
 
 
-def _pick_manifest(blobs: list[dict[str, Any]], date: str | None) -> str:
+def _verify_staged_dump(path: Path) -> int:
+    size = path.stat().st_size if path.exists() else 0
+    if size <= len(PGDMP_MAGIC):
+        raise RestoreError(f"staged dump is empty/too small ({size} bytes)")
+    with open(path, "rb") as fh:
+        head = fh.read(5)
+    if head != PGDMP_MAGIC:
+        raise RestoreError("staged dump lacks PostgreSQL custom-format PGDMP header")
+    return size
+
+
+def _atomic_output_path(raw_out: str) -> tuple[Path, Path, int]:
+    out_path = Path(raw_out).resolve()
+    if out_path in (Path("/"),) or str(out_path) in (".", ""):
+        raise RestoreError("unsafe --out path")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(out_path.parent), prefix=".dump-stage-", suffix=".tmp")
+    os.chmod(tmp_name, 0o600)
+    return out_path, Path(tmp_name), fd
+
+
+def mode_stage_local_pg(args: argparse.Namespace) -> int:
+    if args.snapshot.startswith("-"):
+        raise RestoreError("invalid --snapshot value")
+    cmd, env = _restic_base(args, args.pg_repo)
+    dump_name = _local_dump_name(args, cmd, env)
+    out_path, tmp_path, fd = _atomic_output_path(args.out)
+    secrets = [os.environ.get("DOKTOK_RESTIC_PASSWORD", "")]
+    try:
+        try:
+            _pipeline([[*cmd, "dump", args.snapshot, dump_name]], env, secrets, stdout_fd=fd)
+        finally:
+            os.close(fd)
+        size = _verify_staged_dump(tmp_path)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, out_path)
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "mode": "stage-local-pg",
+                    "snapshot": args.snapshot,
+                    "out_bytes": size,
+                }
+            )
+        )
+        return 0
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
+def mode_stage_azure_db(args: argparse.Namespace) -> int:
+    _check_manifest_id(args.manifest_id)
+    sas = os.environ.get(args.sas_env, "")
+    if not sas:
+        raise RestoreError(f"SAS env var {args.sas_env} is not set")
+    passphrase = os.environ.get("DOKTOK_ARCHIVE_KEY") or os.environ.get("ARCHIVE_PASS") or ""
+    if not passphrase:
+        raise RestoreError("DOKTOK_ARCHIVE_KEY (or ARCHIVE_PASS) is required to decrypt DB archive")
+    secrets = [sas, sas[1:] if sas.startswith("?") else "", passphrase]
+    base_url = _azure_base_url(args)
+
+    manifest_name = f"db/manifest-{args.manifest_id}.json"
+    manifest = bio.get_json(manifest_name, sas, base_url=base_url)
+    pg_blob = str(manifest.get("pg_archive_blob") or "")
+    if not pg_blob.startswith("db/") or ".." in pg_blob:
+        raise RestoreError("manifest pg_archive_blob must be a db/ blob name")
+
+    out_path, tmp_path, fd = _atomic_output_path(args.out)
+    scratch = (
+        Path(args.scratch_dir).resolve()
+        if args.scratch_dir
+        else Path(tempfile.mkdtemp(prefix=".azure-stage-", dir=str(out_path.parent)))
+    )
+    created_scratch = args.scratch_dir is None
+    scratch.mkdir(parents=True, exist_ok=True)
+    archive_path = scratch / f"archive-{os.getpid()}.pgdump.zst.enc"
+    try:
+        bio.download_stream_to_file(
+            pg_blob,
+            sas,
+            str(archive_path),
+            expected_sha256=manifest.get("pg_archive_sha256"),
+            base_url=base_url,
+        )
+        if manifest.get("pg_archive_bytes") is not None and archive_path.stat().st_size != int(
+            manifest["pg_archive_bytes"]
+        ):
+            raise RestoreError("downloaded archive byte size does not match manifest")
+        env = dict(os.environ, ARCHIVE_PASS=passphrase)
+        decrypt_cmd = [
+            "openssl",
+            "enc",
+            "-d",
+            "-aes-256-cbc",
+            "-pbkdf2",
+            "-iter",
+            "200000",
+            "-pass",
+            "env:ARCHIVE_PASS",
+        ]
+        try:
+            _pipeline(
+                [decrypt_cmd, ["zstd", "-dc"]],
+                env,
+                secrets,
+                stdin_file=archive_path,
+                stdout_fd=fd,
+            )
+        finally:
+            os.close(fd)
+        size = _verify_staged_dump(tmp_path)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, out_path)
+        summary: dict[str, Any] = {
+            "ok": True,
+            "mode": "stage-azure-db",
+            "manifest": manifest_name,
+            "out_bytes": size,
+        }
+        if isinstance(manifest.get("table_counts"), dict):
+            summary["documents_expected"] = manifest["table_counts"].get("documents")
+        print(json.dumps(summary))
+        return 0
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        if archive_path.exists():
+            archive_path.unlink()
+        if created_scratch and scratch.exists():
+            with contextlib.suppress(OSError):
+                scratch.rmdir()
+
+
+def _pick_manifest(
+    blobs: list[dict[str, Any]], date: str | None, manifest_id: str | None = None
+) -> str:
     names = [str(b["name"]) for b in blobs if str(b.get("name", "")).endswith(".json")]
+    if manifest_id:
+        _check_manifest_id(manifest_id)
+        exact = f"db/manifest-{manifest_id}.json"
+        if exact not in names:
+            raise RestoreError(f"manifest {exact} not found")
+        return exact
     if date:
         prefix = f"db/manifest-{date}"
         names = [n for n in names if n.startswith(prefix)]
@@ -286,7 +481,7 @@ def mode_azure(args: argparse.Namespace) -> int:
     summary: dict[str, Any] = {}
     if args.pg_container or not args.files_dest:
         blobs = bio.list_blobs("db/manifest-", sas, base_url=base_url)
-        manifest_name = _pick_manifest(blobs, args.date)
+        manifest_name = _pick_manifest(blobs, args.date, args.manifest_id)
         manifest = bio.get_json(manifest_name, sas, base_url=base_url)
         summary["manifest"] = manifest_name
         summary["manifest_data"] = manifest
@@ -415,6 +610,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     az = sub.add_parser("azure", help="Restore from Azure db/ archive and/or objects/ files")
     az.add_argument("--date", default=None, help="YYYY-MM-DD (default: latest manifest)")
+    az.add_argument(
+        "--manifest-id", default=None, help="exact manifest timestamp YYYY-MM-DDTHHMMSSZ"
+    )
     az.add_argument("--account", default=None)
     az.add_argument("--container", default=None)
     az.add_argument("--sas-env", default="DOKTOK_AZURE_SAS")
@@ -424,6 +622,27 @@ def build_parser() -> argparse.ArgumentParser:
     az.add_argument("--tenant", default=None)
     az.add_argument("--azcopy-bin", default=None)
     pg_common(az)
+
+    st = sub.add_parser("stage", help="Non-destructive staging of a verified pg_dump file")
+    st_sub = st.add_subparsers(dest="stage_kind", required=True)
+    slp = st_sub.add_parser(
+        "local-pg", help="Stage local restic pg dump to --out (0600, PGDMP-checked)"
+    )
+    slp.add_argument("--snapshot", default="latest")
+    slp.add_argument("--out", required=True)
+    slp.add_argument("--pg-repo", default="/backups/pg-restic")
+    slp.add_argument("--stdin-filename", default=None)
+    slp.add_argument("--restic-cmd-json", default=None)
+    saz = st_sub.add_parser(
+        "azure-db", help="Stage Azure manifest DB archive to --out (0600, sha256+PGDMP checked)"
+    )
+    saz.add_argument("--manifest-id", required=True)
+    saz.add_argument("--out", required=True)
+    saz.add_argument("--account", default=None)
+    saz.add_argument("--container", default=None)
+    saz.add_argument("--sas-env", default="DOKTOK_AZURE_SAS")
+    saz.add_argument("--base-url", default=None)
+    saz.add_argument("--scratch-dir", default=None)
     return p
 
 
@@ -434,7 +653,11 @@ def main(argv: list[str] | None = None) -> int:
             return mode_local_pg(args)
         if args.mode == "local-files":
             return mode_local_files(args)
-        return mode_azure(args)
+        if args.mode == "azure":
+            return mode_azure(args)
+        if args.stage_kind == "local-pg":
+            return mode_stage_local_pg(args)
+        return mode_stage_azure_db(args)
     except (RestoreError, KeyError, ValueError, OSError) as e:
         print(f"restore error: {e}", file=sys.stderr)
         return 1

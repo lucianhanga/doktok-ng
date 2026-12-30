@@ -14,4 +14,4 @@ ExecStart=/opt/doktok/deploy/restore-drill.sh
 Nice=15
 IOSchedulingClass=idle
 CPUQuota=100%
-MemoryMax=1G
+MemoryMax=2G

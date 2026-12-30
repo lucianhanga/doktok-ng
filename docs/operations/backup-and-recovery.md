@@ -20,6 +20,36 @@
 `deploy/lib.sh`, `/run/doktok-backup.lock` or `$DOKTOK_BACKUP_DIR/status/.backup.lock`, `flock -n`)
 and **exit 0 cleanly** ("skipping this cycle") if another backup/restore holds it.
 
+### Browser DRP controls (Settings › DRP, Epic #1344)
+
+`Settings › DRP` follows the same Simple/Advanced design on phone and laptop:
+
+- **Simple** (read-only monitoring + one safe action): overall status headline, 2×2 tiles (`Local (4h)`,
+  `Azure (24h)`, `Drill`, `Next local`), and `Back up now` (runs a local backup). Restore and export
+  tools are only in **Advanced** (linked via the hint under the button).
+- **Advanced**: four clickable status tiles open focused sheets/modals (Local, Azure, Drill,
+  Portable archive), plus inline **Restore points** (local restic snapshots and Azure daily
+  manifests with source switch, index refresh and per-point `Restore…`) and compact expandable
+  **Backup history** (leg filter chips, hash-chain integrity banner).
+- **Point-in-time recovery**: `Restore…` → non-destructive preview (`POST /api/v1/settings/drp/recovery/preview`,
+  checks point exists and `secrets_key` fingerprint match) → type the server-issued confirmation
+  phrase → `apply` drops `status/requests/recovery.request` → `doktok-recovery-ondemand.path` runs
+  `deploy/recover-point.sh` as root out-of-band (pre-restore `backup-local.sh` safety snapshot →
+  maintenance/quiesce → DB `pg_restore` → files volume swap → verify → finish, with automatic
+  rollback). Progress is written to host `restore.json` and polled via `GET /api/v1/settings/backup/restore/status`
+  (GETs stay allowed during maintenance). Closing the modal never cancels recovery; reopen via the
+  maintenance banner's `View` button.
+- **Portable archive**: `Export & download` builds via `/backup/export` and downloads encrypted with
+  your passphrase (min 12 chars); `Import archive…` runs non-destructive `/backup/restore/preview`
+  first, then applies only after typing `RESTORE`.
+- **Who sees actions (`drp_operator`)**: callers need either a host static platform token (`via == "static"`)
+  or — when `DOKTOK_DRP_ALLOW_ADMIN_JWT=true` in `.env` (set automatically by `cutover-backup-v2.sh --apply`)
+  — a logged-in session JWT (`via == "jwt"`) whose user has role `admin`. Non-admin users (and everyone
+  when the flag is off for JWT) get read-only status and history only. The flag is scoped strictly to
+  DRP/portable-backup endpoints (`require_drp_operator` in `dependencies.py`); tenant provisioning and
+  global AI/OCR settings remain `PlatformAdmin` (static token only). Non-GET requests are automatically
+  blocked with 503 by the maintenance middleware while `maintenance.flag` exists.
+
 ### 1. Local every-4-hour backups (`deploy/backup-local.sh`)
 
 - Runs restic inside the compose `backup-runner` container (`restic` is baked into that image;

@@ -228,8 +228,9 @@ def test_restore_exit_trap_converts_unexpected_nonzero_exit_to_failed(tmp_path: 
     _write_exe(fake_bin / "pg_dump", "echo fake-dump\n")
     _write_exe(fake_bin / "systemctl", "exit 0\n")
     _write_exe(fake_bin / "doktok-worker", "exit 0\n")
-    (repo / "deploy" / "backup.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    (repo / "deploy" / "backup.sh").chmod(0o755)
+    for bname in ("backup.sh", "backup-local.sh"):
+        (repo / "deploy" / bname).write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (repo / "deploy" / bname).chmod(0o755)
 
     env, _ = _lock_test_env(tmp_path)
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
@@ -256,9 +257,10 @@ def _make_import_sandbox(
     deploy_dir.mkdir(parents=True)
     for name in ("lib.sh", "restore-import.sh"):
         shutil.copy(DEPLOY / name, deploy_dir / name)
-    backup_script = deploy_dir / "backup.sh"
-    backup_script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    backup_script.chmod(0o755)
+    for bname in ("backup.sh", "backup-local.sh"):
+        backup_script = deploy_dir / bname
+        backup_script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        backup_script.chmod(0o755)
 
     fake_bin = tmp_path / "bin"
     logs = tmp_path / "logs"
@@ -744,15 +746,16 @@ def test_restore_acquires_shared_backup_lock_and_stops_backup_service_units(tmp_
     staged_id = "34" * 16
     _stage_dummy_archive(env, tmp_path, staged_id)
 
-    # Stub backup.sh verifies it inherits DOKTOK_BACKUP_LOCK_HELD=1 from restore (no self-conflict).
-    backup_sh = repo / "deploy" / "backup.sh"
-    backup_sh.write_text(
-        '#!/usr/bin/env bash\nprintf "%s\\n" "${DOKTOK_BACKUP_LOCK_HELD:-unset}" >> "'
-        + str(tmp_path / "safety_env.log")
-        + '"\nexit 0\n',
-        encoding="utf-8",
-    )
-    backup_sh.chmod(0o755)
+    # Stub safety backup checks it inherits DOKTOK_BACKUP_LOCK_HELD=1 (no self-conflict).
+    for bname in ("backup.sh", "backup-local.sh"):
+        backup_sh = repo / "deploy" / bname
+        backup_sh.write_text(
+            '#!/usr/bin/env bash\nprintf "%s\\n" "${DOKTOK_BACKUP_LOCK_HELD:-unset}" >> "'
+            + str(tmp_path / "safety_env.log")
+            + '"\nexit 0\n',
+            encoding="utf-8",
+        )
+        backup_sh.chmod(0o755)
 
     # 1) Another process holds the shared backup lock and survives systemctl stop -> restore must
     #    abort cleanly via fail_restore before any destructive pg_restore.

@@ -123,6 +123,10 @@ def test_runbook_references_lifecycle_policy_file() -> None:
     lc = (REPO_ROOT / "deploy" / "azure-lifecycle-policy.json").read_text()
     assert json.loads(lc)["rules"]
     assert "deploy/azure-lifecycle-policy.json" in doc
+    start = doc.index("Saved in repo as [`deploy/azure-lifecycle-policy.json`]")
+    block_start = doc.index("```json\n", start) + len("```json\n")
+    block_end = doc.index("\n```", block_start)
+    assert json.loads(doc[block_start:block_end]) == json.loads(lc)
 
 
 def test_new_ondemand_systemd_units_match_contract() -> None:

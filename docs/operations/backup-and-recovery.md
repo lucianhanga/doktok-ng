@@ -197,8 +197,12 @@ Saved in repo as [`deploy/azure-lifecycle-policy.json`](../../deploy/azure-lifec
           }
         },
         "filters": {
-          "blobTypes": ["blockBlob"],
-          "prefixMatch": ["db/"]
+          "blobTypes": [
+            "blockBlob"
+          ],
+          "prefixMatch": [
+            "db/"
+          ]
         }
       }
     },
@@ -225,8 +229,41 @@ Saved in repo as [`deploy/azure-lifecycle-policy.json`](../../deploy/azure-lifec
           }
         },
         "filters": {
-          "blobTypes": ["blockBlob"],
-          "prefixMatch": ["pg/", "files/", "healthcheck/"]
+          "blobTypes": [
+            "blockBlob"
+          ],
+          "prefixMatch": [
+            "pg/",
+            "files/",
+            "healthcheck/"
+          ]
+        }
+      }
+    },
+    {
+      "enabled": true,
+      "name": "recovery-kit-keep-14d",
+      "type": "Lifecycle",
+      "definition": {
+        "actions": {
+          "baseBlob": {
+            "delete": {
+              "daysAfterModificationGreaterThan": 14
+            }
+          },
+          "version": {
+            "delete": {
+              "daysAfterCreationGreaterThan": 14
+            }
+          }
+        },
+        "filters": {
+          "blobTypes": [
+            "blockBlob"
+          ],
+          "prefixMatch": [
+            "kit/"
+          ]
         }
       }
     }
@@ -235,6 +272,7 @@ Saved in repo as [`deploy/azure-lifecycle-policy.json`](../../deploy/azure-lifec
 ```
 
 - `db-daily-archives-30d`: deletes base blobs in `db/` 30 days after last modification.
+- `recovery-kit-keep-14d`: deletes encrypted recovery-kit archives (and old versions) under `kit/` after 14 days.
 - `purge-legacy-restic-and-healthcheck`: deletes base blobs (1 day after modification), snapshots
   (1 day after creation), **and versions** (1 day after creation) under legacy prefixes `pg/`,
   `files/`, `healthcheck/`. Azure Lifecycle Management executes server-side with the storage

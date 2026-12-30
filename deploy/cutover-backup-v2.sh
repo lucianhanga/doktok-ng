@@ -331,6 +331,7 @@ actions = [
     f"Ensure AzCopy binary at {az_bin} (download {az_url} into 0700 temp dir if missing, install -m 0755, verify --version)",
     f"Ensure DOKTOK_ARCHIVE_KEY in {benv} (generate token_urlsafe(32) + chmod 0600 + one-time SAVE THIS OFFLINE print only if missing)",
     f"Ensure DOKTOK_AZURE_SAS / ACCOUNT / CONTAINER / RESTIC_PASSWORD in {benv} (copy from .env/env without logging values)",
+    "Ensure DOKTOK_DRP_ALLOW_ADMIN_JWT=true in .env and recreate backend after verification (enables DRP UI operator controls for admin JWT users)",
     "systemctl disable --now doktok-azure-sync.timer doktok-backup-diff.timer doktok-backup-full.timer doktok-pg-wal-freshness.timer doktok-check-backup.timer (+ stop .services)",
     "Run deploy/install-systemd.sh (render PathExists from backup.env, enable new timers and .path units)",
 ]
@@ -513,6 +514,18 @@ run_verify_pipeline() {
 }
 
 run_verify_pipeline
+
+if [ "${MODE_APPLY:-0}" -eq 1 ]; then
+    if [ -f "$DOTENV_FILE" ]; then
+        _env_upsert_json "$DOTENV_FILE" '{"DOKTOK_DRP_ALLOW_ADMIN_JWT":"true"}'
+        chmod 0600 "$DOTENV_FILE" || true
+        build_compose
+        echo "[cutover] recreating backend so DRP operator flag and new API endpoints are live"
+        "${compose[@]}" up -d --no-deps backend
+    else
+        echo "warn: $DOTENV_FILE not found - set DOKTOK_DRP_ALLOW_ADMIN_JWT=true in backend env for UI admin controls" >&2
+    fi
+fi
 
 if [ "$PRUNE_LEGACY" -eq 1 ]; then
     # Load env from backup.env for manual --verify-now invocations that skipped step 3 exports.

@@ -4383,47 +4383,92 @@ class PostgresRecordRepository:
 
     def aggregate(self, tenant_id: str, intent: AggregationIntent) -> AggregationResult:
         # Build a parameterized WHERE from the typed intent (never string-interpolated user input).
-        where = ["tenant_id = %s"]
+        where = ["r.tenant_id = %s"]
         params: list[Any] = [tenant_id]
         if intent.record_type:
-            where.append("record_type = %s")
+            where.append("r.record_type = %s")
             params.append(intent.record_type)
         if intent.direction:
-            where.append("direction = %s")
+            where.append("r.direction = %s")
             params.append(intent.direction)
         if intent.currency:
-            where.append("currency = %s")
+            where.append("r.currency = %s")
             params.append(intent.currency)
+        doc_date_basis = intent.time_basis == "document_date"
         if intent.date_from:
-            where.append("occurred_on >= %s")
+            if doc_date_basis:
+                where.append(
+                    "EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id = r.tenant_id "
+                    "AND d.id = r.document_id AND d.document_date >= %s)"
+                )
+            else:
+                where.append("r.occurred_on >= %s")
             params.append(intent.date_from)
         if intent.date_to:
-            where.append("occurred_on <= %s")
+            if doc_date_basis:
+                where.append(
+                    "EXISTS (SELECT 1 FROM documents d WHERE d.tenant_id = r.tenant_id "
+                    "AND d.id = r.document_id AND d.document_date <= %s)"
+                )
+            else:
+                where.append("r.occurred_on <= %s")
             params.append(intent.date_to)
         if intent.merchant:
             # Space-insensitive substring on the normalized merchant, so "block house" matches
             # "BLOCKHOUSE #42 HAMBURG" as well as "block house restaurant". _like_contains: user
             # wildcards match literally, not as LIKE metacharacters (F-38, #650).
-            where.append("replace(merchant_normalized, ' ', '') ILIKE %s")
+            where.append("replace(r.merchant_normalized, ' ', '') ILIKE %s")
             params.append(_like_contains(intent.merchant.strip().lower().replace(" ", "")))
+        if intent.document_ids is not None:
+            if intent.document_ids:
+                where.append("r.document_id = ANY(%s)")
+                params.append(list(intent.document_ids))
+            else:
+                where.append("FALSE")
+        row_text_fold = (
+            "doktok_fold(COALESCE(r.description, '') || ' ' || COALESCE(r.raw_text, ''))"
+        )
+        text_terms = [t.strip() for t in (intent.text_terms or []) if t and t.strip()]
+        if text_terms:
+            where.append("(" + " OR ".join([f"{row_text_fold} LIKE %s"] * len(text_terms)) + ")")
+            params.extend(_like_contains(fold_search_text(t)) for t in text_terms)
+        for term in intent.exclude_terms or []:
+            if term and term.strip():
+                where.append(f"{row_text_fold} NOT LIKE %s")
+                params.append(_like_contains(fold_search_text(term.strip())))
+        if intent.materialize_limit > 0:
+            where.append(
+                "EXISTS (SELECT 1 FROM documents ad WHERE ad.tenant_id = r.tenant_id "
+                "AND ad.id = r.document_id AND ad.status = 'active')"
+            )
         clause = " AND ".join(where)
 
         with self._db.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             rows = cur.execute(
-                "SELECT currency, COALESCE(SUM(amount_minor), 0) AS total_minor, "
-                f"COUNT(*) AS cnt FROM extracted_records WHERE {clause} "
-                "GROUP BY currency ORDER BY cnt DESC",
+                "SELECT r.currency, COALESCE(SUM(r.amount_minor), 0) AS total_minor, "
+                f"COUNT(*) AS cnt FROM extracted_records r WHERE {clause} "
+                "GROUP BY r.currency ORDER BY cnt DESC",
                 tuple(params),
             ).fetchall()
             samples: list[ExtractedRecord] = []
             if intent.sample_limit > 0:
                 srows = cur.execute(
-                    f"SELECT {_REC_COLUMNS} FROM extracted_records WHERE {clause} "
-                    "ORDER BY occurred_on DESC NULLS LAST, id LIMIT %s",
+                    f"SELECT {_REC_COLUMNS} FROM extracted_records r WHERE {clause} "
+                    "ORDER BY r.occurred_on DESC NULLS LAST, r.id LIMIT %s",
                     (*params, intent.sample_limit),
                 ).fetchall()
                 samples = [_row_to_record(r) for r in srows]
+            materialized: list[ExtractedRecord] = []
+            rows_truncated = False
+            if intent.materialize_limit > 0:
+                mrows = cur.execute(
+                    f"SELECT {_REC_COLUMNS} FROM extracted_records r WHERE {clause} "
+                    "ORDER BY r.occurred_on ASC NULLS LAST, r.id LIMIT %s",
+                    (*params, intent.materialize_limit + 1),
+                ).fetchall()
+                rows_truncated = len(mrows) > intent.materialize_limit
+                materialized = [_row_to_record(r) for r in mrows[: intent.materialize_limit]]
 
         buckets = [
             AggregationBucket(
@@ -4436,6 +4481,8 @@ class PostgresRecordRepository:
             count=sum(b.count for b in buckets),
             by_currency=buckets,
             samples=samples,
+            materialized_rows=materialized,
+            rows_truncated=rows_truncated,
         )
 
 

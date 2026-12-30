@@ -7,10 +7,14 @@ write-only: it is never returned, only set/cleared, and GET reports only whether
 
 from __future__ import annotations
 
+import contextlib
+import hmac
 import ipaddress
 import logging
 import os
+import shutil
 import socket
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,15 +33,21 @@ from doktok_contracts.schemas import (
     AiSettingsResponse,
     AiSettingsUpdate,
     AuditEventType,
+    AzureRestorePoint,
     BackupEvent,
     BackupExportInfo,
     BackupLegStatus,
+    DrillRequestBody,
     DrillTriggerResponse,
+    DrpBackupRequest,
+    DrpBackupTriggerResponse,
     DrpConfig,
     DrpHistoryResponse,
+    DrpSimpleResponse,
     DrpStatus,
     DrpStatusResponse,
     EgressBlockReason,
+    LocalRestorePoint,
     ModelCatalog,
     OcrRecommendation,
     OcrSettings,
@@ -50,7 +60,11 @@ from doktok_contracts.schemas import (
     OpenAiTestRequest,
     OpenAiTestResult,
     PurposeEgressStatus,
+    RecoveryApplyRequest,
+    RecoveryPreviewRequest,
+    RecoveryPreviewResponse,
     RestoreApplyRequest,
+    RestorePointsResponse,
     RestorePreview,
     RestoreResult,
     RestoreStatus,
@@ -60,6 +74,7 @@ from doktok_contracts.schemas import (
 )
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.backup.export import ExportPaths
+from doktok_core.backup.fingerprint import secrets_key_fingerprint
 from doktok_core.security.egress import (
     effective_no_egress,
     is_loopback_url,
@@ -90,6 +105,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from pydantic import Field as PydField
 
+from doktok_api import drp_support
 from doktok_api.dependencies import (
     AdminUser,
     PlatformAdmin,
@@ -838,6 +854,39 @@ def _leg_status(raw: dict[str, object] | None, rpo_seconds: int, now: datetime) 
     )
 
 
+def _str_dict(value: object) -> dict[str, Any]:
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _offsite_subleg(
+    offsite: dict[str, Any],
+    leg: str,
+    fallback: BackupLegStatus,
+    rpo_seconds: int,
+    now: datetime,
+) -> BackupLegStatus:
+    ok_key = "files_sync_ok" if leg == "files" else "db_archive_ok"
+    at_key = "files_sync_at" if leg == "files" else "db_archive_at"
+    bytes_key = "files_synced_bytes" if leg == "files" else "db_archive_bytes"
+    if ok_key not in offsite and at_key not in offsite:
+        return fallback.model_copy()
+    ok_raw = offsite.get(ok_key)
+    ok = ok_raw if isinstance(ok_raw, bool) else bool(offsite.get("ok"))
+    at_raw = offsite.get(at_key)
+    last_run_at = at_raw if isinstance(at_raw, str) and at_raw else offsite.get("last_run_at")
+    detail = ("objects sync ok" if leg == "files" else "db archive ok") if ok else str(
+        offsite.get("detail") or ("objects sync failed" if leg == "files" else "db archive failed")
+    )
+    size = drp_support.human_bytes(offsite.get(bytes_key)) or str(offsite.get("size") or "")
+    synthetic: dict[str, object] = {
+        "ok": ok,
+        "last_run_at": last_run_at,
+        "detail": detail,
+        "size": size,
+    }
+    return _leg_status(synthetic, rpo_seconds, now)
+
+
 @router.get("/drp", response_model=DrpStatusResponse)
 def get_drp(request: Request, tenant: Tenant, repo: Repo) -> DrpStatusResponse:
     """Read-only Disaster Recovery Plan status + config (#368): backup freshness from the host
@@ -847,13 +896,32 @@ def get_drp(request: Request, tenant: Tenant, repo: Repo) -> DrpStatusResponse:
     raw = repo.get_backup_status()
     cfg = DrpConfig()  # defaults carry the RPO/RTO targets
     now = datetime.now(UTC)
-    status = DrpStatus(status_source_available=raw is not None)
+    status_dir = drp_support.status_dir_for(settings.backup_dir)
+    status = DrpStatus(
+        status_source_available=raw is not None,
+        next_local_at=drp_support.next_local_run(now),
+        next_azure_at=drp_support.next_azure_run(now),
+        maintenance=drp_support.maintenance_active(settings.backup_dir),
+        active_backup=drp_support.active_backup_leg(status_dir, now=now),
+    )
+    offsite_raw: dict[str, Any] = {}
+    files_raw: dict[str, Any] = {}
     if raw is not None:
-        status.files = _leg_status(raw.get("files"), cfg.rpo_files_seconds, now)
+        files_raw = _str_dict(raw.get("files"))
+        offsite_raw = _str_dict(raw.get("offsite"))
+        status.files = _leg_status(files_raw, cfg.rpo_files_seconds, now)
         status.pg = _leg_status(raw.get("pg"), cfg.rpo_pg_seconds, now)
         status.offsite = _leg_status(raw.get("offsite"), cfg.rpo_offsite_seconds, now)
+        status.offsite_files = _offsite_subleg(
+            offsite_raw, "files", status.offsite, cfg.rpo_offsite_seconds, now
+        )
+        status.offsite_db = _offsite_subleg(
+            offsite_raw, "db", status.offsite, cfg.rpo_offsite_seconds, now
+        )
         status.drill = _leg_status(raw.get("drill"), 3_024_000, now)  # ~35 days
-        pg_raw = raw.get("pg") or {}
+        kit_ok = offsite_raw.get("recovery_kit_ok")
+        status.recovery_kit_ok = kit_ok if isinstance(kit_ok, bool) else None
+        pg_raw = _str_dict(raw.get("pg"))
         wal = pg_raw.get("wal_lag_s")
         status.wal_lag_seconds = int(wal) if isinstance(wal, int | float) else None
         base_at_raw = pg_raw.get("base_backup_at")
@@ -869,14 +937,26 @@ def get_drp(request: Request, tenant: Tenant, repo: Repo) -> DrpStatusResponse:
             status.pg_base_backup_ok = base_ok_raw
             if not base_ok_raw:
                 status.pg.state = "failed"
+    if "restic_key_configured" in offsite_raw:
+        restic_ok = bool(offsite_raw.get("restic_key_configured"))
+    elif files_raw:
+        restic_ok = bool(files_raw.get("ok"))
+    else:
+        restic_ok = bool(settings.restic_password)
+    archive_ok = (
+        bool(offsite_raw.get("archive_key_configured"))
+        if "archive_key_configured" in offsite_raw
+        else bool(settings.azure_sas)
+    )
+    versioning_raw = offsite_raw.get("versioning_enabled")
     config = DrpConfig(
         deploy_mode=settings.deploy_mode,
         repo_location=settings.backup_dir,
         azure_container=settings.azure_container,
         immutability_enabled=settings.azure_immutable,
-        encryption_keys_configured=bool(settings.restic_password)
-        and bool(settings.pgbackrest_cipher_pass),
+        encryption_keys_configured=restic_ok and archive_ok,
         azure_credentials_configured=bool(settings.azure_sas),
+        versioning_enabled=versioning_raw if isinstance(versioning_raw, bool) else True,
     )
     return DrpStatusResponse(status=status, config=config)
 
@@ -1004,22 +1084,22 @@ def get_drp_history(
 
 @router.post("/drp/drill", response_model=DrillTriggerResponse)
 def trigger_drp_drill(
-    request: Request, tenant: PlatformAdmin, repo: Repo, audit: Audit
+    request: Request,
+    tenant: PlatformAdmin,
+    repo: Repo,
+    audit: Audit,
+    payload: DrillRequestBody | None = None,
 ) -> DrillTriggerResponse:
     """Request an on-demand restore drill (M12 DRP hardening). The backend NEVER runs the drill - it
     only drops a request file a root systemd path-unit watches. Rate-limited: 429 if a request is
     already pending OR the last drill completed within the cooldown window."""
-    import json as _json
-    from pathlib import Path
-
     settings = request.app.state.settings
-    status_dir = Path(f"{settings.backup_dir.rstrip('/')}/status")
-    requests_dir = status_dir / "requests"
-    request_file = requests_dir / "drill.request"
+    requests_dir = drp_support.status_dir_for(settings.backup_dir) / "requests"
+    scope = payload.scope if payload is not None else "all"
 
     # Rate-limit 1: a request is already pending (the host has not consumed it yet).
     last_drill_at = _last_drill_at(repo)
-    if request_file.exists():
+    if (requests_dir / "drill.request").exists():
         raise HTTPException(
             status_code=429,
             detail="a restore drill is already requested and pending",
@@ -1034,18 +1114,22 @@ def trigger_drp_drill(
             )
 
     try:
-        requests_dir.mkdir(parents=True, exist_ok=True)
-        payload = _json.dumps(
+        drp_support.write_request_file_exclusive(
+            requests_dir,
+            "drill.request",
             {
+                "scope": scope,
                 "requested_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "actor": tenant.tenant_id,
-            }
+                "actor": actor_identity(tenant),
+            },
+            tmp_prefix=".drill-",
         )
-        request_file.write_text(payload, encoding="utf-8")
-        request_file.chmod(0o644)
-    except OSError as exc:
+    except FileExistsError:
+        raise HTTPException(
+            status_code=429, detail="a restore drill is already requested and pending"
+        ) from None
+    except OSError:
         # Don't leak the host path/errno detail to the client.
-        _ = exc
         raise HTTPException(status_code=503, detail="could not queue the drill request") from None
 
     record_activity(
@@ -1055,7 +1139,7 @@ def trigger_drp_drill(
         actor=actor_identity(tenant),
         actor_kind="user",
         description="On-demand restore drill requested",
-        details={"setting": "drp", "action": "drill_requested"},
+        details={"setting": "drp", "action": "drill_requested", "scope": scope},
     )
     return DrillTriggerResponse(
         accepted=True, detail="restore drill requested", last_drill_at=last_drill_at
@@ -1075,6 +1159,388 @@ def _last_drill_at(repo: AppSettingsRepository) -> datetime | None:
         return datetime.fromisoformat(last.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _int_or_none(value: object) -> int | None:
+    return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def _point_key_matches(entry: dict[str, Any], current_fp: str) -> bool:
+    fp = entry.get("secrets_key_fingerprint")
+    return not fp or (isinstance(fp, str) and fp == current_fp)
+
+
+@router.get("/drp/restore-points", response_model=RestorePointsResponse)
+def get_drp_restore_points(
+    request: Request,
+    tenant: Tenant,
+    source: str | None = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+) -> RestorePointsResponse:
+    """Read restore points from the host-written restore-points.json index (no secrets/paths)."""
+    _ = tenant
+    if source is not None and source not in ("local", "azure"):
+        raise HTTPException(status_code=422, detail="source must be local or azure")
+    settings = request.app.state.settings
+    status_dir = drp_support.status_dir_for(settings.backup_dir)
+    index = drp_support.load_restore_points_index(status_dir)
+    if index is None:
+        return RestorePointsResponse(source_available=False)
+    now = datetime.now(UTC)
+    current_fp = secrets_key_fingerprint(settings.secrets_key)
+    local_points: list[LocalRestorePoint] = []
+    azure_points: list[AzureRestorePoint] = []
+    if source in (None, "local"):
+        for item in index.get("local", []):
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            entry = _str_dict(item)
+            created = drp_support.parse_iso_dt(entry.get("created_at"))
+            short_id = entry.get("short_id")
+            files_id = entry.get("files_snapshot_id")
+            local_points.append(
+                LocalRestorePoint(
+                    id=str(entry["id"]),
+                    short_id=short_id if isinstance(short_id, str) else str(entry["id"])[:8],
+                    files_snapshot_id=files_id if isinstance(files_id, str) else None,
+                    created_at=created,
+                    age_seconds=drp_support.age_seconds(created, now),
+                    size_bytes=_int_or_none(entry.get("size_bytes")),
+                    migration_head=str(entry.get("migration_head") or ""),
+                    secrets_key_match=_point_key_matches(entry, current_fp),
+                )
+            )
+            if len(local_points) >= limit:
+                break
+    if source in (None, "azure"):
+        for item in index.get("azure", []):
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            entry = _str_dict(item)
+            created = drp_support.parse_iso_dt(entry.get("created_at"))
+            azure_points.append(
+                AzureRestorePoint(
+                    id=str(entry["id"]),
+                    created_at=created,
+                    age_seconds=drp_support.age_seconds(created, now),
+                    manifest_blob=str(entry.get("manifest_blob") or ""),
+                    archive_blob=str(entry.get("archive_blob") or ""),
+                    archive_bytes=_int_or_none(entry.get("archive_bytes")) or 0,
+                    archive_sha256=str(entry.get("archive_sha256") or ""),
+                    migration_head=str(entry.get("migration_head") or ""),
+                    secrets_key_match=_point_key_matches(entry, current_fp),
+                )
+            )
+            if len(azure_points) >= limit:
+                break
+    return RestorePointsResponse(
+        source_available=True,
+        updated_at=drp_support.parse_iso_dt(index.get("updated_at")),
+        local=local_points[:limit],
+        azure=azure_points[:limit],
+    )
+
+
+@router.post("/drp/restore-points/refresh", response_model=DrpSimpleResponse)
+def refresh_drp_restore_points(
+    request: Request, tenant: PlatformAdmin, audit: Audit
+) -> DrpSimpleResponse:
+    """Queue an out-of-band refresh of restore-points.json via the root systemd path unit."""
+    settings = request.app.state.settings
+    requests_dir = drp_support.status_dir_for(settings.backup_dir) / "requests"
+    try:
+        drp_support.write_request_file_exclusive(
+            requests_dir,
+            "refresh-points.request",
+            {"requested_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")},
+            tmp_prefix=".refresh-points-",
+        )
+    except FileExistsError:
+        raise HTTPException(
+            status_code=429, detail="restore points refresh already pending"
+        ) from None
+    except OSError:
+        raise HTTPException(status_code=503, detail="could not queue the refresh request") from None
+    record_activity(
+        audit,
+        tenant.tenant_id,
+        AuditEventType.SETTINGS_CHANGED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        description="Restore points refresh requested",
+        details={"setting": "drp", "action": "drp_restore_points_refresh"},
+    )
+    return DrpSimpleResponse(accepted=True, detail="restore points refresh queued")
+
+
+@router.post("/drp/backup", response_model=DrpBackupTriggerResponse)
+def trigger_drp_backup(
+    body: DrpBackupRequest,
+    request: Request,
+    tenant: PlatformAdmin,
+    repo: Repo,
+    audit: Audit,
+) -> DrpBackupTriggerResponse:
+    """Queue an on-demand local or Azure backup; the backend never runs backup scripts itself."""
+    _ = repo
+    settings = request.app.state.settings
+    status_dir = drp_support.status_dir_for(settings.backup_dir)
+    requests_dir = status_dir / "requests"
+    if (requests_dir / "backup.request").exists():
+        raise HTTPException(status_code=429, detail="a backup request is already pending")
+    active_leg = drp_support.active_backup_leg(status_dir)
+    if active_leg is not None:
+        raise HTTPException(status_code=429, detail=f"{active_leg} backup already running")
+    if drp_support.systemd_units_active(
+        ("doktok-local-backup.service", "doktok-azure-backup.service")
+    ):
+        raise HTTPException(status_code=429, detail="a backup is already running")
+
+    request_id = uuid.uuid4().hex
+    try:
+        drp_support.write_request_file_exclusive(
+            requests_dir,
+            "backup.request",
+            {
+                "leg": body.leg,
+                "request_id": request_id,
+                "requested_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "actor": actor_identity(tenant),
+            },
+            tmp_prefix=".backup-req-",
+        )
+    except FileExistsError:
+        raise HTTPException(status_code=429, detail="a backup request is already pending") from None
+    except OSError:
+        raise HTTPException(status_code=503, detail="could not queue the backup request") from None
+
+    record_activity(
+        audit,
+        tenant.tenant_id,
+        AuditEventType.SETTINGS_CHANGED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        description=f"On-demand {body.leg} backup requested",
+        details={"setting": "drp", "action": "backup_requested", "leg": body.leg},
+    )
+    return DrpBackupTriggerResponse(
+        accepted=True,
+        leg=body.leg,
+        detail=f"{body.leg} backup queued",
+        request_id=request_id,
+    )
+
+
+def _preview_hmac_key(settings: Any) -> str:
+    return settings.secrets_key or settings.restic_password or "doktok-drp-preview-fallback"
+
+
+def _confirmation_phrase(source: str, canonical_id: str) -> str:
+    short_tag = canonical_id[:8] if source == "local" else canonical_id[:10]
+    return f"RESTORE {short_tag}"
+
+
+def _resolve_recovery_point(
+    settings: Any, status_dir: Path, source: str, point_id: str
+) -> tuple[dict[str, Any], str, bool]:
+    if not drp_support.valid_point_id(source, point_id):
+        raise HTTPException(status_code=422, detail="invalid restore point id format")
+    index = drp_support.load_restore_points_index(status_dir)
+    found = drp_support.find_restore_point(index, source, point_id)
+    if found is None:
+        raise HTTPException(
+            status_code=404,
+            detail="restore point not found in index (refresh restore points first)",
+        )
+    entry, canonical_id = found
+    match = _point_key_matches(entry, secrets_key_fingerprint(settings.secrets_key))
+    return entry, canonical_id, match
+
+
+@router.post("/drp/recovery/preview", response_model=RecoveryPreviewResponse)
+def preview_drp_recovery(
+    body: RecoveryPreviewRequest, request: Request, tenant: PlatformAdmin
+) -> RecoveryPreviewResponse:
+    """Non-destructively preview a point-in-time recovery and mint its bound HMAC preview token."""
+    _ = tenant
+    settings = request.app.state.settings
+    status_dir = drp_support.status_dir_for(settings.backup_dir)
+    entry, canonical_id, key_match = _resolve_recovery_point(
+        settings, status_dir, body.source, body.point_id
+    )
+    token = drp_support.sign_preview_token(
+        _preview_hmac_key(settings), body.source, canonical_id, body.scope
+    )
+    fp = entry.get("secrets_key_fingerprint")
+    warnings: list[str] = []
+    ok = True
+    if not fp:
+        warnings.append("backup did not record a secrets-key fingerprint; verify key manually")
+    elif not key_match:
+        ok = False
+        warnings.append(
+            "DOKTOK_SECRETS_KEY fingerprint mismatch — encrypted settings would not decrypt"
+        )
+    free_disk: int | None = None
+    try:
+        free_disk = shutil.disk_usage(status_dir).free
+    except OSError:
+        free_disk = None
+    estimated = _int_or_none(entry.get("size_bytes"))
+    if body.source == "azure":
+        estimated = _int_or_none(entry.get("archive_bytes"))
+        if body.scope in ("files", "both"):
+            warnings.append(
+                "files restore downloads Azure objects to the files volume via azcopy"
+            )
+    steps = ["Pre-restore local safety snapshot", "Enter maintenance mode & quiesce worker"]
+    if body.scope in ("database", "both"):
+        steps.append("Restore database from point")
+    if body.scope in ("files", "both"):
+        steps.append("Restore files from point")
+    steps.append("Verify table counts, migrate & restart services")
+    short_id = canonical_id[:8] if body.source == "local" else canonical_id[:10]
+    return RecoveryPreviewResponse(
+        ok=ok,
+        preview_token=token,
+        source=body.source,
+        point_id=canonical_id,
+        scope=body.scope,
+        point_label=(
+            f"local snapshot {short_id}"
+            if body.source == "local"
+            else f"Azure daily backup {canonical_id}"
+        ),
+        secrets_key_match=key_match,
+        free_disk_bytes=free_disk,
+        estimated_bytes=estimated,
+        warnings=warnings,
+        steps=steps,
+        confirmation=_confirmation_phrase(body.source, canonical_id),
+    )
+
+
+@router.post("/drp/recovery/apply", response_model=RestoreResult)
+def apply_drp_recovery(
+    body: RecoveryApplyRequest,
+    request: Request,
+    tenant: PlatformAdmin,
+    audit: Audit,
+) -> RestoreResult:
+    """Queue a DESTRUCTIVE point-in-time recovery request for the root host helper.
+
+    Re-verifies point id, HMAC token, confirmation phrase, and secrets-key fingerprint server-side;
+    never trusts a client-supplied non-canonical point id and never writes secrets to the request.
+    """
+    from doktok_core.backup import restore as restore_mod
+
+    if body.confirm is not True:
+        raise HTTPException(status_code=422, detail="confirm must be true to apply a recovery")
+    settings = request.app.state.settings
+    status_dir = drp_support.status_dir_for(settings.backup_dir)
+    requests_dir = status_dir / "requests"
+    request_file = requests_dir / "recovery.request"
+
+    entry, canonical_id, key_match = _resolve_recovery_point(
+        settings, status_dir, body.source, body.point_id
+    )
+    _ = entry
+    expected_token = drp_support.sign_preview_token(
+        _preview_hmac_key(settings), body.source, canonical_id, body.scope
+    )
+    if not hmac.compare_digest(body.preview_token, expected_token):
+        raise HTTPException(status_code=422, detail="preview token mismatch — re-run preview")
+    if body.confirmation.strip() != _confirmation_phrase(body.source, canonical_id):
+        raise HTTPException(status_code=422, detail="confirmation phrase does not match")
+    if not key_match:
+        raise HTTPException(
+            status_code=409, detail="secrets key fingerprint mismatch — refusing point recovery"
+        )
+
+    if drp_support.maintenance_active(settings.backup_dir):
+        raise HTTPException(
+            status_code=409, detail="service is already in maintenance / a restore is in progress"
+        )
+    current = restore_mod.read_restore_status(status_dir)
+    if str(current.get("state", "")) in ("validating", "applying"):
+        raise HTTPException(status_code=409, detail="a restore is already in progress")
+    if request_file.exists():
+        raise HTTPException(status_code=409, detail="a recovery request is already pending")
+    if drp_support.systemd_units_active(("doktok-recovery-ondemand.service",)):
+        raise HTTPException(status_code=409, detail="a recovery is already running")
+
+    request_id = uuid.uuid4().hex
+    now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        # Write status BEFORE the request: systemd PathExists= can fire the instant it appears.
+        # Sentinel write is best-effort; the request file below is authoritative.
+        with contextlib.suppress(OSError):
+            drp_support.write_json_atomic(
+                status_dir / "restore.json",
+                {
+                    "state": "applying",
+                    "step": "precheck",
+                    "detail": "recovery request queued",
+                    "restore_id": request_id,
+                    "request_id": request_id,
+                    "started_at": now_iso,
+                    "updated_at": now_iso,
+                    "finished_at": "",
+                    "kind": "point",
+                    "progress": 0.0,
+                },
+                mode=0o644,
+            )
+        drp_support.write_request_file_exclusive(
+            requests_dir,
+            "recovery.request",
+            {
+                "request_id": request_id,
+                "source": body.source,
+                "point_id": canonical_id,
+                "scope": body.scope,
+                "confirm": True,
+                "preview_token": body.preview_token,
+                "requested_at": now_iso,
+                "actor": actor_identity(tenant),
+            },
+            tmp_prefix=".recovery-",
+        )
+    except FileExistsError:
+        raise HTTPException(
+            status_code=409, detail="a recovery request is already pending"
+        ) from None
+    except OSError:
+        restore_mod.write_restore_status(
+            status_dir,
+            state="failed",
+            step="queue",
+            detail="could not write recovery request",
+            restore_id=request_id,
+        )
+        raise HTTPException(
+            status_code=503, detail="could not queue the recovery request"
+        ) from None
+
+    record_activity(
+        audit,
+        tenant.tenant_id,
+        AuditEventType.RESTORE_REQUESTED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        description="Point-in-time recovery queued",
+        details={
+            "source": body.source,
+            "point_id": canonical_id[:12],
+            "scope": body.scope,
+            "restore_id": request_id,
+        },
+    )
+    return RestoreResult(
+        accepted=True,
+        restore_id=request_id,
+        detail="recovery queued; the system will enter maintenance and restore the selected point",
+    )
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1712,7 +2178,10 @@ def get_backup_restore_status(request: Request, tenant: Tenant) -> RestoreStatus
     _ = tenant
     from doktok_core.backup import restore as restore_mod
 
-    raw = restore_mod.read_restore_status(_status_dir(request))
+    status_dir = _status_dir(request)
+    raw = restore_mod.read_restore_status(status_dir)
+    extra = drp_support.read_json_object(status_dir / "restore.json") or {}
+    kind_val = extra.get("kind")
 
     def _ts(value: str) -> datetime | None:
         if not value:
@@ -1729,4 +2198,7 @@ def get_backup_restore_status(request: Request, tenant: Tenant) -> RestoreStatus
         restore_id=raw["restore_id"],
         started_at=_ts(raw.get("started_at", "")),
         finished_at=_ts(raw.get("finished_at", "")),
+        kind=kind_val if isinstance(kind_val, str) else "",
+        progress=drp_support.restore_progress(extra.get("progress")),
+        steps=drp_support.restore_steps(extra.get("steps")),
     )

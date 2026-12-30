@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from doktok_api.main import create_app
@@ -117,3 +118,153 @@ def test_config_booleans_no_secret_values() -> None:
     assert cfg["encryption_keys_configured"] is True and cfg["azure_credentials_configured"] is True
     # The actual secret value must never appear anywhere in the response - only the boolean.
     assert "sas-value" not in resp.text
+
+
+def test_offsite_sublegs_keys_and_schedule_from_new_sentinels(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    repo = InMemoryAppSettingsRepository()
+    repo.backup_status = {
+        "files": {"ok": True, "last_run_at": _iso(now), "detail": "restic"},
+        "pg": {"ok": True, "last_run_at": _iso(now), "detail": "restic pg"},
+        "offsite": {
+            "ok": False,
+            "last_run_at": _iso(now),
+            "detail": "db archive upload failed",
+            "files_sync_ok": True,
+            "files_sync_at": _iso(now),
+            "files_synced_bytes": 2 * 1024**3,
+            "db_archive_ok": False,
+            "db_archive_at": _iso(now),
+            "restic_key_configured": True,
+            "archive_key_configured": True,
+            "versioning_enabled": True,
+            "recovery_kit_ok": False,
+        },
+    }
+    client = _client(repo, backup_dir=str(tmp_path), azure_sas="sas", pgbackrest_cipher_pass="")
+    body = client.get("/api/v1/settings/drp", headers=AUTH).json()
+    s, cfg = body["status"], body["config"]
+    assert s["offsite"]["state"] == "failed"
+    assert s["offsite_files"]["state"] == "ok"
+    assert s["offsite_files"]["size"] != ""
+    assert s["offsite_db"]["state"] == "failed"
+    assert "failed" in s["offsite_db"]["detail"]
+    assert cfg["encryption_keys_configured"] is True
+    assert cfg["versioning_enabled"] is True
+    assert cfg["local_schedule_label"] == "Every 4 hours"
+    assert cfg["azure_schedule_label"] == "Daily 03:30"
+    assert s["recovery_kit_ok"] is False
+    for field in ("next_local_at", "next_azure_at"):
+        ts = datetime.fromisoformat(s[field].replace("Z", "+00:00"))
+        assert ts > now
+    next_local = datetime.fromisoformat(s["next_local_at"].replace("Z", "+00:00"))
+    assert next_local.minute == 10 and next_local.hour % 4 == 0
+
+    # Legacy offsite sentinel without split keys falls back to offsite leg status.
+    repo.backup_status = {
+        "offsite": {"ok": True, "last_run_at": _iso(now), "detail": "legacy"}
+    }
+    legacy = client.get("/api/v1/settings/drp", headers=AUTH).json()["status"]
+    assert legacy["offsite_files"]["state"] == legacy["offsite"]["state"]
+    assert legacy["offsite_db"]["state"] == legacy["offsite"]["state"]
+
+
+def test_maintenance_and_active_backup_guard(tmp_path: Path) -> None:
+    status_dir = tmp_path / "status"
+    status_dir.mkdir(parents=True)
+    (status_dir / "maintenance.flag").write_text("", encoding="utf-8")
+    (status_dir / "active-backup.json").write_text(
+        f'{{"leg": "local", "started_at": "{_iso(datetime.now(UTC))}"}}', encoding="utf-8"
+    )
+    client = _client(InMemoryAppSettingsRepository(), backup_dir=str(tmp_path))
+    s = client.get("/api/v1/settings/drp", headers=AUTH).json()["status"]
+    assert s["maintenance"] is True and s["active_backup"] == "local"
+
+    stale = (datetime.now(UTC) - timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (status_dir / "active-backup.json").write_text(
+        f'{{"leg": "azure", "started_at": "{stale}"}}', encoding="utf-8"
+    )
+    s2 = client.get("/api/v1/settings/drp", headers=AUTH).json()["status"]
+    assert s2["maintenance"] is True and s2["active_backup"] is None
+
+
+def test_restore_points_index_listing_filter_limit_and_key_match(tmp_path: Path) -> None:
+    import json
+
+    from doktok_core.backup.fingerprint import secrets_key_fingerprint
+
+    secret = "restore-points-secret-key-0123456789"
+    fp = secrets_key_fingerprint(secret)
+    now = datetime.now(UTC)
+    status_dir = tmp_path / "status"
+    status_dir.mkdir(parents=True)
+    index_path = status_dir / "restore-points.json"
+    client = _client(InMemoryAppSettingsRepository(), backup_dir=str(tmp_path), secrets_key=secret)
+
+    missing = client.get("/api/v1/settings/drp/restore-points", headers=AUTH)
+    assert missing.status_code == 200 and missing.json()["source_available"] is False
+
+    local_id_1 = "a" * 40
+    local_id_2 = "b" * 40
+    index_path.write_text(
+        json.dumps(
+            {
+                "updated_at": _iso(now),
+                "local": [
+                    {
+                        "id": local_id_1,
+                        "short_id": "aaaaaaaa",
+                        "created_at": _iso(now - timedelta(minutes=5)),
+                        "size_bytes": 1234,
+                        "migration_head": "0042",
+                        "secrets_key_fingerprint": fp,
+                    },
+                    {
+                        "id": local_id_2,
+                        "short_id": "bbbbbbbb",
+                        "created_at": _iso(now - timedelta(minutes=1)),
+                        "secrets_key_fingerprint": "0" * 64,
+                    },
+                ],
+                "azure": [
+                    {
+                        "id": "2026-12-30T033012Z",
+                        "created_at": _iso(now - timedelta(hours=2)),
+                        "archive_bytes": 555,
+                        "secrets_key_fingerprint": fp,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    resp = client.get("/api/v1/settings/drp/restore-points", headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source_available"] is True and body["updated_at"] is not None
+    assert [p["id"] for p in body["local"]] == [local_id_1, local_id_2]
+    assert body["local"][0]["secrets_key_match"] is True
+    assert body["local"][1]["secrets_key_match"] is False
+    assert 0 <= body["local"][0]["age_seconds"] < 600
+    assert body["azure"][0]["archive_bytes"] == 555
+    assert secret not in resp.text and fp not in resp.text
+
+    only_local = client.get(
+        "/api/v1/settings/drp/restore-points?source=local&limit=1", headers=AUTH
+    ).json()
+    assert len(only_local["local"]) == 1 and only_local["azure"] == []
+    assert (
+        client.get(
+            "/api/v1/settings/drp/restore-points?source=bogus", headers=AUTH
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get("/api/v1/settings/drp/restore-points?limit=0", headers=AUTH).status_code == 422
+    )
+
+    index_path.write_text("not json", encoding="utf-8")
+    assert (
+        client.get("/api/v1/settings/drp/restore-points", headers=AUTH).json()["source_available"]
+        is False
+    )

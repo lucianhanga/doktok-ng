@@ -505,7 +505,7 @@ def cut_sandbox(tmp_path: Path) -> dict[str, Any]:
     _write_exe(
         bin_dir / "docker",
         f"""#!{sys.executable}
-import sys
+import os, sys
 with open({str(log)!r}, "a") as fh:
     fh.write("DOCKER " + " ".join(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
@@ -513,6 +513,8 @@ if "cat" in args and "config" in args:
     print("RESTIC_CONFIG_OK")
 elif "snapshots" in args:
     print("[]")
+elif "show archive_mode" in " ".join(args):
+    print("off" if os.environ.get("FAKE_ARCHIVE_MODE_ON") != "1" else "on")
 else:
     print("ok")
 sys.exit(0)
@@ -621,6 +623,7 @@ sys.exit(0)
         "AZCOPY_BIN": str(tmp_path / "azbin" / "azcopy"),
         "AZCOPY_URL": "https://aka.ms/downloadazcopy-v10-linux",
         "FAKE_AZCOPY_TARBALL": str(tar_path),
+        "FAKE_ARCHIVE_MODE_ON": "0",
         "SYSTEMD_UNIT_DIR": str(unit_dir),
         "DOKTOK_AZURE_BASE_URL": "http://127.0.0.1:1",
         "CUTOVER_LOG": str(log),
@@ -730,6 +733,8 @@ def test_cutover_apply_idempotent_key_wal_and_backup_order(cut_sandbox: dict[str
     assert "disable --now" in log and "doktok-azure-sync.timer" in log
     assert "ALTER SYSTEM SET archive_mode = 'off';" in log
     assert "up -d --no-deps db" in log
+    dot_after = Path(cut_sandbox["env"]["DOKTOK_DOTENV_FILE"]).read_text()
+    assert "DOKTOK_PG_ARCHIVE_MODE=off" in dot_after
     i_local = log.index("STEP step-local")
     i_azure = log.index("STEP step-azure")
     i_verify = log.index("STEP step-verify --sample-hashes 20")
@@ -782,7 +787,8 @@ def test_cutover_prune_legacy_confirmation_and_safe_deletion(cut_sandbox: dict[s
         extra_env={"CONFIRM_PRUNE_LEGACY": "pg"},
     )
     assert p2.returncode == 0, p2.stdout + p2.stderr
-    assert not (cut_sandbox["backup_root"] / "pg").exists()
+    pg_kept = cut_sandbox["backup_root"] / "pg"
+    assert pg_kept.is_dir() and list(pg_kept.iterdir()) == []
     assert (cut_sandbox["backup_root"] / "pg-restic" / "config").is_file()
     assert "doktok-pg-wal-freshness.timer" in cut_sandbox["log"].read_text()
 
@@ -806,3 +812,16 @@ def test_secrets_fp_cli_with_custom_env_name_never_prints_secret(tmp_path: Path)
     assert proc.returncode == 0
     assert len(proc.stdout.strip()) == 64
     assert secret_val not in proc.stdout and secret_val not in proc.stderr
+
+
+def test_cutover_aborts_when_archive_mode_still_on(cut_sandbox: dict[str, Any]) -> None:
+    proc = _run_cutover(
+        cut_sandbox,
+        ["--apply", "--allow-non-root"],
+        extra_env={"FAKE_ARCHIVE_MODE_ON": "1"},
+    )
+    assert proc.returncode != 0
+    assert "STEP step-local" not in cut_sandbox["log"].read_text()
+    # compose yaml parameterization test
+    compose_text = (Path(__file__).resolve().parents[3] / "docker-compose.prod.yml").read_text()
+    assert "archive_mode=${DOKTOK_PG_ARCHIVE_MODE:-on}" in compose_text

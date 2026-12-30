@@ -45,6 +45,29 @@
           "prefixMatch": ["pg/", "files/", "healthcheck/"]
         }
       }
+    },
+    {
+      "enabled": true,
+      "name": "recovery-kit-keep-14d",
+      "type": "Lifecycle",
+      "definition": {
+        "actions": {
+          "baseBlob": {
+            "delete": {
+              "daysAfterModificationGreaterThan": 14
+            }
+          },
+          "version": {
+            "delete": {
+              "daysAfterCreationGreaterThan": 14
+            }
+          }
+        },
+        "filters": {
+          "blobTypes": ["blockBlob"],
+          "prefixMatch": ["kit/"]
+        }
+      }
     }
   ]
 }

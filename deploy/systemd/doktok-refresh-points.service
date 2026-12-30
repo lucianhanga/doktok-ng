@@ -1,0 +1,13 @@
+[Unit]
+Description=DokTok on-demand restore-points index refresh
+Documentation=https://github.com/lucianhanga/doktok-ng/blob/main/deploy/systemd/README.md
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/doktok
+EnvironmentFile=/etc/doktok/backup.env
+ExecStart=/usr/bin/python3 /opt/doktok/deploy/restore_points_index.py --strict --request-file ${DOKTOK_BACKUP_DIR}/status/requests/refresh-points.request
+Nice=10
+IOSchedulingClass=best-effort

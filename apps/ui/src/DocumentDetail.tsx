@@ -43,7 +43,13 @@ import {
 } from "./api";
 import { AuthImg } from "./AuthImg";
 import { downloadFile, openInNewTab } from "./authMedia";
-import { isDocumentStarred, subscribeBucketPrefs, toggleDocumentFavorite } from "./chatBucketPrefs";
+import { ActionToast } from "./ActionToast";
+import {
+  applyLocalFavoriteChange,
+  loadFavoriteDocIds,
+  subscribeDocumentFavorites,
+  writeDocumentFavorites,
+} from "./documentFavorites";
 import { DocumentActivityTimeline } from "./DocumentActivityTimeline";
 import { DocumentPreviewModal, hasNormalizedPdf } from "./DocumentPreviewModal";
 import { useBackLayer } from "./backLayers";
@@ -940,11 +946,43 @@ export function DocumentDetail({
   const [previewOpen, setPreviewOpen] = useState(false);
   // Back closes the full-screen preview modal before closing the document detail (#1120).
   const closePreviewLayer = useBackLayer(previewOpen, () => setPreviewOpen(false), "doc-preview");
-  const [starred, setStarred] = useState<boolean>(() => isDocumentStarred(id));
+  const [starred, setStarred] = useState<boolean>(false);
+  const [favError, setFavError] = useState<string | null>(null);
+  const favOpSeq = useRef(0);
   useEffect(() => {
-    setStarred(isDocumentStarred(id));
-    return subscribeBucketPrefs(() => setStarred(isDocumentStarred(id)));
+    let alive = true;
+    const seqAtFetch = favOpSeq.current;
+    loadFavoriteDocIds(true)
+      .then((ids) => {
+        if (alive && favOpSeq.current === seqAtFetch) setStarred(ids.has(id));
+      })
+      .catch(() => undefined);
+    const unsub = subscribeDocumentFavorites(() => {
+      loadFavoriteDocIds(false)
+        .then((ids) => {
+          if (alive) setStarred(ids.has(id));
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
   }, [id]);
+  async function toggleFavoriteStar() {
+    const next = !starred;
+    favOpSeq.current += 1;
+    setFavError(null);
+    setStarred(next);
+    applyLocalFavoriteChange([id], next);
+    try {
+      await writeDocumentFavorites([id], next);
+    } catch (err) {
+      setStarred(!next);
+      applyLocalFavoriteChange([id], !next);
+      setFavError(err instanceof Error ? err.message : "Could not update favorite");
+    }
+  }
   const [fullContent, setFullContent] = useState<string | null>(null);
   const [fullEntities, setFullEntities] = useState<DocEntity[] | null>(null);
   // Semantic neighbors (#730): null = loading/not requested, [] = none (section stays hidden).
@@ -1666,16 +1704,27 @@ export function DocumentDetail({
   function renderFavoriteBtn() {
     if (!doc) return null;
     return (
-      <button
-        type="button"
-        className={`dv-icon-btn dv-fav-btn${starred ? " is-starred" : ""}`}
-        aria-pressed={starred}
-        aria-label={starred ? "Remove from Favorites" : "Add to Favorites"}
-        title={starred ? "Remove from Favorites" : "Add to Favorites"}
-        onClick={() => toggleDocumentFavorite(id, doc.title || doc.original_filename || id)}
-      >
-        {starred ? "★" : "☆"}
-      </button>
+      <>
+        <button
+          type="button"
+          className={`dv-icon-btn dv-fav-btn${starred ? " is-starred" : ""}`}
+          aria-pressed={starred}
+          aria-label={starred ? "Remove from Favorites" : "Add to Favorites"}
+          title={starred ? "Remove from Favorites" : "Add to Favorites"}
+          onClick={() => void toggleFavoriteStar()}
+        >
+          {starred ? "★" : "☆"}
+        </button>
+        {favError && (
+          <ActionToast
+            open
+            message={`Favorite update failed: ${favError}`}
+            onClose={() => setFavError(null)}
+            durationMs={5000}
+            variant="danger"
+          />
+        )}
+      </>
     );
   }
 

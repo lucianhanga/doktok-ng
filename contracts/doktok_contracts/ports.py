@@ -2048,6 +2048,10 @@ class DocumentFavoriteRepository(Protocol):
         self, tenant_id: str, user_id: str, document_ids: Sequence[str]
     ) -> set[str]: ...
 
+    def list_favorite_ids(self, tenant_id: str, user_id: str) -> list[str]:
+        """All favorited document ids for the principal, most recently favorited first."""
+        ...
+
     def set_favorites(
         self, tenant_id: str, user_id: str, document_ids: Sequence[str], favorite: bool
     ) -> int: ...

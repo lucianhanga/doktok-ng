@@ -37,32 +37,52 @@ let syncEnabled = false;
 // with defaults (#522).
 let hydrated = false;
 let pending: Record<string, unknown> = {};
+let inFlightValues: Record<string, unknown> = {};
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let flushLoopPromise: Promise<void> | null = null;
 
 /** Batch pending server writes into one PUT after a short idle, so rapid changes (typing a filter)
- * collapse to a single request. Fire-and-forget; a failure leaves the localStorage cache intact. */
+ * collapse to a single request. A failed PUT is kept in pending so localStorage wins on hydration
+ * and the next change retries. */
 function scheduleFlush(): void {
   if (flushTimer !== null) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
-    flushPreferencesNow();
+    void flushPreferencesNow();
   }, 500);
 }
 
-/** Push the pending batch NOW (pagehide/visibilitychange): the batched idle flush would otherwise
- * lose the last change when the tab closes or is backgrounded inside the window (#522). */
-export function flushPreferencesNow(): void {
+async function pushBatchNow(): Promise<void> {
+  const batch = pending;
+  pending = {};
+  if (Object.keys(batch).length === 0) return;
+  inFlightValues = { ...inFlightValues, ...batch };
+  try {
+    await putPreferences(batch);
+  } catch {
+    pending = { ...batch, ...pending };
+  } finally {
+    for (const key of Object.keys(batch)) delete inFlightValues[key];
+  }
+}
+
+/** Push pending batches NOW and return a promise resolving after they reach the server (#1371).
+ * Serialized so overlapping calls never race PUTs against each other. */
+export function flushPreferencesNow(): Promise<void> {
   if (flushTimer !== null) {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
-  if (!syncEnabled || !hydrated) return;
-  const batch = pending;
-  pending = {};
-  if (Object.keys(batch).length === 0) return;
-  void putPreferences(batch).catch(() => {
-    /* offline / unauthorized: keep local-only, retry on the next change */
+  if (!syncEnabled || !hydrated) return Promise.resolve();
+  if (flushLoopPromise) {
+    return flushLoopPromise.then(() =>
+      Object.keys(pending).length > 0 ? flushPreferencesNow() : undefined,
+    );
+  }
+  flushLoopPromise = pushBatchNow().finally(() => {
+    flushLoopPromise = null;
   });
+  return flushLoopPromise;
 }
 
 export function saveJSON(key: string, value: unknown): void {
@@ -94,6 +114,7 @@ export async function hydratePreferences(): Promise<void> {
   try {
     const server = await fetchPreferences();
     for (const [key, value] of Object.entries(server)) {
+      if (key in pending || key in inFlightValues) continue;
       try {
         localStorage.setItem(key, JSON.stringify(value));
       } catch {

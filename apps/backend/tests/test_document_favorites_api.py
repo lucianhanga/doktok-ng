@@ -134,3 +134,39 @@ def test_bulk_favorites_and_list_sidecar_scoped_per_caller(
     assert unfav.status_code == 200 and unfav.json()["updated"] == 1
     listed2 = client.get("/api/v1/documents", headers=AUTH_A).json()
     assert listed2["favorites"] == [d2]
+
+
+def test_favorites_list_endpoints_return_items_in_favorites_order(
+    pg_client: tuple[TestClient, PostgresDocumentRepository],
+) -> None:
+    client, doc_repo = pg_client
+    d1 = _add_doc(doc_repo, TENANT_A, "Fav first")
+    d2 = _add_doc(doc_repo, TENANT_A, "Fav second")
+    assert (
+        client.post(
+            "/api/v1/documents/favorites:bulk",
+            json={"document_ids": [d1], "favorite": True},
+            headers=AUTH_A,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/documents/favorites:bulk",
+            json={"document_ids": [d2], "favorite": True},
+            headers=AUTH_A,
+        ).status_code
+        == 200
+    )
+
+    ids = client.get("/api/v1/documents/favorites/ids", headers=AUTH_A).json()["document_ids"]
+    assert ids == [d2, d1]
+
+    page = client.get("/api/v1/documents/favorites", headers=AUTH_A)
+    assert page.status_code == 200, page.text
+    body = page.json()
+    assert body["total"] == 2
+    assert [it["id"] for it in body["items"]] == [d2, d1]
+
+    other = client.get("/api/v1/documents/favorites/ids", headers=AUTH_B).json()["document_ids"]
+    assert other == []

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 
 import { type ColumnDef, type SortingState } from "@tanstack/react-table";
 
+import { applyLocalFavoriteChange, subscribeDocumentFavorites } from "./documentFavorites";
 import {
   bulkUpdateDocumentTags,
   bulkUpdateDocumentFavorites,
@@ -1058,6 +1059,23 @@ function DocumentCard({
           onTagClick={onClickTag}
           docsTopOffset
         />
+        {!isPhone && onToggleFavorite && (
+          <button
+            type="button"
+            className={`doc-tile-fav-laptop${favorite ? " fav-on" : ""}`}
+            aria-label={favorite ? `Remove ${title} from favorites` : `Add ${title} to favorites`}
+            aria-pressed={favorite}
+            title={favorite ? "Remove from favorites" : "Add to favorites"}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(doc.id);
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" fill={favorite ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.2L8 11.4l-3.8 2.1.7-4.2-3.1-3 4.3-.6z" />
+            </svg>
+          </button>
+        )}
         {isPhone && (
           <>
             <div className="doc-tile-acts doc-tile-acts-bl">
@@ -2848,6 +2866,7 @@ export function DocumentsPanel({
   async function runFavoriteChunks(ids: string[], value: boolean) {
     for (let i = 0; i < ids.length; i += 500) {
       await bulkUpdateDocumentFavorites(ids.slice(i, i + 500), value);
+      applyLocalFavoriteChange(ids.slice(i, i + 500), value);
     }
   }
 
@@ -2889,6 +2908,12 @@ export function DocumentsPanel({
       endBusy();
     }
   }
+
+  useEffect(() => {
+    return subscribeDocumentFavorites((detail) => {
+      if (detail?.ids?.length) setFavoritesInState(detail.ids, Boolean(detail.favorite));
+    });
+  }, []);
 
   function setFavoritesInState(ids: string[], value: boolean) {
     setState((prev) => {
@@ -3989,7 +4014,7 @@ export function DocumentsPanel({
                         mode={mode}
                         favorite={state.kind === "ok" && state.favorites.has(doc.id)}
                         onEditTags={isPhone ? setTagEditDocId : undefined}
-                        onToggleFavorite={isPhone ? (id) => void toggleOneFavorite(id) : undefined}
+                        onToggleFavorite={(id) => void toggleOneFavorite(id)}
                         selected={selected.has(doc.id)}
                         selectionEnabled={true}
                         onToggle={toggle}

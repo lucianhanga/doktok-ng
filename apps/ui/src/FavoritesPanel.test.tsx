@@ -29,6 +29,18 @@ function stubFetch() {
       if (url.includes("/api/v1/preferences")) {
         return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
       }
+      if (url.includes("/api/v1/documents/favorites/ids")) {
+        return new Response(JSON.stringify({ document_ids: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/v1/documents/favorites")) {
+        return new Response(JSON.stringify({ items: [], total: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url.includes("/thumbnail")) {
         return new Response("none", { status: 404 });
       }
@@ -208,6 +220,9 @@ test("summary promises shared across ids changes so titles resolve without dupli
       if (url.includes("/api/v1/preferences")) {
         return Promise.resolve(new Response("{}", { status: 200 }));
       }
+      if (url.includes("/api/v1/documents/favorites")) {
+        return Promise.resolve(new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 }));
+      }
       if (url.includes("/thumbnail")) {
         return Promise.resolve(new Response("none", { status: 404 }));
       }
@@ -259,4 +274,85 @@ test("summary promises shared across ids changes so titles resolve without dupli
   expect(fetchCounts.get("rb1")).toBe(1);
   expect(fetchCounts.get("ra1")).toBe(1);
   expect(fetchCounts.get("rc1")).toBe(1);
+});
+
+
+test("Single-document favorites from server render directly and support unstar + Undo (#1371)", async () => {
+  seedStore([]);
+  let serverItems = [
+    { id: "doc-fav-1", title: "Driver license", original_filename: "license.pdf", status: "active", ingested_at: "2026-12-20T10:00:00Z" },
+    { id: "doc-fav-2", title: "Insurance policy", original_filename: "policy.pdf", status: "active", ingested_at: "2026-12-21T10:00:00Z" },
+  ];
+  const bulkBodies: { document_ids: string[]; favorite: boolean }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.includes("/api/v1/preferences")) return json({});
+      if (url.includes("/thumbnail")) return new Response("none", { status: 404 });
+      if (url.includes("/api/v1/documents/favorites/ids")) return json({ document_ids: serverItems.map((d) => d.id) });
+      if (url.includes("/api/v1/documents/favorites:bulk")) {
+        const body = JSON.parse(String(init?.body)) as { document_ids: string[]; favorite: boolean };
+        bulkBodies.push(body);
+        serverItems = body.favorite
+          ? [...serverItems, { id: body.document_ids[0], title: "Driver license", original_filename: "license.pdf", status: "active", ingested_at: "2026-12-20T10:00:00Z" }].filter((v, i, a) => a.findIndex((x) => x.id === v.id) === i)
+          : serverItems.filter((d) => !body.document_ids.includes(d.id));
+        return json({ updated: body.document_ids.length });
+      }
+      if (url.includes("/api/v1/documents/favorites")) return json({ items: serverItems, total: serverItems.length });
+      if (url.includes("/api/v1/documents/")) return json({ id: "x", title: "x", original_filename: "x.pdf" });
+      if (method === "GET" && url.endsWith("/api/v1/documents")) return json({ items: [], total: 0 });
+      return json({});
+    }),
+  );
+
+  const onOpen = vi.fn();
+  render(<FavoritesPanel mode="simple" onOpenDocument={onOpen} />);
+  const section = await screen.findByRole("region", { name: "Favorite documents" });
+  const sw = within(section);
+  expect(await sw.findByText("Driver license")).toBeInTheDocument();
+  expect(sw.getByText("Insurance policy")).toBeInTheDocument();
+  expect(screen.queryByText("No favorites to show")).toBeNull();
+
+  fireEvent.click(sw.getByRole("button", { name: "Open Driver license" }));
+  expect(onOpen).toHaveBeenCalledWith("doc-fav-1");
+
+  const filter = screen.getByRole("textbox", { name: "Filter favorites" });
+  fireEvent.change(filter, { target: { value: "policy" } });
+  expect(sw.queryByText("Driver license")).toBeNull();
+  expect(sw.getByText("Insurance policy")).toBeInTheDocument();
+  fireEvent.change(filter, { target: { value: "" } });
+
+  fireEvent.click(sw.getByRole("button", { name: "Remove Driver license from favorites" }));
+  expect(bulkBodies[0]).toEqual({ document_ids: ["doc-fav-1"], favorite: false });
+  await within(await screen.findByRole("region", { name: "Favorite documents" })).findByText("Insurance policy");
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  expect(screen.queryByRole("region", { name: "Favorite documents" }) && within(screen.getByRole("region", { name: "Favorite documents" })).queryByText("Driver license")).toBeNull();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await within(await screen.findByRole("region", { name: "Favorite documents" })).findByText("Driver license");
+  expect(bulkBodies.some((b) => b.favorite === true && b.document_ids.includes("doc-fav-1"))).toBe(true);
+});
+
+test("Single-document favorites render alongside chat buckets (#1371)", async () => {
+  seedStore(SEED_FAVS);
+  const baseStub = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/v1/documents/favorites") && !url.includes("bulk")) {
+        return new Response(JSON.stringify({
+          items: [{ id: "solo1", title: "Solo favourite doc", original_filename: "solo.pdf", status: "active" }],
+          total: 1,
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return (baseStub as typeof fetch)(input, init);
+    }),
+  );
+  const { container } = render(<FavoritesPanel mode="advanced" />);
+  expect(await within(await screen.findByRole("region", { name: "Favorite documents" })).findByText("Solo favourite doc")).toBeInTheDocument();
+  expect(container.querySelector(".fav-desktop-split")).not.toBeNull();
 });

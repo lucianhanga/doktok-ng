@@ -1409,3 +1409,65 @@ test.each([false, true])(
     }
   },
 );
+
+
+test("Document view star uses user_document_favorites store (#1371)", async () => {
+  mockDetail();
+  const baseFetch = globalThis.fetch as unknown as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  const favSet = new Set<string>(["d1"]);
+  const posts: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/v1/documents/favorites/ids")) {
+        return new Response(JSON.stringify({ document_ids: [...favSet] }), { status: 200 });
+      }
+      if (url.includes("/api/v1/documents/favorites:bulk")) {
+        const body = JSON.parse(String(init?.body)) as { document_ids: string[]; favorite: boolean };
+        posts.push(body);
+        for (const id of body.document_ids) {
+          if (body.favorite) favSet.add(id);
+          else favSet.delete(id);
+        }
+        return new Response(JSON.stringify({ updated: body.document_ids.length }), { status: 200 });
+      }
+      return baseFetch(input, init);
+    }),
+  );
+
+  render(<DocumentDetail id="d1" onClose={() => {}} />);
+  const removeBtn = await screen.findByRole("button", { name: "Remove from Favorites" });
+  await waitFor(() => expect(removeBtn).toHaveAttribute("aria-pressed", "true"));
+  fireEvent.click(removeBtn);
+  await screen.findByRole("button", { name: "Add to Favorites" });
+  expect(posts[0]).toEqual({ document_ids: ["d1"], favorite: false });
+
+  fireEvent.click(screen.getByRole("button", { name: "Add to Favorites" }));
+  await screen.findByRole("button", { name: "Remove from Favorites" });
+  expect(posts[1]).toEqual({ document_ids: ["d1"], favorite: true });
+});
+
+test("Document view star rolls back and notifies when save fails (#1371)", async () => {
+  mockDetail();
+  const baseFetch = globalThis.fetch as unknown as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/v1/documents/favorites/ids")) {
+        return new Response(JSON.stringify({ document_ids: [] }), { status: 200 });
+      }
+      if (url.includes("/api/v1/documents/favorites:bulk")) {
+        return new Response(JSON.stringify({ detail: "boom" }), { status: 500 });
+      }
+      return baseFetch(input, init);
+    }),
+  );
+
+  render(<DocumentDetail id="d1" onClose={() => {}} />);
+  const btn = await screen.findByRole("button", { name: "Add to Favorites" });
+  fireEvent.click(btn);
+  await screen.findByText(/Favorite update failed/i);
+  expect(screen.getByRole("button", { name: "Add to Favorites" })).toHaveAttribute("aria-pressed", "false");
+});

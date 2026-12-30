@@ -14,7 +14,7 @@
 #   2. Quiesce: maintenance flag ON, quiesce+stop worker, lock out backup timers (systemd + flock),
 #      terminate other DB sessions.
 #   3. Re-verify private staging copy, take a same-mode logical `pg_dump` rollback artifact, then
-#      DB import (`pg_restore --clean --if-exists`), ensure pgvector, migrate forward, ANALYZE.
+#      DB import (search_path-safe SQL stream, --clean --if-exists), ensure extensions, migrate forward, ANALYZE.
 #   4. Files swap (atomic rename on host; safe content swap inside named volume in compose; old kept).
 #   5. Finish: deterministic service/timer restart, clear maintenance, clean staging, status=done.
 #   6. Rollback on ANY failure: restore the same-mode DB dump into running Postgres + restore prior
@@ -24,6 +24,7 @@
 # -E (errtrace): ERR trap must also fire for failures inside helper shell functions (e.g. _pg_run).
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
+DEPLOY_DIR="$(pwd)/deploy"
 source deploy/lib.sh
 
 staged_id="${1:?usage: restore-import.sh <staged_id>}"
@@ -161,10 +162,23 @@ _pg_terminate_others() {
 _pg_restore_stream() {
     local dump_file="$1"
     if [ "$mode" = "compose" ]; then
-        "${compose[@]}" exec -T db pg_restore --clean --if-exists --no-owner --no-privileges \
-            -U doktok -d doktok <"$dump_file"
+        local restore_base psql_base
+        restore_base="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${compose[@]}" exec -T db pg_restore)"
+        psql_base="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${compose[@]}" exec -T db psql -U doktok -d doktok)"
+        python3 "$DEPLOY_DIR/pg_restore_sql.py" --clean --dump-file "$dump_file" \
+            --pg-user doktok --pg-db doktok \
+            --pg-restore-cmd-json "$restore_base" --psql-cmd-json "$psql_base"
     else
-        _pg_run pg_restore --clean --if-exists --no-owner --no-privileges <"$dump_file"
+        local dsn pw
+        dsn="$(_pg_safe_dsn "$DATABASE_URL")"
+        pw="$(_pg_password "$DATABASE_URL")"
+        if [ -n "$pw" ]; then
+            PGPASSWORD="$pw" python3 "$DEPLOY_DIR/pg_restore_sql.py" --local --pg-dsn "$dsn" \
+                --clean --dump-file "$dump_file"
+        else
+            python3 "$DEPLOY_DIR/pg_restore_sql.py" --local --pg-dsn "$dsn" \
+                --clean --dump-file "$dump_file"
+        fi
     fi
 }
 
@@ -193,7 +207,7 @@ EOF
 # pg_dump/pg_restore --clean only drop objects PRESENT IN THE DUMP; objects added by post-import
 # `migrate` would survive. Reset public schema first so rollback restores the exact prior schema.
 _pg_reset_schema_for_rollback() {
-    local sql="DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO PUBLIC; CREATE EXTENSION IF NOT EXISTS vector;"
+    local sql="DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO PUBLIC; CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS unaccent;"
     if [ "$mode" = "compose" ]; then
         "${compose[@]}" exec -T db psql -U doktok -d doktok -v ON_ERROR_STOP=1 -c "$sql" >/dev/null
     else
@@ -434,17 +448,17 @@ chmod 600 "${WORK_DIR}/rollback-db.dump"
 destruction_started=1
 db_touched=1
 if [ "$mode" = "compose" ]; then
-    "${compose[@]}" exec -T db psql -U doktok -d doktok -c \
-        "CREATE EXTENSION IF NOT EXISTS vector" >/dev/null
-    # Stream the staged dump into the db container's pg_restore over stdin.
-    "${compose[@]}" exec -T db pg_restore --clean --if-exists --no-owner --no-privileges \
-        -U doktok -d doktok <"${STAGING_COPY}/extracted/db.dump"
+    "${compose[@]}" exec -T db psql -U doktok -d doktok -v ON_ERROR_STOP=1 -c \
+        "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS unaccent;" >/dev/null
+else
+    _pg_run psql -v ON_ERROR_STOP=1 -c \
+        "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE EXTENSION IF NOT EXISTS unaccent;" >/dev/null
+fi
+_pg_restore_stream "${STAGING_COPY}/extracted/db.dump"
+if [ "$mode" = "compose" ]; then
     "${compose[@]}" run --rm --no-deps backend python -m doktok_api migrate >/dev/null
     "${compose[@]}" exec -T db psql -U doktok -d doktok -c "ANALYZE" >/dev/null
 else
-    _pg_run psql -c "CREATE EXTENSION IF NOT EXISTS vector" >/dev/null
-    _pg_run pg_restore --clean --if-exists --no-owner --no-privileges \
-        <"${STAGING_COPY}/extracted/db.dump"
     python -m doktok_api migrate >/dev/null
     _pg_run psql -c "ANALYZE" >/dev/null
 fi

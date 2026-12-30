@@ -287,24 +287,36 @@ def handle_exec_cmd(cmd, target_label, pg_container):
         return 0
     if head == "pg_restore":
         data = sys.stdin.buffer.read()
+        if "-f" not in cmd:
+            sys.stderr.write("ERROR: pg_restore must run in -f - conversion mode\n")
+            return 96
         is_rb = b"PGDMP-ROLLBACK-DUMP-" in data
         kind = "ROLLBACK" if is_rb else "MAIN"
-        log(f"PG_RESTORE kind={kind} target={target_label} bytes={len(data)}")
-        with open(log_path + ".pgrestore", "a", encoding="utf-8") as fh:
-            fh.write(f"{kind}|{target_label}|{len(data)}\n")
-        if is_rb and os.environ.get("FAIL_PG_RESTORE_ROLLBACK") == "1":
-            sys.stderr.write("rollback pg_restore failed\n")
-            return 1
-        if not is_rb and os.environ.get("FAIL_PG_RESTORE_MAIN") == "1":
-            sys.stderr.write("main pg_restore failed\n")
-            return 1
-        pg_db = cmd[cmd.index("-d") + 1] if "-d" in cmd else ""
-        if not is_rb and pg_db == "drill_local" and os.environ.get("FAIL_DRILL_LOCAL_PG") == "1":
-            return 1
-        if not is_rb and pg_db == "drill_azure" and os.environ.get("FAIL_DRILL_AZURE_PG") == "1":
-            return 1
+        log(f"PG_CONVERT kind={kind} target={target_label} bytes={len(data)}")
+        sys.stdout.buffer.write(
+            ("SELECT pg_catalog.set_config('search_path', '', false);\n"
+             f"-- fake-restore-kind: {kind}\n"
+             "SELECT 1;\n").encode()
+        )
         return 0
     if head == "psql":
+        if "-f" in cmd:
+            sql = sys.stdin.buffer.read()
+            if b"search_path', ''" in sql or b"search_path', 'public, pg_catalog'" not in sql:
+                sys.stderr.write("ERROR: search_path replacement missing\n")
+                return 97
+            m = re.search(rb"-- fake-restore-kind: (\w+)", sql)
+            kind = m.group(1).decode() if m else "MAIN"
+            log(f"PG_RESTORE kind={kind} target={target_label} sql_bytes={len(sql)}")
+            with open(log_path + ".pgrestore", "a", encoding="utf-8") as fh:
+                fh.write(f"{kind}|{target_label}|{len(sql)}\n")
+            if kind == "ROLLBACK" and os.environ.get("FAIL_PG_RESTORE_ROLLBACK") == "1":
+                sys.stderr.write("ERROR: rollback psql apply failed\n")
+                return 1
+            if kind != "ROLLBACK" and os.environ.get("FAIL_PG_RESTORE_MAIN") == "1":
+                sys.stderr.write("ERROR: main psql apply failed\n")
+                return 1
+            return 0
         return handle_psql(cmd[-1])
     if head == "doktok-worker":
         log("WORKER_CMD " + " ".join(cmd))

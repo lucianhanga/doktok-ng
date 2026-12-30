@@ -115,14 +115,15 @@ EOF
 
 _env_upsert_json() {
     CUTOVER_UPDATES_JSON="$2" python3 - "$1" <<'EOF'
-import json, os, sys, tempfile
+import json, os, stat, sys, tempfile
 from pathlib import Path
 
 target = Path(sys.argv[1])
 updates: dict[str, str] = json.loads(os.environ["CUTOVER_UPDATES_JSON"])
 target.parent.mkdir(parents=True, exist_ok=True)
+st = target.stat() if target.exists() else None
 lines: list[str] = []
-if target.exists():
+if st is not None:
     lines = target.read_text(encoding="utf-8").splitlines()
 
 done: set[str] = set()
@@ -144,18 +145,23 @@ for k, v in updates.items():
     if k not in done:
         out.append(f"{k}={v}")
 
+mode = stat.S_IMODE(st.st_mode) if st is not None else 0o600
 fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".backup-env.", suffix=".tmp")
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write("\n".join(out) + "\n")
         fh.flush()
+        if os.geteuid() == 0:
+            if st is not None:
+                os.chown(tmp, st.st_uid, st.st_gid)
+            elif os.environ.get("SUDO_UID") and os.environ.get("SUDO_GID"):
+                os.chown(tmp, int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
+        os.fchmod(fh.fileno(), mode)
         os.fsync(fh.fileno())
-    os.chmod(tmp, 0o600)
     os.replace(tmp, target)
 finally:
     if os.path.exists(tmp):
         os.unlink(tmp)
-os.chmod(target, 0o600)
 EOF
 }
 

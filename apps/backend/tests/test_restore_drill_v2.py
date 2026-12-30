@@ -151,20 +151,33 @@ def handle_exec_cmd(cmd, label, ctr):
     if head == "pg_isready":
         return 0
     if head == "psql":
+        if "-f" in cmd:
+            sql = sys.stdin.buffer.read()
+            if b"search_path', ''" in sql or b"search_path', 'public, pg_catalog'" not in sql:
+                sys.stderr.write("ERROR: search_path replacement missing\n")
+                return 97
+            pg_db = cmd[cmd.index("-d") + 1] if "-d" in cmd else ""
+            log(f"PG_RESTORE_SCRATCH ctr={ctr} db={pg_db} sql_bytes={len(sql)}")
+            with open(log_file + ".restores", "a", encoding="utf-8") as fh:
+                fh.write(f"{ctr}|{pg_db}|{len(sql)}\n")
+            if pg_db == "drill_local" and os.environ.get("FAIL_DRILL_LOCAL_PG") == "1":
+                sys.stderr.write("ERROR: drill local psql apply failed\n")
+                return 1
+            if pg_db == "drill_azure" and os.environ.get("FAIL_DRILL_AZURE_PG") == "1":
+                sys.stderr.write("ERROR: drill azure psql apply failed\n")
+                return 1
+            return 0
         log(f"PSQL_CTR {ctr} {cmd[-1][:40]}")
         return handle_psql(cmd[-1])
     if head == "pg_restore":
         data = sys.stdin.buffer.read()
-        pg_db = cmd[cmd.index("-d") + 1] if "-d" in cmd else ""
-        log(f"PG_RESTORE_SCRATCH ctr={ctr} db={pg_db} bytes={len(data)}")
-        with open(log_file + ".restores", "a", encoding="utf-8") as fh:
-            fh.write(f"{ctr}|{pg_db}|{len(data)}\n")
-        if pg_db == "drill_local" and os.environ.get("FAIL_DRILL_LOCAL_PG") == "1":
-            sys.stderr.write("drill local pg_restore failed\n")
-            return 1
-        if pg_db == "drill_azure" and os.environ.get("FAIL_DRILL_AZURE_PG") == "1":
-            sys.stderr.write("drill azure pg_restore failed\n")
-            return 1
+        if "-f" not in cmd:
+            sys.stderr.write("ERROR: expected -f - conversion\n")
+            return 96
+        log(f"PG_CONVERT ctr={ctr} bytes={len(data)}")
+        sys.stdout.buffer.write(
+            b"SELECT pg_catalog.set_config('search_path', '', false);\nSELECT 1;\n"
+        )
         return 0
     return 0
 

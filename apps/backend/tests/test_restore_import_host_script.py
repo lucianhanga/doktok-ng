@@ -54,9 +54,9 @@ def test_safety_snapshot_precedes_destruction() -> None:
     assert i_snapshot < i_quiesce < i_db < i_files, (
         "steps must run snapshot -> quiesce -> db -> files"
     )
-    # The pg_restore command line lives inside the DB-import step (after the snapshot banner). Slice
-    # from the db-import banner so the header-comment mention of pg_restore is excluded.
-    assert "pg_restore --clean" in text[i_db:], "pg_restore must run in the db-import step"
+    # The SQL-stream restore runs inside the DB-import step (after the snapshot banner). Slice
+    # from the db-import banner so the header-comment mention of restore is excluded.
+    assert "_pg_restore_stream" in text[i_db:], "DB restore must run in the db-import step"
 
 
 def test_aborts_when_safety_snapshot_fails() -> None:
@@ -66,9 +66,12 @@ def test_aborts_when_safety_snapshot_fails() -> None:
 
 
 def test_uses_clean_if_exists_restore() -> None:
-    assert "pg_restore --clean --if-exists" in _text()
+    text = _text()
+    fn = text[text.index("_pg_restore_stream() {") : text.index("_rollback_files() {")]
+    assert "pg_restore_sql.py" in fn and "--clean" in fn
+    assert "pg_restore --clean --if-exists" not in text.split('echo "=== restore 1/5')[1]
     # pgvector must be ensured before the restore.
-    assert "CREATE EXTENSION IF NOT EXISTS vector" in _text()
+    assert "CREATE EXTENSION IF NOT EXISTS vector" in text
     # Migrate forward after the dump is loaded.
     assert "python -m doktok_api migrate" in _text()
 

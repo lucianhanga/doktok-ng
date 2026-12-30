@@ -66,21 +66,48 @@ sys.exit(0)
     _exe(
         pg_restore,
         f"""#!{sys.executable}
-import os, sys
+import hashlib, os, sys
 data = sys.stdin.buffer.read()
 with open({str(log)!r}, "a") as fh:
-    fh.write(f"PG_RESTORE bytes={{len(data)}}\\n")
+    fh.write(f"PG_RESTORE_CONVERT bytes={{len(data)}} args={{' '.join(sys.argv[1:])}}\\n")
 if os.environ.get("FAIL_PG_RESTORE") == "1":
     sys.stderr.write("pg_restore exploded")
     sys.exit(9)
-with open({str(dest_capture)!r}, "wb") as fh:
-    fh.write(data)
+digest = hashlib.sha256(data).hexdigest()
+sql = (
+    "SELECT pg_catalog.set_config('search_path', '', false);\\n"
+    f"-- converted-dump-sha256: {{digest}}\\n"
+    "SELECT 1;\\n"
+)
+sys.stdout.buffer.write(sql.encode())
 sys.exit(0)
 """,
     )
 
     psql_fake = bin_dir / "psql-fake"
-    _exe(psql_fake, "#!/usr/bin/env bash\nexit 0\n")
+    _exe(
+        psql_fake,
+        f"""#!{sys.executable}
+import os, sys
+args = sys.argv[1:]
+with open({str(log)!r}, "a") as fh:
+    fh.write("PSQL_ARGS " + " ".join(args) + "\\n")
+if "-f" in args:
+    sql = sys.stdin.buffer.read()
+    if b"search_path', ''" in sql or b"search_path', 'public, pg_catalog'" not in sql:
+        sys.stderr.write("ERROR: search_path was not rewritten\\n")
+        sys.exit(97)
+    with open({str(dest_capture)!r}, "wb") as fh:
+        fh.write(sql)
+    with open({str(log)!r}, "a") as fh:
+        fh.write(f"PSQL_APPLY bytes={{len(sql)}}\\n")
+    if os.environ.get("FAIL_PSQL_APPLY") == "1":
+        msg = "ERROR: psql apply exploded pw=" + os.environ.get("RESTIC_PASSWORD", "")
+        sys.stderr.write(msg + " sig=SigSecret99\\n")
+        sys.exit(3)
+sys.exit(0)
+""",
+    )
 
     azcopy_fake = tmp_path / "azcopy-fake"
     _exe(
@@ -143,12 +170,15 @@ def test_local_pg_requires_confirm_and_refuses_prod_without_override(
 ) -> None:
     rc_json = json.dumps([str(fake_env["restic"])])
     pr_json = json.dumps([str(fake_env["pg_restore"])])
+    psql_json = json.dumps([str(fake_env["psql"])])
     base = [
         "local-pg",
         "--restic-cmd-json",
         rc_json,
         "--pg-restore-cmd-json",
         pr_json,
+        "--psql-cmd-json",
+        psql_json,
         "--skip-extensions",
         "--pg-container",
         "scratch-db",
@@ -164,10 +194,14 @@ def test_local_pg_requires_confirm_and_refuses_prod_without_override(
     assert p2.returncode != 0
     assert not fake_env["dest"].exists()
 
-    # matching confirm -> restores bytes into fake pg_restore
+    # matching confirm -> converts dump via pg_restore -f - and applies rewritten SQL via psql
     p3 = _run(fake_env["env"], *base, "--confirm-restore-to", "scratch-db")
     assert p3.returncode == 0, p3.stderr
-    assert fake_env["dest"].read_bytes() == b"DUMP-PAYLOAD-BYTES" * 1000
+    expected_digest = hashlib.sha256(b"DUMP-PAYLOAD-BYTES" * 1000).hexdigest()
+    applied = fake_env["dest"].read_bytes().decode()
+    assert f"-- converted-dump-sha256: {expected_digest}" in applied
+    assert "search_path', 'public, pg_catalog'" in applied
+    assert "search_path', ''" not in applied
 
     # prod container explicitly blocked unless extra allow flag
     prod_base = [*base[:-1], "doktok-prod-db", "--confirm-restore-to", "doktok-prod-db"]
@@ -178,12 +212,15 @@ def test_local_pg_requires_confirm_and_refuses_prod_without_override(
 def test_local_pg_pipeline_propagates_both_ends_failures(fake_env: dict[str, Any]) -> None:
     rc_json = json.dumps([str(fake_env["restic"])])
     pr_json = json.dumps([str(fake_env["pg_restore"])])
+    psql_json = json.dumps([str(fake_env["psql"])])
     args = [
         "local-pg",
         "--restic-cmd-json",
         rc_json,
         "--pg-restore-cmd-json",
         pr_json,
+        "--psql-cmd-json",
+        psql_json,
         "--skip-extensions",
         "--pg-container",
         "scratch-db",
@@ -194,6 +231,38 @@ def test_local_pg_pipeline_propagates_both_ends_failures(fake_env: dict[str, Any
     assert p1.returncode != 0 and "pipeline stage" in p1.stderr
     p2 = _run(dict(fake_env["env"], FAIL_RESTIC_DUMP="1"), *args)
     assert p2.returncode != 0
+
+
+def test_local_pg_clean_flag_and_psql_failure_secret_sanitization(
+    fake_env: dict[str, Any],
+) -> None:
+    rc_json = json.dumps([str(fake_env["restic"])])
+    pr_json = json.dumps([str(fake_env["pg_restore"])])
+    psql_json = json.dumps([str(fake_env["psql"])])
+    args = [
+        "local-pg",
+        "--restic-cmd-json",
+        rc_json,
+        "--pg-restore-cmd-json",
+        pr_json,
+        "--psql-cmd-json",
+        psql_json,
+        "--skip-extensions",
+        "--pg-container",
+        "scratch-db",
+        "--confirm-restore-to",
+        "scratch-db",
+        "--clean",
+    ]
+    p = _run(dict(fake_env["env"], FAIL_PSQL_APPLY="1"), *args)
+    assert p.returncode != 0
+    assert "psql apply exploded" in p.stderr
+    assert PW not in p.stderr and "SigSecret99" not in p.stderr
+    assert "sig=***" in p.stderr
+    log_text = fake_env["log"].read_text()
+    convert_lines = [ln for ln in log_text.splitlines() if "PG_RESTORE_CONVERT" in ln]
+    assert convert_lines and all("--clean --if-exists" in ln for ln in convert_lines)
+    assert "PSQL_APPLY" in log_text
 
 
 def test_local_files_restore_to_target_dir(fake_env: dict[str, Any], tmp_path: Path) -> None:
@@ -312,6 +381,7 @@ def test_azure_restore_streams_decrypt_and_verifies_sha(
             PATH=f"{bin_dir}:{fake_env['env']['PATH']}",
         )
         pr_json = json.dumps([str(fake_env["pg_restore"])])
+        psql_json = json.dumps([str(fake_env["psql"])])
         scratch_dir = tmp_path / "scratch"
         scratch_dir.mkdir()
         p = _run(
@@ -325,12 +395,14 @@ def test_azure_restore_streams_decrypt_and_verifies_sha(
             "scratch-db",
             "--pg-restore-cmd-json",
             pr_json,
+            "--psql-cmd-json",
+            psql_json,
             "--skip-extensions",
             "--scratch-dir",
             str(scratch_dir),
         )
         assert p.returncode == 0, p.stderr
-        assert fake_env["dest"].read_bytes() == content
+        assert hashlib.sha256(content).hexdigest() in fake_env["dest"].read_bytes().decode()
         assert not list(scratch_dir.glob("*.enc"))  # archive scratch cleaned up
         assert SAS not in p.stdout and SAS not in p.stderr
 
@@ -537,6 +609,7 @@ def test_azure_manifest_id_selects_exact_manifest_for_pg_restore(
             PATH=f"{bin_dir}:{fake_env['env']['PATH']}",
         )
         pr_json = json.dumps([str(fake_env["pg_restore"])])
+        psql_json = json.dumps([str(fake_env["psql"])])
         p = _run(
             env,
             "azure",
@@ -548,9 +621,11 @@ def test_azure_manifest_id_selects_exact_manifest_for_pg_restore(
             "scratch-db",
             "--pg-restore-cmd-json",
             pr_json,
+            "--psql-cmd-json",
+            psql_json,
             "--skip-extensions",
         )
         assert p.returncode == 0, p.stderr
-        assert fake_env["dest"].read_bytes() == old_content
+        assert hashlib.sha256(old_content).hexdigest() in fake_env["dest"].read_bytes().decode()
     finally:
         srv.close()

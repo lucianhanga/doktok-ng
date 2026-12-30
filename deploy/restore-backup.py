@@ -44,6 +44,14 @@ bio: Any = importlib.util.module_from_spec(_spec)
 sys.modules["azure_blob_io"] = bio
 _spec.loader.exec_module(bio)
 
+_pg_sql_spec = importlib.util.spec_from_file_location(
+    "pg_restore_sql", Path(__file__).resolve().with_name("pg_restore_sql.py")
+)
+assert _pg_sql_spec is not None and _pg_sql_spec.loader is not None
+prs: Any = importlib.util.module_from_spec(_pg_sql_spec)
+sys.modules["pg_restore_sql"] = prs
+_pg_sql_spec.loader.exec_module(prs)
+
 
 PGDMP_MAGIC = b"PGDMP"
 MANIFEST_ID_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z$")
@@ -165,23 +173,79 @@ def _pipeline(
                     p.wait()
 
 
-def _pg_restore_cmd(args: argparse.Namespace) -> list[str]:
-    flags = ["--no-owner", "--no-privileges"] + (["--clean", "--if-exists"] if args.clean else [])
-    if args.pg_restore_cmd_json:
-        base = json.loads(args.pg_restore_cmd_json)
-        return [*base, *flags]
-    return [
-        "docker",
-        "exec",
-        "-i",
-        args.pg_container,
-        "pg_restore",
-        "-U",
-        args.pg_user,
-        "-d",
-        args.pg_db,
-        *flags,
-    ]
+def _run_sql_restore(
+    args: argparse.Namespace,
+    env: dict[str, str],
+    secrets: list[str],
+    upstream_cmds: list[list[str]],
+    stdin_file: Path | None = None,
+) -> None:
+    """Pipe upstream stages (restic dump or openssl|zstd) into pg_restore_sql.restore_stream."""
+    procs: list[subprocess.Popen[bytes]] = []
+    helper_rc = 1
+    with contextlib.ExitStack() as stack:
+        err_files = [stack.enter_context(tempfile.TemporaryFile()) for _ in upstream_cmds]
+        opened = stack.enter_context(open(stdin_file, "rb")) if stdin_file is not None else None
+        prev_out = None
+        try:
+            for idx, ucmd in enumerate(upstream_cmds):
+                src = prev_out if prev_out is not None else opened
+                p = subprocess.Popen(
+                    ucmd,
+                    stdin=src,
+                    stdout=subprocess.PIPE,
+                    stderr=err_files[idx],
+                    env=env,
+                )
+                if prev_out is not None:
+                    prev_out.close()
+                prev_out = p.stdout
+                procs.append(p)
+            stream = prev_out
+            assert stream is not None
+            try:
+                helper_rc = prs.restore_stream(
+                    input_stream=stream,
+                    clean=bool(args.clean),
+                    pg_container=args.pg_container,
+                    pg_user=args.pg_user,
+                    pg_db=args.pg_db,
+                    pg_restore_cmd_json=args.pg_restore_cmd_json,
+                    psql_cmd_json=getattr(args, "psql_cmd_json", None),
+                    env=env,
+                    secrets=secrets,
+                )
+            finally:
+                stream.close()
+                for p in procs:
+                    if helper_rc != 0 and p.poll() is None:
+                        p.terminate()
+                for p in procs:
+                    try:
+                        p.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                        p.wait()
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+        upstream_failed = any(p.returncode != 0 for p in procs)
+        if helper_rc == 0 and not upstream_failed:
+            return
+        details: list[str] = []
+        for idx, p in enumerate(procs):
+            if p.returncode != 0:
+                err_files[idx].seek(0)
+                msg = _sanitize(
+                    err_files[idx].read().decode("utf-8", errors="replace").strip(), secrets
+                )
+                details.append(f"upstream stage {idx} rc={p.returncode}: {msg[:300]}")
+        raise RestoreError(
+            f"database SQL-stream pipeline stage failed (helper rc={helper_rc}): "
+            + ("; ".join(details)[:400] or "pg_restore/psql stage failed (see stderr above)")
+        )
 
 
 def _check_pg_target_guard(args: argparse.Namespace) -> None:
@@ -260,7 +324,7 @@ def mode_local_pg(args: argparse.Namespace) -> int:
     if not args.skip_extensions:
         _ensure_extensions(args, secrets)
     secrets.append(os.environ.get("DOKTOK_RESTIC_PASSWORD", ""))
-    _pipeline([[*cmd, "dump", args.snapshot, dump_arg], _pg_restore_cmd(args)], env, secrets)
+    _run_sql_restore(args, env, secrets, [[*cmd, "dump", args.snapshot, dump_arg]])
     print(
         json.dumps(
             {"ok": True, "mode": "local-pg", "snapshot": args.snapshot, "target": args.pg_container}
@@ -534,10 +598,11 @@ def mode_azure(args: argparse.Namespace) -> int:
                 "-pass",
                 "env:ARCHIVE_PASS",
             ]
-            _pipeline(
-                [decrypt_cmd, ["zstd", "-dc"], _pg_restore_cmd(args)],
+            _run_sql_restore(
+                args,
                 env,
                 secrets,
+                [decrypt_cmd, ["zstd", "-dc"]],
                 stdin_file=archive_path,
             )
             summary["db_restored_to"] = f"{args.pg_container}/{args.pg_db}"
@@ -591,6 +656,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--clean", action="store_true")
         sp.add_argument("--skip-extensions", action="store_true")
         sp.add_argument("--pg-restore-cmd-json", default=None)
+        sp.add_argument("--psql-cmd-json", default=None)
 
     lp = sub.add_parser("local-pg", help="Restore from local restic pg-restic (in backup-runner)")
     lp.add_argument("--snapshot", default="latest")

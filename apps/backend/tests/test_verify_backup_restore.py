@@ -133,11 +133,19 @@ if args and args[0] == "exec":
         sys.exit(0)
     if cmd and cmd[0] == "pg_restore":
         sys.stdin.buffer.read()
-        if os.environ.get("FAIL_PG_RESTORE") == "1":
-            sys.stderr.write("boom pg_restore")
-            sys.exit(1)
+        assert "-f" in cmd, cmd
+        sys.stdout.buffer.write(b"SELECT pg_catalog.set_config('search_path', '', false);\\n")
+        sys.stdout.buffer.write(b"SELECT 1;\\n")
         sys.exit(0)
     if cmd and cmd[0] == "psql":
+        if "-f" in cmd:
+            applied = sys.stdin.buffer.read()
+            assert b"search_path', 'public, pg_catalog'" in applied
+            assert b"search_path', ''" not in applied
+            if os.environ.get("FAIL_PG_RESTORE") == "1":
+                sys.stderr.write("ERROR: boom psql apply")
+                sys.exit(1)
+            sys.exit(0)
         sql = cmd[-1]
         if "pg_extension" in sql:
             print("vector\\npg_trgm\\nunaccent")

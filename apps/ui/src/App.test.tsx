@@ -108,7 +108,7 @@ test("Documents deep links resolve the tab and pass mode without remounting the 
   const panel = await screen.findByRole("region", { name: "Documents" });
   expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
   expect(panel).toHaveAttribute("data-mode", "simple");
-  expect(screen.getByRole("tab", { name: "Tiles" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("button", { name: "Layout" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
   expect(screen.getByRole("checkbox", { name: "Failed" })).toBeChecked();
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -133,12 +133,21 @@ test("Back and Forward restore committed Documents ordering without URL write-ba
   const replace = vi.spyOn(window.history, "replaceState");
   render(<App />);
 
-  const openSortAndPick = async (labelRe: RegExp) => {
-    fireEvent.click(await screen.findByRole("button", { name: "Sort by" }));
-    const dialog = screen.getByRole("dialog", { name: "Sort documents" });
-    fireEvent.click(within(dialog).getByRole("button", { name: labelRe }));
+  const openSortBand = async () => {
+    const btn = await screen.findByRole("button", { name: "Sort" });
+    if (btn.getAttribute("aria-expanded") !== "true") fireEvent.click(btn);
   };
-  expect(await screen.findByRole("button", { name: "Sort by" })).toHaveTextContent("Title A–Z");
+  const openSortAndPick = async (labelRe: RegExp) => {
+    await openSortBand();
+    const group = await screen.findByRole("group", { name: "Sort options" });
+    fireEvent.click(within(group).getByRole("button", { name: labelRe }));
+  };
+  const expectActiveSort = async (name: string) => {
+    await openSortBand();
+    const group = await screen.findByRole("group", { name: "Sort options" });
+    expect(within(group).getByRole("button", { name })).toHaveAttribute("aria-pressed", "true");
+  };
+  await expectActiveSort("Title A–Z");
 
   await openSortAndPick(/Category Z–A/);
   await waitFor(() =>
@@ -148,18 +157,18 @@ test("Back and Forward restore committed Documents ordering without URL write-ba
   fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
   await waitFor(() => expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true"));
   window.location.hash = "#/documents?order=oldest";
-  await waitFor(() => expect(screen.getByRole("button", { name: "Sort by" })).toHaveTextContent("Oldest imported"));
+  await expectActiveSort("Oldest");
 
   window.history.back();
   await waitFor(() => expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true"));
   window.history.back();
-  await waitFor(() => expect(screen.getByRole("button", { name: "Sort by" })).toHaveTextContent("Category Z–A"));
+  await expectActiveSort("Category Z–A");
   expect(replace).toHaveBeenCalledTimes(committedWrites);
 
   window.history.forward();
   await waitFor(() => expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true"));
   window.history.forward();
-  await waitFor(() => expect(screen.getByRole("button", { name: "Sort by" })).toHaveTextContent("Oldest imported"));
+  await expectActiveSort("Oldest");
   expect(replace).toHaveBeenCalledTimes(committedWrites);
 });
 

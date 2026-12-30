@@ -1915,6 +1915,19 @@ export function DocumentsPanel({
     setExpandedDocumentId(Object.keys(next).find((id) => next[id]) ?? null);
   }, []);
   const total = state.kind === "ok" ? state.total : 0;
+  const [corpusTotal, setCorpusTotal] = useState<number | null>(null);
+  const hasActiveDocFilters = Boolean(
+    uiPrefs.query ||
+      uiPrefs.tokens?.length ||
+      uiPrefs.statuses.length ||
+      uiPrefs.categories.length ||
+      uiPrefs.tags.length ||
+      uiPrefs.needsAttention ||
+      uiPrefs.unidentifiable,
+  );
+  useEffect(() => {
+    if (!hasActiveDocFilters && state.kind === "ok") setCorpusTotal(state.total);
+  }, [hasActiveDocFilters, state]);
   const hasMore = state.kind === "ok" && state.hasMore;
   const hasSearch = Boolean(uiPrefs.query);
   const hasFilters = Boolean(
@@ -2122,17 +2135,8 @@ export function DocumentsPanel({
   // Bulk tag update (#548): add/remove the picked tag set across the selection in ONE request
   // (not the per-document fan-out), then refresh and clear.
   const [bulkTagOpen, setBulkTagOpen] = useState(false);
-  const [simpleSortOpen, setSimpleSortOpen] = useState(false);
   const [favToast, setFavToast] = useState<{ message: string; undo: () => Promise<void> } | null>(null);
   const [favUndoBusy, setFavUndoBusy] = useState(false);
-  useEffect(() => {
-    if (!simpleSortOpen) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setSimpleSortOpen(false);
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [simpleSortOpen]);
   const [bulkTagApplying, setBulkTagApplying] = useState(false);
 
   function closeBulkTags() {
@@ -2888,103 +2892,7 @@ export function DocumentsPanel({
     );
   }
 
-  const currentOrderLabel = ORDER_OPTIONS.find((o) => o.value === orderFor(sort, dir))?.label ?? "Sort";
-  const simpleHeaderRow = (
-      <div className="docs-simple-tabs-row">
-        <div className="kg-e-tabs" role="tablist" aria-label="Document view">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view !== "list"}
-            className={`kg-e-tab${view !== "list" ? " active" : ""}`}
-            onClick={() => setView("thumbnails")}
-          >
-            Tiles
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "list"}
-            className={`kg-e-tab${view === "list" ? " active" : ""}`}
-            onClick={() => setView("list")}
-          >
-            List
-          </button>
-        </div>
-        {view === "thumbnails" && (
-          <div className="docs-perrow-control" role="group" aria-label="Cards per row">
-            {([1, 2] as const).map((n) => (
-              <button
-                key={n}
-                type="button"
-                aria-label={`${n} per row`}
-                aria-pressed={phonePerRow === n}
-                className={phonePerRow === n ? "active" : ""}
-                onClick={() => setPhonePerRow(n)}
-              >
-                {n}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-  );
-
-  const simpleMetaAndSelection = (
-    <>
-      <div className="docs-simple-meta-row">
-        <span className="docs-simple-count">{total.toLocaleString()} document{total === 1 ? "" : "s"}</span>
-        <span className="docs-simple-meta-right">
-          <button
-            type="button"
-            className="docs-simple-sort-btn"
-            aria-label="Sort by"
-            title="Sort documents"
-            onClick={() => setSimpleSortOpen(true)}
-          >
-            <span aria-hidden="true">↕</span>
-            <span>{currentOrderLabel}</span>
-          </button>
-          <div className="docs-simple-view-seg" role="group" aria-label="View layout">
-            <button
-              type="button"
-              className={view === "list" ? "active" : ""}
-              aria-label="List view"
-              aria-pressed={view === "list"}
-              title="List view"
-              onClick={() => setView("list")}
-            >
-              {simpleViewIcon("list")}
-            </button>
-            <button
-              type="button"
-              className={view === "thumbnails" && phonePerRow === 2 ? "active" : ""}
-              aria-label="2 per row view"
-              title="2 per row"
-              onClick={() => {
-                setView("thumbnails");
-                setPhonePerRow(2);
-              }}
-            >
-              {simpleViewIcon("grid")}
-            </button>
-            <button
-              type="button"
-              className={view === "thumbnails" && phonePerRow === 1 ? "active" : ""}
-              aria-label="1 per row view"
-              title="1 per row"
-              onClick={() => {
-                setView("thumbnails");
-                setPhonePerRow(1);
-              }}
-            >
-              {simpleViewIcon("rows")}
-            </button>
-          </div>
-        </span>
-      </div>
-
-      {(selected.size > 0 || bulkProgress) && (
+  const simpleSelectionBanner = (selected.size > 0 || bulkProgress) ? (
         <div className="docs-simple-sel-banner" role="toolbar" aria-label="Actions for selected documents">
           <div className="docs-simple-sel-top">
             <strong aria-live="polite">
@@ -3053,55 +2961,102 @@ export function DocumentsPanel({
             )}
           </div>
         </div>
-      )}
-    </>
-  );
 
-  const simpleSortDialog = simpleSortOpen ? (
-    <div
-      className="docs-simple-sheet-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) setSimpleSortOpen(false);
-      }}
-    >
-      <div className="docs-simple-sheet" role="dialog" aria-modal="true" aria-label="Sort documents">
-        <div className="docs-simple-sheet-head">
-          <strong>Sort by</strong>
+  ) : undefined;
+
+  const simpleSortChipLabels: Record<string, string> = {
+    "newest": "Newest",
+    "oldest": "Oldest",
+    "title-asc": "Title A–Z",
+    "title-desc": "Title Z–A",
+    "document-date-desc": "Date newest",
+    "document-date-asc": "Date oldest",
+    "category-asc": "Category A–Z",
+    "category-desc": "Category Z–A",
+  };
+
+  function renderSimplePanel(panel: "sort" | "view", close: () => void) {
+    if (panel === "sort") {
+      return (
+        <div className="docs-simple-inline-row">
+          <span className="docs-simple-inline-lbl">Sort</span>
+          <div className="docs-simple-chip-scroll" role="group" aria-label="Sort options">
+            {ORDER_OPTIONS.map((option) => {
+              const active = orderFor(sort, dir) === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={`docs-simple-sort-chip${active ? " active" : ""}`}
+                  aria-pressed={active}
+                  title={option.label}
+                  onClick={() => {
+                    setOrder(option.value);
+                    close();
+                  }}
+                >
+                  {simpleSortChipLabels[option.value] ?? option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="docs-simple-inline-row">
+        <span className="docs-simple-inline-lbl">View</span>
+        <div className="docs-simple-view-seg" role="group" aria-label="View layout">
           <button
             type="button"
-            className="link-button"
-            aria-label="Close sort menu"
-            onClick={() => setSimpleSortOpen(false)}
+            className={view === "list" ? "active" : ""}
+            aria-label="List view"
+            aria-pressed={view === "list"}
+            title="List view"
+            onClick={() => {
+              setView("list");
+              close();
+            }}
           >
-            ✕
+            {simpleViewIcon("list")}
+          </button>
+          <button
+            type="button"
+            className={view !== "list" && phonePerRow === 2 ? "active" : ""}
+            aria-label="2 per row"
+            aria-pressed={view !== "list" && phonePerRow === 2}
+            title="2 per row"
+            onClick={() => {
+              setView("thumbnails");
+              setPhonePerRow(2);
+              close();
+            }}
+          >
+            {simpleViewIcon("grid")}
+          </button>
+          <button
+            type="button"
+            className={view !== "list" && phonePerRow === 1 ? "active" : ""}
+            aria-label="1 per row"
+            aria-pressed={view !== "list" && phonePerRow === 1}
+            title="1 per row"
+            onClick={() => {
+              setView("thumbnails");
+              setPhonePerRow(1);
+              close();
+            }}
+          >
+            {simpleViewIcon("rows")}
           </button>
         </div>
-        {ORDER_OPTIONS.map((option) => {
-          const active = orderFor(sort, dir) === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              className="docs-simple-sort-row"
-              aria-pressed={active}
-              onClick={() => {
-                setOrder(option.value);
-                setSimpleSortOpen(false);
-              }}
-            >
-              <span>{option.label}</span>
-              {active && <span className="tick" aria-hidden="true">✓</span>}
-            </button>
-          );
-        })}
       </div>
-    </div>
-  ) : null;
+    );
+  }
 
   return (
     <section aria-label="Documents" className={mode === "simple" ? "panel docs-simple-panel" : "panel"} data-mode={mode}>
       <div className={mode === "simple" ? "docs-simple-sticky-top" : "docs-adv-top-wrap"}>
-        {mode === "simple" ? simpleHeaderRow : (
+        {mode === "simple" ? null : (
 <div className="result-head">
         <h2>Documents</h2>
         <nav className="tabs docs-subtabs" aria-label="Document view">
@@ -3130,7 +3085,10 @@ export function DocumentsPanel({
         <DocumentsFilterControls
       key="docs-filter-controls"
       inlineSearchOnMobile={mode === "simple"}
-      belowControls={mode === "simple" ? simpleMetaAndSelection : undefined}
+      simpleBar={mode === "simple"}
+      simpleViewIcon={simpleViewIcon(view === "list" ? "list" : phonePerRow === 1 ? "rows" : "grid")}
+      renderSimplePanel={mode === "simple" ? renderSimplePanel : undefined}
+      belowControls={mode === "simple" ? simpleSelectionBanner : undefined}
         prefs={uiPrefs}
         categories={categories}
         tags={tagCatalog}
@@ -3210,6 +3168,11 @@ export function DocumentsPanel({
           ) : undefined}
       />
       </div>
+      {mode === "simple" && (
+        <div className="docs-simple-below-count">
+          {total.toLocaleString()} of {(corpusTotal ?? total).toLocaleString()} documents
+        </div>
+      )}
 
       {mode === "advanced" && (
         <>
@@ -3366,7 +3329,6 @@ export function DocumentsPanel({
           onClose={closeBulkTags}
         />
       )}
-      {simpleSortDialog}
       <ActionToast
         open={favToast !== null}
         message={favToast?.message ?? ""}

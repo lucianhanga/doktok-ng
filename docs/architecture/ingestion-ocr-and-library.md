@@ -181,7 +181,7 @@ dependencies) is driven by the reconciler:
   or `llm_max_concurrency` / OpenAI pipeline concurrency when remote OpenAI egress is allowed).
 - `FEATURE_CATALOG` (`core/doktok_core/features/catalog.py`) exposes **9 reprocessable features** to
   the UI dropdown and `/features/catalog`:
-  `chunk_embed` (RAG index, v2), `entities` (Entities & keywords), `ner` (People & orgs),
+  `chunk_embed` (RAG index, v3 — runs after `doc_metadata`), `entities` (Entities & keywords), `ner` (People & orgs),
   `entity_graph`, `relations` (Relation graph), `doc_metadata` (Metadata), `doc_classify`
   (Categories), `structured_records`, and `thumbnail`.
   Two `FEATURE_GROUPS` drive auto-chain reprocessing:
@@ -357,8 +357,12 @@ Deep detail: [search-and-extraction.md §2.5–§2.8](search-and-extraction.md#2
 - **Channels:**
   1. **Vector:** query embedding cosine distance (`<=>`) over chunk embeddings (pgvector HNSW index),
      candidate pool `max(limit*4, 20)` rows. Chunks are embedded by
-     `ChunkEmbedFeature` (`chunk_embed` v2), which chunks per-page text and embeds the **chunk body
-     text** — `summary` is not embedded into chunk vectors today (open item in #1240).
+     `ChunkEmbedFeature` (`chunk_embed` v3, after `doc_metadata`): the embedder receives a bounded
+     context header (`Title:` ≤160 chars, `Summary:` ≤600 chars, omitting blank/`n/a` values and not
+     repeating a title the chunk already starts with) followed by the chunk body, while **stored
+     chunk text and `tsv` remain the unmodified body**. Version 3 re-queues completed embeddings for
+     bounded background backfill (lane limit 2, batch size `embedding_batch_size` default 8) without
+     re-running metadata extraction (#1240).
   2. **Lexical FTS (`simple` config):** `c.tsv` on chunk text plus `d.title_tsv` (covering title +
      summary + original filename). `_fts_rank_select` uses cover-density `ts_rank_cd(..., 34)`
      (length normalization `2` + rank compression `32`) with a strong title-match bonus and an

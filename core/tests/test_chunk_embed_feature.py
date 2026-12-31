@@ -11,7 +11,12 @@ import pytest
 from doktok_contracts.media import LlmUsage
 from doktok_contracts.schemas import Document, DocumentChunk, DocumentStatus
 from doktok_core.documents.inmemory import InMemoryDocumentRepository
-from doktok_core.features.processors import ChunkEmbedFeature
+from doktok_core.features.catalog import FEATURE_DEPENDENCIES, PROCESSOR_CLASSES
+from doktok_core.features.processors import (
+    ChunkEmbedFeature,
+    DocMetadataFeature,
+    _embedding_input,
+)
 from doktok_core.indexing.chunker import FixedWindowChunker
 from doktok_core.indexing.inmemory import InMemoryChunkRepository
 
@@ -132,10 +137,18 @@ def _old_chunk(doc_id: str = DOC_ID) -> DocumentChunk:
 
 
 def _feature(
-    embedder: FakeEmbedder, repo: TrackingChunkRepository, pages: list[str]
+    embedder: FakeEmbedder,
+    repo: TrackingChunkRepository,
+    pages: list[str],
+    *,
+    title: str | None = None,
+    summary: str | None = None,
 ) -> ChunkEmbedFeature:
     documents = InMemoryDocumentRepository()
-    documents.add(_document())
+    doc = _document()
+    if title is not None or summary is not None:
+        doc = doc.model_copy(update={"title": title, "summary": summary})
+    documents.add(doc)
     return ChunkEmbedFeature(
         documents,
         FakeFileStorage({DOC_ID: pages}),
@@ -275,3 +288,88 @@ def test_concurrent_replacements_do_not_lose_either_documents_index() -> None:
         "doc-a": 1,
         "doc-b": 1,
     }
+
+
+def test_embedding_input_helper_cases() -> None:
+    body = "4a Ausstellungsdatum: 12.05.25 body text"
+    assert _embedding_input(body, None, None) == body
+    assert _embedding_input(body, None, "n/a") == body
+    assert _embedding_input(body, "Führerschein Lehmann", None) == (
+        f"Title: Führerschein Lehmann\n\n{body}"
+    )
+    assert _embedding_input(body, "Führerschein Lehmann", "") == (
+        f"Title: Führerschein Lehmann\n\n{body}"
+    )
+    both = _embedding_input(body, "Führerschein Lehmann", "Führerschein für Karin Lehmann.")
+    assert both == (
+        f"Title: Führerschein Lehmann\nSummary: Führerschein für Karin Lehmann.\n\n{body}"
+    )
+    # Chunk already starts with title -> do not repeat Title line; summary still prepended.
+    dup_body = "Führerschein Lehmann — weitere Felder auf dem Ausweis"
+    assert _embedding_input(dup_body, "führerschein lehmann", "Kurzsummary.") == (
+        f"Summary: Kurzsummary.\n\n{dup_body}"
+    )
+    assert _embedding_input(dup_body, "Führerschein Lehmann", None) == dup_body
+    # Summary capped at 600 characters after whitespace normalization.
+    long_s = "  " + ("wort " * 200) + "  "
+    out = _embedding_input(body, None, long_s)
+    summary_line = out.splitlines()[0]
+    assert summary_line.startswith("Summary: ")
+    assert len(summary_line.removeprefix("Summary: ")) == 600
+    assert out.endswith("\n\n" + body)
+
+
+def test_contextual_embedder_input_vs_unchanged_stored_chunks() -> None:
+    embedder = FakeEmbedder()
+    repo = TrackingChunkRepository()
+    body = "4a Ausstellungsdatum 12.05.25 FUHRERSCHEIN klassen"
+    feature = _feature(
+        embedder,
+        repo,
+        [body],
+        title="Führerschein Karin Lehmann",
+        summary="Deutscher Führerschein für Karin Lehmann, Klasse B.",
+    )
+    feature.process(TENANT, DOC_ID)
+
+    embedded_inputs = [text for batch in embedder.calls for text in batch]
+    assert len(embedded_inputs) == len(repo.chunks) == 1
+    assert embedded_inputs[0] == (
+        "Title: Führerschein Karin Lehmann\n"
+        "Summary: Deutscher Führerschein für Karin Lehmann, Klasse B.\n\n" + body
+    )
+    assert repo.chunks[0].text == body
+    assert "Title:" not in repo.chunks[0].text
+
+
+def test_chunk_embed_version_dependencies_and_dag_no_cycles() -> None:
+    assert ChunkEmbedFeature.version == 3
+    assert ChunkEmbedFeature.dependencies == ("extract", "doc_metadata")
+    assert DocMetadataFeature.version == 2
+    assert ("chunk_embed", "doc_metadata") in FEATURE_DEPENDENCIES
+    assert ("chunk_embed", "extract") in FEATURE_DEPENDENCIES
+
+    names = {cls.name for cls in PROCESSOR_CLASSES}
+    deps = {
+        cls.name: [d for d in getattr(cls, "dependencies", ()) if d in names]
+        for cls in PROCESSOR_CLASSES
+    }
+    # 'extract' is inline and not a processor class, so prune non-processor prereqs above.
+    visiting: set[str] = set()
+    done: set[str] = set()
+    order: list[str] = []
+
+    def visit(node: str) -> None:
+        assert node not in visiting, f"dependency cycle at {node}"
+        if node in done:
+            return
+        visiting.add(node)
+        for d in deps[node]:
+            visit(d)
+        visiting.remove(node)
+        done.add(node)
+        order.append(node)
+
+    for name in sorted(names):
+        visit(name)
+    assert len(order) == len(names)

@@ -24,11 +24,17 @@ logger = logging.getLogger("doktok.enrich")
 
 _MAX_CHARS = 12000  # head of the document fed to the model (~4-5k tokens; needs num_ctx >= 8192)
 
+_DATE_DESC = (
+    "The document's own issue, publication or letter date (YYYY-MM-DD); for ID cards/licences "
+    "the issue date (field 4a / Ausstellungsdatum), NEVER a person's birthdate (Geburtsdatum); "
+    "use 'n/a' if no issue date is determinable."
+)
+
 _SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "title": {"type": "string"},
-        "document_date": {"type": "string"},
+        "document_date": {"type": "string", "description": _DATE_DESC},
         "document_location": {"type": "string"},
         "summary": {"type": "string"},
     },
@@ -45,8 +51,12 @@ _SYSTEM = (
     "If the document is in German, write them in German; if French, in French; etc. Do NOT "
     "translate to English.\n"
     "- title: a very short description of the document, 12 words or fewer.\n"
-    "- document_date: the date the document is ABOUT, normalized to YYYY-MM-DD. "
-    "Use 'n/a' if not determinable. Do not guess.\n"
+    "- document_date: the document's own issue, publication or letter date, normalized "
+    "to YYYY-MM-DD: for ID cards and driving licences the issue date (field `4a` / "
+    "Ausstellungsdatum / issue date), for passports the issue date, for letters and "
+    "invoices the letter or invoice date. NEVER a person's birthdate (field `3` / "
+    "Geburtsdatum / Geburtstag / 'geboren am') and NEVER guess. Use 'n/a' if no issue, "
+    "publication or letter date is determinable.\n"
     "- document_location: one primary place the document refers to (city/region/country). "
     "Use 'n/a' if none.\n"
     "- summary: a concise 2-4 sentence summary."

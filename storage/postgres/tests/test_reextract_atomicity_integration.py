@@ -33,8 +33,9 @@ def test_bulk_reextract_reset_is_atomic_and_claimable_only_via_extract(db: Datab
     _active_doc(docs, "ar1")
     feats.seed_for_document(TENANT, "ar1", STAGES)
     now = datetime.now(UTC)
-    # Mark extract done and claim chunk_embed (running); leave others done/pending.
+    # Mark chunk_embed dependencies done and claim chunk_embed (running); leave others done/pending.
     feats.record_done(TENANT, "ar1", "extract", 1)
+    feats.record_done(TENANT, "ar1", "doc_metadata", 2)
     claimed_chunk = feats.claim_next(
         TENANT,
         now=now,

@@ -62,11 +62,14 @@ LLM / extraction features produce document-level metadata and structured records
 Text is split into page-aware chunks stored in `document_chunks`
 (`page_start`, `page_end`, `heading_path`, `text`, `token_count`).
 
-- Each chunk is embedded via Ollama (**`qwen3-embedding:0.6b`**, 1024 dimensions by default).
+- Each chunk is embedded via Ollama (**`qwen3-embedding:0.6b`**, 1024 dimensions by default) after
+  `doc_metadata` completes. The **embedder input** is a bounded context header (`Title:` + `Summary:`
+  up to 600 chars) plus the chunk body; **stored `document_chunks.text` stays body-only** (`chunk_embed`
+  v3). Version upgrades re-embed completed corpus rows in background under existing lane limits.
 - Vectors are stored in `document_chunks.embedding` (`pgvector`) with an **HNSW cosine index**
   (`vector_cosine_ops`, migration `0005_document_chunks.sql`).
-- Strength: matches meaning across wording differences and languages. Weakness: short, label-dense,
-  OCR-corrupted ID cards embed far from clean natural-language questions (see the worked example in §5).
+- Strength: matches meaning across wording differences and languages, and title/summary context
+  helps short, label-dense OCR ID cards whose body names are glued or noisy.
 
 ### 1.5 Entities and knowledge graph (entity & KAG channel)
 
@@ -370,8 +373,8 @@ structural items:
 4. **Cross-lingual selected-token semantics & fuzzy token chips** — currently *selected* token chips
    match folded exact token values; typing non-English terms relies on autocomplete offering the
    stored token first.
-5. **Local card/OCR-heavy embeddings** — dense field layouts may still benefit from enriching chunk
-   text with `title` / document-type prefix before embedding in a future feature version.
+5. **Local card/OCR-heavy embeddings** — chunk vectors now include a bounded `title`/`summary` header
+   (`chunk_embed` v3, #1240); remaining retrieval gaps are tracked on #1240.
 
 ---
 

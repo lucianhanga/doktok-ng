@@ -17,7 +17,7 @@ from doktok_core.chat.inmemory import InMemoryChatThreadRepository
 from doktok_core.chat.summary import prepare_context
 from doktok_core.config import Settings
 from doktok_core.registry import build_registry
-from doktok_storage_postgres import Database, PostgresChatThreadRepository, migrate
+from doktok_storage_postgres import Database, PostgresChatThreadRepository
 from fastapi.testclient import TestClient
 
 AUTH = {"Authorization": "Bearer tok-a"}
@@ -227,7 +227,6 @@ def pg_db() -> Iterator[Database]:
     except Exception as exc:  # noqa: BLE001
         pytest.skip(f"postgres not reachable: {exc}")
     database = Database(dsn)
-    migrate(database)
 
     def _clean() -> None:
         with database.connection() as conn:

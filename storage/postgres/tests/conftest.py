@@ -1,9 +1,9 @@
 """Shared fixtures for Postgres integration tests.
 
-These tests run against a real database, but ONLY ever touch tenants whose id starts with ``test``,
-so they never delete another tenant's data (e.g. ``developer`` / ``default``) when the suite runs
-against your local DB. Point ``DOKTOK_TEST_DATABASE_URL`` at a separate database for full isolation;
-otherwise they fall back to ``DOKTOK_DATABASE_URL``. Skipped automatically if no DB is reachable.
+The root ``conftest.py`` assigns each pytest-xdist worker (or ``-n 0`` serial run) its own private
+database ``doktok_test_<worker>`` and runs ``migrate()`` once per session before these fixtures run.
+These fixtures still only touch tenants whose id starts with ``test`` and clean them around every
+test. Skipped automatically if no DB is reachable.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from collections.abc import Iterator
 
 import psycopg
 import pytest
-from doktok_storage_postgres import Database, migrate
+from doktok_storage_postgres import Database
 
 TEST_TENANT = "test"
 TEST_TENANT_A = "test-a"
@@ -68,7 +68,6 @@ def db() -> Iterator[Database]:
     except Exception as exc:  # noqa: BLE001
         pytest.skip(f"postgres not reachable: {exc}")
     database = Database(DSN)
-    migrate(database)
     _clean_test_tenants(database)
     yield database
     _clean_test_tenants(database)

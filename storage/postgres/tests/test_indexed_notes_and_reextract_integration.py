@@ -78,7 +78,7 @@ def _note(note_id: str, doc_id: str, body: str) -> DocumentNote:
 
 
 def test_migration_0068_body_tsv_compact_and_embedding_and_list_filter(db: Database) -> None:
-    assert migrate(db) == []  # fixture already migrated 0068; re-run is a clean no-op
+    assert migrate(db) == []  # worker session fixture already migrated; re-run is a clean no-op
     docs = PostgresDocumentRepository(db)
     notes = PostgresDocumentNoteRepository(db)
     docs.add(_doc("ndoc1"))

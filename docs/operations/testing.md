@@ -18,13 +18,19 @@ isolated state and **no persistent test credential ever ships**: users, password
 only inside the test process. Test fixtures that must look like secrets carry the
 `# pragma: allowlist secret` marker (see the secret scan below).
 
-**2. Postgres integration tests (pytest, real database required).** `storage/postgres/tests/`
-exercises the real repositories - including `test_tenant_registry_integration.py` and
-`test_user_preferences_integration.py` for the identity stack - against a live Postgres. They are
-**skipped automatically when no database is reachable**, and they only ever touch tenants whose id
-starts with `test` (`conftest.py` deletes `test%` rows before each run), so running them against
-your local dev database never destroys your own data. Point `DOKTOK_TEST_DATABASE_URL` at a
-separate database for full isolation; otherwise they use `DOKTOK_DATABASE_URL`.
+**2. Postgres integration tests (pytest, real database required).** `storage/postgres/tests/` and
+the PG fixtures under `apps/backend/tests` and `apps/mcp/tests` run against a live Postgres.
+Pytest runs **in parallel by default** via `pytest-xdist` (`-n auto --dist loadfile` in `pyproject.toml`).
+The root [`conftest.py`](../../conftest.py) assigns each xdist worker its own private database
+`doktok_test_<worker>` (e.g. `doktok_test_gw0`) on the server from `DOKTOK_TEST_DATABASE_URL` (or
+`DOKTOK_DATABASE_URL`), points both environment variables at that database before any test module or
+sub-conftest imports, and runs `migrate()` **once per worker database per session**. Per-test fixtures
+then clean `test%` tenant rows inside that isolated worker database without touching other workers.
+Serial runs (`pytest -n 0`) use `doktok_test_serial` instead of spawning extra per-worker databases.
+Per-worker databases are created with the `CREATE DATABASE` privilege of the configured DSN user and
+left in place for reuse on subsequent runs (you can drop `doktok_test_*` databases at any time).
+When Postgres is unreachable or per-worker databases cannot be created, environment variables are left
+unchanged and the Postgres tests are **skipped automatically** as before.
 
 **3. Frontend tests (Vitest + Testing Library, jsdom).** Colocated `*.test.ts(x)` files under
 `apps/ui/src/`. There is no test server: tests **stub `fetch` per test** and assert on rendered
@@ -43,8 +49,9 @@ make js             # frontend typecheck + lint + Vitest
 make js-test        # frontend Vitest only (= pnpm -r test)
 
 # Narrower runs:
-uv run pytest apps/backend/tests/test_auth_api.py            # one file
-uv run pytest -k "throttle" apps/backend/tests               # by keyword
+uv run pytest apps/backend/tests/test_auth_api.py            # one file (parallel by default)
+uv run pytest -n 0 apps/backend/tests/test_auth_api.py       # one file, strictly serial
+uv run pytest -n 4 -k "throttle" apps/backend/tests          # fixed 4 workers, by keyword
 pnpm --filter @doktok/ui test LoginScreen                    # one UI test file
 pnpm --filter @doktok/ui exec vitest                         # UI tests in watch mode
 ```

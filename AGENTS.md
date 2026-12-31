@@ -68,7 +68,10 @@ Full workflow guide, strict-format rules and templates: `docs/development/sdd-wi
 ## Verification commands (run on the branch before PR)
 
 - Python: `ruff check .`, `ruff format --check .`, `mypy contracts core apps/backend apps/worker apps/mcp storage modalities`,
-  `pytest` (Postgres-backed tests run in CI when `DOKTOK_TEST_DATABASE_URL` is set), `lint-imports`.
+  `pytest` (runs parallel by default via `pytest-xdist` with `-n auto --dist loadfile`; root `conftest.py`
+  gives each worker a private Postgres DB `doktok_test_<worker>` migrated once per session when PG from
+  `DOKTOK_TEST_DATABASE_URL`/`DOKTOK_DATABASE_URL` is reachable, else PG tests skip as before. Use
+  `pytest -n 0` for serial runs on `doktok_test_serial`, or `pytest -n 4` for a fixed worker count), `lint-imports`.
 - Frontend (from `apps/ui`): `pnpm run typecheck`, `pnpm run lint` (or eslint on changed files),
   `pnpm exec vitest run`, `pnpm run build`.
 - Detection: run `python3 scripts/detect_secrets_check.py` (with `detect-secrets` installed locally; CI pins and runs it on every PR).

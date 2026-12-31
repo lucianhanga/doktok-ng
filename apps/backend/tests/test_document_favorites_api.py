@@ -22,7 +22,6 @@ from doktok_storage_postgres import (
     Database,
     PostgresDocumentFavoriteRepository,
     PostgresDocumentRepository,
-    migrate,
 )
 from fastapi.testclient import TestClient
 
@@ -53,7 +52,6 @@ def pg_client(tmp_path: Path) -> Iterator[tuple[TestClient, PostgresDocumentRepo
     except Exception as exc:  # noqa: BLE001
         pytest.skip(f"test Postgres not reachable: {exc}")
     db = Database(PG_DSN)
-    migrate(db)
     doc_repo = PostgresDocumentRepository(db)
     fav_repo = PostgresDocumentFavoriteRepository(db)
     registry = build_registry()

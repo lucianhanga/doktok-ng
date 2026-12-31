@@ -59,6 +59,135 @@ The scripts accept the SAS token **with or without** a leading `?`.
 
 ---
 
+## Secrets checklist for a NEW host that will RUN DokTok (full server replacement)
+
+The **recovery test below** only needs `DOKTOK_ARCHIVE_KEY` + a read-only SAS. If you want the new host to **actually run DokTok** as the replacement server (web app, logins, ongoing daily backups), there are **three groups** of secrets:
+
+### A. Must be IDENTICAL to the old host (copy exact value from offline vault or old `.env` / `backup.env`)
+
+| Secret | Set in (on new host) | Why it must match the old host |
+| --- | --- | --- |
+| **`DOKTOK_SECRETS_KEY`** | `.env` | Encrypts secrets stored **inside the database settings** — on prod your **OpenAI API key** is stored encrypted in DB settings (not in `.env`). With a different key, saved API keys/passwords cannot be decrypted and must be re-entered manually. Backend recovery preview checks `secrets_key_fingerprint` from the backup manifest and warns on mismatch. |
+| **`DOKTOK_ARCHIVE_KEY`** | `/etc/doktok/backup.env` (and shell during restore) | Decrypts Azure daily DB archives (`db/pg-*.pgdump.zst.enc`), the Recovery Kit, and daily backup exports. Also used to encrypt the new host's daily DB archives. |
+| **`DOKTOK_RESTIC_PASSWORD`** | `/etc/doktok/backup.env` | Required for **any local restic backup/restore** (without it local backup scripts refuse to run). Keep the old value — also lets you restore snapshots copied from the old host's local restic repo. |
+| **`DOKTOK_PGBACKREST_CIPHER_PASS`** | `.env` | Legacy pgBackRest pass — still **required by `docker-compose.prod.yml` interpolation** (`:?set ...`) so `docker compose` parses without error. Copy from old `.env`. Keep `DOKTOK_PG_ARCHIVE_MODE=off` in `.env` (WAL archiving was retired at cutover — do not re-enable). |
+
+### B. Required or used by DokTok, but CAN be freshly generated on the new host
+
+| Secret | Set in (on new host) | Copy from old host vs generate new |
+| --- | --- | --- |
+| **`DOKTOK_DB_PASSWORD`** | `.env` | Password of Postgres role `doktok` in the new container (compose builds `DOKTOK_DATABASE_URL` from it). **Can be fresh** on a brand-new Postgres volume (`pg_restore` restores data, not role passwords). Use `python3 -c 'import secrets; print(secrets.token_urlsafe(24))'`. |
+| **`DOKTOK_AUTH_JWT_SECRET`** | `.env` | Signs user login session tokens (use **≥32 random bytes**, e.g. `secrets.token_urlsafe(32)`). **Fresh generate** is fine — users simply log in once on the new host. Copy old value only to keep existing browser sessions alive. |
+| **`DOKTOK_TENANT_TOKENS`** | `.env` | JSON map of static API tokens, e.g. `{"<token-string>": "<tenant-id>"}` (**compose requires this**). **Copy from old `.env`** if scanner/scripts/other tools log in with static tokens; otherwise generate new tokens and update those clients. |
+| **`DOKTOK_API_TOKEN`** | `.env` (optional) | Optional operator/injection token. Only set if you used it before (copy or re-mint). |
+| **`DOKTOK_OPENAI_API_KEY`** | `.env` (optional fallback) | **Not set on prod** because the OpenAI key lives encrypted in DB settings. Leave blank when `DOKTOK_SECRETS_KEY` matches old host — your key comes back with the DB. Set in `.env` only as fallback if key wasn't in DB. |
+
+### C. Azure tokens — TWO different SAS use cases (do not mix them up!)
+
+| Use | Where it lives on new host | SAS permissions needed |
+| --- | --- | --- |
+| **One-time restore / recovery test** on laptop or new host shell | Shell env `DOKTOK_AZURE_SAS` | **`Read` + `List` (`rl`) only** — cannot change backups. |
+| **Ongoing daily backups running on the new host** | `/etc/doktok/backup.env` (`DOKTOK_AZURE_SAS`) | Needs **upload permissions** like prod's backup SAS (`Read, List, Add, Create, Write` — same permissions as `DOKTOK_AZURE_SAS` in prod `backup.env`). If you leave a read-only SAS in `backup.env`, the daily Azure sync will fail with `401/403`! |
+| Non-secret account/container names | `/etc/doktok/backup.env` (`DOKTOK_AZURE_ACCOUNT`, `DOKTOK_AZURE_CONTAINER`) | Not secret — same storage account & container (or a new container if you keep prod backups separate — note below). |
+
+> **Important if the old host is still running:** don't point two production stacks at the same backup container/folder with active write timers — pause/disable backup timers on the old host before promoting a new host to do daily Azure backups (or give the new host its own Azure container + account SAS scoped to it).
+> **Non-secret host setting on new host:** `.env` `DOKTOK_SITE_ADDRESS` / `DOKTOK_TLS_CERT_DIR` — update if IP or domain changes (current self-signed TLS cert is for the old host's IP/hostname).
+
+### Ready-to-adapt secret templates for the new host
+
+`.env` (keep `.env` owned by your deploy user — e.g. `cloudadmin:cloudadmin` — **not root**, mode `0600`):
+
+```bash
+# .env secrets — fill from offline vault / Recovery Kit
+DOKTOK_SECRETS_KEY=<exact-DOKTOK_SECRETS_KEY-from-old-env>
+DOKTOK_DB_PASSWORD=<fresh-or-copied-DB-password>
+DOKTOK_PGBACKREST_CIPHER_PASS=<exact-PGBACKREST_CIPHER_PASS-from-old-env>
+DOKTOK_AUTH_JWT_SECRET=<32-byte-random-or-copied-JWT-secret>
+DOKTOK_TENANT_TOKENS='{"<token-string>": "<tenant-id>"}'
+DOKTOK_PG_ARCHIVE_MODE=off
+DOKTOK_AZURE_CONTAINER="doktok-backups"
+```
+
+`/etc/doktok/backup.env` (mode `0600`, readable by root/backup user):
+
+```bash
+DOKTOK_ARCHIVE_KEY=<exact-DOKTOK_ARCHIVE_KEY>
+DOKTOK_RESTIC_PASSWORD=<exact-DOKTOK_RESTIC_PASSWORD>
+DOKTOK_AZURE_ACCOUNT=<azure-account-name>
+DOKTOK_AZURE_CONTAINER="doktok-backups"
+DOKTOK_AZURE_SAS=<upload-capable-SAS-for-daily-backups>
+DOKTOK_BACKUP_DIR="/var/lib/doktok/backups"
+```
+
+On the new host run Replace every `<...>` value with the real value first, then run `chmod 600 .env` (and `sudo chmod 600 /etc/doktok/backup.env`) and keep `.env` owned by the deploy user (`sudo chown cloudadmin:cloudadmin .env` if your deploy user is `cloudadmin`).
+
+### Shortcut: download the daily encrypted **Recovery Kit** straight from Azure (gives you both `.env` and `backup.env`)
+
+You don't have to hand-collect every secret on the old server: the daily Azure backup **already uploads an encrypted Recovery Kit** at `kit/kit-<timestamp>.tar.gz.enc`. It contains **two files — `env/doktok.env` (the server's `.env`) and `env/backup.env` (`/etc/doktok/backup.env`)** — encrypted with **`DOKTOK_ARCHIVE_KEY`** (AES-256-CBC, PBKDF2 200k + zstd).
+
+With just your **`rl` read-only SAS** and **`DOKTOK_ARCHIVE_KEY`** (and Step 1 env vars set, including `DOKTOK_AZURE_ACCOUNT` / `DOKTOK_AZURE_CONTAINER`), run this on the new machine to fetch the latest kit and write both files into `./recovered-secrets/` (folder `0700`, files `0600`, encrypted download deleted afterwards, nothing printed):
+
+```bash
+python3 - <<'PY'
+import importlib.util, io, os, subprocess, tarfile
+from pathlib import Path
+
+# Load azure_blob_io.py from this repo without importing project packages:
+spec = importlib.util.spec_from_file_location("azure_blob_io", "deploy/azure_blob_io.py")
+bio = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bio)
+
+sas = os.environ["DOKTOK_AZURE_SAS"]
+account = os.environ["DOKTOK_AZURE_ACCOUNT"]
+container = os.environ.get("DOKTOK_AZURE_CONTAINER") or "doktok-backups"
+
+out_dir = Path("recovered-secrets")
+out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+os.chmod(out_dir, 0o700)
+
+names = sorted(b["name"] for b in bio.list_blobs("kit/kit-", sas, account=account, container=container))
+names = [n for n in names if n.endswith(".tar.gz.enc")]
+if not names:
+    raise SystemExit("No Recovery Kit found under kit/kit-*.tar.gz.enc in this container")
+
+kit_file = out_dir / "latest-kit.tar.gz.enc"
+bio.download_stream_to_file(names[-1], sas, str(kit_file), account=account, container=container)
+try:
+    env = dict(os.environ, ARCHIVE_PASS=os.environ["DOKTOK_ARCHIVE_KEY"])
+    with open(kit_file, "rb") as fh:
+        p1 = subprocess.Popen(
+            ["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "200000",
+             "-pass", "env:ARCHIVE_PASS"],
+            stdin=fh, stdout=subprocess.PIPE, env=env,
+        )
+        p2 = subprocess.Popen(["zstd", "-dc"], stdin=p1.stdout, stdout=subprocess.PIPE)
+        p1.stdout.close()
+        raw_tar, _ = p2.communicate()
+    if p1.wait() != 0 or p2.returncode != 0:
+        raise SystemExit("Decrypt failed — check DOKTOK_ARCHIVE_KEY")
+    with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:") as tf:
+        for m in tf.getmembers():
+            if m.name in ("env/doktok.env", "env/backup.env") and m.isfile():
+                dest = out_dir / Path(m.name).name
+                dest.write_bytes(tf.extractfile(m).read())
+                dest.chmod(0o600)
+finally:
+    kit_file.unlink(missing_ok=True)
+
+print("Recovery kit", names[-1], "unpacked into:", out_dir.resolve())
+for f in sorted(out_dir.iterdir()):
+    print(" -", f.name, f"({f.stat().st_size} bytes, mode 0600)")
+PY
+```
+
+Then on the new host:
+1. Copy values from `./recovered-secrets/doktok.env` into the new host's `.env` (the `DOKTOK_SECRETS_KEY`, `DOKTOK_DB_PASSWORD`, `DOKTOK_PGBACKREST_CIPHER_PASS`, `DOKTOK_AUTH_JWT_SECRET`, `DOKTOK_TENANT_TOKENS`, `DOKTOK_PG_ARCHIVE_MODE=off` values are already there).
+2. Copy `./recovered-secrets/backup.env` to `/etc/doktok/backup.env` (`chmod 600`) — its `DOKTOK_AZURE_SAS` already has upload permissions for ongoing daily backups. Confirm `DOKTOK_BACKUP_DIR` matches your new host's backup path.
+3. **Securely delete** `./recovered-secrets/` from the temporary recovery folder once you've placed the secrets safely (`rm -rf ./recovered-secrets`), and **never** commit them to git or paste them in chat/tickets.
+
+
+---
+
 ## Step 1. Load secrets into your shell (not saved in shell history)
 
 Run these in `bash` or `zsh` (tested in macOS `zsh`):
@@ -256,7 +385,7 @@ Your temporary read-only SAS in Azure will also expire automatically on the date
 The steps above prove **database + file recovery** on a different machine without any risk. Booting the full web app from that recovered data additionally requires:
 
 - Pointing a **separate, isolated DokTok instance** (its own database and `/data/files` volume — never your existing dev DB) at the restored database and the restored files (`/tmp/doktok-recovered-files` mounted at `/data/files`).
-- Setting the **same `DOKTOK_SECRETS_KEY`** on that new instance as in production `.env`, otherwise secrets stored encrypted in the database (such as saved OpenAI keys or Azure credentials) cannot be decrypted there.
+- Using the **secrets from the new-host checklist above** — most importantly the **exact same `DOKTOK_SECRETS_KEY`** from production `.env` (and/or the unpacked `env/doktok.env` from the encrypted Recovery Kit), otherwise secrets stored encrypted in the database (such as saved OpenAI keys or Azure credentials) cannot be decrypted there.
 - Allowing DokTok to run forward database migrations on first startup (make sure you boot a DokTok version **equal to or newer** than the backup's code version; the manifest records `git_commit` and `migration_head`).
 
 Alternative single-file option: `Admin → DRP` also offers a **portable encrypted export** (`.tgz.enc`, DB + files in one passphrase-protected file) and a preview/import flow. Its cross-machine restore is **destructive to the target stack** and also requires carrying the same `DOKTOK_SECRETS_KEY` to that machine — do not run it on a stack whose current data you want to keep. For testing on your Mac, the non-destructive steps above are the right tool.

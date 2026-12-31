@@ -1,6 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import type {
+  ChangeEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from "react";
 
+import {
+  applyFocusConstraint,
+  captureStillOrPreview,
+  distanceToSlider,
+  mapViewfinderTapToPointOfInterest,
+  readFocusCapabilities,
+  SLIDER_MAX,
+  SLIDER_MIN,
+  sliderToDistance,
+  type FocusCapabilitiesSummary,
+  type FocusConstraintInput,
+} from "./cameraFocus";
 import {
   canvasToThumbnail,
   defaultCorners,
@@ -10,11 +27,15 @@ import {
   lerpCorners,
   loadImageFromFile,
   loadOpenCv,
+  measurePageSharpness,
+  nextFocusSharpness,
   nextStability,
   rotateCanvas90,
   scaleCorners,
+  SHARPNESS_BLUR_THRESHOLD,
   type Corners,
   type CvFactory,
+  type FocusSharpnessState,
   type Point,
   type ScanFilter,
 } from "./documentScan";
@@ -34,6 +55,7 @@ interface ScanPage {
 }
 
 type Screen = "capture" | "review" | "pages";
+type FocusStatus = "unsupported" | "auto" | "focusing" | "manual" | "tap" | "error";
 type CornerKey = keyof Corners;
 
 const CORNER_KEYS: CornerKey[] = ["topLeft", "topRight", "bottomRight", "bottomLeft"];
@@ -59,18 +81,6 @@ function imageToSourceCanvas(img: HTMLImageElement): HTMLCanvasElement {
   c.height = Math.max(1, Math.round(h * scale));
   const ctx = c.getContext("2d");
   if (ctx) ctx.drawImage(img, 0, 0, c.width, c.height);
-  return c;
-}
-
-function videoToSourceCanvas(video: HTMLVideoElement): HTMLCanvasElement {
-  const w = video.videoWidth || 1280;
-  const h = video.videoHeight || 960;
-  const scale = Math.min(1, SOURCE_MAX_EDGE / Math.max(w, h, 1));
-  const c = document.createElement("canvas");
-  c.width = Math.max(1, Math.round(w * scale));
-  c.height = Math.max(1, Math.round(h * scale));
-  const ctx = c.getContext("2d");
-  if (ctx) ctx.drawImage(video, 0, 0, c.width, c.height);
   return c;
 }
 
@@ -151,14 +161,22 @@ export function PhoneScanner({
   const [videoBox, setVideoBox] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [stableFrac, setStableFrac] = useState(0);
   const [autoCapture, setAutoCapture] = useState(true);
+  const [focusCaps, setFocusCaps] = useState<FocusCapabilitiesSummary | null>(null);
+  const [manualFocus, setManualFocus] = useState(false);
+  const [focusStatus, setFocusStatus] = useState<FocusStatus>("unsupported");
+  const [focusPos, setFocusPos] = useState(Math.round(SLIDER_MAX / 2));
+  const [reviewLowSharpness, setReviewLowSharpness] = useState(false);
   const streamRef = useRef<MediaStream | null>(null);
   const renderCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const smoothedLiveRef = useRef<Corners | null>(null);
   const prevRawLiveRef = useRef<Corners | null>(null);
   const lastSeenLiveMsRef = useRef(0);
   const stableSinceRef = useRef<number | null>(null);
+  const sharpRef = useRef<FocusSharpnessState | null>(null);
   const cooldownUntilRef = useRef(0);
   const capturingRef = useRef(false);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusSeqRef = useRef(0);
 
   const canLiveCamera =
     typeof window !== "undefined" &&
@@ -181,6 +199,24 @@ export function PhoneScanner({
       }
     }
   }, []);
+
+  const clearFocusTimer = useCallback(() => {
+    if (focusTimerRef.current !== null) {
+      clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+  }, []);
+
+  const resetFocusState = useCallback(() => {
+    clearFocusTimer();
+    focusSeqRef.current += 1;
+    setFocusCaps(null);
+    setManualFocus(false);
+    setFocusStatus("unsupported");
+    setFocusPos(Math.round(SLIDER_MAX / 2));
+  }, [clearFocusTimer]);
+
+  useEffect(() => clearFocusTimer, [clearFocusTimer]);
 
   useEffect(() => {
     const d = dialogRef.current;
@@ -216,6 +252,7 @@ export function PhoneScanner({
   useEffect(() => {
     if (screen !== "capture" || !liveMode || !canLiveCamera) {
       stopStream();
+      resetFocusState();
       return;
     }
     let cancelled = false;
@@ -242,6 +279,40 @@ export function PhoneScanner({
         } catch {
           // jsdom without srcObject setter
         }
+        const track =
+          (typeof s.getVideoTracks === "function" ? s.getVideoTracks()[0] : undefined) ??
+          s.getTracks()[0] ??
+          null;
+        if (!track) {
+          resetFocusState();
+          return;
+        }
+        const caps = readFocusCapabilities(track);
+        const supportsFocusControl =
+          caps.supportsContinuousAf ||
+          caps.supportsSingleShot ||
+          caps.supportsManualFocus ||
+          caps.rawFocusModes.length > 0;
+        setFocusCaps(caps);
+        setManualFocus(false);
+        setFocusStatus(supportsFocusControl ? "auto" : "unsupported");
+        let initialPos = Math.round(SLIDER_MAX / 2);
+        if (caps.distanceRange && typeof track.getSettings === "function") {
+          try {
+            const fd = Number(
+              (track.getSettings() as { focusDistance?: unknown } | undefined)?.focusDistance,
+            );
+            if (Number.isFinite(fd)) initialPos = distanceToSlider(fd, caps.distanceRange);
+          } catch {
+            // keep midpoint
+          }
+        }
+        setFocusPos(initialPos);
+        if (caps.supportsContinuousAf) {
+          void applyFocusConstraint(track, { focusMode: "continuous" }).then((ok) => {
+            if (!cancelled) setFocusStatus(ok ? "auto" : "error");
+          });
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -251,6 +322,7 @@ export function PhoneScanner({
       });
     return () => {
       cancelled = true;
+      resetFocusState();
       stopStream(localStream ?? undefined);
       if (localStream && videoRef.current?.srcObject === localStream) {
         try {
@@ -260,11 +332,12 @@ export function PhoneScanner({
         }
       }
     };
-  }, [screen, liveMode, canLiveCamera, stopStream]);
+  }, [screen, liveMode, canLiveCamera, stopStream, resetFocusState]);
 
   const startReviewWithSource = useCallback(
     (source: HTMLCanvasElement, index: number | null, existing?: ScanPage, preCorners?: Corners | null) => {
       draftTouchedCornersRef.current = false;
+      setReviewLowSharpness(false);
       if (existing) {
         setDraft({
           ...existing,
@@ -358,6 +431,7 @@ export function PhoneScanner({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    setReviewLowSharpness(false);
     try {
       const img = await loadImageFromFile(file);
       startReviewWithSource(imageToSourceCanvas(img), null);
@@ -368,6 +442,7 @@ export function PhoneScanner({
 
   async function ingestGalleryFiles(files: File[]) {
     if (!files.length) return;
+    setReviewLowSharpness(false);
     const sources: HTMLCanvasElement[] = [];
     for (const f of files) {
       const img = await loadImageFromFile(f);
@@ -402,28 +477,171 @@ export function PhoneScanner({
     }
   }
 
-  function captureFromVideo(preCorners: Corners | null) {
+  function activeVideoTrack(): MediaStreamTrack | null {
+    const s = streamRef.current;
+    if (!s) return null;
+    return (
+      (typeof s.getVideoTracks === "function" ? s.getVideoTracks()[0] : undefined) ??
+      s.getTracks()[0] ??
+      null
+    );
+  }
+
+  async function captureFromVideo(preCorners: Corners | null, fromAuto = false) {
     const video = videoRef.current;
     if (!video || !video.videoWidth || capturingRef.current) return;
     capturingRef.current = true;
     try {
-      const source = videoToSourceCanvas(video);
-      const sx = source.width / video.videoWidth;
-      const sy = source.height / (video.videoHeight || source.height);
+      const source = await captureStillOrPreview(activeVideoTrack(), video, {
+        maxLongEdge: SOURCE_MAX_EDGE,
+      });
+      const vw = video.videoWidth;
+      const vh = video.videoHeight || 1;
+      const vidAspect = vw / vh;
+      const srcAspect = source.width / (source.height || 1);
+      const aspectMismatch = Math.abs(srcAspect - vidAspect) / vidAspect > 0.02;
+      let scaledPreCorners: Corners | null = null;
+      if (preCorners && !aspectMismatch) {
+        const sx = source.width / vw;
+        const sy = source.height / (video.videoHeight || source.height);
+        const scaled = scaleCorners(preCorners, sx, sy);
+        for (const key of CORNER_KEYS) {
+          scaled[key] = {
+            x: Math.max(0, Math.min(source.width, scaled[key].x)),
+            y: Math.max(0, Math.min(source.height, scaled[key].y)),
+          };
+        }
+        scaledPreCorners = scaled;
+      }
       cooldownUntilRef.current = Date.now() + 3500;
       stableSinceRef.current = null;
       prevRawLiveRef.current = null;
       smoothedLiveRef.current = null;
+      sharpRef.current = null;
       setStableFrac(0);
       setLiveCorners(null);
-      startReviewWithSource(source, null, undefined, preCorners ? scaleCorners(preCorners, sx, sy) : null);
+      const measureForHint = !fromAuto || editingIndex === null;
+      let lowSharpness = false;
+      if (measureForHint && editingIndex === null) {
+        const sharpCorners =
+          scaledPreCorners ??
+          (cv ? detectCorners(cv, source, source.width, source.height) : null) ??
+          defaultCorners(source.width, source.height);
+        const sharp = measurePageSharpness(source, sharpCorners);
+        lowSharpness = sharp !== null && sharp < SHARPNESS_BLUR_THRESHOLD;
+      }
+      startReviewWithSource(source, null, undefined, scaledPreCorners);
+      setReviewLowSharpness(lowSharpness);
     } finally {
       capturingRef.current = false;
     }
   }
 
   function onShutter() {
-    captureFromVideo(smoothedLiveRef.current);
+    void captureFromVideo(smoothedLiveRef.current, false);
+  }
+
+  function onToggleFocusMode() {
+    const range = focusCaps?.distanceRange;
+    const track = activeVideoTrack();
+    if (!range || !track) return;
+    clearFocusTimer();
+    const seq = ++focusSeqRef.current;
+    if (!manualFocus) {
+      setManualFocus(true);
+      setFocusStatus("manual");
+      void applyFocusConstraint(track, {
+        focusMode: "manual",
+        focusDistance: sliderToDistance(focusPos, range),
+      }).then((ok) => {
+        if (!ok && seq === focusSeqRef.current) setFocusStatus("error");
+      });
+    } else {
+      setManualFocus(false);
+      setFocusStatus("auto");
+      const mode = focusCaps?.supportsContinuousAf
+        ? "continuous"
+        : focusCaps?.supportsSingleShot
+          ? "single-shot"
+          : "continuous";
+      void applyFocusConstraint(track, { focusMode: mode }).then((ok) => {
+        if (!ok && seq === focusSeqRef.current) setFocusStatus("error");
+      });
+    }
+  }
+
+  function onFocusSliderChange(e: ChangeEvent<HTMLInputElement>) {
+    const pos = Number(e.currentTarget.value);
+    setFocusPos(pos);
+    const range = focusCaps?.distanceRange;
+    const track = activeVideoTrack();
+    if (!range || !track) return;
+    clearFocusTimer();
+    setManualFocus(true);
+    setFocusStatus("manual");
+    const seq = ++focusSeqRef.current;
+    void applyFocusConstraint(track, {
+      focusMode: "manual",
+      focusDistance: sliderToDistance(pos, range),
+    }).then((ok) => {
+      if (!ok && seq === focusSeqRef.current) setFocusStatus("error");
+    });
+  }
+
+  function onViewfinderTap(e: ReactMouseEvent<HTMLDivElement>) {
+    const button = typeof e.nativeEvent.button === "number" ? e.nativeEvent.button : 0;
+    if (button !== 0) return;
+    if (capturingRef.current || screen !== "capture") return;
+    if (
+      !focusCaps ||
+      (!focusCaps.supportsContinuousAf &&
+        !focusCaps.supportsSingleShot &&
+        !focusCaps.supportsManualFocus &&
+        !focusCaps.supportsPointsOfInterest)
+    ) {
+      return;
+    }
+    const track = activeVideoTrack();
+    if (!track) return;
+    const video = videoRef.current;
+    const rect = (video ?? e.currentTarget).getBoundingClientRect();
+    const point = mapViewfinderTapToPointOfInterest(
+      e.clientX - rect.left,
+      e.clientY - rect.top,
+      rect.width,
+      rect.height,
+      video?.videoWidth || rect.width,
+      video?.videoHeight || rect.height,
+    );
+    if (!point) return;
+
+    let request: Promise<boolean> | null = null;
+    if (focusCaps.supportsPointsOfInterest) {
+      const constraint: FocusConstraintInput = {
+        pointsOfInterest: [{ x: point.x, y: point.y }],
+      };
+      if (focusCaps.supportsContinuousAf) constraint.focusMode = "continuous";
+      else if (focusCaps.supportsSingleShot) constraint.focusMode = "single-shot";
+      request = applyFocusConstraint(track, constraint);
+    } else if (
+      focusCaps.supportsSingleShot ||
+      focusCaps.rawFocusModes.includes("single-shot")
+    ) {
+      request = applyFocusConstraint(track, { focusMode: "single-shot" });
+    } else if (focusCaps.supportsContinuousAf) {
+      request = applyFocusConstraint(track, { focusMode: "continuous" });
+    }
+    if (!request) return;
+
+    clearFocusTimer();
+    if (!manualFocus) setFocusStatus("tap");
+    void request.then((ok) => {
+      if (!ok) setFocusStatus("error");
+    });
+    focusTimerRef.current = setTimeout(() => {
+      focusTimerRef.current = null;
+      setFocusStatus((s) => (s === "tap" || s === "focusing" ? (manualFocus ? "manual" : "auto") : s));
+    }, 900);
   }
 
   // Live page-boundary detection on viewfinder frames (~5 Hz at 480px), EMA smoothing + stability auto-capture.
@@ -433,6 +651,7 @@ export function PhoneScanner({
     stableSinceRef.current = null;
     prevRawLiveRef.current = null;
     smoothedLiveRef.current = null;
+    sharpRef.current = null;
     if (!cv) return;
     let busy = false;
     const timer = setInterval(() => {
@@ -459,9 +678,17 @@ export function PhoneScanner({
         const st = nextStability(raw, prevRawLiveRef.current, stableSinceRef.current, now, cooldownUntilRef.current);
         prevRawLiveRef.current = raw;
         stableSinceRef.current = st.stableSince;
-        setStableFrac(st.capture ? 0 : st.progress);
-        if (autoCapture && st.capture) {
-          captureFromVideo(smoothedLiveRef.current ?? raw);
+        if (!raw) {
+          sharpRef.current = null;
+        } else {
+          const sharpSample = measurePageSharpness(video, smoothedLiveRef.current ?? raw, 200);
+          sharpRef.current = nextFocusSharpness(sharpRef.current, sharpSample, now, st.stableSince);
+        }
+        const sharpConverged = raw ? (sharpRef.current?.converged ?? false) : false;
+        const sharpProgress = raw ? (sharpRef.current?.progress ?? 0) : 0;
+        setStableFrac(st.capture && sharpConverged ? 0 : Math.min(st.progress, sharpProgress));
+        if (autoCapture && st.capture && sharpConverged) {
+          void captureFromVideo(smoothedLiveRef.current ?? raw, true);
         }
       } catch {
         // ignore transient frame/detect failure
@@ -472,6 +699,7 @@ export function PhoneScanner({
     return () => {
       clearInterval(timer);
       smoothedLiveRef.current = null;
+      sharpRef.current = null;
     };
   }, [screen, liveMode, canLiveCamera, cv, autoCapture]);
 
@@ -490,6 +718,7 @@ export function PhoneScanner({
     setDraft(null);
     setEditingIndex(null);
     setError(null);
+    setReviewLowSharpness(false);
     setScreen("capture");
   }
 
@@ -497,6 +726,7 @@ export function PhoneScanner({
     commitDraft();
     setDraft(null);
     setEditingIndex(null);
+    setReviewLowSharpness(false);
     setScreen("pages");
   }
 
@@ -504,6 +734,7 @@ export function PhoneScanner({
     commitDraft();
     setDraft(null);
     setEditingIndex(null);
+    setReviewLowSharpness(false);
     setScreen("pages");
   }
 
@@ -637,6 +868,29 @@ export function PhoneScanner({
   const handleR = Math.max(10, Math.max(sourceW, sourceH) * 0.016);
   const hitR = handleR * 2.2;
   const sourceUrl = draft ? cachedDataUrl(draft.source) : "";
+  const focusChipSupported = Boolean(
+    focusCaps &&
+      (focusCaps.supportsContinuousAf ||
+        focusCaps.supportsSingleShot ||
+        focusCaps.supportsManualFocus ||
+        focusCaps.rawFocusModes.length > 0),
+  );
+  const focusChipState =
+    focusStatus === "error"
+      ? "focusing"
+      : manualFocus || focusStatus === "manual"
+        ? "manual"
+        : focusStatus === "focusing" || focusStatus === "tap"
+          ? "focusing"
+          : "focused";
+  const focusChipLabel =
+    focusStatus === "error"
+      ? "Focus error"
+      : focusChipState === "manual"
+        ? "Manual"
+        : focusChipState === "focusing"
+          ? "Focus…"
+          : "Sharp";
 
   return (
     <dialog
@@ -704,7 +958,7 @@ export function PhoneScanner({
           <div className="scan-body scan-capture-body">
             {canLiveCamera && liveMode ? (
               <div className="scan-viewfinder">
-                <div className="scan-vf-media">
+                <div className="scan-vf-media" onClick={onViewfinderTap}>
                   <video ref={videoRef} autoPlay playsInline muted aria-label="Camera viewfinder" />
                   <svg
                     className="scan-live-svg"
@@ -745,29 +999,69 @@ export function PhoneScanner({
                 <div className="scan-live-progress" aria-hidden="true">
                   <span style={{ width: `${Math.round(stableFrac * 100)}%` }} />
                 </div>
-                <div className="scan-vf-foot">
+                <div className="scan-vf-foot foot-compact">
                   <span className="scan-vf-status" data-testid="live-status">
                     <span
                       className={`ov-dot ${liveCorners ? "ov-dot-ok" : "ov-dot-warn"}`}
                       aria-hidden="true"
                     />
-                    {liveCorners
-                      ? autoCapture
-                        ? stableFrac > 0.2
-                          ? "Hold steady — auto-scanning…"
-                          : "Page found — auto-scan armed"
-                        : "Page found — press shutter"
-                      : "Looking for page edges…"}
+                    <span className="st-txt">
+                      {liveCorners
+                        ? autoCapture
+                          ? stableFrac > 0.2
+                            ? "Hold steady — auto-scanning…"
+                            : "Page found — auto-scan armed"
+                          : "Page found — press shutter"
+                        : "Looking for page edges…"}
+                    </span>
                   </span>
-                  <button
-                    type="button"
-                    className="scan-mini-toggle"
-                    aria-pressed={autoCapture}
-                    onClick={() => setAutoCapture((v) => !v)}
-                  >
-                    Auto: {autoCapture ? "On" : "Off"}
-                  </button>
+                  <div className="foot-right">
+                    {focusChipSupported && (
+                      <span
+                        className="fs-chip"
+                        data-testid="focus-status"
+                        data-state={focusChipState}
+                      >
+                        {focusChipLabel}
+                      </span>
+                    )}
+                    {focusCaps?.distanceRange && (
+                      <button
+                        type="button"
+                        className="scan-mini-toggle pill-afmf"
+                        aria-pressed={manualFocus}
+                        title={manualFocus ? "Switch to autofocus (AF)" : "Switch to manual focus (MF)"}
+                        onClick={onToggleFocusMode}
+                      >
+                        {manualFocus ? "MF" : "AF"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="scan-mini-toggle pill-auto-compact"
+                      aria-pressed={autoCapture}
+                      onClick={() => setAutoCapture((v) => !v)}
+                    >
+                      Auto: {autoCapture ? "On" : "Off"}
+                    </button>
+                  </div>
                 </div>
+                {manualFocus && focusCaps?.distanceRange && (
+                  <div className="mf-row-below">
+                    <span className="mf-lbl">Focus dist</span>
+                    <input
+                      type="range"
+                      min={SLIDER_MIN}
+                      max={SLIDER_MAX}
+                      step={1}
+                      value={focusPos}
+                      aria-label="Focus distance"
+                      className="mf-range"
+                      onChange={onFocusSliderChange}
+                    />
+                    <span className="mf-val">{(focusPos / SLIDER_MAX).toFixed(2)}</span>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="scan-native-hero">
@@ -840,9 +1134,11 @@ export function PhoneScanner({
                 if (editingIndex !== null) {
                   setDraft(null);
                   setEditingIndex(null);
+                  setReviewLowSharpness(false);
                   setScreen("pages");
                 } else {
                   setDraft(null);
+                  setReviewLowSharpness(false);
                   setScreen("capture");
                 }
               }}
@@ -860,6 +1156,11 @@ export function PhoneScanner({
           </div>
 
           <div className="scan-body scan-review-body">
+            {reviewLowSharpness && editingIndex === null && !editCornersMode && (
+              <p role="status" className="scan-note scan-blur-hint">
+                Photo may be out of focus — retake for sharper text or keep it.
+              </p>
+            )}
             {editCornersMode ? (
               <>
                 <p className="scan-note muted">Drag the 4 corners onto the paper corners (or focus + arrow keys).</p>
@@ -1007,6 +1308,8 @@ export function PhoneScanner({
                   className="scan-btn"
                   onClick={() => {
                     setDraft(null);
+                    setReviewLowSharpness(false);
+                    setManualFocus(false);
                     setScreen("capture");
                   }}
                 >

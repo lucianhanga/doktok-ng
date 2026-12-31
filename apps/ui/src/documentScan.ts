@@ -283,6 +283,195 @@ export function nextStability(
   return { stableSince: since, progress, capture: progress >= 1 };
 }
 
+/** Laplacian variance floor for sharp-enough text on 0–255 luminance at ~200px interior ROI. */
+export const SHARPNESS_MIN_SCORE = 100;
+
+/** Blur-hint threshold for review-screen warning (>= SHARPNESS_MIN_SCORE, below sharp floor margin). */
+export const SHARPNESS_BLUR_THRESHOLD = 120;
+
+/** Maximum relative peak-to-peak sharpness spread over the trailing window for convergence. */
+export const SHARPNESS_REL_TOL = 0.08;
+
+/** Minimum trailing window duration in milliseconds for sharpness convergence. */
+export const SHARPNESS_WINDOW_MS = 500;
+
+/** Maximum settle window in milliseconds after corners become stable before disarming auto-focus. */
+export const SETTLE_WINDOW_MS = 3000;
+
+export interface FocusSharpnessSample {
+  v: number;
+  t: number;
+}
+
+export interface FocusSharpnessState {
+  samples: FocusSharpnessSample[];
+  converged: boolean;
+  progress: number;
+  cornerStableSinceMs: number | null;
+  settleTimedOut: boolean;
+}
+
+/**
+ * Measures text-edge sharpness as 3x3 Laplacian variance of grayscale luminance inside an
+ * interior quad ROI (vertices shrunk 18% toward the quad centroid so borders/shadows do not
+ * dominate), rendered to a small offscreen canvas capped at maxSide (default 200 px, longest
+ * side within the 160-240 px budget for page-sized ROIs). Uses pure typed-array scalar loops
+ * and allocates ZERO OpenCV Mats. Accepts a still canvas/image or live video (using videoWidth/
+ * videoHeight). Returns null when dimensions are degenerate, the 2D context is unavailable,
+ * or drawImage/getImageData throws (e.g. jsdom or tainted canvas).
+ */
+export function measurePageSharpness(
+  source: HTMLCanvasElement | HTMLImageElement | HTMLVideoElement,
+  corners: Corners,
+  maxSide = 200,
+): number | null {
+  const srcW =
+    ("videoWidth" in source ? source.videoWidth : 0) ||
+    ("naturalWidth" in source ? source.naturalWidth : 0) ||
+    source.width ||
+    0;
+  const srcH =
+    ("videoHeight" in source ? source.videoHeight : 0) ||
+    ("naturalHeight" in source ? source.naturalHeight : 0) ||
+    source.height ||
+    0;
+  if (srcW < 8 || srcH < 8) return null;
+
+  const vertices: Point[] = [
+    corners.topLeft,
+    corners.topRight,
+    corners.bottomLeft,
+    corners.bottomRight,
+  ];
+  if (vertices.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return null;
+  const cx = vertices.reduce((sum, p) => sum + p.x, 0) / 4;
+  const cy = vertices.reduce((sum, p) => sum + p.y, 0) / 4;
+  const inner = vertices.map((p) => ({ x: cx + 0.82 * (p.x - cx), y: cy + 0.82 * (p.y - cy) }));
+
+  const minX = Math.max(0, Math.floor(Math.min(...inner.map((p) => p.x))));
+  const maxX = Math.min(srcW, Math.ceil(Math.max(...inner.map((p) => p.x))));
+  const minY = Math.max(0, Math.floor(Math.min(...inner.map((p) => p.y))));
+  const maxY = Math.min(srcH, Math.ceil(Math.max(...inner.map((p) => p.y))));
+  const sw = maxX - minX;
+  const sh = maxY - minY;
+  if (sw < 8 || sh < 8) return null;
+
+  const cap = Number.isFinite(maxSide) && maxSide > 0 ? maxSide : 200;
+  const s = Math.min(1, cap / Math.max(sw, sh));
+  const dw = Math.max(1, Math.round(sw * s));
+  const dh = Math.max(1, Math.round(sh * s));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = dw;
+  canvas.height = dh;
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext("2d");
+  } catch {
+    return null;
+  }
+  if (!ctx) return null;
+
+  let pixels: Uint8ClampedArray;
+  try {
+    ctx.drawImage(source, minX, minY, sw, sh, 0, 0, dw, dh);
+    const imageData = ctx.getImageData(0, 0, dw, dh);
+    if (!imageData || !imageData.data) return null;
+    pixels = imageData.data;
+  } catch {
+    return null;
+  }
+
+  const lum = new Float64Array(dw * dh);
+  for (let i = 0, p = 0; p < lum.length && i + 3 < pixels.length; i += 4, p++) {
+    lum[p] = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+  }
+
+  let sum = 0;
+  let sumSq = 0;
+  let count = 0;
+  for (let y = 1; y < dh - 1; y++) {
+    const row = y * dw;
+    for (let x = 1; x < dw - 1; x++) {
+      const i = row + x;
+      const lap = 4 * lum[i] - lum[i - 1] - lum[i + 1] - lum[i - dw] - lum[i + dw];
+      sum += lap;
+      sumSq += lap * lap;
+      count++;
+    }
+  }
+  if (count === 0) return 0;
+  const mean = sum / count;
+  return Math.max(0, sumSq / count - mean * mean);
+}
+
+/**
+ * Pure focus sharpness convergence state machine (no DOM/canvas inputs).
+ * - sample === null (measurement unavailable) fails open as converged.
+ * - cornerStableSinceMs === null (or changed anchor) resets the trailing sample window.
+ * - Converges only when sample >= SHARPNESS_MIN_SCORE, the trailing window spans >=
+ *   SHARPNESS_WINDOW_MS (bounded to the last 6 samples within 2x window span) and relative
+ *   peak-to-peak spread <= SHARPNESS_REL_TOL.
+ * - At/after SETTLE_WINDOW_MS past corner stability without convergence, latches disarmed
+ *   (settleTimedOut) and never converges until a genuinely converged window forms or
+ *   corner stability resets.
+ */
+export function nextFocusSharpness(
+  prev: FocusSharpnessState | null,
+  sample: number | null,
+  nowMs: number,
+  cornerStableSinceMs: number | null,
+): FocusSharpnessState {
+  if (sample === null || !Number.isFinite(sample)) {
+    return {
+      samples: [],
+      converged: true,
+      progress: 1,
+      cornerStableSinceMs,
+      settleTimedOut: false,
+    };
+  }
+  if (cornerStableSinceMs === null) {
+    return {
+      samples: [],
+      converged: false,
+      progress: 0,
+      cornerStableSinceMs: null,
+      settleTimedOut: false,
+    };
+  }
+
+  const sameAnchor = prev !== null && prev.cornerStableSinceMs === cornerStableSinceMs;
+  const prevSamples = sameAnchor ? prev.samples : [];
+  const cutoff = nowMs - SHARPNESS_WINDOW_MS * 2;
+  const samples = [...prevSamples.filter((s) => s.t >= cutoff), { v: sample, t: nowMs }].slice(-6);
+
+  const oldest = samples[0];
+  const spanMs = nowMs - oldest.t;
+  let minV = sample;
+  let maxV = sample;
+  for (const s of samples) {
+    if (s.v < minV) minV = s.v;
+    if (s.v > maxV) maxV = s.v;
+  }
+  const relSpread = (maxV - minV) / Math.max(maxV, 1);
+  const genuinelyConverged =
+    sample >= SHARPNESS_MIN_SCORE &&
+    spanMs >= SHARPNESS_WINDOW_MS &&
+    relSpread <= SHARPNESS_REL_TOL;
+
+  const timedOutNow = nowMs - cornerStableSinceMs >= SETTLE_WINDOW_MS;
+  const wasDisarmed = sameAnchor && prev.settleTimedOut;
+  const converged = genuinelyConverged;
+  const settleTimedOut = genuinelyConverged ? false : wasDisarmed || timedOutNow;
+
+  const sharpnessRatio = Math.min(1, Math.max(0, sample / SHARPNESS_MIN_SCORE));
+  const timeFactor = Math.min(1, Math.max(0, spanMs / SHARPNESS_WINDOW_MS));
+  const progress = converged ? 1 : Math.min(sharpnessRatio, timeFactor);
+
+  return { samples, converged, progress, cornerStableSinceMs, settleTimedOut };
+}
+
 function minAreaRectPoints(rect: { center: CvScalarLike; size: { width: number; height: number }; angle: number }): Point[] {
   const { center, size } = rect;
   const w = size.width / 2;

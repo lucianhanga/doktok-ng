@@ -14,7 +14,7 @@ from doktok_contracts.ports import AuditLogRepository, TagRepository
 from doktok_core.audit.inmemory import InMemoryAuditLogRepository
 from doktok_core.config import Settings
 from doktok_core.registry import build_registry
-from doktok_storage_postgres import Database, PostgresTagRepository, migrate
+from doktok_storage_postgres import Database, PostgresTagRepository
 from fastapi.testclient import TestClient
 
 PG_DSN = os.environ.get("DOKTOK_TEST_DATABASE_URL") or os.environ.get("DOKTOK_DATABASE_URL") or ""
@@ -42,7 +42,6 @@ def pg_client(tmp_path: Path) -> Iterator[TestClient]:
     except Exception as exc:  # noqa: BLE001
         pytest.skip(f"test Postgres not reachable: {exc}")
     db = Database(PG_DSN)
-    migrate(db)
     with db.connection() as conn:
         conn.execute("DELETE FROM tags WHERE tenant_id=%s", (TENANT,))
     repo = PostgresTagRepository(db)

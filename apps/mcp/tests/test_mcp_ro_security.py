@@ -219,7 +219,7 @@ def test_read_only_database_blocks_writes_even_with_rw_owner_dsn() -> None:
 @pytest.mark.skipif(not _pg_available(), reason="scratch Postgres not reachable")
 def test_select_only_role_rejects_writes_by_privilege_even_if_session_ro_disabled() -> None:
     admin = Database(PG_DSN)
-    role_name = "p3_mcp_ro_test"
+    role_name = f"p3_mcp_ro_test_{os.getpid()}"
     ro: server.ReadOnlyDatabase | None = None
     try:
         with admin.connection() as conn:

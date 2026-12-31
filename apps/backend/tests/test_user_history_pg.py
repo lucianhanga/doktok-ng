@@ -44,6 +44,7 @@ from doktok_storage_postgres import (
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from psycopg import sql
+from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 
 DSN = (
@@ -97,7 +98,6 @@ def db() -> Iterator[Database]:
     except Exception as exc:
         pytest.skip(f"scratch postgres not reachable: {exc}")
     database = Database(DSN)
-    migrate(database)
     _clean(database)
     yield database
     _clean(database)
@@ -110,7 +110,7 @@ def test_migration_applies_fresh_from_scratch_and_on_existing_db() -> None:
     try:
         with admin.connection() as conn:
             conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(tmp_name)))
-        tmp_dsn = DSN.rsplit("/", 1)[0] + "/" + tmp_name
+        tmp_dsn = make_conninfo(DSN, dbname=tmp_name)
         fresh = Database(tmp_dsn, min_size=1, max_size=2)
         try:
             applied = migrate(fresh)

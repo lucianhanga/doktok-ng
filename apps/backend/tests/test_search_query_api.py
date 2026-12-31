@@ -33,7 +33,6 @@ from doktok_storage_postgres import (
     PostgresDocumentRepository,
     PostgresSearchHistoryRepository,
     PostgresTenantRegistry,
-    migrate,
 )
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -89,7 +88,6 @@ def db() -> Iterator[Database]:
     except Exception as exc:  # noqa: BLE001
         pytest.skip(f"scratch postgres not reachable: {exc}")
     database = Database(DSN)
-    migrate(database)
     _clean(database)
     yield database
     _clean(database)

@@ -20,9 +20,12 @@
 `deploy/lib.sh`, `/run/doktok-backup.lock` or `$DOKTOK_BACKUP_DIR/status/.backup.lock`, `flock -n`)
 and **exit 0 cleanly** ("skipping this cycle") if another backup/restore holds it.
 
-### Browser DRP controls (Settings › DRP, Epic #1344)
+### Browser DRP controls (Admin › DRP, Epic #1344; moved from Settings to Admin in Epic #1365)
 
-`Settings › DRP` follows the same Simple/Advanced design on phone and laptop:
+`Admin → DRP` renders one consistent DRP layout on phone and laptop (no Simple/Advanced switch). For a
+plain-language summary and a cross-machine recovery test, see [drp-overview.md](drp-overview.md) and
+[recovery-another-machine.md](recovery-another-machine.md). Sections below describe the legacy
+Simple/Advanced variants from before #1365:
 
 - **Simple** (read-only monitoring + one safe action): overall status headline, 2×2 tiles (`Local (4h)`,
   `Azure (24h)`, `Drill`, `Next local`), and `Back up now` (runs a local backup). Restore and export
@@ -584,7 +587,7 @@ Each backup leg writes one JSON file under `$DOKTOK_BACKUP_DIR/status/<leg>.json
 `write_status` in `deploy/lib.sh`, atomically via a temp file + rename, `chmod 0644` so the backend -
 a different uid in compose - can read it). The sentinels live **outside** Postgres so a DB restore
 can't roll backup status back. They feed `deploy/check-backup-freshness.sh`, the `/metrics` gauges,
-and the Settings -> DRP panel.
+and the Admin -> DRP panel.
 
 Schema (common fields plus optional per-leg metrics captured during the backup, M12 #380):
 
@@ -704,7 +707,7 @@ It honours `DOKTOK_DEPLOY_MODE`; override the type with `TYPE=full|diff|incr` (d
   on the device. The lightweight dev `docker-compose.yml` (db + gotenberg only) has no backup engine.
 - **Bare host mode** (`DOKTOK_DEPLOY_MODE=host`) needs the host tools: `restic` (`brew install restic`)
   for the files leg, and pgBackRest for the pg leg (awkward on macOS - prefer the compose path above).
-- The **portable backup** (Settings -> DRP -> Create/Download) and `make drp-selftest` work in any dev
+- The **portable backup** (Admin -> DRP -> Create/Download) and `make drp-selftest` work in any dev
   with just `pg_dump` (`brew install libpq && brew link --force libpq` gives you pg_dump@17).
 
 Note: scheduled backups still require the host **systemd timers** (Linux only); `make backup` is the
@@ -844,7 +847,7 @@ contract and `$DOKTOK_BACKUP_DIR` layout are identical in both modes.
   (outside Postgres, so a DB restore can't roll status back) carrying the captured size/file-count/id
   metrics (see [Freshness sentinels](#freshness-sentinels-the-drp-source-of-truth) above).
   `deploy/check-backup-freshness.sh` alerts on stale/failed legs; the same sentinels feed the
-  `/metrics` gauges and the Settings -> DRP panel; `.github/workflows/backup-watchdog.yml` is an
+  `/metrics` gauges and the Admin -> DRP panel; `.github/workflows/backup-watchdog.yml` is an
   independent off-box watchdog.
 - **Restore drills:** `deploy/restore-drill.sh` restores the latest files snapshot + runs the
   Postgres PITR proof into throwaway locations, asserts row counts, and records measured RPO/RTO.
@@ -872,7 +875,7 @@ contract and `$DOKTOK_BACKUP_DIR` layout are identical in both modes.
   by `azure-provision.sh`). The 2026-07-28 LTS sets sit in their 30-day WORM window until
   ~2026-08-27 and can be deleted (or age out) from then on; that is the last WORM holdover.
 
-## Settings -> DRP panel
+## Admin -> DRP panel
 
 The backend reads the sentinels and exposes them at `GET /api/v1/settings/drp` (`apps/backend/doktok_api/routers/settings.py`,
 `DrpStatus`/`BackupLegStatus` in `contracts/doktok_contracts/schemas.py`). For each leg the backend
@@ -957,7 +960,7 @@ resource-capped) and is installed by `deploy/install-systemd.sh`. See
 
 ### Run a drill on demand
 
-The Settings -> DRP tab has a **"Run drill now"** button that calls
+The Admin -> DRP section has a **"Run drill"** button that calls
 `POST /api/v1/settings/drp/drill` and then polls the DRP status for the result. The flow is designed
 so the **backend never execs anything as root**:
 
@@ -1056,7 +1059,7 @@ systemd path-unit, by design); this script is the manual equivalent for a dev di
 **2. Exercise the real backup + recovery-validate UI (your actual data):**
 ```bash
 brew install libpq && brew link --force libpq   # gives dev pg_dump@17 (one-time)
-# start the dev stack + backend/worker as usual, open Settings -> DRP
+# start the dev stack + backend/worker as usual, open Admin -> DRP
 ```
 - **Make a backup:** the "Portable backup" card -> set a passphrase -> **Create backup** -> **Download**
   the `.tgz.enc`. (Or `make backup` to populate the DRP sentinels + history - see "On demand" above.)

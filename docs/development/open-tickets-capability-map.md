@@ -72,3 +72,23 @@ Some tickets introduce behavior that does not belong to an existing spec (for ex
 release pipelines under `mobile-client`). Per OpenSpec rules, new capability slugs in `proposal.md` must be
 kebab-case and cohesive, and their change delta files include a `## Purpose` section (50+ characters).
 Check `pnpm exec openspec list --specs` before inventing a slug so we don't create near-duplicates.
+
+---
+
+## Code-audit discrepancies saved to implement later (tracked, Todo on Project #16)
+
+Follow-up to PR #1382 (OpenSpec baseline): real code-vs-UI/docs discrepancies found during the deep code audit are **durable GitHub tickets on Project #16 in Todo status** — intentionally **not** placed in `openspec/changes/` so they are not mistaken for approved, active work. Convert each to an OpenSpec change with `/skill:openspec-propose` when scheduled.
+
+**Umbrella tracker:** [#1387 — Code-audit discrepancies backlog (from OpenSpec baseline — implement later)](https://github.com/lucianhanga/doktok-ng/issues/1387)
+
+| Ticket | Summary | Target OpenSpec capability slug |
+| --- | --- | --- |
+| [#1383](https://github.com/lucianhanga/doktok-ng/issues/1383) | Stale `>5 documents` auto-merge label/comment vs actual `>3` (≥4 docs), strictly `>70%` rule | `duplicates-and-family` |
+| [#1384](https://github.com/lucianhanga/doktok-ng/issues/1384) | Model Stack Ollama Test/Warmup 403 and failing-looking health dots for non-platform-admin tenant admins | `admin-and-model-stack` |
+| [#1385](https://github.com/lucianhanga/doktok-ng/issues/1385) | Invite "link" mode shows raw token only; add full invite URL and SPA accept-invite page | `users-auth-rbac` |
+| [#1386](https://github.com/lucianhanga/doktok-ng/issues/1386) | API tokens have no automatic expiry — add optional TTL / `expires_at` enforcement | `users-auth-rbac` |
+| [#1364](https://github.com/lucianhanga/doktok-ng/issues/1364) | Encrypt ALL Azure `objects/` files client-side (currently uploaded plaintext via AzCopy) | `backup-disaster-recovery` |
+| [#1175](https://github.com/lucianhanga/doktok-ng/issues/1175) | Finish `no_egress` embedder sink guards, compose Ollama loopback equivalence & worker offline flags | `admin-and-model-stack` |
+| [#841](https://github.com/lucianhanga/doktok-ng/issues/841) | Remaining security lows (mobile stored password/session fallback, host secret hygiene, CSP) | `users-auth-rbac` |
+
+Also note: umbrella issues #1195 and #848 contain stale unchecked boxes for child issues already closed on GitHub — verify live state via `gh` before proposing work from them.

@@ -72,3 +72,65 @@ def test_remember_swallows_embedding_failure() -> None:
     )
     # nothing stored, no raise
     assert repo.recall("t", [1.0, 0.0, 0.0]) == []
+
+
+def test_inmemory_thread_learning_fields_and_visibility() -> None:
+    from doktok_contracts.ports import ChatThreadRepository
+    from doktok_contracts.schemas import MessageLearningState
+    from doktok_core.chat.inmemory import InMemoryChatThreadRepository
+
+    repo: ChatThreadRepository = InMemoryChatThreadRepository()
+    ta = repo.create_thread("t1", "A", user_id="user-a")
+    tb = repo.create_thread("t1", "B", user_id="user-b")
+
+    m = repo.append_message(
+        "t1",
+        ta.id,
+        "assistant",
+        "v1",
+        grounded=True,
+        learning_status="pending",
+        answer_origin="document_rag",
+        user_id="user-a",
+    )
+    assert (m.grounded, m.learning_status, m.answer_origin) == (True, "pending", "document_rag")
+    assert repo.get_messages("t1", ta.id, user_id="user-b") == []
+    assert repo.get_message_learning_state("t1", m.id, user_id="user-b") is None
+    assert repo.get_message_learning_state("other-tenant", m.id) is None
+    assert repo.set_message_learning_status("t1", m.id, "completed", user_id="user-b") is False
+    assert repo.get_message_learning_state("t1", m.id, user_id="user-a") == MessageLearningState(
+        learning_status="pending",
+        answer_origin="document_rag",
+        grounded=True,
+        thread_id=ta.id,
+    )
+    assert repo.set_message_learning_status("t1", m.id, "completed", user_id="user-a") is True
+
+    replaced = repo.replace_message_with_version(
+        "t1",
+        ta.id,
+        m.id,
+        content="v2",
+        grounded=False,
+        learning_status="skipped",
+        answer_origin="unverified_fallback",
+        user_id="user-a",
+    )
+    assert replaced is not None
+    assert (replaced.grounded, replaced.learning_status, replaced.answer_origin) == (
+        False,
+        "skipped",
+        "unverified_fallback",
+    )
+    assert replaced.previous_answers[0].grounded is True
+    assert (
+        repo.replace_message_with_version(
+            "t1", tb.id, m.id, content="evil", grounded=True, user_id="user-b"
+        )
+        is None
+    )
+
+    legacy = repo.create_thread("t1", "L")
+    lm = repo.append_message("t1", legacy.id, "assistant", "legacy")
+    assert repo.get_message_learning_state("t1", lm.id, user_id="user-a") is None
+    assert repo.get_message_learning_state("t1", lm.id, user_id="admin", is_admin=True) is not None

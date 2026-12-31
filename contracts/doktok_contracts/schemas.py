@@ -942,6 +942,7 @@ class SearchHit(BaseModel):
     # after scoring; None when no reranker ran or scoring failed). Do NOT overwrite ``score``, which
     # is the retrieval (RRF) score kept by _build_ranking as retrieval_score.
     rerank_score: float | None = None
+    source_kind: str | None = None
 
 
 class Citation(BaseModel):
@@ -1349,12 +1350,22 @@ class ChatAnswerVersion(BaseModel):
     steps: list[TraceStep] = Field(default_factory=list)
     memories: list[MemorySource] = Field(default_factory=list)
     agent_mode: str | None = None
+    grounded: bool | None = None
     created_at: datetime | None = None
 
     @field_validator("steps", mode="before")
     @classmethod
     def _coerce_steps(cls, value: object) -> object:
         return _coerce_legacy_steps(value)
+
+
+class MessageLearningState(BaseModel):
+    """Learning/grounding provenance for one persisted chat message (#1390)."""
+
+    learning_status: str | None = None
+    answer_origin: str | None = None
+    grounded: bool | None = None
+    thread_id: str = ""
 
 
 class ChatMessage(BaseModel):
@@ -1379,6 +1390,9 @@ class ChatMessage(BaseModel):
     memories: list[MemorySource] = Field(default_factory=list)
     agent_mode: str | None = None
     previous_answers: list[ChatAnswerVersion] = Field(default_factory=list)
+    grounded: bool | None = None
+    learning_status: str | None = None
+    answer_origin: str | None = None
 
     @field_validator("steps", mode="before")
     @classmethod
@@ -1446,6 +1460,9 @@ class RagAnswer(BaseModel):
     metrics: TurnMetrics | None = None
     memories: list[MemorySource] = Field(default_factory=list)
     saved_memories: list[MemorySource] = Field(default_factory=list)
+    message_id: str | None = None
+    answer_origin: str | None = None
+    learning_status: str | None = None
 
 
 class TraceStep(BaseModel):
@@ -1522,6 +1539,9 @@ class ChatEvent(BaseModel):
     memories: list[MemorySource] = Field(default_factory=list)
     saved_memories: list[MemorySource] = Field(default_factory=list)
     agent_mode: str | None = None  # done/meta: effective pipeline mode (#1151)
+    message_id: str | None = None  # done: persisted assistant message identity (#1390)
+    learning_status: str | None = None  # done
+    answer_origin: str | None = None  # done
 
 
 class DocumentContent(BaseModel):

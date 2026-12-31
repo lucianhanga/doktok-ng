@@ -13,6 +13,7 @@ from doktok_contracts.schemas import (
     Citation,
     Memory,
     MemorySource,
+    MessageLearningState,
     RankedChunk,
     TraceStep,
     TurnMetrics,
@@ -198,6 +199,9 @@ class InMemoryChatThreadRepository:
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        grounded: bool | None = None,
+        learning_status: str | None = None,
+        answer_origin: str | None = None,
         user_id: str | None = None,
         is_admin: bool = False,
     ) -> ChatMessage:
@@ -217,6 +221,9 @@ class InMemoryChatThreadRepository:
             steps=list(steps or []),
             memories=list(memories or []),
             agent_mode=agent_mode,
+            grounded=grounded,
+            learning_status=learning_status,
+            answer_origin=answer_origin,
         )
         self._messages.setdefault((tenant_id, thread_id), []).append(message)
         thread = self._threads.get((tenant_id, thread_id))
@@ -245,6 +252,9 @@ class InMemoryChatThreadRepository:
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        grounded: bool | None = None,
+        learning_status: str | None = None,
+        answer_origin: str | None = None,
         user_id: str | None = None,
         is_admin: bool = False,
     ) -> ChatMessage | None:
@@ -269,6 +279,7 @@ class InMemoryChatThreadRepository:
             steps=current.steps,
             memories=current.memories,
             agent_mode=current.agent_mode,
+            grounded=current.grounded,
             created_at=current.created_at,
         )
         previous = [*current.previous_answers, snapshot][-9:]
@@ -283,6 +294,9 @@ class InMemoryChatThreadRepository:
                 "memories": list(memories or []),
                 "agent_mode": agent_mode,
                 "previous_answers": previous,
+                "grounded": grounded,
+                "learning_status": learning_status,
+                "answer_origin": answer_origin,
             }
         )
         msgs[idx] = updated
@@ -292,6 +306,54 @@ class InMemoryChatThreadRepository:
                 update={"updated_at": datetime.now(UTC)}
             )
         return updated
+
+    def _find_visible_message(
+        self, tenant_id: str, message_id: str, user_id: str | None, is_admin: bool
+    ) -> tuple[str, int] | None:
+        for (tid, thid), msgs in self._messages.items():
+            if tid != tenant_id or not self._accessible(tid, thid, user_id, is_admin):
+                continue
+            for idx, m in enumerate(msgs):
+                if m.id == message_id:
+                    return thid, idx
+        return None
+
+    def set_message_learning_status(
+        self,
+        tenant_id: str,
+        message_id: str,
+        status: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> bool:
+        found = self._find_visible_message(tenant_id, message_id, user_id, is_admin)
+        if found is None:
+            return False
+        thid, idx = found
+        msgs = self._messages[(tenant_id, thid)]
+        msgs[idx] = msgs[idx].model_copy(update={"learning_status": status})
+        return True
+
+    def get_message_learning_state(
+        self,
+        tenant_id: str,
+        message_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> MessageLearningState | None:
+        found = self._find_visible_message(tenant_id, message_id, user_id, is_admin)
+        if found is None:
+            return None
+        thid, idx = found
+        m = self._messages[(tenant_id, thid)][idx]
+        return MessageLearningState(
+            learning_status=m.learning_status,
+            answer_origin=m.answer_origin,
+            grounded=m.grounded,
+            thread_id=thid,
+        )
 
     def thread_exists(
         self,

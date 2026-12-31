@@ -9,7 +9,7 @@ See brief section 9 for the full list.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import date, datetime
 from typing import Any, Protocol, runtime_checkable
 
@@ -80,6 +80,7 @@ from doktok_contracts.schemas import (
     MemoryRevision,
     MemorySource,
     MergeVerdict,
+    MessageLearningState,
     OcrSettings,
     ProjectionRequest,
     QueryFilters,
@@ -1592,6 +1593,9 @@ class ChatThreadRepository(Protocol):
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        grounded: bool | None = None,
+        learning_status: str | None = None,
+        answer_origin: str | None = None,
         user_id: str | None = None,
         is_admin: bool = False,
     ) -> ChatMessage: ...
@@ -1609,6 +1613,9 @@ class ChatThreadRepository(Protocol):
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        grounded: bool | None = None,
+        learning_status: str | None = None,
+        answer_origin: str | None = None,
         user_id: str | None = None,
         is_admin: bool = False,
     ) -> ChatMessage | None:
@@ -1699,6 +1706,33 @@ class ChatThreadRepository(Protocol):
         is_admin: bool = False,
     ) -> None:
         """Persist the recomputed rolling summary + watermark. Idempotent overwrite."""
+        ...
+
+    def set_message_learning_status(
+        self,
+        tenant_id: str,
+        message_id: str,
+        status: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> bool:
+        """Set ``learning_status`` on a message in a thread visible to the caller.
+
+        Returns True when updated, False when the message is missing, in another tenant or in a
+        thread not visible to (``user_id``, ``is_admin``)."""
+        ...
+
+    def get_message_learning_state(
+        self,
+        tenant_id: str,
+        message_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> MessageLearningState | None:
+        """Return ``MessageLearningState`` (``learning_status``, ``answer_origin``, ``grounded``,
+        ``thread_id``) for a visible message, or None when missing or inaccessible to caller."""
         ...
 
 
@@ -1982,6 +2016,166 @@ class LongTermMemoryStore(Protocol):
         self, tenant_id: str, scope_user_id: str, session_scopes: list[str]
     ) -> int: ...
 
+    def is_message_turn_suppressed(
+        self, tenant_id: str, scope_user_id: str, message_id: str
+    ) -> bool:
+        """Authoritative DB-backed suppression flag for ``(tenant, scope_user_id, message_id)``."""
+        ...
+
+    def get_turn_feedback(
+        self, tenant_id: str, scope_user_id: str, message_id: str
+    ) -> dict[str, Any]:
+        """Return ``{"rating": str | None, "suppressed": bool}`` (``None``/``False`` defaults)."""
+        ...
+
+    def set_turn_rating(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        message_id: str,
+        thread_id: str | None,
+        rating: str | None,
+    ) -> None:
+        """Upsert rating (``'good'``, ``'bad'`` or ``None``); never changes ``suppressed``."""
+        ...
+
+    def set_turn_suppression(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        message_id: str,
+        suppressed: bool,
+        *,
+        thread_id: str | None = None,
+    ) -> None:
+        """Set ``suppressed`` on the principal's feedback row, preserving its ``rating``."""
+        ...
+
+    def link_turn_explicit_items(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        memory_ids: list[str],
+        message_id: str,
+        turn_key: str,
+    ) -> None:
+        """Tag owned ``origin='explicit'`` items with ``source_message_id`` and ``turn_key``."""
+        ...
+
+    def turn_items_by_message(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        message_id: str,
+        *,
+        legacy_turn_key: str | None = None,
+        legacy_thread_id: str | None = None,
+        limit: int = 20,
+    ) -> list[VectorHit]:
+        """Active (non-superseded) rows tagged ``source_message_id == message_id``, plus rows
+        with no ``source_message_id`` matching ``legacy_turn_key`` and ``legacy_thread_id`` when
+        both legacy args are supplied. Ordered newest first and capped at ``limit``."""
+        ...
+
+    def delete_items_with_tombstones(
+        self,
+        tenant_id: str,
+        memory_ids: list[str],
+        *,
+        allowed_scope: str | None = None,
+    ) -> list[VectorHit]:
+        """Atomically delete owned rows (optionally also restricted to ``allowed_scope``) and
+        insert redacted ``DELETE`` history rows (NULL text, ``is_deleted=1``). Returns snapshots."""
+        ...
+
+    def delete_turn_auto_items_atomic(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        *,
+        message_id: str | None,
+        turn_key: str,
+    ) -> int:
+        """Atomically delete ``origin='auto'`` rows matching ``message_id`` (when given) or
+        ``turn_key``, with redacted ``DELETE`` tombstones. Returns count deleted."""
+        ...
+
+    def get_latest_forget_journal(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        message_id: str,
+        *,
+        forget_token: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Latest journal row by ``created_at DESC`` for ``(tenant, scope_user_id, message_id)``
+        (or exact ``forget_token`` still scoped to that principal/message), else None.
+
+        Returned dict keys: ``forget_token``, ``tenant_id``, ``scope_user_id``, ``message_id``,
+        ``turn_key``, ``reason``, ``snapshots`` (list of payload dicts each carrying ``id``, never
+        embeddings/vectors), ``restored_at`` (ISO str or None), ``restored_ids`` (list[str] or
+        None) and ``created_at`` (ISO str or None)."""
+        ...
+
+    def forget_turn_atomic(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        message_id: str,
+        thread_id: str | None,
+        turn_key: str,
+        reason: str = "chat_not_good",
+        explicit_memory_ids: list[str] | None = None,
+    ) -> tuple[str, list[VectorHit]]:
+        """Single transaction: upsert ``rating='bad', suppressed=true``; lock and delete owned
+        auto rows for this message (or legacy ``turn_key``+``thread_id``) and owned supplied
+        ``origin='explicit'`` ids (matching ``thread_id`` when both known); write redacted DELETE
+        tombstones; insert journal snapshots.
+
+        Repeated call finding 0 rows and an existing unrestored latest journal returns that
+        journal's ``forget_token`` and ``[]`` without overwriting it. Returns ``(forget_token,
+        deleted_hits)``."""
+        ...
+
+    def restore_turn_atomic(
+        self,
+        tenant_id: str,
+        scope_user_id: str,
+        message_id: str,
+        vectors: list[list[float]],
+        new_ids: list[str],
+        previous_rating: str | None,
+        forget_token: str | None = None,
+    ) -> tuple[list[str], list[VectorHit], bool]:
+        """Atomically restore the target journal row (``forget_token`` if given, else latest by
+        ``created_at DESC``) under ``FOR UPDATE`` row lock.
+
+        ``vectors`` and ``new_ids`` MUST be aligned in snapshot order of
+        ``get_latest_forget_journal`` (computed outside the transaction; raises ``ValueError``
+        on length mismatch for an unrestored row). If journal already has ``restored_at`` set,
+        returns ``(restored_ids, live_hits, False)`` with no new rows or history. If no journal
+        exists, returns ``([], [], False)``. Otherwise re-inserts snapshot payloads with new
+        ids, original category/origin/turn_key/source_message_id, ``superseded=False`` and ADD
+        history, marks ``restored_at``/``restored_ids``, sets ``suppressed=false`` and
+        ``rating=previous_rating``, returning ``(new_ids, live_hits, True)``."""
+        ...
+
+    def apply_supersessions_atomic(
+        self,
+        tenant_id: str,
+        new_id: str,
+        old_ids_with_text: dict[str, str],
+        lineage_meta: dict[str, Any],
+    ) -> int:
+        """Atomically mark eligible prior auto rows ``superseded=True, superseded_by=new_id``
+        with ``UPDATE`` history rows and merge ``supersedes`` + ``lineage_meta`` into ``new_id``
+        (``superseded=False``). Re-checks inside the transaction that each target row belongs to
+        ``tenant_id`` and new row's ``scope_user_id`` and still has ``origin='auto'``,
+        ``category != 'explicit'`` and falsy ``edited_by_user``; skips protected/changed rows.
+        ``old_ids_with_text`` maps candidate old id to text (fallback history text). Returns the
+        number of rows superseded (0 when new row missing or nothing eligible)."""
+        ...
+
 
 @runtime_checkable
 class LongTermMemoryService(Protocol):
@@ -2015,6 +2209,10 @@ class LongTermMemoryService(Protocol):
         answer: str,
         *,
         thread_id: str | None = None,
+        source_message_id: str | None = None,
+        turn_key: str | None = None,
+        learning_origin: str | None = None,
+        status_writer: Callable[[str], None] | None = None,
     ) -> list[Memory]: ...
 
     def list_memories(

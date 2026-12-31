@@ -191,3 +191,86 @@ def test_replace_message_with_version_atomic_order_and_cap(db: Database) -> None
     assert msgs[1].content == "ans 12" and msgs[1].created_at == first.created_at
     assert repo.replace_message_with_version(TENANT, thread.id, msgs[0].id, content="x") is None
     assert repo.replace_message_with_version("test-other", thread.id, first.id, content="x") is None
+
+
+def test_message_learning_columns_roundtrip_and_scoped_state(db: Database) -> None:
+    from doktok_contracts.ports import ChatThreadRepository
+
+    repo: ChatThreadRepository = PostgresChatThreadRepository(db)
+    tenant = "test-learn-cols"
+    ta = repo.create_thread(tenant, "A thread", user_id="user-a")
+    tb = repo.create_thread(tenant, "B thread", user_id="user-b")
+
+    user_msg = repo.append_message(tenant, ta.id, "user", "question", user_id="user-a")
+    assert (
+        user_msg.grounded is None
+        and user_msg.learning_status is None
+        and user_msg.answer_origin is None
+    )
+
+    m = repo.append_message(
+        tenant,
+        ta.id,
+        "assistant",
+        "answer v1",
+        grounded=True,
+        learning_status="pending",
+        answer_origin="document_rag",
+        user_id="user-a",
+    )
+    assert (
+        m.grounded is True and m.learning_status == "pending" and m.answer_origin == "document_rag"
+    )
+
+    state = repo.get_message_learning_state(tenant, m.id, user_id="user-a")
+    assert state is not None
+    assert (state.learning_status, state.answer_origin, state.grounded, state.thread_id) == (
+        "pending",
+        "document_rag",
+        True,
+        ta.id,
+    )
+
+    # Cross-user and cross-tenant callers see nothing and cannot mutate.
+    assert repo.get_message_learning_state(tenant, m.id, user_id="user-b") is None
+    assert repo.get_message_learning_state("test-other-tenant", m.id) is None
+    assert repo.set_message_learning_status(tenant, m.id, "completed", user_id="user-b") is False
+    state_a = repo.get_message_learning_state(tenant, m.id, user_id="user-a")
+    assert state_a is not None and state_a.learning_status == "pending"
+
+    assert repo.set_message_learning_status(tenant, m.id, "completed", user_id="user-a") is True
+    state_done = repo.get_message_learning_state(tenant, m.id, user_id="user-a")
+    assert state_done is not None and state_done.learning_status == "completed"
+
+    # Legacy thread visible to admin is also covered by _access_sql parity.
+    legacy = repo.create_thread(tenant, "Legacy", user_id=None)
+    lm = repo.append_message(tenant, legacy.id, "assistant", "legacy answer", user_id=None)
+    assert repo.get_message_learning_state(tenant, lm.id, user_id="user-b") is None
+    assert (
+        repo.get_message_learning_state(tenant, lm.id, user_id="admin-1", is_admin=True) is not None
+    )
+
+    replaced = repo.replace_message_with_version(
+        tenant,
+        ta.id,
+        m.id,
+        content="answer v2",
+        grounded=False,
+        learning_status="skipped",
+        answer_origin="unverified_fallback",
+        user_id="user-a",
+    )
+    assert replaced is not None
+    assert (replaced.grounded, replaced.learning_status, replaced.answer_origin) == (
+        False,
+        "skipped",
+        "unverified_fallback",
+    )
+    assert replaced.previous_answers[-1].grounded is True
+    reloaded = {x.id: x for x in repo.get_messages(tenant, ta.id, user_id="user-a")}[m.id]
+    assert (reloaded.grounded, reloaded.learning_status, reloaded.answer_origin) == (
+        False,
+        "skipped",
+        "unverified_fallback",
+    )
+    assert user_msg.learning_status is None and tb.id != ta.id

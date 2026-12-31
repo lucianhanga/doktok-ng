@@ -231,3 +231,193 @@ def test_learn_from_turn_tags_turn_key_and_honors_suppression() -> None:
     assert svc2.turn_memories("t1", "other-user", tk) == []
     # Lift suppression -> can learn again
     svc2.tracker.unsuppress_turn("t1", tk)
+
+
+def test_inmemory_turn_items_by_message_legacy_scope_and_cap() -> None:
+    from doktok_contracts.ports import LongTermMemoryStore
+
+    store = InMemoryLongTermMemoryStore()
+    assert isinstance(store, LongTermMemoryStore)
+    vectors = [[1.0, 0.0] for _ in range(25)]
+    ids = [f"msg-item-{i:02d}" for i in range(25)]
+    payloads = [
+        {
+            "data": f"fact {i}",
+            "origin": "auto",
+            "source_message_id": "m-1",
+            "turn_key": "tk-shared",
+            "thread_id": "th-1",
+            "superseded": False,
+            "created_at": f"2026-12-01T10:00:{i:02d}+00:00",
+        }
+        for i in range(25)
+    ]
+    store.vector_insert("t1", "scope-a", vectors, ids, payloads)
+    store.vector_insert(
+        "t1",
+        "scope-a",
+        [[1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]],
+        ["leg-1", "leg-th2", "leg-other-msg-tagged", "superseded-item"],
+        [
+            {
+                "data": "legacy same thread",
+                "origin": "auto",
+                "turn_key": "tk-leg",
+                "thread_id": "th-1",
+                "superseded": False,
+            },
+            {
+                "data": "legacy other thread",
+                "origin": "auto",
+                "turn_key": "tk-leg",
+                "thread_id": "th-2",
+                "superseded": False,
+            },
+            {
+                "data": "tagged to other msg",
+                "origin": "auto",
+                "source_message_id": "m-2",
+                "turn_key": "tk-leg",
+                "thread_id": "th-1",
+                "superseded": False,
+            },
+            {
+                "data": "superseded",
+                "origin": "auto",
+                "source_message_id": "m-1",
+                "superseded": True,
+            },
+        ],
+    )
+    # Cross-principal row with identical message id.
+    store.vector_insert(
+        "t1",
+        "scope-b",
+        [[1.0, 0.0]],
+        ["other-scope-item"],
+        [{"data": "other principal", "source_message_id": "m-1", "superseded": False}],
+    )
+
+    capped = store.turn_items_by_message("t1", "scope-a", "m-1", limit=20)
+    assert len(capped) == 20
+    assert all(h.payload.get("source_message_id") == "m-1" for h in capped)
+
+    leg = store.turn_items_by_message(
+        "t1", "scope-a", "m-missing", legacy_turn_key="tk-leg", legacy_thread_id="th-1"
+    )
+    assert [h.id for h in leg] == ["leg-1"]
+    assert store.turn_items_by_message("t1", "scope-a", "m-missing", legacy_turn_key="tk-leg") == []
+    assert store.turn_items_by_message("t2", "scope-a", "m-1") == []
+
+
+def test_inmemory_restore_idempotency_feedback_and_forget_scope() -> None:
+    store = InMemoryLongTermMemoryStore()
+    scope, msg, th = "scope-mem", "msg-mem", "th-mem"
+    store.vector_insert(
+        "t1",
+        scope,
+        [[1.0, 0.0], [0.0, 1.0]],
+        ["auto-1", "exp-1"],
+        [
+            {
+                "data": "Prefers tea",
+                "category": "preference",
+                "origin": "auto",
+                "turn_key": "tk-1",
+                "source_message_id": msg,
+                "thread_id": th,
+                "superseded": False,
+            },
+            {
+                "data": "Lives in Berlin",
+                "category": "explicit",
+                "origin": "explicit",
+                "turn_key": "tk-1",
+                "thread_id": th,
+                "superseded": False,
+            },
+        ],
+    )
+    store.set_turn_rating("t1", scope, msg, th, "good")
+    token, deleted = store.forget_turn_atomic(
+        "t1", scope, msg, th, "tk-1", explicit_memory_ids=["exp-1"]
+    )
+    assert len(deleted) == 2
+    assert store.get_turn_feedback("t1", scope, msg) == {"rating": "bad", "suppressed": True}
+    assert store.is_message_turn_suppressed("t1", scope, msg) is True
+
+    again_token, again_deleted = store.forget_turn_atomic("t1", scope, msg, th, "tk-1")
+    assert again_token == token and again_deleted == []
+
+    journal = store.get_latest_forget_journal("t1", scope, msg)
+    assert journal is not None
+    snaps = journal["snapshots"]
+    assert all("vector" not in s and "embedding" not in s for s in snaps)
+    vectors = [[0.2, 0.8], [0.7, 0.3]]
+    new_ids = [f"new-{s['id']}" for s in snaps]
+
+    ids1, hits1, created1 = store.restore_turn_atomic("t1", scope, msg, vectors, new_ids, "good")
+    assert created1 is True and ids1 == new_ids and len(hits1) == 2
+    by_text = {h.payload["data"]: h for h in hits1}
+    assert by_text["Prefers tea"].payload["category"] == "preference"
+    assert by_text["Prefers tea"].payload["origin"] == "auto"
+    assert by_text["Lives in Berlin"].payload["origin"] == "explicit"
+    assert store.get_turn_feedback("t1", scope, msg) == {"rating": "good", "suppressed": False}
+
+    ids2, hits2, created2 = store.restore_turn_atomic("t1", scope, msg, vectors, new_ids, "good")
+    assert created2 is False and ids2 == ids1 and len(hits2) == 2
+    for nid in new_ids:
+        adds = [r for r in store.history_get("t1", nid) if r["event"] == "ADD"]
+        assert len(adds) == 1
+    assert store.vector_get("t1", "auto-1") is None and store.vector_get("t1", "exp-1") is None
+
+    # Cross-principal cannot restore or lift suppression.
+    store.set_turn_suppression("t1", scope, "msg-2", True)
+    assert store.restore_turn_atomic("t1", "other-scope", msg, vectors, new_ids, None) == (
+        [],
+        [],
+        False,
+    )
+    store.set_turn_suppression("t1", "other-scope", "msg-2", False)
+    assert store.is_message_turn_suppressed("t1", scope, "msg-2") is True
+
+    store.set_turn_suppression("t1", "other-scope", "msg-keep", True)
+    store.forget_scope("t1", scope, [])
+    assert store.get_turn_feedback("t1", scope, msg) == {"rating": None, "suppressed": False}
+    assert store.get_latest_forget_journal("t1", scope, msg) is None
+    assert store.is_message_turn_suppressed("t1", "other-scope", "msg-keep") is True
+
+
+def test_inmemory_superseded_false_filter_and_atomic_supersessions() -> None:
+    store = InMemoryLongTermMemoryStore()
+    store.vector_insert(
+        "t1",
+        "u1",
+        [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+        ["active-1", "sup-1", "none-filter-check"],
+        [
+            {"data": "active", "superseded": False, "origin": "auto", "category": "profile"},
+            {"data": "superseded", "superseded": True, "origin": "auto"},
+            {"data": "edited", "origin": "auto", "category": "profile", "edited_by_user": True},
+        ],
+    )
+    active = store.vector_list("t1", "u1", filters={"superseded": False})
+    assert [h.id for h in active] == ["active-1"]
+    assert store.vector_list("t1", "u1", filters={"superseded": None})
+
+    n = store.apply_supersessions_atomic(
+        "t1", "active-1", {"sup-1": "ignored"}, {"category": "profile"}
+    )
+    assert n == 0  # sup-1 already superseded
+
+    n2 = store.apply_supersessions_atomic(
+        "t1", "none-filter-check", {"active-1": "active text"}, {"origin": "auto"}
+    )
+    assert n2 == 1
+    old = store.vector_get("t1", "active-1")
+    assert (
+        old is not None
+        and old.payload["superseded"] is True
+        and old.payload["superseded_by"] == "none-filter-check"
+    )
+    assert store.history_get("t1", "active-1")[-1]["event"] == "UPDATE"

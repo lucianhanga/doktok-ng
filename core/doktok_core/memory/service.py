@@ -601,6 +601,10 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
         answer: str,
         *,
         thread_id: str | None = None,
+        source_message_id: str | None = None,
+        turn_key: str | None = None,
+        learning_origin: str | None = None,
+        status_writer: Callable[[str], None] | None = None,
     ) -> list[Memory]:
         q = (question or "").strip()
         a = (answer or "").strip()

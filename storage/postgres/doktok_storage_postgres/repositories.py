@@ -66,6 +66,7 @@ from doktok_contracts.schemas import (
     Memory,
     MemorySource,
     MerchantRollup,
+    MessageLearningState,
     OcrSettings,
     ProjectionPoint,
     ProjectionRequest,
@@ -4951,7 +4952,7 @@ class PostgresChatThreadRepository:
 
     _MESSAGE_COLS = (
         "id, role, content, created_at, reasoning, citations, ranking, metrics, "
-        "steps, memories, agent_mode, previous_answers"
+        "steps, memories, agent_mode, previous_answers, grounded, learning_status, answer_origin"
     )
 
     @staticmethod
@@ -4974,6 +4975,9 @@ class PostgresChatThreadRepository:
                 for v in (r.get("previous_answers") or [])
                 if isinstance(v, dict)
             ],
+            grounded=r.get("grounded"),
+            learning_status=r.get("learning_status"),
+            answer_origin=r.get("answer_origin"),
         )
 
     def get_messages(
@@ -5011,6 +5015,9 @@ class PostgresChatThreadRepository:
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        grounded: bool | None = None,
+        learning_status: str | None = None,
+        answer_origin: str | None = None,
         user_id: str | None = None,
         is_admin: bool = False,
     ) -> ChatMessage:
@@ -5032,8 +5039,8 @@ class PostgresChatThreadRepository:
             row = cur.execute(
                 "INSERT INTO chat_messages "
                 "(id, thread_id, tenant_id, role, content, reasoning, citations, ranking, metrics, "
-                "steps, memories, agent_mode) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "steps, memories, agent_mode, grounded, learning_status, answer_origin) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                 f"RETURNING {self._MESSAGE_COLS}",
                 (
                     message_id,
@@ -5048,6 +5055,9 @@ class PostgresChatThreadRepository:
                     steps_json,
                     memories_json,
                     agent_mode,
+                    grounded,
+                    learning_status,
+                    answer_origin,
                 ),
             ).fetchone()
             # Bump the thread's activity time; seed the title from this message only while it is
@@ -5076,6 +5086,9 @@ class PostgresChatThreadRepository:
         steps: list[TraceStep] | None = None,
         memories: list[MemorySource] | None = None,
         agent_mode: str | None = None,
+        grounded: bool | None = None,
+        learning_status: str | None = None,
+        answer_origin: str | None = None,
         user_id: str | None = None,
         is_admin: bool = False,
     ) -> ChatMessage | None:
@@ -5105,13 +5118,15 @@ class PostgresChatThreadRepository:
                 steps=current.steps,
                 memories=current.memories,
                 agent_mode=current.agent_mode,
+                grounded=current.grounded,
                 created_at=current.created_at,
             )
             previous = [*current.previous_answers, snapshot][-9:]
             previous_json = Json([v.model_dump(mode="json") for v in previous])
             updated_row = cur.execute(
                 "UPDATE chat_messages SET content=%s, reasoning=%s, citations=%s, ranking=%s, "
-                "metrics=%s, steps=%s, memories=%s, agent_mode=%s, previous_answers=%s "
+                "metrics=%s, steps=%s, memories=%s, agent_mode=%s, previous_answers=%s, "
+                "grounded=%s, learning_status=%s, answer_origin=%s "
                 f"WHERE id=%s AND thread_id=%s AND tenant_id=%s RETURNING {self._MESSAGE_COLS}",
                 (
                     content,
@@ -5123,6 +5138,9 @@ class PostgresChatThreadRepository:
                     Json([m.model_dump() for m in (memories or [])]),
                     agent_mode,
                     previous_json,
+                    grounded,
+                    learning_status,
+                    answer_origin,
                     message_id,
                     thread_id,
                     tenant_id,
@@ -5134,6 +5152,53 @@ class PostgresChatThreadRepository:
             )
         assert updated_row is not None
         return self._to_message(updated_row)
+
+    def set_message_learning_status(
+        self,
+        tenant_id: str,
+        message_id: str,
+        status: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> bool:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin, "t.user_id")
+        with self._db.connection() as conn:
+            cur = conn.execute(
+                "UPDATE chat_messages SET learning_status=%s "
+                "WHERE tenant_id=%s AND id=%s AND EXISTS ("
+                "SELECT 1 FROM chat_threads t WHERE t.id = chat_messages.thread_id "
+                f"AND t.tenant_id = chat_messages.tenant_id{scope_sql})",
+                (status, tenant_id, message_id, *scope_params),
+            )
+        return cur.rowcount == 1
+
+    def get_message_learning_state(
+        self,
+        tenant_id: str,
+        message_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> MessageLearningState | None:
+        scope_sql, scope_params = self._access_sql(user_id, is_admin, "t.user_id")
+        with self._db.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            row = cur.execute(
+                f"SELECT m.thread_id, m.grounded, m.learning_status, m.answer_origin "
+                "FROM chat_messages m WHERE m.tenant_id=%s AND m.id=%s AND EXISTS ("
+                "SELECT 1 FROM chat_threads t WHERE t.id = m.thread_id "
+                f"AND t.tenant_id = m.tenant_id{scope_sql})",
+                (tenant_id, message_id, *scope_params),
+            ).fetchone()
+        if row is None:
+            return None
+        return MessageLearningState(
+            learning_status=row["learning_status"],
+            answer_origin=row["answer_origin"],
+            grounded=row["grounded"],
+            thread_id=row["thread_id"],
+        )
 
     def thread_exists(
         self,

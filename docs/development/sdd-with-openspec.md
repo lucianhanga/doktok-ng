@@ -100,7 +100,7 @@ Create an isolated branch/worktree off latest `origin/main`, then run `/skill:op
    - `pnpm run spec:validate` (`openspec validate --all --strict` — 0 warnings allowed)
    - Python: `ruff check .`, `ruff format --check .`, `mypy ...`, `pytest`, `lint-imports`
    - UI: `pnpm run typecheck`, eslint on changed files, full `pnpm exec vitest run`, `pnpm run build`
-   - `detect-secrets` script (`DETECT_SECRETS="uvx --from detect-secrets detect-secrets" python3 scripts/detect_secrets_check.py`)
+   - `detect-secrets` script (`python3 scripts/detect_secrets_check.py` (or set env `DETECT_SECRETS` to `uvx --from detect-secrets detect-secrets` as CI does))
 2. Once `tasks.md` is complete and tests pass, archive the change using
    `/skill:openspec-archive-change` **before merging the PR** so main specs update in the same merge.
    Commit the main spec updates and the moved `openspec/changes/archive/<date>-<name>/` folder together

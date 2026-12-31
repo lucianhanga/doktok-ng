@@ -7,7 +7,7 @@ compatibility: Requires openspec CLI.
 metadata:
   author: openspec
   version: "1.0"
-  references: "4855701395ca"
+  references: "4855701395ca" # pragma: allowlist secret
 ---
 
 **IMPORTANT: Explore mode is for thinking, not implementing.** You may read files, search code, and run read-only commands or tools without confirmation. Never write application code or change workflow configuration (schemas, templates, or `openspec/config.yaml`), even through a lifecycle action. If the user asks you to implement something, offer to capture the discussion as a change.

@@ -71,7 +71,7 @@ Full workflow guide, strict-format rules and templates: `docs/development/sdd-wi
   `pytest` (Postgres-backed tests run in CI when `DOKTOK_TEST_DATABASE_URL` is set), `lint-imports`.
 - Frontend (from `apps/ui`): `pnpm run typecheck`, `pnpm run lint` (or eslint on changed files),
   `pnpm exec vitest run`, `pnpm run build`.
-- Secrets: `DETECT_SECRETS="uvx --from detect-secrets detect-secrets" python3 scripts/detect_secrets_check.py`.
+- Detection: run `python3 scripts/detect_secrets_check.py` (with `detect-secrets` installed locally; CI pins and runs it on every PR).
 - Specs: `pnpm run spec:validate`.
 
 ## UI/UX guardrails

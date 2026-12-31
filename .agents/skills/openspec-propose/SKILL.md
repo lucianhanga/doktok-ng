@@ -7,7 +7,7 @@ compatibility: Requires openspec CLI.
 metadata:
   author: openspec
   version: "1.0"
-  references: "a5b313975c28"
+  references: "a5b313975c28" # pragma: allowlist secret
 ---
 
 Propose a new change - create the change and generate all artifacts in one step.

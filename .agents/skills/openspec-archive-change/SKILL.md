@@ -7,7 +7,7 @@ compatibility: Requires openspec CLI.
 metadata:
   author: openspec
   version: "1.0"
-  references: "8d7133c6fe3a"
+  references: "8d7133c6fe3a" # pragma: allowlist secret
 ---
 
 Archive a completed change.

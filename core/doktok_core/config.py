@@ -31,10 +31,9 @@ class Settings(BaseSettings):
     embedding_model: str = "qwen3-embedding:0.6b"
     # Bound each /api/embed request so a large document cannot exceed the HTTP timeout as one batch.
     embedding_batch_size: int = 8
-    # Each input chunk is ~300 tokens (chunker caps at 1200 chars), so the model's 32k default
-    # context just wastes a huge KV cache. 1024 gives ample headroom over a chunk while keeping the
-    # (already truncation-free) embeddings byte-identical - no re-index needed.
-    embedding_num_ctx: int = 1024
+    # Chunk body (~1200 chars) plus bounded Title/Summary context header can exceed 1024 tokens;
+    # Ollama truncates the tail at num_ctx, so default to 2048 instead of the model's 32k default.
+    embedding_num_ctx: int = 2048
     # Keep the (tiny ~1 GB) embedding model pinned as long as the chat/enrich models, so it is not
     # evicted first and then unable to reload while the 24 GB chat model is pinned - which hangs
     # chunk_embed and stalls the single-threaded reconciler. "-1" pins it forever.

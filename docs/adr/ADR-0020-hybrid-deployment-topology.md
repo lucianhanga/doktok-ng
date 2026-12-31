@@ -63,7 +63,7 @@ Deploy DokTok NG in a **hybrid split** for the limited-production target:
   would change the vector dimension and force a schema migration plus a full re-index. The hybrid
   split therefore needs no re-embedding of existing documents.
 - **The small local model fits.** `qwen3-embedding:0.6b` is ~0.7 GB of weights and the embedding
-  context is capped at `DOKTOK_EMBEDDING_NUM_CTX` (default 1024); PaddleOCR is CPU-only and loads no
+  context is capped at `DOKTOK_EMBEDDING_NUM_CTX` (default 2048); PaddleOCR is CPU-only and loads no
   Ollama model. That is the only Ollama model the box needs to keep resident.
 
 ## Consequences

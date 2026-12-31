@@ -87,3 +87,37 @@ def test_usage_estimated_when_counts_absent(monkeypatch: Any) -> None:
     usage = ex.get_last_usage()
     assert usage is not None and usage.estimated is True
     assert usage.prompt_tokens == 0  # no provider counter -> 0
+
+
+def test_ollama_metadata_prompt_and_schema_forbid_birthdate(monkeypatch: Any) -> None:
+    from doktok_provider_ollama import metadata as mod
+
+    assert "the date the document is ABOUT" not in mod._SYSTEM
+    start = mod._SYSTEM.index("- document_date:")
+    end = mod._SYSTEM.index("- document_location:", start)
+    bullet = mod._SYSTEM[start:end].lower()
+    for token in (
+        "issue date",
+        "4a",
+        "ausstellungsdatum",
+        "birthdate",
+        "geboren am",
+        "never",
+        "'n/a'",
+    ):
+        assert token in bullet, (token, bullet)
+
+    desc = mod._SCHEMA["properties"]["document_date"]["description"].lower()
+    for token in ("issue date", "4a", "birthdate", "'n/a'"):
+        assert token in desc, (token, desc)
+
+    for preserved in ("SAME language", "- title:", "- summary:", "- document_location:"):
+        assert preserved in mod._SYSTEM
+
+    calls = _patch(monkeypatch, [_GOOD])
+    OllamaMetadataExtractor("primary", "repair", "http://x").extract("text")
+    assert (
+        calls[0]["format"]["properties"]["document_date"]["description"]
+        == (mod._SCHEMA["properties"]["document_date"]["description"])
+    )
+    assert calls[0]["messages"][0]["content"] == mod._SYSTEM

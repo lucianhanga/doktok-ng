@@ -167,12 +167,38 @@ def _provider_model(provider: object) -> str:
     return model if isinstance(model, str) else ""
 
 
+_EMBED_TITLE_MAX_CHARS = 160
+_EMBED_SUMMARY_MAX_CHARS = 600
+
+
+def _clean_embed_meta(value: str | None) -> str:
+    if not value:
+        return ""
+    text = " ".join(value.split())
+    return "" if text.lower() == "n/a" else text
+
+
+def _embedding_input(chunk_text: str, title: str | None, summary: str | None) -> str:
+    t_clean = _clean_embed_meta(title)[:_EMBED_TITLE_MAX_CHARS]
+    s_clean = _clean_embed_meta(summary)[:_EMBED_SUMMARY_MAX_CHARS]
+    header: list[str] = []
+    if t_clean and not chunk_text.lstrip().casefold().startswith(t_clean.casefold()):
+        header.append(f"Title: {t_clean}")
+    if s_clean:
+        header.append(f"Summary: {s_clean}")
+    return "\n".join(header) + "\n\n" + chunk_text if header else chunk_text
+
+
 class ChunkEmbedFeature:
     """Re-chunk + re-embed a document into the chunk store (vector + FTS search)."""
 
     name = "chunk_embed"
-    version = 2  # bumped for the qwen3-embedding switch -> reconciler re-embeds the corpus
-    dependencies = ("extract",)  # needs extracted content/artifacts
+    # v3: contextual title/summary header in embedder input (#1240); v2 was qwen3-embedding switch.
+    version = 3
+    dependencies = (
+        "extract",
+        "doc_metadata",
+    )  # embed first-pass chunks with generated title/summary
 
     def __init__(
         self,
@@ -239,7 +265,14 @@ class ChunkEmbedFeature:
                 batch_count,
                 len(batch),
             )
-            embeddings.extend(self._embedder.embed([chunk.text for chunk in batch]))
+            embeddings.extend(
+                self._embedder.embed(
+                    [
+                        _embedding_input(chunk.text, document.title, document.summary)
+                        for chunk in batch
+                    ]
+                )
+            )
             try:
                 usage = _delegate_usage(self._embedder)
             except Exception:  # noqa: BLE001 - telemetry must not abort a successful embedding batch

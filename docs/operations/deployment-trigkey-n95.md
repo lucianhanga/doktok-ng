@@ -153,7 +153,7 @@ DOKTOK_NO_EGRESS=false
 # Embeddings stay local on this box; point at the local embedder.
 DOKTOK_OLLAMA_BASE_URL=http://localhost:11434
 DOKTOK_EMBEDDING_MODEL=qwen3-embedding:0.6b   # 1024-dim; do NOT change (would force a re-index)
-DOKTOK_EMBEDDING_NUM_CTX=1024
+DOKTOK_EMBEDDING_NUM_CTX=2048
 DOKTOK_EMBEDDING_KEEP_ALIVE=30m               # keep the tiny embedder resident
 
 # OpenAI key fallback (APP-7) and headless provider-split seeding (APP-2) for a fresh DB, so the

@@ -285,8 +285,9 @@ extraction still saves its own latest candidate value in the background so you c
 - **Document Date is not import date:** the UI marks Document date with a `⚠` explanation: *Document
   date is extracted from the document's content and may be inaccurate — it is not the system ingest
   time.* Use **Ingested** in the ledger or the **Acquired** sort order when you mean when the file
-  entered DokTok. Also note birth dates vs issue dates can be confused by metadata extraction (see
-  the open items in #1240 below).
+  entered DokTok. Automatic extraction now targets the document's **issue date** (e.g. licence
+  field `4a` / Ausstellungsdatum) rather than a birthdate, but models can still occasionally pick
+  the wrong date on messy OCR — correct it manually if needed (see #1240 note below).
 - **Other read-only metadata and enrichment you can view:**
   - **Summary** and **fact chips** (categories with the primary category first, `Dated …`, location,
     entity counts).
@@ -327,10 +328,11 @@ disabled.
   dialog, tag-filtered document browsing, Simple vs Advanced and phone drill-in). Still open under
   the epic: the further user-driven tag-management rework (layout/workflow refinements) and legacy
   paperless-ngx tag export integration (#1272).
-- **[#1240](https://github.com/lucianhanga/doktok-ng/issues/1240) — Metadata date accuracy items (open).**
-  Alongside remaining retrieval work, the date prompt rule distinguishing document/birth dates from
-  issue dates is still open; manually set **Document Date** to correct it safely since manual values
-  are never overwritten by reprocessing.
+- **[#1240](https://github.com/lucianhanga/doktok-ng/issues/1240) — Metadata date rule rollout.**
+  Both metadata providers now instruct **issue date, never birthdate** (`'n/a'` if no issue date is
+  found) without bumping metadata version (deploy does **not** auto-rewrite old dates). To fix an
+  older misdated document: set **Document Date** manually (manual values survive reprocessing) or
+  run single-feature metadata retry when its date source is `auto`.
 
 ## Further reading
 

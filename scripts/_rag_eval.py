@@ -17,7 +17,14 @@ from typing import cast
 from doktok_api.orchestration import run_graph
 from doktok_contracts.ports import (
     ChatModelProvider,
+    Chunker,
+    ChunkRepository,
+    DocumentRepository,
+    EmbeddingProvider,
     EntityNerExtractor,
+    FeatureRepository,
+    FileStorage,
+    MetadataExtractor,
     RagAnswerer,
     RelationExtractor,
 )
@@ -26,6 +33,8 @@ from doktok_core.agent import run_agent
 from doktok_core.config import Settings, get_settings
 from doktok_core.entities.extractor import RegexEntityExtractor
 from doktok_core.features.processors import (
+    ChunkEmbedFeature,
+    DocMetadataFeature,
     EntitiesFeature,
     EntityGraphFeature,
     NerFeature,
@@ -59,11 +68,13 @@ from doktok_provider_ollama import (
     OllamaChatModelProvider,
     OllamaEmbeddingProvider,
     OllamaEntityNerExtractor,
+    OllamaMetadataExtractor,
     OllamaRelationExtractor,
 )
 from doktok_provider_openai import (
     OpenAiChatModelProvider,
     OpenAiEntityNerExtractor,
+    OpenAiMetadataExtractor,
     OpenAiRelationExtractor,
 )
 from doktok_retrieval_hybrid import HybridPostgresRetriever
@@ -75,6 +86,7 @@ from doktok_storage_postgres import (
     PostgresChunkRepository,
     PostgresDocumentRepository,
     PostgresEntityRepository,
+    PostgresFeatureRepository,
     PostgresIngestionJobRepository,
     PostgresKnowledgeGraphRepository,
     PostgresLexicalTermExtractor,
@@ -158,6 +170,34 @@ def _build_extractors(
     return ner_o, rel_o, f"Ollama {pl.model}"
 
 
+def _build_metadata_extractor(
+    settings: Settings, ai: AiSettings, key: str, no_egress: bool
+) -> MetadataExtractor:
+    """Metadata extractor for the configured Data Pipeline purpose (same rules as the worker)."""
+    pl = ai.pipeline
+    if pl.provider == "openai":
+        _require_openai("Data pipeline", key, no_egress)
+        return OpenAiMetadataExtractor(
+            pl.model,
+            key,
+            base_url=settings.openai_base_url,
+            timeout=settings.rag_timeout_seconds,
+            reasoning_effort=openai_reasoning_effort(pl.reasoning, pl.model),
+        )
+    base = pl.ollama_base_url or settings.ollama_base_url
+    p_model = pl.model if pl.provider == "ollama" else settings.default_model
+    p_ctx = pl.num_ctx if pl.provider == "ollama" else settings.enrich_num_ctx
+    return OllamaMetadataExtractor(
+        p_model,
+        p_model,
+        base,
+        timeout=settings.rag_timeout_seconds,
+        num_ctx=p_ctx,
+        think=ollama_think_for(pl.reasoning, p_model, structured=True),
+        keep_alive=settings.enrich_keep_alive,
+    )
+
+
 # Which chat path to evaluate (ADR-0022): "classic" (default - the deterministic RAG answerer),
 # "agent" (single-agent tool loop) or "multi" (the LangGraph graph). Set DOKTOK_EVAL_CHAT_MODE to
 # benchmark whether the agent paths actually beat classic on the golden set.
@@ -214,8 +254,8 @@ class _AgentAnswerer:
 GREEN, RED, YELLOW, NC = "\033[0;32m", "\033[0;31m", "\033[1;33m", "\033[0m"
 
 
-def _services(settings: object, db: Database) -> tuple[IngestionServices, FilesystemLayout]:
-    layout = FilesystemLayout(settings.files_root, TENANT)  # type: ignore[attr-defined]
+def _services(settings: Settings, db: Database) -> tuple[IngestionServices, FilesystemLayout]:
+    layout = FilesystemLayout(settings.files_root, TENANT)
     layout.ensure()
     services = IngestionServices(
         tenant_id=TENANT,
@@ -224,7 +264,7 @@ def _services(settings: object, db: Database) -> tuple[IngestionServices, Filesy
         file_storage=LocalFileStorage(),
         hash_service=Sha256HashService(),
         mime_detector=LibmagicMimeDetector(),
-        security_policy=DefaultSecurityPolicy(max_file_mb=settings.max_file_mb),  # type: ignore[attr-defined]
+        security_policy=DefaultSecurityPolicy(max_file_mb=settings.max_file_mb),
         quarantine_service=QuarantineService(layout),
         text_extractor=DirectTextExtractor(),
         pdf_extractor=PyMuPdfTextExtractor(),
@@ -232,9 +272,11 @@ def _services(settings: object, db: Database) -> tuple[IngestionServices, Filesy
         chunker=FixedWindowChunker(),
         embedding_provider=OllamaEmbeddingProvider(
             settings.embedding_model,
-            settings.ollama_base_url,  # type: ignore[attr-defined]
+            settings.ollama_base_url,
+            num_ctx=settings.embedding_num_ctx,
         ),
         chunk_repo=PostgresChunkRepository(db),
+        feature_repo=PostgresFeatureRepository(db),
     )
     return services, layout
 
@@ -259,6 +301,47 @@ def _clear_tenant(db: Database) -> None:
     with db.connection() as conn:
         for table in _EVAL_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE tenant_id=%s", (TENANT,))
+
+
+def _embed_contextual_documents(
+    tenant_id: str,
+    document_ids: list[str],
+    *,
+    document_repo: DocumentRepository,
+    file_storage: FileStorage,
+    chunker: Chunker,
+    embedding_provider: EmbeddingProvider,
+    chunk_repo: ChunkRepository,
+    metadata_extractor: MetadataExtractor,
+    feature_repo: FeatureRepository,
+    batch_size: int = 8,
+) -> None:
+    """Synchronously run doc_metadata then real contextual ChunkEmbedFeature per document.
+
+    The eval harness has no reconciler daemon running, so drive the features directly in dependency
+    order and record their done versions only after each feature succeeds (chunk_embed v3 is honest
+    because ChunkEmbedFeature.process embeds with the document's stored title/summary).
+    """
+    doc_metadata = DocMetadataFeature(
+        document_repo, file_storage, lambda _tenant_id: metadata_extractor
+    )
+    chunk_embed = ChunkEmbedFeature(
+        document_repo,
+        file_storage,
+        chunker,
+        embedding_provider,
+        chunk_repo,
+        batch_size=batch_size,
+    )
+    for document_id in document_ids:
+        doc_metadata.process(tenant_id, document_id)
+        feature_repo.record_done(
+            tenant_id, document_id, DocMetadataFeature.name, DocMetadataFeature.version
+        )
+        chunk_embed.process(tenant_id, document_id)
+        feature_repo.record_done(
+            tenant_id, document_id, ChunkEmbedFeature.name, ChunkEmbedFeature.version
+        )
 
 
 def _build_knowledge_graph(
@@ -440,6 +523,25 @@ def main() -> int:
         elif job.document_id:
             document_ids.append(job.document_id)
 
+    assert (
+        services.chunker is not None
+        and services.embedding_provider is not None
+        and services.chunk_repo is not None
+    )
+    print(f"{YELLOW}Embedding chunks with contextual title/summary (v3)...{NC}")
+    _embed_contextual_documents(
+        TENANT,
+        document_ids,
+        document_repo=services.document_repo,
+        file_storage=services.file_storage,
+        chunker=services.chunker,
+        embedding_provider=services.embedding_provider,
+        chunk_repo=services.chunk_repo,
+        metadata_extractor=_build_metadata_extractor(settings, ai, key, no_egress),
+        feature_repo=PostgresFeatureRepository(db),
+        batch_size=settings.embedding_batch_size,
+    )
+
     # Build the KAG graph so the relational golden cases have edges to traverse (the gap that pure
     # RAG may miss is exactly what the graph-augmented answerer is measured on).
     _build_knowledge_graph(settings, db, document_ids, ner, relation)
@@ -448,7 +550,12 @@ def main() -> int:
 
     cases = [RagCase(**c) for c in json.loads((ROOT / "eval" / "golden.json").read_text())]
     retriever = HybridPostgresRetriever(
-        db, OllamaEmbeddingProvider(settings.embedding_model, settings.ollama_base_url)
+        db,
+        OllamaEmbeddingProvider(
+            settings.embedding_model,
+            settings.ollama_base_url,
+            num_ctx=settings.embedding_num_ctx,
+        ),
     )
     graph_retriever = DefaultGraphRetriever(
         PostgresKnowledgeGraphRepository(db), documents=PostgresDocumentRepository(db)

@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from typing import Any
 
+import pytest
 from doktok_provider_ollama import OllamaEmbeddingProvider
 
 
@@ -53,10 +54,11 @@ def test_empty_input_skips_the_call(monkeypatch: Any) -> None:
     assert captured == {}  # no HTTP call for an empty batch
 
 
-def test_num_ctx_is_sent_as_option_when_set(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("num_ctx", [1024, 2048])
+def test_num_ctx_is_sent_as_option_when_set(monkeypatch: Any, num_ctx: int) -> None:
     captured = _capture(monkeypatch)
-    OllamaEmbeddingProvider("m", "http://localhost:11434", num_ctx=1024).embed(["x"])
-    assert captured["json"]["options"]["num_ctx"] == 1024
+    OllamaEmbeddingProvider("m", "http://localhost:11434", num_ctx=num_ctx).embed(["x"])
+    assert captured["json"]["options"]["num_ctx"] == num_ctx
 
 
 def test_num_ctx_omitted_by_default(monkeypatch: Any) -> None:

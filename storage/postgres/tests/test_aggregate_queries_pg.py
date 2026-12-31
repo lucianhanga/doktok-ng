@@ -357,3 +357,55 @@ def test_entity_union_kg_and_document_entities_with_honorific_and_relaxed_date(
         tenant_id=TENANT,
     )
     assert other_dec.total_count == 1
+
+
+def test_group_count_sql_full_set_person_category_and_citations_pg(db: Database) -> None:
+    import re
+
+    _doc(db, "g1", "Vertrag Alpha")
+    _doc(db, "g2", "Vertrag Beta")
+    _doc(db, "g3", "Vertrag Gamma")
+    _de(db, "g1", "Anna")
+    _de(db, "g2", "Anna")
+    _de(db, "g3", "Ben")
+    # Multi-person doc g1 belongs to both Anna and a second person group.
+    _de(db, "g1", "Ben")
+
+    with db.connection() as conn:
+        for cid, name, norm in (
+            ("cat-a", "Finanzen", "finanzen"),
+            ("cat-b", "Buchhaltung", "buchhaltung"),
+        ):
+            conn.execute(
+                "INSERT INTO categories (id, tenant_id, name, normalized) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id, normalized) DO NOTHING",
+                (cid, TENANT, name, norm),
+            )
+        conn.execute(
+            "INSERT INTO document_category_links (tenant_id, document_id, category_id) "
+            "VALUES (%s, %s, %s), (%s, %s, %s), (%s, %s, %s) "
+            "ON CONFLICT (tenant_id, document_id, category_id) DO NOTHING",
+            (TENANT, "g1", "cat-a", TENANT, "g2", "cat-a", TENANT, "g3", "cat-b"),
+        )
+
+    run = _runner(db)
+    p_plan = AggregatePlan(is_aggregate=True, operation="group_count", group_by="person")
+    p_res = execute_aggregate(p_plan, run, tenant_id=TENANT)
+    assert dict(p_res.group_counts) == {"Anna": 2, "Ben": 2}
+    assert p_res.total_count == 3 and p_res.group_refs == [1, 2]
+    ans_p = format_aggregate_answer(p_plan, p_res, "en")
+    assert ans_p.grounded and "- Anna: 2 [1]" in ans_p.answer and "- Ben: 2 [2]" in ans_p.answer
+    refs = [int(x) for x in re.findall(r"\[(\d+)\]", ans_p.answer)]
+    assert set(refs) <= {c.index for c in ans_p.citations}
+    # group_refs[0] -> items[0] belongs to Anna's rep row.
+    ref0 = p_res.group_refs[0]
+    assert ref0 is not None
+    rep_for_anna = ans_p.citations[ref0 - 1].document_id
+    assert rep_for_anna in {"g1", "g2"}
+
+    c_plan = AggregatePlan(is_aggregate=True, operation="group_count", group_by="category")
+    c_res = execute_aggregate(c_plan, run, tenant_id=TENANT)
+    assert dict(c_res.group_counts) == {"Finanzen": 2, "Buchhaltung": 1}
+    assert c_res.group_refs == [1, 2] and len(c_res.items) == 2
+    ans_c = format_aggregate_answer(c_plan, c_res, "de")
+    assert "- Finanzen: 2 [1]" in ans_c.answer and "Gruppenzählung" in ans_c.answer

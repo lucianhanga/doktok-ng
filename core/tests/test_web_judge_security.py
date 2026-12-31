@@ -45,6 +45,10 @@ def _runner_for(
 
     def run(sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
         calls.append((sql, list(params)))
+        if " AS grp" in sql and "GROUP BY" in sql:
+            if not rows:
+                return []
+            return [{"grp": "Alice", "n": len(rows), "rep_doc_id": rows[0]["document_id"]}]
         if "COUNT(DISTINCT d.id)" in sql:
             return [{"n": len(rows)}]
         if "SELECT d.id AS document_id" in sql:
@@ -168,14 +172,18 @@ def test_query_documents_tool_binds_budget_via_contextvar_runner() -> None:
     assert len(judge_calls) == 3
 
 
-def test_group_count_materialization_is_bounded_with_limit() -> None:
+def test_group_count_sql_full_set_grouping_and_bounded_representatives() -> None:
     run, calls = _runner_for([_doc_row(i) for i in range(50)])
     plan = AggregatePlan(is_aggregate=True, operation="group_count", group_by="person", limit=50)
-    execute_aggregate(plan, run, tenant_id="t", group_row_cap=25)
+    res = execute_aggregate(plan, run, tenant_id="t", group_row_cap=25)
+    # Counting/grouping is SQL GROUP BY over all matches (no 2000/25 row sample fetch).
+    grp_queries = [(s, p) for s, p in calls if " AS grp" in s]
+    assert len(grp_queries) == 1 and "GROUP BY" in grp_queries[0][0]
+    assert "LIMIT" not in grp_queries[0][0]
     row_queries = [(s, p) for s, p in calls if "SELECT d.id AS document_id" in s]
-    assert row_queries
-    assert all(" LIMIT %s" in s for s, _ in row_queries)
-    assert all(p[-1] == 25 for _, p in row_queries)
+    assert len(row_queries) == 1 and " LIMIT %s" in row_queries[0][0]
+    assert row_queries[0][1][-1] == len(res.items) <= 50
+    assert res.group_refs == [1]
 
 
 class _FailingTool:

@@ -126,7 +126,7 @@ def _build_client(
         "tenant-a", "chair-dup", [_rec("r-dup", "chair-dup", 88800, 7, "Stuhl duplicate")]
     )
 
-    def fake_scoped_runner(request: Any) -> Any:
+    def fake_scoped_runner(request: Any, timeout_ms: int = 15000) -> Any:
         def _run(sql: str, params: Any) -> list[dict[str, Any]]:
             if "FROM documents d" in sql:
                 return [
@@ -231,3 +231,170 @@ def test_global_debit_only_plan_refused_never_sums(monkeypatch: pytest.MonkeyPat
     )
     assert resp.status_code == 200 and resp.json()["answer"] == "Safe RAG fallback"
     assert called == []
+
+
+def test_api_null_direction_spend_defaults_debit_and_neutral_rejected_zero_aggregate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Spend with planner direction null -> debit default -> only debit rows summed.
+    plan_spend = _chair_plan()
+    plan_spend["direction"] = None
+    client, _repo, rag = _build_client(
+        monkeypatch, plan_spend, candidate_ids=["chair-1", "chair-2"]
+    )
+    r = client.post(
+        "/api/v1/chat",
+        json={"question": QUESTION, "agent_mode": "deep"},
+        headers=AUTH,
+    )
+    assert r.status_code == 200
+    assert "319.00 EUR" in r.json()["answer"] and "Total spend (debit)" in r.json()["answer"]
+
+    # Neutral direction with merchant scope and zero topic -> scope gate rejects before SQL sum.
+    plan_neutral = {
+        "is_money_aggregate": True,
+        "measure": "sum",
+        "direction": None,
+        "merchant": "Hoefner",
+        "topic_terms": [],
+        "currency": "EUR",
+    }
+    client2, rec_repo2, _rag2 = _build_client(monkeypatch, plan_neutral, candidate_ids=[])
+    agg_calls: list[Any] = []
+    orig_aggregate = rec_repo2.aggregate
+
+    def counting_aggregate(tid: str, intent: Any) -> Any:
+        agg_calls.append(intent)
+        return orig_aggregate(tid, intent)
+
+    monkeypatch.setattr(rec_repo2, "aggregate", counting_aggregate)
+    level_called: list[str] = []
+
+    def _fake_level(*a: Any, **k: Any) -> Iterator[ChatEvent]:
+        level_called.append("level")
+        yield ChatEvent(type="token", delta="Safe RAG fallback")
+        yield ChatEvent(type="done", grounded=True)
+
+    monkeypatch.setattr(chat_mod, "_level_events", _fake_level)
+    r2 = client2.post(
+        "/api/v1/chat",
+        json={"question": "what is the total amount for Hoefner?", "agent_mode": "deep"},
+        headers=AUTH,
+    )
+    assert r2.status_code == 200 and agg_calls == []
+    assert r2.json()["answer"] == "Safe RAG fallback" and level_called == ["level"]
+
+
+def test_try_aggregation_budget_exhaustion_fails_closed_without_sum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from doktok_core.aggregation.query_executor import JudgeCallBudget
+    from doktok_core.aggregation.scoped_plan import ScopedAggregatePlan
+
+    plan = ScopedAggregatePlan(topic_terms=["chairs"], direction="debit")
+    monkeypatch.setattr(chat_mod, "plan_scoped_aggregate", lambda *a, **k: plan)
+    monkeypatch.setattr(chat_mod, "get_chat_model", lambda r: object())
+
+    def fake_scoped(request: Any, timeout_ms: int = 15000) -> Any:
+        def _run(sql: str, params: Any) -> list[Any]:
+            if "ROW_NUMBER() OVER" in sql:
+                return []
+            return [{"document_id": f"d{i}", "title": "c", "summary": "c"} for i in range(180)]
+
+        return _run
+
+    monkeypatch.setattr(chat_mod, "_scoped_sql_runner", fake_scoped)
+    judge_model = SimpleNamespace(complete=lambda prompt: '{"keep": []}')
+    monkeypatch.setattr(chat_mod, "get_chat_model", lambda r: judge_model)
+    agg_calls: list[Any] = []
+    monkeypatch.setattr(
+        chat_mod,
+        "get_record_repository",
+        lambda r: SimpleNamespace(aggregate=lambda *a: agg_calls.append(1)),
+    )
+    req = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                settings=SimpleNamespace(
+                    chat_aggregate_statement_timeout_ms=500, chat_aggregate_judge_max_calls=3
+                )
+            )
+        ),
+        state=SimpleNamespace(),
+    )
+    req_any: Any = req
+    ans = chat_mod._try_aggregation(
+        "how much did I pay for chairs?", req_any, "tenant-a", judge_budget=JudgeCallBudget(3)
+    )
+    assert ans is None and agg_calls == []
+
+
+def test_real_pg_money_statement_timeout_cancels_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+    from types import SimpleNamespace
+
+    import psycopg.errors
+    from doktok_core.aggregation.scoped_plan import ScopedAggregatePlan, run_scoped_aggregation
+    from doktok_storage_postgres import Database
+
+    dsn = os.environ.get("DOKTOK_TEST_DATABASE_URL") or ""
+    if not dsn:
+        pytest.skip("DOKTOK_TEST_DATABASE_URL not set")
+    assert ":55439/" in dsn
+
+    db = Database(dsn, min_size=1, max_size=2)
+    try:
+        monkeypatch.setattr("doktok_api.dependencies._get_database", lambda r: db)
+        # 1) Real SQL runner with tiny timeout cancels pg_sleep(2) quickly.
+        req_any: Any = object()
+        runner = chat_mod._scoped_sql_runner(req_any, timeout_ms=50)
+        t0 = time.monotonic()
+        with pytest.raises(psycopg.errors.QueryCanceled):
+            runner("SELECT pg_sleep(2) AS s", ())
+        assert time.monotonic() - t0 < 2.0
+
+        # 2) run_scoped_aggregation wraps repo.aggregate in statement_timeout_scope.
+        class _SleepRepo:
+            def set_document_repository(self, doc_repo: Any) -> None:
+                pass
+
+            def aggregate(self, tenant_id: str, intent: Any) -> Any:
+                with db.connection() as conn:
+                    return conn.execute("SELECT pg_sleep(2)").fetchall()
+
+        plan = ScopedAggregatePlan(merchant="Orange", direction="debit")
+        t1 = time.monotonic()
+        with pytest.raises(psycopg.errors.QueryCanceled):
+            run_scoped_aggregation(
+                plan, None, _SleepRepo(), "tenant-a", None, statement_timeout_ms=50
+            )
+        assert time.monotonic() - t1 < 2.0
+
+        # 3) Full _try_aggregation catches timeout and returns None (fallback, no partial sum).
+        monkeypatch.setattr(chat_mod, "plan_scoped_aggregate", lambda *a, **k: plan)
+        monkeypatch.setattr(
+            chat_mod, "get_chat_model", lambda r: SimpleNamespace(complete=lambda p: "{}")
+        )
+        monkeypatch.setattr(chat_mod, "get_record_repository", lambda r: _SleepRepo())
+        monkeypatch.setattr(chat_mod, "get_document_repository", lambda r: None)
+        req = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(
+                    settings=SimpleNamespace(
+                        chat_aggregate_statement_timeout_ms=50, chat_aggregate_judge_max_calls=12
+                    )
+                )
+            ),
+            state=SimpleNamespace(),
+        )
+        req_any2: Any = req
+        assert (
+            chat_mod._try_aggregation("how much did I spend at Orange?", req_any2, "tenant-a")
+            is None
+        )
+    finally:
+        db.close()

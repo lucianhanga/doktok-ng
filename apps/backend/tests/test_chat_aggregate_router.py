@@ -78,7 +78,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(chat_mod, "get_chat_model", lambda r: model)
     monkeypatch.setattr(chat_mod, "_maybe_title_thread", lambda *a, **k: None)
     monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: _fake_runner)
-    monkeypatch.setattr(chat_mod, "_try_aggregation", lambda q, r, t: None)
+    monkeypatch.setattr(chat_mod, "_try_aggregation", lambda q, r, t, **k: None)
     monkeypatch.setattr(
         chat_mod, "_level_events", lambda *a, **k: pytest.fail("level pipeline ran unexpectedly")
     )
@@ -169,7 +169,7 @@ def test_money_sum_still_uses_legacy_aggregation(
 ) -> None:
     called: list[str] = []
 
-    def fake_agg(q: str, r: Any, t: str) -> RagAnswer:
+    def fake_agg(q: str, r: Any, t: str, **k: Any) -> RagAnswer:
         called.append(q)
         return RagAnswer(answer="Money sum 99 EUR", citations=[], grounded=True)
 
@@ -289,7 +289,7 @@ def _extremum_plan(**kw: Any) -> Any:
 def test_document_aggregate_relaxes_date_range_and_notes_assumption(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate_with_history", lambda *a, **k: True)
     monkeypatch.setattr(
         chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
     )
@@ -331,7 +331,7 @@ def test_document_aggregate_relaxes_date_range_and_notes_assumption(
 def test_document_aggregate_date_relaxation_notes_localized(
     monkeypatch: pytest.MonkeyPatch, lang: str, needle: str
 ) -> None:
-    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate_with_history", lambda *a, **k: True)
     monkeypatch.setattr(
         chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
     )
@@ -357,7 +357,7 @@ def test_document_aggregate_date_relaxation_notes_localized(
 def test_document_aggregate_falls_back_to_none_when_relaxed_still_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate_with_history", lambda *a, **k: True)
     monkeypatch.setattr(
         chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
     )
@@ -382,7 +382,7 @@ def test_document_aggregate_falls_back_to_none_when_relaxed_still_empty(
 
 
 def test_document_aggregate_count_zero_not_relaxed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate_with_history", lambda *a, **k: True)
     monkeypatch.setattr(
         chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
     )
@@ -404,7 +404,7 @@ def test_document_aggregate_count_zero_not_relaxed(monkeypatch: pytest.MonkeyPat
 
 
 def test_document_aggregate_nonzero_extremum_not_relaxed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate_with_history", lambda *a, **k: True)
     monkeypatch.setattr(
         chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
     )
@@ -453,3 +453,259 @@ def test_chat_endpoint_falls_through_to_pipeline_when_structured_still_empty(
     data = resp.json()
     assert data["answer"] == "RAG answer about Keilmann"
     assert data.get("agent_mode") != "structured"
+
+
+def test_shared_judge_budget_across_all_relax_passes_and_local_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doktok_core.aggregation.query_executor import JudgeCallBudget
+
+    plan = _extremum_plan(
+        operation="list",
+        doc_type="invoice",
+        entity=None,
+        category="Bills",
+        date_from="2026-01-01",
+        date_to="2026-12-31",
+    )
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate_with_history", lambda *a, **k: True)
+    monkeypatch.setattr(
+        chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "judge")
+    )
+    monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: lambda s, p: [])
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
+
+    # 1) Explicit shared budget object reused by initial + date-relax + narrow-relax passes.
+    budgets_seen: list[Any] = []
+    judge_calls: list[str] = []
+    shared = JudgeCallBudget(4)
+
+    def fake_exec(p: Any, runner: Any, **kw: Any) -> Any:
+        b = kw["judge_budget"]
+        budgets_seen.append(b)
+        for _ in range(3):
+            if not b.consume(1):
+                break
+            judge_calls.append("call")
+        return _doc_agg_result(p, [], 0)
+
+    monkeypatch.setattr(chat_mod, "execute_aggregate", fake_exec)
+    chat_mod._try_document_aggregate(
+        "How many invoices from Daniel in 2026?", _fake_http_request(), "t1", judge_budget=shared
+    )
+    assert len(budgets_seen) == 3 and all(b is shared for b in budgets_seen)
+    assert len(judge_calls) <= 4 and shared.used == len(judge_calls) == 4
+
+    # 2) Direct call without budget creates ONE local budget shared across the 3 passes.
+    budgets_seen.clear()
+    judge_calls.clear()
+    req2 = _fake_http_request()
+    req2.app.state.settings.chat_aggregate_judge_max_calls = 4
+    chat_mod._try_document_aggregate("How many invoices from Daniel in 2026?", req2, "t1")
+    assert len(budgets_seen) == 3
+    assert budgets_seen[0] is budgets_seen[1] is budgets_seen[2]
+    assert len(judge_calls) <= 4 and budgets_seen[0].used == len(judge_calls) == 4
+
+
+def test_shortcut_then_query_documents_tool_share_same_turn_judge_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doktok_contracts.schemas import ChatRequest
+    from doktok_core.aggregation.query_executor import JudgeCallBudget, get_active_judge_budget
+    from doktok_core.chat.agentic import AgenticBudget
+    from doktok_core.tools.base import ToolRegistry
+    from doktok_core.tools.library import QueryDocumentsArgs, QueryDocumentsTool
+
+    budget = JudgeCallBudget(5)
+    budget.consume(2)  # shortcut consumed 2 judge calls before Agentic runs
+
+    tool_calls: list[int] = []
+    tool_budgets: list[Any] = []
+
+    def tool_runner(tid: str, plan: Any) -> Any:
+        b = get_active_judge_budget()
+        for _ in range(2):
+            if b is not None and b.consume(1):
+                tool_calls.append(1)
+        tool_budgets.append(b)
+        return _doc_agg_result(plan, [], 0)
+
+    qtool = QueryDocumentsTool(runner=tool_runner)
+    registry = ToolRegistry([qtool])
+
+    def fake_pai(*args: Any, **kwargs: Any) -> Iterator[ChatEvent]:
+        assert qtool.judge_budget is budget
+        qtool.run("t1", QueryDocumentsArgs(operation="count", doc_type="invoice"))
+        qtool.run("t1", QueryDocumentsArgs(operation="count", doc_type="invoice"))
+        yield ChatEvent(type="done", grounded=True)
+
+    monkeypatch.setattr(chat_mod, "get_agentic_model_bundle", lambda r: (object(), None))
+    monkeypatch.setattr(chat_mod, "get_tool_registry", lambda *a, **k: registry)
+    monkeypatch.setattr(chat_mod, "run_agentic_pai_stream", fake_pai)
+    monkeypatch.setattr(
+        chat_mod, "get_chat_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
+    )
+    monkeypatch.setattr(chat_mod, "get_chat_context_limit", lambda r: 8192)
+
+    req = _fake_http_request()
+    req.app.state.settings.chat_aggregate_judge_max_calls = 12
+    events = list(
+        chat_mod._agentic_events(
+            ChatRequest(question="how many invoices for Daniel?"),
+            req,
+            "t1",
+            "how many invoices for Daniel?",
+            [],
+            None,
+            budget=AgenticBudget(max_tool_rounds=4, max_llm_calls=12, max_wall_seconds=90),
+            judge_budget=budget,
+        )
+    )
+    assert events and events[-1].type == "done"
+    assert (
+        len(tool_calls) == 3
+    )  # 3 remaining budget slots out of 4 tool attempts -> never exceed cap
+    assert budget.used == 5 and all(b is budget for b in tool_budgets)
+
+
+def test_count_without_valid_scope_runs_zero_sql_queries(monkeypatch: pytest.MonkeyPatch) -> None:
+    from doktok_core.aggregation.query_plan import AggregatePlan
+
+    plan = AggregatePlan(is_aggregate=True, operation="count", doc_type="files", type_terms=["pdf"])
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate_with_history", lambda *a, **k: True)
+    monkeypatch.setattr(
+        chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
+    )
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
+    sql_calls: list[str] = []
+
+    def fake_runner(sql: str, params: Any) -> list[Any]:
+        sql_calls.append(sql)
+        return [{"n": 99}]
+
+    monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: fake_runner)
+    # Use REAL execute_aggregate so test proves no SQL COUNT was ever issued.
+    import doktok_core.aggregation.query_executor as qe
+
+    real_exec = qe.execute_aggregate
+    monkeypatch.setattr(chat_mod, "execute_aggregate", real_exec)
+    ans = chat_mod._try_document_aggregate("How many files are there?", _fake_http_request(), "t1")
+    assert ans is None and sql_calls == []
+
+
+def test_router_ellipsis_followup_plan_receives_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    from doktok_contracts.schemas import ChatTurn
+    from doktok_core.aggregation.query_plan import AggregatePlan
+
+    hist = [ChatTurn(role="user", content="How many invoices did I have in 2024?")]
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="count",
+        doc_type="invoice",
+        type_terms=["invoice"],
+        date_from="2025-01-01",
+        date_to="2025-12-31",
+    )
+    seen_hist: list[Any] = []
+
+    def fake_plan(q: Any, m: Any, *, history: Any = (), **k: Any) -> Any:
+        seen_hist.append(list(history))
+        return plan
+
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", fake_plan)
+    monkeypatch.setattr(
+        chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
+    )
+    monkeypatch.setattr(
+        chat_mod,
+        "get_aggregate_query_runner",
+        lambda r: lambda sql, p: [{"n": 3}] if "COUNT(DISTINCT" in sql else [],
+    )
+    ans = chat_mod._try_document_aggregate(
+        "and last year?", _fake_http_request(), "t1", history=hist
+    )
+    assert ans is not None and ans.grounded and "3" in ans.answer
+    assert seen_hist and seen_hist[0] == hist
+
+
+def test_specific_kind_extremum_router_tier_a_and_group_count_citations(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from doktok_core.aggregation.query_plan import AggregatePlan
+
+    # 1) Specific kind extremum with no semantic criteria -> Tier A SQL, judge never called.
+    ext_plan = AggregatePlan(
+        is_aggregate=True,
+        operation="extremum",
+        doc_type="passport",
+        type_terms=["passport"],
+        limit=1,
+        semantic_criteria=None,
+    )
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: ext_plan)
+    model = client.model  # type: ignore[attr-defined]
+    model.prompts.clear()
+    r = client.post(
+        "/api/v1/chat",
+        json={"question": "What is the last passport?", "agent_mode": "deep"},
+        headers=AUTH,
+    )
+    assert r.status_code == 200 and r.json()["grounded"] is True
+    # Planner stubbed and judge (model.complete) never called: 0 judge LLM calls.
+    assert model.prompts == []
+
+    # 2) group_count over HTTP returns grounded answer with real member citations + refs.
+    grp_plan = AggregatePlan(
+        is_aggregate=True,
+        operation="group_count",
+        group_by="person",
+        doc_type="passport",
+        type_terms=["passport"],
+    )
+
+    def grp_runner(sql: str, params: Any) -> list[dict[str, Any]]:
+        if " AS grp" in sql:
+            return [
+                {"grp": "Anna", "n": 3, "rep_doc_id": "doc-1"},
+                {"grp": "Ben", "n": 2, "rep_doc_id": "doc-2"},
+            ]
+        if "COUNT(DISTINCT d.id)" in sql:
+            return [{"n": 5}]
+        if "SELECT d.id AS document_id" in sql:
+            return [
+                {
+                    "document_id": "doc-1",
+                    "title": "Pass A",
+                    "original_filename": "a.pdf",
+                    "document_date": "2025-01-01",
+                    "created_at": "2025-01-01T00:00:00+00:00",
+                    "snippet": "a",
+                    "page_start": 1,
+                    "chunk_id": "c1",
+                },
+                {
+                    "document_id": "doc-2",
+                    "title": "Pass B",
+                    "original_filename": "b.pdf",
+                    "document_date": "2025-01-02",
+                    "created_at": "2025-01-02T00:00:00+00:00",
+                    "snippet": "b",
+                    "page_start": 1,
+                    "chunk_id": "c2",
+                },
+            ]
+        return []
+
+    monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: grp_plan)
+    monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: grp_runner)
+    rg = client.post(
+        "/api/v1/chat",
+        json={"question": "How many passports per person?", "agent_mode": "deep"},
+        headers=AUTH,
+    )
+    assert rg.status_code == 200
+    body = rg.json()
+    assert body["grounded"] is True
+    assert "- Anna: 3 [1]" in body["answer"] and "- Ben: 2 [2]" in body["answer"]
+    assert [c["document_id"] for c in body["citations"]] == ["doc-1", "doc-2"]
+    assert "multi-person" in body["answer"]

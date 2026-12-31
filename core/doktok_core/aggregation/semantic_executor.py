@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from doktok_core.aggregation.query_executor import (
+    MAX_GROUP_ITEMS,
     AggregateDocItem,
     AggregateResult,
     JudgeCallBudget,
@@ -142,6 +143,37 @@ def _verified_groups(
             if n:
                 counter[n] += 1
     return sorted(counter.items(), key=lambda kv: (-kv[1], kv[0].casefold())), null_n
+
+
+def _verified_group_representatives(
+    items: list[AggregateDocItem],
+    group_counts: list[tuple[str, int]],
+    group_by: str,
+    time_field: str = "document_date",
+) -> tuple[list[AggregateDocItem], list[int | None]]:
+    """Pick one verified item per group (in group order) and align 1-based group_refs."""
+
+    def _belongs(it: AggregateDocItem, gname: str) -> bool:
+        if group_by == "person":
+            return gname in {n.strip() for n in it.person_names if n and n.strip()}
+        if group_by == "category":
+            return gname in {n.strip() for n in it.category_names if n and n.strip()}
+        dval = it.created_at if time_field == "created_at" else it.document_date
+        if dval is None:
+            return False
+        iso = dval.isoformat()
+        return (iso[:7] if group_by == "month" else iso[:4]) == gname
+
+    rep_items: list[AggregateDocItem] = []
+    group_refs: list[int | None] = []
+    for gname, _n in group_counts:
+        match = next((it for it in items if _belongs(it, gname)), None)
+        if match is not None and len(rep_items) < MAX_GROUP_ITEMS:
+            rep_items.append(match)
+            group_refs.append(len(rep_items))
+        else:
+            group_refs.append(None)
+    return rep_items, group_refs
 
 
 def build_judge_prompt(plan: AggregatePlan, batch: Sequence[AggregateDocItem]) -> str:
@@ -414,9 +446,16 @@ def execute_semantic_aggregate(
     has_more = False
     next_cursor: str | None = None
     page_items: list[AggregateDocItem] = []
+    group_refs: list[int | None] = []
     if plan.operation == "group_count":
         group_counts, null_group_count = _verified_groups(
             verified_items, plan.group_by or "person", time_field=plan.time_field
+        )
+        page_items, group_refs = _verified_group_representatives(
+            verified_items,
+            group_counts,
+            plan.group_by or "person",
+            time_field=plan.time_field,
         )
     elif plan.operation == "count":
         page_items = verified_items[: min(plan.limit, 30)]
@@ -463,6 +502,7 @@ def execute_semantic_aggregate(
         all_candidates_checked=all_checked,
         null_date_count=null_date_count,
         group_counts=group_counts,
+        group_refs=group_refs,
         null_group_count=null_group_count,
         sample_doc_ids=[it.document_id for it in page_items],
         assumptions=extra_assumptions,

@@ -21,6 +21,13 @@ class _ScriptedRunner:
             return [{"doc_id": "d1"}]
         if "FROM kg_entities" in sql and "UNION" in sql:
             return [{"cid": "canon-1"}]
+        if " AS grp" in sql and "GROUP BY" in sql:
+            if "document_category_links" in sql:
+                return [{"grp": "Bills", "n": 2, "rep_doc_id": "d1"}]
+            return [
+                {"grp": "Lucian", "n": 2, "rep_doc_id": "d1"},
+                {"grp": "Viviana", "n": 1, "rep_doc_id": "d2"},
+            ]
         if "COUNT(DISTINCT d.id)" in sql:
             return [{"n": 2}]
         if "SELECT d.id AS document_id" in sql:
@@ -82,12 +89,24 @@ def test_tier_a_count_person_kg_and_fold_sql() -> None:
     assert ["d1"] in count_params or ["d1", "d2"] in count_params or "d1" in str(count_params)
 
 
-def test_group_count_person_dedupes_owner_per_doc() -> None:
+def test_group_count_person_sql_group_by_and_group_refs() -> None:
     runner = _ScriptedRunner()
     plan = AggregatePlan(is_aggregate=True, operation="group_count", group_by="person")
     res = execute_aggregate(plan, runner)
     assert dict(res.group_counts).get("Lucian") == 2
     assert dict(res.group_counts).get("Viviana") == 1
+    group_sql = next(sql for sql, _ in runner.calls if " AS grp" in sql)
+    assert "GROUP BY ge.normalized_value" in group_sql and "COUNT(DISTINCT d.id)" in group_sql
+    assert "(array_agg(d.id ORDER BY d.id))[1]" in group_sql
+    # Group SQL params = w.params only (no lateral snippet params prepended).
+    group_params = next(p for sql, p in runner.calls if " AS grp" in sql)
+    count_sql_params = next(
+        p for sql, p in runner.calls if sql.startswith("SELECT COUNT(DISTINCT d.id)")
+    )
+    assert group_params == count_sql_params
+    # group_refs map 1:1 to items citations for real representative docs.
+    assert res.group_refs == [1, 2] and len(res.items) == 2
+    assert [it.document_id for it in res.items] == ["d1", "d2"]
 
 
 def test_person_fallback_to_document_entities_passes_ids_to_filter() -> None:
@@ -295,3 +314,102 @@ def test_person_doc_ids_unions_kg_mentions_and_document_entities_deduped() -> No
         assert ids == ["doc-de-1", "doc-kg-1", "doc-shared"]
         assert any("keilmann" in p for p in seen_patterns)
         assert not any("herr" in p for p in seen_patterns)
+
+
+def test_group_count_over_2000_rows_full_sql_grouping_person_and_category() -> None:
+    for gb in ("person", "category"):
+        calls: list[tuple[str, list[Any]]] = []
+
+        def fake_runner(
+            sql: str,
+            params: Any,
+            calls: list[tuple[str, list[Any]]] = calls,
+            gb: str = gb,
+        ) -> list[dict[str, Any]]:
+            p = list(params)
+            calls.append((sql, p))
+            if " AS grp" in sql and "GROUP BY" in sql:
+                # SQL returns full aggregate counts across 2,500 docs (not row sample).
+                if gb == "category":
+                    return [
+                        {"grp": f"Cat{i:03d}", "n": 20, "rep_doc_id": f"doc-{i:04d}"}
+                        for i in range(120)
+                    ]
+                return [
+                    {"grp": f"Person{i:03d}", "n": 21, "rep_doc_id": f"doc-{i:04d}"}
+                    for i in range(120)
+                ]
+            if "COUNT(DISTINCT d.id)" in sql:
+                return [{"n": 2500}]
+            if "SELECT d.id AS document_id" in sql:
+                # Hydration query returns representative items for requested ids.
+                req_ids = next((x for x in p if isinstance(x, list)), [])
+                out = []
+                for rid in req_ids:
+                    idx = int(str(rid).split("-")[-1])
+                    out.append(
+                        {
+                            "document_id": str(rid),
+                            "title": f"Doc {idx}",
+                            "original_filename": f"{rid}.pdf",
+                            "document_date": date(2025, 1, 1),
+                            "created_at": datetime(2025, 1, 1, tzinfo=UTC),
+                            "snippet": "s",
+                            "page_start": 1,
+                            "chunk_id": f"c-{rid}",
+                            "person_names": [f"Person{idx:03d}"],
+                            "category_names": [f"Cat{idx:03d}"],
+                        }
+                    )
+                return out
+            return []
+
+        plan = AggregatePlan(
+            is_aggregate=True,
+            operation="group_count",
+            group_by=gb,
+            limit=50,
+        )
+        res = execute_aggregate(plan, fake_runner, tenant_id="t1", group_row_cap=2000)
+        assert res.total_count == 2500
+        assert len(res.group_counts) == 120
+        # Group SQL uses GROUP BY + array_agg and no LIMIT; params equal w.params only.
+        group_sqls = [(s, p) for s, p in calls if " AS grp" in s]
+        assert len(group_sqls) == 1
+        gs, gp = group_sqls[0]
+        assert "GROUP BY" in gs and "array_agg(d.id ORDER BY d.id)" in gs and "LIMIT" not in gs
+        if gb == "category":
+            assert "document_category_links gl" in gs and "categories gc" in gs
+        else:
+            assert "document_entities ge" in gs and "ge.entity_type = 'PERSON'" in gs
+        count_params = next(p for s, p in calls if s.startswith("SELECT COUNT(DISTINCT d.id)"))
+        assert gp == count_params  # w.params only, no lateral snippet params prepended
+
+        # At most 50 representative items, group_refs aligned to group order.
+        assert len(res.items) <= 50 and len(res.items) == 50
+        assert len(res.group_refs) == 120 and res.group_refs[:50] == list(range(1, 51))
+        assert res.group_refs[50:] == [None] * 70
+
+
+def test_specific_extremum_without_criteria_uses_tier_a_zero_judge() -> None:
+    from doktok_core.aggregation.format import format_aggregate_answer
+
+    judge_calls: list[str] = []
+    runner = _ScriptedRunner()
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="extremum",
+        doc_type="passport",
+        type_terms=["passport"],
+        semantic_criteria=None,
+        limit=1,
+    )
+
+    def _judge(prompt: str) -> str:
+        judge_calls.append(prompt)
+        return "{}"
+
+    res = execute_aggregate(plan, runner, judge=_judge, tenant_id="t1")
+    assert res.is_tier_b is False and judge_calls == []
+    ans = format_aggregate_answer(plan, res, "en")
+    assert ans.grounded and ans.citations and "[1]" in ans.answer

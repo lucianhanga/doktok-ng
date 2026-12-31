@@ -174,7 +174,7 @@ def _parse_sse(text: str) -> list[dict[str, Any]]:
 
 
 def _patch_level_pipeline(monkeypatch: pytest.MonkeyPatch, captured_recalls: list[str]) -> None:
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
 
     def fake_deep(tenant_id: str, question: str, **kw: Any) -> Iterator[ChatEvent]:
         recall = kw.get("recall_memories")

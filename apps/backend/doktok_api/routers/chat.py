@@ -50,15 +50,18 @@ from doktok_core.aggregation.query_executor import (
     execute_aggregate,
 )
 from doktok_core.aggregation.query_plan import (
-    passes_aggregate_gate,
+    has_valid_count_scope,
+    passes_aggregate_gate_with_history,
     plan_document_aggregate,
 )
 from doktok_core.aggregation.scoped_plan import (
-    find_and_verify_candidate_docs,
+    CandidateScreenResult,
     looks_like_money_aggregation,
+    normalize_money_direction,
     passes_scope_gate,
     plan_scoped_aggregate,
     run_scoped_aggregation,
+    screen_and_verify_candidate_docs,
 )
 from doktok_core.audit.logger import actor_identity, record_activity
 from doktok_core.chat.agentic import AgenticBudget
@@ -73,6 +76,7 @@ from doktok_core.chat.quick import run_quick_stream
 from doktok_core.chat.summary import compact_history as compact_history
 from doktok_core.chat.summary import prepare_context
 from doktok_core.chat.title import generate_thread_title
+from doktok_core.db_statement_timeout import statement_timeout_scope
 from doktok_core.memory.service import (
     evaluate_turn_learning_eligibility,
     message_turn_key,
@@ -158,31 +162,43 @@ def _try_count(question: str, http_request: Request, tenant_id: str) -> RagAnswe
 
 def _scoped_sql_runner(
     http_request: Request,
+    timeout_ms: int = 15000,
 ) -> Callable[[str, Sequence[Any]], list[dict[str, Any]]]:
-    """Parameterized read-only SQL runner with a 15s statement_timeout for candidate discovery."""
+    """Parameterized read-only SQL runner applying ``statement_timeout`` before connection."""
     from psycopg.rows import dict_row
 
     from doktok_api.dependencies import _get_database
 
     def _run(sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
-        with _get_database(http_request).connection() as conn, conn.transaction():
-            conn.execute("SET LOCAL statement_timeout = '15s'")
+        # statement_timeout_scope MUST wrap Database.connection() entry (which reads contextvar).
+        with statement_timeout_scope(timeout_ms), _get_database(http_request).connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             return [dict(r) for r in cur.execute(sql, tuple(params)).fetchall()]
 
     return _run
 
 
-def _try_aggregation(question: str, http_request: Request, tenant_id: str) -> RagAnswer | None:
+def _try_aggregation(
+    question: str,
+    http_request: Request,
+    tenant_id: str,
+    *,
+    judge_budget: JudgeCallBudget | None = None,
+) -> RagAnswer | None:
     """Scoped money aggregation shortcut (Phase 1), or None to fall back to normal chat/RAG.
 
-    Fail closed: an unmapped or unnarrowed money plan NEVER falls back to legacy unguarded
-    ``direction='debit'`` sums. Best-effort: any exception returns None so chat still answers.
+    Fail closed: unmapped/unnarrowed/unresolved-direction plans NEVER fall back to unguarded
+    sums. Money planner/screen model purpose stays ``get_chat_model`` (Wave 2 boundary).
     """
     if not looks_like_money_aggregation(question):
         return None
     try:
         model = get_chat_model(http_request)
+        settings = http_request.app.state.settings
+        stmt_timeout = int(getattr(settings, "chat_aggregate_statement_timeout_ms", 15000))
+        budget = judge_budget or JudgeCallBudget(
+            int(getattr(settings, "chat_aggregate_judge_max_calls", 12))
+        )
         state = getattr(http_request, "state", None)
         history_text = (
             str(getattr(state, "scoped_money_history", "") or "") if state is not None else ""
@@ -190,26 +206,36 @@ def _try_aggregation(question: str, http_request: Request, tenant_id: str) -> Ra
         plan = plan_scoped_aggregate(question, model, today=date.today(), history_text=history_text)
         if plan is None:
             return None
+        plan = normalize_money_direction(plan, question)
         ok, reason = passes_scope_gate(plan)
         if not ok:
             logger.debug("money aggregation plan failed scope gate: %s", reason)
             return None
         candidate_doc_ids: list[str] | None = None
+        screen_res: CandidateScreenResult | None = None
         if plan.topic_terms:
-            verified_ids, truncated = find_and_verify_candidate_docs(
-                plan, _scoped_sql_runner(http_request), model, tenant_id
+            screen_res = screen_and_verify_candidate_docs(
+                plan,
+                _scoped_sql_runner(http_request, stmt_timeout),
+                model,
+                tenant_id,
+                judge_budget=budget,
+                statement_timeout_ms=stmt_timeout,
             )
-            if truncated or not verified_ids:
+            if screen_res.truncated or not screen_res.verified_ids:
                 return None
-            candidate_doc_ids = verified_ids
+            candidate_doc_ids = screen_res.verified_ids
         return run_scoped_aggregation(
             plan,
             candidate_doc_ids,
             get_record_repository(http_request),
             tenant_id,
             get_document_repository(http_request),
+            statement_timeout_ms=stmt_timeout,
+            judge_budget=budget,
+            screen_result=screen_res,
         )
-    except Exception:  # noqa: BLE001 - routing is additive; never break chat
+    except Exception:  # noqa: BLE001 - routing is additive; never break chat (incl. timeout)
         logger.debug("scoped money aggregation failed; falling back to RAG", exc_info=True)
         return None
 
@@ -220,15 +246,15 @@ def _try_document_aggregate(
     tenant_id: str,
     history: Sequence[ChatTurn] = (),
     answer_language: str = "en",
+    *,
+    judge_budget: JudgeCallBudget | None = None,
 ) -> RagAnswer | None:
     """Unified exact document aggregate shortcut (count/list/extremum/group_count).
 
-    Cheap multilingual gate first; LLM only fills typed AggregatePlan slots (with recent history),
-    SQL does all counting/sorting/pagination. Returns None on non-match or failure so callers fall
-    back to money aggregation and then semantic RAG. ``count`` keeps exact 0 as a grounded answer;
-    non-count operations relax restrictive filters once and fall through to RAG if still 0.
+    History-aware gate first; LLM only fills typed AggregatePlan slots, SQL does counting/sorting.
+    ``count`` requires a non-generic scope and keeps exact 0 (incl. entity-filtered 0) as grounded.
     """
-    if not passes_aggregate_gate(question):
+    if not passes_aggregate_gate_with_history(question, history):
         return None
     try:
         model = get_quick_model(http_request)
@@ -237,7 +263,13 @@ def _try_document_aggregate(
         )
         if plan is None or not plan.is_aggregate:
             return None
+        if plan.operation == "count" and not has_valid_count_scope(plan):
+            logger.debug("count plan rejected: no valid non-generic scope")
+            return None
         settings = http_request.app.state.settings
+        shared_budget = judge_budget or JudgeCallBudget(
+            int(getattr(settings, "chat_aggregate_judge_max_calls", 12))
+        )
         exec_kwargs: dict[str, Any] = {
             "judge": model.complete,
             "candidate_cap": int(getattr(settings, "chat_aggregate_candidate_cap", 400)),
@@ -247,6 +279,7 @@ def _try_document_aggregate(
                 getattr(settings, "chat_aggregate_statement_timeout_ms", 15000)
             ),
             "tenant_id": tenant_id,
+            "judge_budget": shared_budget,
         }
         runner = get_aggregate_query_runner(http_request)
 
@@ -256,8 +289,6 @@ def _try_document_aggregate(
             return res.operation == "group_count" or bool(res.items)
 
         result = execute_aggregate(plan, runner, **exec_kwargs)
-        if plan.operation == "count" and plan.entity and result.total_count <= 0:
-            return None
         if plan.operation != "count" and not _has_hits(result):
             if plan.date_from or plan.date_to:
                 plan = plan.model_copy(update={"date_from": None, "date_to": None})
@@ -291,14 +322,23 @@ def _try_structured(
     tenant_id: str,
     history: Sequence[ChatTurn] = (),
     answer_language: str = "en",
+    *,
+    judge_budget: JudgeCallBudget | None = None,
 ) -> RagAnswer | None:
     """Structured shortcuts: unified document aggregate first, then money SUM/record aggregation."""
-    doc_agg = _try_document_aggregate(question, http_request, tenant_id, history, answer_language)
+    doc_agg = _try_document_aggregate(
+        question,
+        http_request,
+        tenant_id,
+        history,
+        answer_language,
+        judge_budget=judge_budget,
+    )
     if doc_agg is not None:
         return doc_agg
     with suppress(Exception):
         http_request.state.scoped_money_history = format_history_labeled(history)
-    return _try_aggregation(question, http_request, tenant_id)
+    return _try_aggregation(question, http_request, tenant_id, judge_budget=judge_budget)
 
 
 def _structured_trace_steps(answer: RagAnswer) -> list[TraceStep]:
@@ -809,6 +849,7 @@ def _level_events(
     exclude_document_ids: Collection[str] = (),
     feedback_notes: Sequence[str] = (),
     agentic_ran: list[bool] | None = None,
+    judge_budget: JudgeCallBudget | None = None,
 ) -> Iterator[ChatEvent]:
     settings = http_request.app.state.settings
     hints_provider, clean_alts = _corpus_hints_provider_for(http_request, request, tenant_id)
@@ -861,6 +902,7 @@ def _level_events(
                 budget=agentic_budget,
                 extra_context=agentic_context,
                 agentic_ran=agentic_ran,
+                judge_budget=judge_budget,
             ),
             exclude_document_ids=exclude_document_ids,
             feedback_notes=feedback_notes,
@@ -880,6 +922,7 @@ def _level_events(
             budget=agentic_budget,
             extra_context=agentic_context,
             agentic_ran=agentic_ran,
+            judge_budget=judge_budget,
         )
         return
     yield from _deep_events(request, http_request, tenant_id, question, history, recall_fn)
@@ -896,6 +939,7 @@ def _agentic_events(
     budget: AgenticBudget | None = None,
     extra_context: str = "",
     agentic_ran: list[bool] | None = None,
+    judge_budget: JudgeCallBudget | None = None,
 ) -> Iterator[ChatEvent]:
     settings = http_request.app.state.settings
     bundle = get_agentic_model_bundle(http_request)
@@ -909,11 +953,13 @@ def _agentic_events(
             http_request, enable_memory=enable_memory, enable_web=enable_web
         )
         tools = [t for n in registry.names() if (t := registry.get(n)) is not None]
-        # One shared Tier-B judge budget per chat turn across every query_documents call (#1138).
-        turn_judge_budget = JudgeCallBudget(int(settings.chat_aggregate_judge_max_calls))
+        # One shared Tier-B judge budget per chat turn across shortcuts and query_documents (#1138).
+        shared_judge_budget = judge_budget or JudgeCallBudget(
+            int(settings.chat_aggregate_judge_max_calls)
+        )
         for tool in tools:
             if isinstance(tool, QueryDocumentsTool):
-                tool.judge_budget = turn_judge_budget
+                tool.judge_budget = shared_judge_budget
         memories = list(recall_fn(question)) if recall_fn is not None else []
         yield from run_agentic_pai_stream(
             tenant_id,
@@ -1148,14 +1194,24 @@ def chat(
         bypass_structured = (
             level == "agentic" and (force_agentic or "agent_mode" in request.model_fields_set)
         ) or (has_prior_assistant and is_rejection_feedback(question))
+        settings = http_request.app.state.settings
+        turn_judge_budget = JudgeCallBudget(
+            int(getattr(settings, "chat_aggregate_judge_max_calls", 12))
+        )
         structured = (
             None
             if bypass_structured
-            else _try_structured(question, http_request, tenant_id, history, answer_language)
+            else _try_structured(
+                question,
+                http_request,
+                tenant_id,
+                history,
+                answer_language,
+                judge_budget=turn_judge_budget,
+            )
         )
         structured_steps: list[TraceStep] | None = None
         agentic_ran: list[bool] = []
-        settings = http_request.app.state.settings
         agentic_budget = _manual_agentic_budget(settings) if manual_heavy else None
         exclude_ids: list[str] = []
         feedback_notes: list[str] = []
@@ -1208,6 +1264,7 @@ def chat(
                         exclude_document_ids=exclude_ids,
                         feedback_notes=feedback_notes,
                         agentic_ran=agentic_ran,
+                        judge_budget=turn_judge_budget,
                     )
                 )
             )
@@ -1447,12 +1504,22 @@ def chat_stream(
             http_request, tenant_id, memory_principal(tenant), read_mem, captured_memories
         )
         answer_language = _auto_answer_language(request, question)
+        settings = http_request.app.state.settings
+        turn_judge_budget = JudgeCallBudget(
+            int(getattr(settings, "chat_aggregate_judge_max_calls", 12))
+        )
         structured = (
             None
             if bypass_structured
-            else _try_structured(question, http_request, tenant_id, history, answer_language)
+            else _try_structured(
+                question,
+                http_request,
+                tenant_id,
+                history,
+                answer_language,
+                judge_budget=turn_judge_budget,
+            )
         )
-        settings = http_request.app.state.settings
         agentic_budget = _manual_agentic_budget(settings) if manual_heavy else None
         meta_agent_mode = (
             "structured" if structured is not None else (level if level != "auto" else None)
@@ -1503,6 +1570,7 @@ def chat_stream(
                             exclude_document_ids=exclude_doc_ids,
                             feedback_notes=feedback_notes,
                             agentic_ran=agentic_ran,
+                            judge_budget=turn_judge_budget,
                         ):
                             if event.type == "done":
                                 grounded = event.grounded

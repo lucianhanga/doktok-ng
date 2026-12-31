@@ -150,11 +150,18 @@ def test_passes_scope_gate_narrowing_rules() -> None:
     assert not passes_scope_gate(
         ScopedAggregatePlan(date_from=date(2025, 1, 1), date_to=date(2026, 6, 1))
     )[0]
-    assert passes_scope_gate(ScopedAggregatePlan(merchant="Block House"))[0]
-    assert passes_scope_gate(ScopedAggregatePlan(topic_terms=["chairs", "Stühle"]))[0]
+    assert passes_scope_gate(ScopedAggregatePlan(merchant="Block House", direction="debit"))[0]
     assert passes_scope_gate(
-        ScopedAggregatePlan(date_from=date(2026, 12, 1), date_to=date(2026, 12, 31))
+        ScopedAggregatePlan(topic_terms=["chairs", "Stühle"], direction="debit")
     )[0]
+    assert passes_scope_gate(
+        ScopedAggregatePlan(
+            date_from=date(2026, 12, 1), date_to=date(2026, 12, 31), direction="credit"
+        )
+    )[0]
+    # Missing direction fails closed even with merchant/topic narrowing.
+    assert not passes_scope_gate(ScopedAggregatePlan(merchant="Block House"))[0]
+    assert not passes_scope_gate(ScopedAggregatePlan(topic_terms=["chairs"]))[0]
     assert not passes_scope_gate(ScopedAggregatePlan(is_money_aggregate=False, merchant="X"))[0]
 
 
@@ -279,11 +286,16 @@ def test_find_and_verify_candidate_docs_truncation_and_judge_filter() -> None:
     _, truncated_many = find_and_verify_candidate_docs(plan, run_many, chat, "t1", cap=3)
     assert truncated_many is True
 
-    # Judge failure keeps SQL-matched batch IDs.
+    # Judge failure fails CLOSED: no unverified batch IDs retained, truncated=True.
     ids_fail, tr_fail = find_and_verify_candidate_docs(
         plan, run_sql, FakeChatModel(RuntimeError("boom")), "t1", cap=10
     )
-    assert ids_fail == ["d1", "d2", "d3", "d4"] and tr_fail is False
+    assert ids_fail == [] and tr_fail is True
+    # Malformed judge JSON also fails closed.
+    ids_bad, tr_bad = find_and_verify_candidate_docs(
+        plan, run_sql, FakeChatModel('{"nope": 1}'), "t1", cap=10
+    )
+    assert ids_bad == [] and tr_bad is True
 
 
 # --- run_scoped_aggregation ---------------------------------------------------------------------
@@ -471,3 +483,193 @@ def test_inmemory_aggregate_new_filters_and_materialization() -> None:
 
 def test_default_row_budget_is_300() -> None:
     assert DEFAULT_ROW_BUDGET == 300
+
+
+@pytest.mark.parametrize(
+    "question,expected_dir",
+    [
+        ("how much did I spend on office chairs?", "debit"),
+        ("how much did I pay for electricity in March?", "debit"),
+        ("wie viel habe ich für Büroausstattung ausgegeben?", "debit"),
+        ("wie hoch sind die kosten für Miete?", "debit"),
+        ("cât am cheltuit pe facturi de curent?", "debit"),
+        ("cât am plătit pentru internet luna aceasta?", "debit"),
+        ("how much income did I receive in December?", "credit"),
+        ("total revenue received from consulting invoices", "credit"),
+        ("wie viel einnahmen erhalten in Januar?", "credit"),
+        ("ce venit am primit în decembrie?", "credit"),
+    ],
+)
+def test_normalize_money_direction_phrases(question: str, expected_dir: str) -> None:
+    from doktok_core.aggregation.scoped_plan import normalize_money_direction
+
+    plan = ScopedAggregatePlan(merchant="Acme", direction=None)
+    normalized = normalize_money_direction(plan, question)
+    assert normalized.direction == expected_dir
+    assert passes_scope_gate(normalized)[0] is True
+    # Explicit planner direction is never overwritten.
+    explicit = ScopedAggregatePlan(merchant="Acme", direction="credit")
+    assert normalize_money_direction(explicit, question).direction == "credit"
+
+
+def test_plan_scoped_aggregate_normalizes_null_direction_and_gate_rejects_neutral() -> None:
+    payload = {
+        "is_money_aggregate": True,
+        "measure": "sum",
+        "direction": None,
+        "merchant": "Rewe",
+        "currency": "EUR",
+    }
+    plan = plan_scoped_aggregate(
+        "how much did I spend at Rewe last month?",
+        FakeChatModel(json.dumps(payload)),
+        today=date(2026, 12, 30),
+    )
+    assert plan is not None and plan.direction == "debit" and passes_scope_gate(plan)[0]
+
+    neutral = plan_scoped_aggregate(
+        "what is the total amount for Rewe?",
+        FakeChatModel(json.dumps(payload)),
+        today=date(2026, 12, 30),
+    )
+    assert neutral is not None and neutral.direction is None
+    ok, reason = passes_scope_gate(neutral)
+    assert ok is False and reason and "direction" in reason
+
+
+class _BatchKeepModel:
+    def __init__(self, keep_fraction: float = 1.0, error: Exception | None = None) -> None:
+        self.keep_fraction = keep_fraction
+        self.error = error
+        self.calls = 0
+
+    def complete(self, prompt: str) -> str:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        import re as _re
+
+        ids = _re.findall(r'"document_id":\s*"([^"]+)"', prompt)
+        keep_n = int(len(ids) * self.keep_fraction)
+        return json.dumps({"keep": ids[:keep_n]})
+
+
+def test_screen_all_180_candidates_budget_and_stats_and_trace_basis() -> None:
+    from doktok_core.aggregation.query_executor import JudgeCallBudget
+    from doktok_core.aggregation.scoped_plan import (
+        CandidateScreenResult,
+        screen_and_verify_candidate_docs,
+    )
+
+    plan = ScopedAggregatePlan(topic_terms=["chairs"], direction="debit", match_scope="document")
+
+    def run_sql(sql: str, params: Any) -> list[dict[str, Any]]:
+        if "ROW_NUMBER() OVER" in sql:
+            return []
+        return [
+            {"document_id": f"d{i:03d}", "title": f"Chair doc {i}", "summary": "chair"}
+            for i in range(180)
+        ]
+
+    # 180 candidates = 9 batches -> fits budget 12 and all are screened.
+    model = _BatchKeepModel(keep_fraction=0.5)
+    budget = JudgeCallBudget(12)
+    res = screen_and_verify_candidate_docs(plan, run_sql, model, "t1", judge_budget=budget)
+    assert model.calls == 9 and res.truncated is False
+    assert res.candidate_total == 180 and res.screened_total == 180
+    assert len(res.verified_ids) == 90 and budget.used == 9
+
+    # run_scoped_aggregation trace and Scope basis report exact verified vs screened totals.
+    docs = InMemoryDocumentRepository()
+    for did in res.verified_ids[:2]:
+        docs.add(_doc(did, title=f"Doc {did}"))
+    repo = InMemoryRecordRepository(document_repo=docs)
+    # Use proper tenant "t1" seeding:
+    repo.replace_for_document(
+        "t1", res.verified_ids[0], [_rec("r1", res.verified_ids[0], 1000, day=5, desc="chair")]
+    )
+    ans = run_scoped_aggregation(
+        plan.model_copy(update={"match_scope": "document"}),
+        res.verified_ids,
+        repo,
+        "t1",
+        None,
+        screen_result=CandidateScreenResult(res.verified_ids, False, 180, 180),
+    )
+    assert ans is not None
+    assert "90 verified candidate document(s) out of 180 screened candidate(s)" in ans.answer
+    steps = getattr(ans, "steps", [])
+    cand_steps = [s for s in steps if s.label == "Candidate documents"]
+    assert cand_steps and "90" in cand_steps[0].detail and "180" in cand_steps[0].detail
+
+    # Merchant-only plan basis never claims verified candidates.
+    m_plan = ScopedAggregatePlan(
+        direction="debit",
+        topic_terms=[],
+        date_from=date(2026, 12, 1),
+        date_to=date(2026, 12, 31),
+    )
+    m_ans = run_scoped_aggregation(m_plan, None, repo, "t1", None)
+    assert m_ans is not None and "verified candidate" not in m_ans.answer
+    assert "without topical candidate verification" in m_ans.answer
+    m_detail = [s.detail for s in getattr(m_ans, "steps", []) if s.label == "Candidate documents"][
+        0
+    ]
+    assert "verified candidate" not in m_detail and "direction debit" in m_detail
+
+
+def test_screen_180_with_budget_3_and_241_candidates_fail_closed() -> None:
+    from doktok_core.aggregation.query_executor import JudgeCallBudget
+    from doktok_core.aggregation.scoped_plan import screen_and_verify_candidate_docs
+
+    plan = ScopedAggregatePlan(topic_terms=["chairs"], direction="debit")
+
+    def run_180(sql: str, params: Any) -> list[dict[str, Any]]:
+        if "ROW_NUMBER() OVER" in sql:
+            return []
+        return [{"document_id": f"d{i:03d}", "title": "c", "summary": "c"} for i in range(180)]
+
+    m3 = _BatchKeepModel(1.0)
+    r3 = screen_and_verify_candidate_docs(plan, run_180, m3, "t1", judge_budget=JudgeCallBudget(3))
+    assert r3.truncated is True and m3.calls == 3 and r3.verified_ids == []
+
+    # 241 candidates at default budget 12 exhaust budget on batch 13 -> fail closed.
+    def run_241(sql: str, params: Any) -> list[dict[str, Any]]:
+        if "ROW_NUMBER() OVER" in sql:
+            return []
+        return [{"document_id": f"d{i:03d}", "title": "c", "summary": "c"} for i in range(241)]
+
+    m241 = _BatchKeepModel(1.0)
+    r241 = screen_and_verify_candidate_docs(
+        plan, run_241, m241, "t1", judge_budget=JudgeCallBudget(12)
+    )
+    assert r241.truncated is True and m241.calls == 12 and r241.candidate_total == 241
+
+    # Above cap (cap=240, 241 rows) fails closed with zero judge calls.
+    mcap = _BatchKeepModel(1.0)
+    rcap = screen_and_verify_candidate_docs(plan, run_241, mcap, "t1", cap=240)
+    assert rcap.truncated is True and mcap.calls == 0
+
+
+def test_run_scoped_aggregation_statement_timeout_scope_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doktok_core.db_statement_timeout import current_statement_timeout_ms
+
+    docs = InMemoryDocumentRepository()
+    docs.add(_doc("d1"))
+    repo = InMemoryRecordRepository(document_repo=docs)
+    repo.replace_for_document("t1", "d1", [_rec("r1", "d1", 4250, desc="Chair")])
+    seen_ms: list[int | None] = []
+    orig_agg = repo.aggregate
+
+    def spy_agg(tid: str, intent: Any) -> Any:
+        seen_ms.append(current_statement_timeout_ms())
+        return orig_agg(tid, intent)
+
+    monkeypatch.setattr(repo, "aggregate", spy_agg)
+    plan = ScopedAggregatePlan(topic_terms=["chair"], direction="debit")
+    ans = run_scoped_aggregation(
+        plan, ["d1"], repo, "t1", FakeDocRepo({"d1": _doc("d1")}), statement_timeout_ms=4321
+    )
+    assert ans is not None and seen_ms == [4321]

@@ -149,6 +149,54 @@ def passes_aggregate_gate(question: str) -> bool:
     return bool(_EXTREMUM_TRIGGER_RE.search(q) and _EXTREMUM_DOC_NOUN_RE.search(q))
 
 
+_TEMPORAL_FOLLOWUP_RE = re.compile(
+    r"^(what about )?(last year|this year|previous month|last month|in \d{4}"
+    r"|for [a-zăâîșțäöüé]+)\??$",
+    re.IGNORECASE,
+)
+_FOLLOWUP_PREFIXES = (
+    "and ",
+    "and for ",
+    "und ",
+    "und für ",
+    "si ",
+    "si pentru ",
+    "pentru ",
+)
+
+
+def passes_aggregate_gate_with_history(question: str, history: Sequence[ChatTurn]) -> bool:
+    """Aggregate gate that also resolves short ellipsis follow-ups against prior aggregate turns.
+
+    Pure/zero model calls. False-positive guards (`is_non_aggregate_question` and money-intent
+    phrasing) ALWAYS reject before checking follow-up context.
+    """
+    if passes_aggregate_gate(question):
+        return True
+    q_raw = (question or "").strip()
+    if not q_raw or is_non_aggregate_question(q_raw):
+        return False
+    from doktok_core.aggregation.scoped_plan import looks_like_money_aggregation
+
+    if looks_like_money_aggregation(q_raw):
+        return False
+    q_norm = q_raw.lower()
+    if len(q_norm) > 60 or len(q_norm.split()) > 10:
+        return False
+    looks_followup = q_norm.startswith(_FOLLOWUP_PREFIXES) or bool(
+        _TEMPORAL_FOLLOWUP_RE.fullmatch(q_norm)
+    )
+    if not looks_followup:
+        return False
+    non_system = [t for t in history if t.role != "system"][-6:]
+    for turn in reversed(non_system):
+        if turn.role != "user":
+            continue
+        if passes_aggregate_gate(turn.content) and not is_non_aggregate_question(turn.content):
+            return True
+    return False
+
+
 def _clean_str_list(value: object, cap: int = 10) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -352,8 +400,33 @@ _GENERIC_DOC_TYPES = frozenset(
         "acte",
         "doc",
         "docs",
+        "pdf document",
+        "pdf documents",
+        "generic document",
+        "generic file",
     }
 )
+
+
+def has_valid_count_scope(plan: AggregatePlan) -> bool:
+    """True iff a count plan carries specific kind/type terms, entity, tag, category or date bound.
+
+    Generic wording alone (``document``, ``files``, ``pdf``, plurals/translations) does NOT satisfy
+    count scope. Pure predicate, zero model or SQL calls.
+    """
+    dt = (plan.doc_type or "").strip().lower()
+    if dt and dt not in _GENERIC_DOC_TYPES:
+        return True
+    for term in plan.type_terms:
+        t = (term or "").strip().lower()
+        if t and t not in _GENERIC_DOC_TYPES:
+            return True
+    if plan.entity and plan.entity.strip():
+        return True
+    if any(t.strip() for t in plan.tags) or (plan.category and plan.category.strip()):
+        return True
+    return plan.date_from is not None or plan.date_to is not None
+
 
 _COUNTRY_CONTEXT: list[tuple[re.Pattern[str], str, list[str]]] = [
     (
@@ -375,29 +448,34 @@ _COUNTRY_CONTEXT: list[tuple[re.Pattern[str], str, list[str]]] = [
 
 
 def _enrich_extremum_plan(plan: AggregatePlan, question: str) -> AggregatePlan:
-    """Extremum over a specific kind (e.g. passport) always gets a Tier B criterion.
+    """Deterministic extremum first: never synthesize ``semantic_criteria`` when empty.
 
-    Keyword/title SQL alone cannot distinguish the actual document from arrival cards or travel
-    documents mentioning a passport, nor reliably separate two nationalities with similar titles.
+    Country/arrival-card ``exclude_terms`` (capped at 12) still merge so Tier A SQL excludes
+    non-target docs. Criteria composition only runs when planner already supplied criteria.
     """
-    dt = (plan.doc_type or "").strip()
-    if plan.operation != "extremum" or not dt or dt.lower() in _GENERIC_DOC_TYPES:
+    if plan.operation != "extremum":
         return plan
+    dt = (plan.doc_type or "").strip()
     country: str | None = None
     extra_excludes: list[str] = []
     for rx, canonical, excludes in _COUNTRY_CONTEXT:
         if rx.search(question):
             country = canonical
-            extra_excludes = excludes
+            extra_excludes = list(excludes)
             break
-    label = f"{country} {dt}" if country else dt
-    criteria = (
-        f"{label} (document itself, not travel consent/arrival card/other doc mentioning {dt})"
-    )
-    if plan.semantic_criteria and plan.semantic_criteria.lower() not in criteria.lower():
-        criteria = f"{criteria}; {plan.semantic_criteria}"
-    extra_excludes.extend(["arrival card"])
+    extra_excludes.append("arrival card")
     excludes = list(dict.fromkeys([*plan.exclude_terms, *extra_excludes]))[:12]
+    criteria = plan.semantic_criteria
+    if plan.semantic_criteria and dt and dt.lower() not in _GENERIC_DOC_TYPES:
+        label = f"{country} {dt}" if country else dt
+        base = (
+            f"{label} (document itself, not travel consent/arrival card/other doc mentioning {dt})"
+        )
+        criteria = (
+            f"{base}; {plan.semantic_criteria}"
+            if plan.semantic_criteria.lower() not in base.lower()
+            else base
+        )
     return plan.model_copy(update={"semantic_criteria": criteria, "exclude_terms": excludes})
 
 
@@ -408,8 +486,8 @@ def plan_document_aggregate(
     history: Sequence[ChatTurn] = (),
     answer_language: str = "en",
 ) -> AggregatePlan | None:
-    """Run cheap gate then LLM slot-fill + validation; None means fall through."""
-    if not passes_aggregate_gate(question):
+    """Run cheap gate (incl. ellipsis follow-ups) then LLM slot-fill + validation."""
+    if not passes_aggregate_gate_with_history(question, history):
         return None
     prompt = build_aggregate_prompt(question, history, answer_language=answer_language)
     try:

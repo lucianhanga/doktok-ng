@@ -149,7 +149,7 @@ def test_router_tier_b_semantic_shortcut_nonstream_verified_scope(
     model = _Model()
     monkeypatch.setattr(chat_mod, "get_quick_model", lambda r: model)
     monkeypatch.setattr(chat_mod, "get_aggregate_query_runner", lambda r: _sql_runner)
-    monkeypatch.setattr(chat_mod, "_try_aggregation", lambda q, r, t: None)
+    monkeypatch.setattr(chat_mod, "_try_aggregation", lambda q, r, t, **k: None)
     monkeypatch.setattr(
         chat_mod, "_level_events", lambda *a, **k: pytest.fail("level pipeline ran")
     )

@@ -202,12 +202,23 @@ def test_extremum_passport_planner_populates_semantic_criteria_and_country_exclu
         )
     )
     plan = plan_document_aggregate("find me the last romanian passport of viviana cotirlea", model)
-    assert plan is not None and plan.semantic_criteria is not None
-    assert "Romanian passport" in plan.semantic_criteria
-    assert "not" in plan.semantic_criteria and "arrival card" in plan.semantic_criteria
+    # Deterministic-first: planner left semantic_criteria None -> never synthesize it.
+    assert plan is not None and plan.semantic_criteria is None
+    assert any("arrival card" in e.lower() for e in plan.exclude_terms)
     assert any(
         "german passport" in e.lower() or "deutscher" in e.lower() for e in plan.exclude_terms
     )
+    # Planner-supplied non-empty criteria still enriches label and merges country context.
+    model2 = _RecordingModel(
+        '{"is_aggregate": true, "operation": "extremum", "doc_type": "passport", '
+        '"type_terms": ["passport"], "semantic_criteria": "valid biometric passport"}'
+    )
+    plan2 = plan_document_aggregate(
+        "find me the last romanian passport of viviana cotirlea", model2
+    )
+    assert plan2 is not None and plan2.semantic_criteria is not None
+    assert "Romanian passport" in plan2.semantic_criteria
+    assert "valid biometric passport" in plan2.semantic_criteria
 
 
 def test_extremum_generic_document_does_not_force_semantic_criteria() -> None:
@@ -236,3 +247,106 @@ def test_aggregate_prompt_guides_topic_criteria_and_combined_honorifics() -> Non
     assert 'operation="extremum"' in prompt or 'operation="extremum"' in prompt
     assert "assumptions" in prompt
     assert "Herr Dr Keilmann" in prompt
+
+
+def test_has_valid_count_scope_specific_vs_generic() -> None:
+    from doktok_core.aggregation.query_plan import has_valid_count_scope
+
+    for dt in ("document", "documents", "file", "files", "pdf", "PDF", " Dokument "):
+        assert not has_valid_count_scope(
+            AggregatePlan(is_aggregate=True, operation="count", doc_type=dt)
+        )
+    for terms in (["files", "pdf"], ["document"], ["documents"]):
+        assert not has_valid_count_scope(
+            AggregatePlan(is_aggregate=True, operation="count", type_terms=list(terms))
+        )
+    assert not has_valid_count_scope(AggregatePlan(is_aggregate=True, operation="count"))
+
+    assert has_valid_count_scope(
+        AggregatePlan(is_aggregate=True, operation="count", doc_type="invoice")
+    )
+    assert has_valid_count_scope(
+        AggregatePlan(is_aggregate=True, operation="count", type_terms=["files", "Rechnung"])
+    )
+    assert has_valid_count_scope(
+        AggregatePlan(is_aggregate=True, operation="count", entity="Daniel")
+    )
+    assert has_valid_count_scope(
+        AggregatePlan(is_aggregate=True, operation="count", tags=["finanzen"])
+    )
+    assert has_valid_count_scope(
+        AggregatePlan(is_aggregate=True, operation="count", category="Rechnungen")
+    )
+    assert has_valid_count_scope(
+        AggregatePlan(is_aggregate=True, operation="count", date_from="2025-01-01")
+    )
+    assert has_valid_count_scope(
+        AggregatePlan(is_aggregate=True, operation="count", date_to="2025-12-31")
+    )
+
+
+def test_passes_aggregate_gate_with_history_followups_and_false_positives() -> None:
+    from doktok_core.aggregation.query_plan import passes_aggregate_gate_with_history
+
+    hist = [
+        ChatTurn(role="user", content="How many invoices did I receive in 2024?"),
+        ChatTurn(role="assistant", content="Found exactly 12 matching documents."),
+    ]
+    assert passes_aggregate_gate_with_history("and last year?", hist)
+    assert passes_aggregate_gate_with_history("and for Daniel?", hist)
+    assert passes_aggregate_gate_with_history("What about last month?", hist)
+    # No prior aggregate user turn -> follow-up rejected.
+    assert not passes_aggregate_gate_with_history(
+        "and last year?", [ChatTurn(role="user", content="Hello there")]
+    )
+    # Main-spec false-positive patterns always rejected even right after aggregate turn.
+    for bad in (
+        "how much did I spend",
+        "how many pages does this invoice have",
+        "when is the last installment due",
+    ):
+        assert not passes_aggregate_gate_with_history(bad, hist)
+
+
+class _HistorySpyModel:
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.prompts: list[str] = []
+
+    def complete(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return self.reply
+
+
+def test_plan_document_aggregate_ellipsis_uses_history_and_negative_zero_calls() -> None:
+    from doktok_core.aggregation.query_plan import plan_document_aggregate
+
+    hist = [
+        ChatTurn(role="user", content="How many invoices in 2024?"),
+        ChatTurn(role="assistant", content="Found exactly 12."),
+    ]
+    model = _HistorySpyModel(
+        json.dumps(
+            {
+                "is_aggregate": True,
+                "operation": "count",
+                "doc_type": "invoice",
+                "type_terms": ["invoice"],
+                "date_from": "2025-01-01",
+                "date_to": "2025-12-31",
+            }
+        )
+    )
+    plan = plan_document_aggregate("and last year?", model, history=hist)
+    assert plan is not None and plan.doc_type == "invoice"
+    assert plan.date_from == "2025-01-01" and plan.date_to == "2025-12-31"
+    assert len(model.prompts) == 1 and "How many invoices in 2024?" in model.prompts[0]
+
+    for bad in (
+        "how much did I spend",
+        "how many pages does this invoice have",
+        "when is the last installment due",
+    ):
+        m = _HistorySpyModel('{"is_aggregate": true}')
+        assert plan_document_aggregate(bad, m, history=hist) is None
+        assert m.prompts == []

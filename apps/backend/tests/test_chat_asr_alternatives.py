@@ -69,7 +69,7 @@ def test_router_passes_clean_alternatives_and_provider(
     expected_kwarg_target: str,
     path: str,
 ) -> None:
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
     captured: list[tuple[str, Any, Any]] = []
 
     def fake_quick(*a: Any, **kw: Any) -> Iterator[ChatEvent]:
@@ -137,7 +137,7 @@ def test_router_passes_clean_alternatives_and_provider(
 
 
 def test_router_typed_request_omits_alternatives(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
     captured: list[Any] = []
 
     def fake_quick(*a: Any, **kw: Any) -> Iterator[ChatEvent]:

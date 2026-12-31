@@ -31,7 +31,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_quick_and_deep_receive_answer_language(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
     seen: list[tuple[str, Any]] = []
 
     def fake_quick(*a: Any, **kw: Any) -> Iterator[ChatEvent]:

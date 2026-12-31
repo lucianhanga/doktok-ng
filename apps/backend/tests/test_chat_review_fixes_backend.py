@@ -67,7 +67,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(chat_mod, "get_retriever", lambda r: object())
     monkeypatch.setattr(chat_mod, "get_configured_graph_retriever", lambda r: object())
     monkeypatch.setattr(chat_mod, "get_configured_reranker", lambda r: object())
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
     reg = build_registry()
     reg.register(ChatModelProvider, type("C", (), {"complete": lambda s, p: "ok"})())
     reg.register(ChatThreadRepository, InMemoryChatThreadRepository())  # type: ignore[type-abstract]

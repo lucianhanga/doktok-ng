@@ -15,9 +15,8 @@ import contextvars
 import json
 import re
 import threading
-from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any
 
@@ -156,6 +155,10 @@ class AggregateResult:
     rolled_back_steps: list[str] = field(default_factory=list)
     unverified_failed_batches: int = 0
     snapshots: list[list[str]] = field(default_factory=list)
+    group_refs: list[int | None] = field(default_factory=list)
+
+
+MAX_GROUP_ITEMS = 50
 
 
 def encode_cursor(key: str | None, last_id: str) -> str:
@@ -655,40 +658,110 @@ def _fetch_page(
     return [_row_from_dict(r) for r in rows]
 
 
+@dataclass
+class _GroupComputation:
+    groups: list[tuple[str, int]]
+    null_count: int
+    rep_doc_ids: list[str | None]
+
+
 def _compute_groups(
     plan: AggregatePlan,
     w: _Where,
     total_count: int,
     query_runner: QueryRunner,
     group_row_cap: int = 2000,
-) -> tuple[list[tuple[str, int]], int]:
+) -> _GroupComputation:
+    """Compute group counts in SQL over ALL matches; return aligned representative doc ids.
+
+    ``group_row_cap`` is accepted for signature compatibility and ignored for counting.
+    """
+    del group_row_cap
     gb = plan.group_by or "person"
     if gb in ("month", "year"):
         time_col = "d.document_date" if plan.time_field == "document_date" else "d.created_at"
         fmt = "YYYY-MM" if gb == "month" else "YYYY"
         rows = query_runner(
             f"SELECT to_char(date_trunc('{gb}', {time_col}), '{fmt}') AS grp, "
-            f"COUNT(DISTINCT d.id) AS n FROM documents d WHERE {w.sql} "
+            f"COUNT(DISTINCT d.id) AS n, "
+            f"(array_agg(d.id ORDER BY d.id))[1] AS rep_doc_id "
+            f"FROM documents d WHERE {w.sql} "
             f"AND {time_col} IS NOT NULL GROUP BY grp ORDER BY grp ASC",
             w.params,
         )
-        groups = [(str(r["grp"]), int(r["n"])) for r in rows if r.get("grp")]
+        groups: list[tuple[str, int]] = []
+        rep_ids: list[str | None] = []
+        for r in rows:
+            if r.get("grp"):
+                groups.append((str(r["grp"]), int(r["n"])))
+                rep_ids.append(str(r["rep_doc_id"]) if r.get("rep_doc_id") is not None else None)
         null_row = query_runner(
             f"SELECT COUNT(DISTINCT d.id) AS n FROM documents d WHERE {w.sql} "
             f"AND {time_col} IS NULL",
             w.params,
         )
         null_n = int(null_row[0]["n"]) if null_row else 0
-        return groups, null_n
+        return _GroupComputation(groups, null_n, rep_ids)
 
-    items = _fetch_page(plan, w, query_runner, limit=max(1, min(int(group_row_cap), 10000)))
-    counter: Counter[str] = Counter()
-    for it in items:
-        names = it.person_names if gb == "person" else it.category_names
-        for name in {n.strip() for n in names if n and n.strip()}:
-            counter[name] += 1
-    groups = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0].casefold()))
-    return groups, 0
+    if gb == "category":
+        rows = query_runner(
+            "SELECT gc.name AS grp, COUNT(DISTINCT d.id) AS n, "
+            "(array_agg(d.id ORDER BY d.id))[1] AS rep_doc_id "
+            "FROM documents d "
+            "JOIN document_category_links gl ON gl.tenant_id = d.tenant_id "
+            "AND gl.document_id = d.id "
+            "JOIN categories gc ON gc.id = gl.category_id AND gc.tenant_id = gl.tenant_id "
+            f"WHERE {w.sql} GROUP BY gc.name ORDER BY n DESC, gc.name ASC",
+            w.params,
+        )
+    else:
+        rows = query_runner(
+            "SELECT ge.normalized_value AS grp, COUNT(DISTINCT d.id) AS n, "
+            "(array_agg(d.id ORDER BY d.id))[1] AS rep_doc_id "
+            "FROM documents d "
+            "JOIN document_entities ge ON ge.tenant_id = d.tenant_id "
+            "AND ge.document_id = d.id AND ge.entity_type = 'PERSON' "
+            f"WHERE {w.sql} AND ge.normalized_value <> '' "
+            "GROUP BY ge.normalized_value ORDER BY n DESC, ge.normalized_value ASC",
+            w.params,
+        )
+    groups = []
+    rep_ids = []
+    for r in rows:
+        if r.get("grp"):
+            groups.append((str(r["grp"]), int(r["n"])))
+            rep_ids.append(str(r["rep_doc_id"]) if r.get("rep_doc_id") is not None else None)
+    return _GroupComputation(groups, 0, rep_ids)
+
+
+def _hydrate_group_representatives(
+    plan: AggregatePlan,
+    w: _Where,
+    comp: _GroupComputation,
+    query_runner: QueryRunner,
+) -> tuple[list[AggregateDocItem], list[int | None]]:
+    """Fetch representative docs in one batched query; align group_refs with result.items."""
+    non_null_ids = list(dict.fromkeys(r for r in comp.rep_doc_ids if r))[:MAX_GROUP_ITEMS]
+    by_doc: dict[str, AggregateDocItem] = {}
+    if non_null_ids:
+        w_rep = replace(
+            w,
+            sql=f"({w.sql}) AND d.id = ANY(%s::text[])",
+            params=[*w.params, non_null_ids],
+        )
+        fetched = _fetch_page(plan, w_rep, query_runner, len(non_null_ids))
+        by_doc = {it.document_id: it for it in fetched}
+    items: list[AggregateDocItem] = []
+    group_refs: list[int | None] = []
+    for i in range(len(comp.groups)):
+        rid = comp.rep_doc_ids[i] if i < len(comp.rep_doc_ids) else None
+        it = by_doc.get(rid) if rid else None
+        if it is not None and len(items) < MAX_GROUP_ITEMS:
+            items.append(it)
+            group_refs.append(len(items))
+        else:
+            group_refs.append(None)
+    return items, group_refs
 
 
 def execute_aggregate(
@@ -704,7 +777,11 @@ def execute_aggregate(
     statement_timeout_ms: int | None = 15000,
     group_row_cap: int = 2000,
 ) -> AggregateResult:
-    """Execute an ``AggregatePlan`` under a statement timeout and optional shared judge budget."""
+    """Execute an ``AggregatePlan`` under a statement timeout and optional shared judge budget.
+
+    ``group_row_cap`` is kept for call compatibility and ignored: group counts are computed by
+    SQL ``GROUP BY`` over all matching rows.
+    """
     with statement_timeout(query_runner, statement_timeout_ms):
         return _execute_aggregate_impl(
             plan,
@@ -772,15 +849,16 @@ def _execute_aggregate_impl(
         null_date_count = int(nd_row[0]["n"]) if nd_row else 0
 
     group_counts: list[tuple[str, int]] = []
+    group_refs: list[int | None] = []
     null_group_count = 0
     has_more = False
     next_cursor: str | None = None
 
     if plan.operation == "group_count":
-        group_counts, null_group_count = _compute_groups(
-            plan, w, total_count, query_runner, group_row_cap=group_row_cap
-        )
-        items: list[AggregateDocItem] = []
+        comp = _compute_groups(plan, w, total_count, query_runner, group_row_cap=group_row_cap)
+        group_counts = comp.groups
+        null_group_count = comp.null_count
+        items, group_refs = _hydrate_group_representatives(plan, w, comp, query_runner)
     else:
         fetch_n = min(plan.limit, 30) if plan.operation == "count" else plan.limit + 1
         page_items = _fetch_page(plan, w, query_runner, fetch_n)
@@ -805,6 +883,7 @@ def _execute_aggregate_impl(
         sample_doc_ids=[it.document_id for it in items],
         null_date_count=null_date_count,
         group_counts=group_counts,
+        group_refs=group_refs,
         null_group_count=null_group_count,
         assumptions=extra_assumptions,
         note_codes=note_codes,

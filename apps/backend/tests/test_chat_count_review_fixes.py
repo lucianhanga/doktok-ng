@@ -30,7 +30,7 @@ def _result(plan: AggregatePlan, total: int) -> AggregateResult:
 
 @pytest.fixture(autouse=True)
 def _stub_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(chat_mod, "passes_aggregate_gate", lambda q: True)
+    monkeypatch.setattr(chat_mod, "passes_aggregate_gate_with_history", lambda *a, **k: True)
     monkeypatch.setattr(
         chat_mod, "get_quick_model", lambda r: SimpleNamespace(complete=lambda *a, **k: "")
     )
@@ -38,14 +38,16 @@ def _stub_models(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(chat_mod, "_try_aggregation", lambda *a, **k: None)
 
 
-def test_count_shortcut_entity_zero_falls_back_to_rag(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_count_shortcut_entity_zero_returns_grounded_exact_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     plan = AggregatePlan(
         is_aggregate=True, operation="count", entity="M-Net", type_terms=["Rechnung"]
     )
     monkeypatch.setattr(chat_mod, "plan_document_aggregate", lambda *a, **k: plan)
     monkeypatch.setattr(chat_mod, "execute_aggregate", lambda p, *a, **k: _result(p, 0))
     ans = chat_mod._try_document_aggregate("How many M-Net invoices are there?", _req(), "t1")
-    assert ans is None
+    assert ans is not None and ans.grounded and "0" in ans.answer and ans.citations == []
 
 
 def test_count_shortcut_unfiltered_kind_zero_still_exact(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,7 +77,7 @@ def test_try_count_zero_entity_report_returns_none_to_rag(monkeypatch: pytest.Mo
     assert chat_mod._try_count("How many M-Net invoices are there?", _req(), "t1") is None
 
 
-def test_endpoint_entity_zero_aggregate_reaches_rag_pipeline(
+def test_endpoint_entity_zero_aggregate_returns_exact_zero_without_rag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import os
@@ -126,5 +128,6 @@ def test_endpoint_entity_zero_aggregate_reaches_rag_pipeline(
             headers={"Authorization": "Bearer tok-a"},
         )
     assert resp.status_code == 200, resp.text
-    assert resp.json()["answer"] == "RAG semantic answer"
-    assert called == ["level"]
+    assert resp.json()["grounded"] is True and "0" in resp.json()["answer"]
+    assert "Nonexistent Corp ZZZ" in resp.json()["answer"]
+    assert called == []

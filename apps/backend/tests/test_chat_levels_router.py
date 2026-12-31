@@ -146,7 +146,7 @@ def test_stream_dispatches_to_level_pipeline(
             "doktok_core.tools.base", fromlist=["ToolRegistry"]
         ).ToolRegistry(),
     )
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
 
     resp = client.post(
         "/api/v1/chat/stream",
@@ -208,7 +208,7 @@ def test_quick_folds_overflow_into_rolling_summary(
 
     monkeypatch.setattr("doktok_api.routers.chat.prepare_context", spy_prepare)
     monkeypatch.setattr(chat_mod, "run_quick_stream", lambda *a, **k: _fake_stream())
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
     h = AUTH
     tid = client.post("/api/v1/chat/threads", headers=h).json()["id"]
     for i in range(6):
@@ -275,7 +275,7 @@ def test_memory_recall_and_background_consolidation(
         yield from _grounded_cited_stream()
 
     monkeypatch.setattr(chat_mod, "run_quick_stream", fake_quick)
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
 
     # Memory write toggle off / Incognito: no auto-learning scheduled.
     r0 = client.post(
@@ -338,7 +338,7 @@ def test_persists_completed_steps_once_and_memory_after_stream(
 ) -> None:
     scheduled: list[str] = []
     monkeypatch.setattr(chat_mod, "run_deep_stream", lambda *a, **k: _grounded_cited_stream())
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
     monkeypatch.setattr(
         chat_mod,
         "schedule_turn_learning",
@@ -369,7 +369,7 @@ def test_structured_shortcut_skips_level_pipeline(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     structured = RagAnswer(answer="Exact count 7", citations=[], grounded=True)
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: structured)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: structured)
     monkeypatch.setattr(
         chat_mod, "run_quick_stream", lambda *a, **k: pytest.fail("quick pipeline ran")
     )

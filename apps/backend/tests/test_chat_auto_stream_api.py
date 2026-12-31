@@ -310,7 +310,7 @@ def test_stream_learning_eligibility_scenarios(monkeypatch: pytest.MonkeyPatch, 
 
     monkeypatch.setattr(chat_mod, "schedule_turn_learning", fake_sched)
     monkeypatch.setattr(chat_mod, "get_long_term_memory_service", lambda r: _SvcWithStore())
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
 
     cit = Citation(index=1, document_id="doc-1", chunk_id="ch-1", snippet="evidence", cited=True)
 
@@ -449,7 +449,7 @@ def test_stream_manual_retry_cleans_prior_auto_items_and_suppression(
         yield ChatEvent(type="done", grounded=True, answer_origin="document_rag")
 
     monkeypatch.setattr(chat_mod, "_level_events", fake_events)
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
 
     client = _client(monkeypatch)
     headers = {"Authorization": "Bearer tok-a"}

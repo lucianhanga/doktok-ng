@@ -404,7 +404,7 @@ def test_chat_recall_learn_and_tool_use_same_principal(
         )
         yield ChatEvent(type="done", grounded=True)
 
-    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: None)
     monkeypatch.setattr(chat_mod, "run_deep_stream", fake_deep)
     monkeypatch.setattr(chat_mod, "schedule_turn_learning", fake_schedule)
 

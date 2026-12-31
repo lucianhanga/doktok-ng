@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import date
 from statistics import median
 from typing import Any, Literal, Self
@@ -25,15 +26,25 @@ from doktok_contracts.schemas import (
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from doktok_core.aggregation.query_executor import JudgeCallBudget
 from doktok_core.aggregation.query_plan import _FALSE_POSITIVE_RE
 from doktok_core.chat.pipeline_common import parse_first_json
+from doktok_core.db_statement_timeout import statement_timeout_scope
 from doktok_core.search_fold import fold_search_text
 
 DEFAULT_ROW_BUDGET = 300
 ABSOLUTE_SUSPECT_MINOR = 1_000_000_000  # 10,000,000.00 currency units
 MAX_INLINE_CITATIONS = 50
-_LLM_SCREEN_MAX_DOCS = 100
 _LLM_BATCH_SIZE = 20
+
+_DIRECTION_DEBIT_RE = re.compile(
+    r"spend|spent|spending|pay|paid|payment|expense|ausgab|ausgeg|bezahl|kosten|cheltu|plata|plătit|platit",
+    re.IGNORECASE,
+)
+_DIRECTION_CREDIT_RE = re.compile(
+    r"income|received|revenue|einnahm|erhalt|eingegang|venit|primit",
+    re.IGNORECASE,
+)
 
 _MONEY_INTENT_RE = re.compile(
     r"(\bhow much\b|\btotal (?:spend|spending|amount|cost|costs|expenses|paid)\b"
@@ -257,13 +268,32 @@ def plan_scoped_aggregate(
         return None
     if not plan.is_money_aggregate:
         return None
+    return normalize_money_direction(plan, q)
+
+
+def normalize_money_direction(plan: ScopedAggregatePlan, question: str) -> ScopedAggregatePlan:
+    """Resolve explicit money flow direction when planner returned null; never mix flows.
+
+    Existing ``debit``/``credit`` preserved. Spend/pay/expense phrasing (EN/DE/RO) defaults to
+    ``debit``; income/received phrasing to ``credit``; unresolved neutral wording stays ``None``
+    (which ``passes_scope_gate`` rejects).
+    """
+    if plan.direction in ("debit", "credit"):
+        return plan
+    combined = f"{fold_search_text(question or '')} {(question or '').lower()}"
+    if _DIRECTION_DEBIT_RE.search(combined):
+        return plan.model_copy(update={"direction": "debit"})
+    if _DIRECTION_CREDIT_RE.search(combined):
+        return plan.model_copy(update={"direction": "credit"})
     return plan
 
 
 def passes_scope_gate(plan: ScopedAggregatePlan) -> tuple[bool, str | None]:
-    """Fail closed unless the plan has merchant, topic terms, or a bounded <=366-day date range."""
+    """Fail closed unless direction resolved and merchant/topic/bounded date scope present."""
     if not plan.is_money_aggregate:
         return False, "not a money aggregation plan"
+    if plan.direction not in ("debit", "credit"):
+        return False, "money direction unresolved"
     if plan.unmapped_terms:
         return False, "unmapped filter terms: " + ", ".join(plan.unmapped_terms)
     if plan.merchant and plan.merchant.strip():
@@ -362,17 +392,36 @@ def _build_record_snippets_sql(topic_terms: Sequence[str]) -> tuple[str, list[An
     return sql, params_tail
 
 
-def find_and_verify_candidate_docs(
+@dataclass
+class CandidateScreenResult:
+    """Full topical candidate screening outcome with exact candidate/verified totals."""
+
+    verified_ids: list[str]
+    truncated: bool
+    candidate_total: int
+    screened_total: int
+
+
+def screen_and_verify_candidate_docs(
     plan: ScopedAggregatePlan,
     run_sql: Callable[[str, Sequence[Any]], list[dict[str, Any]]],
     chat_model: Any,
     tenant_id: str,
     *,
     cap: int = 300,
-) -> tuple[list[str], bool]:
-    """Find active topical candidate docs -> ``(ids, truncated)`` (truncated -> fail closed)."""
+    judge_max_calls: int = 12,
+    judge_budget: JudgeCallBudget | None = None,
+    statement_timeout_ms: int = 15000,
+) -> CandidateScreenResult:
+    """Screen ALL candidate docs in batches of 20 within shared judge budget; fail closed.
+
+    Any budget exhaustion, cap overflow, judge exception or malformed judge JSON returns
+    ``truncated=True`` and never retains unverified batch IDs. ``truncated=False`` is returned
+    only after every candidate batch has been verified.
+    """
     sql, params = build_candidate_doc_sql(plan, cap, tenant_id)
-    rows = run_sql(sql, params)
+    with statement_timeout_scope(statement_timeout_ms):
+        rows = run_sql(sql, params)
     ordered_ids: list[str] = []
     by_id: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -380,15 +429,19 @@ def find_and_verify_candidate_docs(
         if doc_id not in by_id:
             ordered_ids.append(doc_id)
             by_id[doc_id] = r
-    if len(ordered_ids) > cap:
-        return ordered_ids[:cap], True
-    if not ordered_ids or chat_model is None or len(ordered_ids) > _LLM_SCREEN_MAX_DOCS:
-        return ordered_ids, False
+    candidate_total = len(ordered_ids)
+    if candidate_total > cap:
+        return CandidateScreenResult([], True, candidate_total, 0)
+    if not ordered_ids:
+        return CandidateScreenResult([], False, 0, 0)
+    if chat_model is None:
+        return CandidateScreenResult(list(ordered_ids), False, candidate_total, candidate_total)
 
     snippets_by_doc: dict[str, list[str]] = {}
     try:
         ssql, stail = _build_record_snippets_sql(plan.topic_terms)
-        srows = run_sql(ssql, [tenant_id, list(ordered_ids), *stail])
+        with statement_timeout_scope(statement_timeout_ms):
+            srows = run_sql(ssql, [tenant_id, list(ordered_ids), *stail])
         for sr in srows:
             doc_id = str(sr["document_id"])
             bucket = snippets_by_doc.setdefault(doc_id, [])
@@ -402,8 +455,11 @@ def find_and_verify_candidate_docs(
     except Exception:  # noqa: BLE001 - snippets are optional context for the judge
         snippets_by_doc = {}
 
+    budget = judge_budget or JudgeCallBudget(judge_max_calls)
     verified: list[str] = []
-    for start in range(0, len(ordered_ids), _LLM_BATCH_SIZE):
+    for start in range(0, candidate_total, _LLM_BATCH_SIZE):
+        if not budget.consume(1):
+            return CandidateScreenResult([], True, candidate_total, len(verified))
         batch_ids = ordered_ids[start : start + _LLM_BATCH_SIZE]
         items = [
             {
@@ -425,10 +481,35 @@ def find_and_verify_candidate_docs(
             if not isinstance(parsed, dict) or not isinstance(parsed.get("keep"), list):
                 raise ValueError("invalid judge payload")
             keep_set = {str(x) for x in parsed["keep"]}
-            verified.extend(did for did in batch_ids if did in keep_set)
-        except Exception:  # noqa: BLE001 - on judge failure keep SQL-matched IDs (row filter still applies)
-            verified.extend(batch_ids)
-    return verified, False
+        except Exception:  # noqa: BLE001 - judge failure fails CLOSED (never keep unverified IDs)
+            return CandidateScreenResult([], True, candidate_total, len(verified))
+        verified.extend(did for did in batch_ids if did in keep_set)
+    return CandidateScreenResult(verified, False, candidate_total, candidate_total)
+
+
+def find_and_verify_candidate_docs(
+    plan: ScopedAggregatePlan,
+    run_sql: Callable[[str, Sequence[Any]], list[dict[str, Any]]],
+    chat_model: Any,
+    tenant_id: str,
+    *,
+    cap: int = 300,
+    judge_max_calls: int = 12,
+    judge_budget: JudgeCallBudget | None = None,
+    statement_timeout_ms: int = 15000,
+) -> tuple[list[str], bool]:
+    """Backward-compatible 2-tuple wrapper over ``screen_and_verify_candidate_docs``."""
+    res = screen_and_verify_candidate_docs(
+        plan,
+        run_sql,
+        chat_model,
+        tenant_id,
+        cap=cap,
+        judge_max_calls=judge_max_calls,
+        judge_budget=judge_budget,
+        statement_timeout_ms=statement_timeout_ms,
+    )
+    return res.verified_ids, res.truncated
 
 
 def _fmt_amount(minor: int) -> str:
@@ -500,6 +581,10 @@ def run_scoped_aggregation(
     repo: Any,
     tenant_id: str,
     doc_repo: Any,
+    *,
+    statement_timeout_ms: int = 15000,
+    judge_budget: JudgeCallBudget | None = None,
+    screen_result: CandidateScreenResult | None = None,
 ) -> RagAnswer | None:
     """Execute guarded materialized aggregation -> grounded answer + citations (or None)."""
     setter = getattr(repo, "set_document_repository", None)
@@ -522,7 +607,8 @@ def run_scoped_aggregation(
         materialize_limit=DEFAULT_ROW_BUDGET,
         sample_limit=10,
     )
-    result = repo.aggregate(tenant_id, intent)
+    with statement_timeout_scope(statement_timeout_ms):
+        result = repo.aggregate(tenant_id, intent)
     if result.rows_truncated:
         return None
 
@@ -647,6 +733,20 @@ def run_scoped_aggregation(
         scope_parts.append(f"direction {plan.direction}")
     if plan.currency:
         scope_parts.append(f"currency {plan.currency}")
+    if candidate_doc_ids is not None:
+        verified_n = len(candidate_doc_ids)
+        total_scr = screen_result.candidate_total if screen_result is not None else verified_n
+        candidate_summary = (
+            f"{verified_n} verified candidate document(s) out of {total_scr} screened candidate(s)"
+        )
+        if plan.topic_terms:
+            scope_parts.append(candidate_summary)
+    else:
+        candidate_summary = (
+            f"merchant/date-narrowed query without topical candidate verification "
+            f"(direction {plan.direction})"
+        )
+        scope_parts.append("merchant/date-narrowed without topical candidate verification")
     scope_line = "Scope: " + ("; ".join(scope_parts) if scope_parts else "all matching records")
 
     breakdown_lines = ["Breakdown by document:"]
@@ -702,11 +802,7 @@ def run_scoped_aggregation(
     text = "\n\n".join(sections)
 
     scope_short = "; ".join(scope_parts)[:600] if scope_parts else "all matching records"
-    candidate_detail = (
-        f"{len(candidate_doc_ids)} verified candidate document(s) in scope"
-        if candidate_doc_ids is not None
-        else "merchant/date-narrowed query without topical document pre-filter"
-    )
+    candidate_detail = candidate_summary
     steps = [
         TraceStep(
             kind="plan",

@@ -238,3 +238,94 @@ def test_tier_b_list_and_count_keep_count_style_header() -> None:
         assert text.startswith(
             "Found 1 matching documents across all 4 candidate documents (all verified)."
         )
+
+
+def test_group_count_citation_refs_display_cap_and_localized_notes() -> None:
+    import re
+
+    from doktok_core.aggregation.format import MAX_GROUP_LINES, format_aggregate_answer
+    from doktok_core.aggregation.query_executor import AggregateDocItem
+
+    items = [
+        AggregateDocItem(
+            document_id="itemA", title="Doc A", original_filename="a.pdf", snippet="a"
+        ),
+        AggregateDocItem(
+            document_id="itemC", title="Doc C", original_filename="c.pdf", snippet="c"
+        ),
+        AggregateDocItem(
+            document_id="itemB", title="Doc B", original_filename="b.pdf", snippet="b"
+        ),
+    ]
+    plan = AggregatePlan(is_aggregate=True, operation="group_count", group_by="person")
+    res = AggregateResult(
+        plan=plan,
+        operation="group_count",
+        total_count=12,
+        returned_count=len(items),
+        items=items,
+        has_more=False,
+        next_cursor=None,
+        scope_label="scope",
+        group_counts=[("A", 5), ("B", 4), ("C", 3)],
+        group_refs=[1, 3, 2],
+    )
+    ans = format_aggregate_answer(plan, res, "en")
+    assert "Breakdown of 12 matching" in ans.answer  # full total in header
+    assert "- A: 5 [1]" in ans.answer and "- B: 4 [3]" in ans.answer and "- C: 3 [2]" in ans.answer
+    assert [c.index for c in ans.citations] == [1, 2, 3]
+    assert all(c.cited for c in ans.citations)
+    # Citations referenced by group refs belong to each group's representative item.
+    assert ans.citations[0].document_id == "itemA"
+    assert ans.citations[2].document_id == "itemB"
+    assert ans.citations[1].document_id == "itemC"
+    refs_in_text = {int(x) for x in re.findall(r"\[(\d+)\]", ans.answer)}
+    assert refs_in_text == {1, 2, 3} and refs_in_text <= {c.index for c in ans.citations}
+    assert "multi-person or multi-category" in ans.answer
+    assert "Gruppenzählung" in format_aggregate_answer(plan, res, "de").answer
+    assert "apartenență" in format_aggregate_answer(plan, res, "ro").answer
+
+    # >100 groups: only first 100 displayed, localized truncation note with real counts.
+    many_counts = [(f"G{i:03d}", 1) for i in range(125)]
+    many_items = [
+        AggregateDocItem(document_id=f"d{i}", title=f"T{i}", original_filename=f"{i}.pdf")
+        for i in range(100)
+    ]
+    many_refs: list[int | None] = [*list(range(1, 101)), *[None] * 25]
+    res_many = AggregateResult(
+        plan=plan,
+        operation="group_count",
+        total_count=125,
+        returned_count=100,
+        items=many_items,
+        has_more=False,
+        next_cursor=None,
+        scope_label="s",
+        group_counts=many_counts,
+        group_refs=many_refs,
+    )
+    en = format_aggregate_answer(plan, res_many, "en").answer
+    assert "- G000:" in en and "- G099:" in en and "- G100:" not in en
+    assert "showing 100 of 125 groups" in en
+    assert "zeige 100 von 125 Gruppen" in format_aggregate_answer(plan, res_many, "de").answer
+    assert "se afișează 100 din 125 grupuri" in format_aggregate_answer(plan, res_many, "ro").answer
+    assert len(res_many.group_counts) == 125  # full data retained on result
+    assert MAX_GROUP_LINES == 100
+
+
+def test_entity_zero_count_format_includes_entity_and_scope() -> None:
+    plan = AggregatePlan(is_aggregate=True, operation="count", doc_type="invoice", entity="M-Net")
+    res = AggregateResult(
+        plan=plan,
+        operation="count",
+        total_count=0,
+        returned_count=0,
+        items=[],
+        has_more=False,
+        next_cursor=None,
+        scope_label="invoice",
+    )
+    for lang in ("en", "de", "ro"):
+        ans = format_aggregate_answer(plan, res, lang)
+        assert ans.grounded is True and "0" in ans.answer and "M-Net" in ans.answer
+        assert ans.citations == []

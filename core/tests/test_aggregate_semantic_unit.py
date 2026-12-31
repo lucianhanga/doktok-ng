@@ -200,3 +200,45 @@ def test_tier_b_cursor_pagination_enumerates_all_verified_without_duplicates() -
         cursor = res.next_cursor
     assert len(seen) == 12 and len(set(seen)) == 12
     assert set(seen) == {r["document_id"] for r in rows}
+
+
+def test_tier_b_group_count_representative_items_and_group_refs_partial_budget() -> None:
+    from doktok_core.aggregation.format import format_aggregate_answer
+    from doktok_core.aggregation.query_executor import JudgeCallBudget
+
+    rows = []
+    for i in range(1, 46):
+        r = _doc_row(i)
+        r["person_names"] = ["Anna"] if i % 2 else ["Ben"]
+        rows.append(r)
+    runner = _runner_for(rows)
+    plan = AggregatePlan(
+        is_aggregate=True,
+        operation="group_count",
+        group_by="person",
+        doc_type="invoice",
+        semantic_criteria="paid by bank transfer",
+    )
+    budget = JudgeCallBudget(1)
+    res = execute_aggregate(
+        plan,
+        runner,
+        judge=lambda p: json.dumps({"keep_ids": _ids_in_prompt(p)}),
+        judge_budget=budget,
+        judge_batch_size=20,
+        tenant_id="t",
+    )
+    assert res.is_tier_b is True and res.candidates_unverified > 0
+    assert dict(res.group_counts)  # non-empty verified groups
+    assert len(res.items) == len(dict(res.group_counts))
+    assert res.group_refs == list(range(1, len(res.items) + 1))
+    for ref, item in zip(res.group_refs, res.items, strict=True):
+        assert ref is not None and item.document_id
+
+    ans = format_aggregate_answer(plan, res, "en")
+    assert ans.grounded and len(ans.citations) == len(res.items)
+    for i, (name, n) in enumerate(res.group_counts):
+        ref = res.group_refs[i]
+        assert ref is not None
+        assert f"- {name}: {n} [{ref}]" in ans.answer
+        assert ans.citations[ref - 1].document_id  # real member citation exists

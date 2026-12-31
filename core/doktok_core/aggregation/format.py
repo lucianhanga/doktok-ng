@@ -52,6 +52,11 @@ _LABELS: dict[str, dict[str, str]] = {
             "No match with the additional category/tag/type filters — "
             "showing result without those filters."
         ),
+        "group_membership_basis": (
+            "group counts per membership; multi-person or multi-category documents can appear "
+            "in several groups"
+        ),
+        "group_display_truncated": "showing {shown} of {total} groups",
     },
     "de": {
         "found_count": "Es gibt genau {total} passende Dokumente ({kind}{entity}, {scope}).",
@@ -97,6 +102,11 @@ _LABELS: dict[str, dict[str, str]] = {
             "Kein Treffer mit den Zusatzfiltern (Kategorie/Schlagwort/Art) — "
             "Ergebnis ohne diese Filter."
         ),
+        "group_membership_basis": (
+            "Gruppenzählung je Mitgliedschaft; Dokumente mit mehreren Personen oder Kategorien "
+            "können in mehreren Gruppen erscheinen"
+        ),
+        "group_display_truncated": "zeige {shown} von {total} Gruppen",
     },
     "ro": {
         "found_count": "Există exact {total} documente potrivite ({kind}{entity}, {scope}).",
@@ -141,6 +151,11 @@ _LABELS: dict[str, dict[str, str]] = {
             "Niciun rezultat cu filtrele suplimentare (categorie/etichetă/tip) — "
             "rezultat fără acele filtre."
         ),
+        "group_membership_basis": (
+            "numărare pe grup după apartenență; documentele cu mai multe persoane sau categorii "
+            "pot apărea în mai multe grupuri"
+        ),
+        "group_display_truncated": "se afișează {shown} din {total} grupuri",
     },
 }
 
@@ -227,6 +242,18 @@ def _item_line(idx: int, it: AggregateDocItem) -> str:
     return f"{idx}. {title} ({fname}{dt}) [{idx}]"
 
 
+MAX_GROUP_LINES = 100
+
+
+def _group_lines(group_counts: list[tuple[str, int]], group_refs: list[int | None]) -> list[str]:
+    out: list[str] = []
+    for i, (name, n) in enumerate(group_counts[:MAX_GROUP_LINES]):
+        ref = group_refs[i] if i < len(group_refs) else None
+        suffix = f" [{ref}]" if isinstance(ref, int) else ""
+        out.append(f"- {name}: {n}{suffix}")
+    return out
+
+
 def _notes_block(plan: AggregatePlan, result: AggregateResult, lang: str) -> str:
     L = _LABELS[lang]
     items: list[str] = []
@@ -241,6 +268,17 @@ def _notes_block(plan: AggregatePlan, result: AggregateResult, lang: str) -> str
         clean = str(a).strip()
         if clean and clean not in items:
             items.append(clean)
+    if plan.operation == "group_count" and result.group_counts:
+        if (plan.group_by or "person") in ("person", "category"):
+            mb = L["group_membership_basis"]
+            if mb not in items:
+                items.append(mb)
+        if len(result.group_counts) > MAX_GROUP_LINES:
+            trunc = L["group_display_truncated"].format(
+                shown=MAX_GROUP_LINES, total=len(result.group_counts)
+            )
+            if trunc not in items:
+                items.append(trunc)
     if not items:
         return ""
     return f"\n\n{L['assumptions']}: " + "; ".join(items)
@@ -286,7 +324,7 @@ def format_aggregate_text(
             if result.has_more:
                 body += "\n\n" + L["more_pages"].format(returned=result.returned_count, total=k)
         elif plan.operation == "group_count" and result.group_counts:
-            body += "\n\n" + "\n".join(f"- {g}: {n}" for g, n in result.group_counts)
+            body += "\n\n" + "\n".join(_group_lines(result.group_counts, result.group_refs))
         return body + _notes_block(plan, result, lang)
 
     op = plan.operation
@@ -319,7 +357,7 @@ def format_aggregate_text(
         body = L["group_header"].format(
             total=result.total_count, kind=kind, entity=ent, gb=gb_label, scope=scope
         )
-        lines = [f"- {name}: {n}" for name, n in result.group_counts]
+        lines = _group_lines(result.group_counts, result.group_refs)
         if result.null_group_count:
             lines.append(f"- {L['no_date_group']}: {result.null_group_count}")
         if lines:

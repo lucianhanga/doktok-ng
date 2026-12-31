@@ -2,7 +2,7 @@
 
 ## Context
 
-See `proposal.md` for motivation and the verified bug summary. This design implements `specs/long-term-memory/spec.md` (2 MODIFIED, 2 ADDED) and `specs/chat-and-voice/spec.md` (1 MODIFIED, 25 ADDED) on `feat/chat-wave-1` (base `origin/main` `d3488ac`). All file and line references below were checked read-only at `d3488ac`.
+See `proposal.md` for motivation and the verified bug summary. This design implements `specs/long-term-memory/spec.md` (2 MODIFIED, 2 ADDED) and `specs/chat-and-voice/spec.md` (1 MODIFIED, 25 ADDED) on apply branch `feat/chat-trust-memory-grounding` in `/tmp/chat-wave-1-apply-wt` (base `origin/main` `8ca8183b`; file refs verified at `d3488ac`). All file and line references below were checked read-only at `d3488ac`.
 
 Architecture and data-plane constraints that shape implementation:
 
@@ -170,6 +170,8 @@ Run inside `learn_from_turn` worker thread after cap cleanup and initial post-cl
   - When `notGood` is marked on a memory-only shortcut turn (`answerOrigin === "memory_only"` or `citations.length === 0 && recalledMemories.length > 0 && answerOrigin !== "structured"`), render compact review list below controls listing `recalledMemories` texts (label `"Review recalled memories — choose which to forget"` or clear English consistent with UI labels — spec only names user-facing `Not good`, `Undo`, `Forget`; use button label `"Forget selected"`), checkbox per memory ID (default unchecked — user must explicitly select), and button `"Forget selected"` (disabled when 0 selected). Clicking calls existing `deleteMemory(id)` for each selected ID, catches individual 404/network errors, removes successfully deleted IDs from review list, and shows 5s Undo? Undo for individual review deletes could also call `createMemory`? NO — never untagged `createMemory`; keep review `Forget selected` explicit permanent confirmed action without fake Undo (label button `"Forget selected permanently"`? Spec says `explicit "Forget flagged memory" action` and scenario `User-confirmed forget deletes only chosen recalled memories` — use label `"Forget selected"` with a confirm step or direct confirmed click — scenario WHEN `activates the confirmed forget action` — use inline two-step confirm `"Confirm forget (N)"` so no accidental click deletes recalled user memory without Undo!). Spec `confirmed forget action` satisfied cleanly by two-step inline confirm (`Forget selected` → `Confirm forget`) with no fake undo needed. Dismiss button closes review prompt leaving recalled memories untouched.
 
 *Alternatives considered:* one poller per bucket with max-attempt cap — rejected (N buckets = N pollers and N×8 requests; shared registry dedups). Keeping `Not good` only on `DocumentBucket` plus duplicating code for zero-citation — rejected (extract shared `TurnRatingControls` to avoid divergent Undo logic). Optimistic restore via `createMemory` — rejected (loses origin/category/turn_key and returns IDs client ignores).
+
+**Mockup review record (task 8.1):** user reviewed interactive browser mockup (4 scenarios, dark/light, phone/wide widths) and selected **Option A** (Good/Not good kept in bucket subrow right, slim right-aligned footer row on zero-citation/memory-only answers below existing `Answered from memory` note, single footer row in Advanced) with no extra comments.
 
 ### D7. Rolling summary in prompts, off-path CAS folds and background quick title
 

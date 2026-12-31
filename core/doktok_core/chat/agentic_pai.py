@@ -21,7 +21,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -49,6 +49,7 @@ from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     ModelMessage,
+    ModelResponse,
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
@@ -57,6 +58,8 @@ from pydantic_ai.messages import (
     ThinkingPartDelta,
 )
 from pydantic_ai.models import Model as PaiModel
+from pydantic_ai.models import ModelRequestParameters, StreamedResponse
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 
 from doktok_core.agent.trace import step_event, step_progress_event, step_start_event, tool_step
@@ -69,7 +72,7 @@ from doktok_core.chat.pipeline_common import (
     get_usage,
     parse_first_json,
 )
-from doktok_core.tools.base import Tool, ToolGateway, ToolResult
+from doktok_core.tools.base import Tool, ToolGateway, ToolResult, is_tool_ok
 
 logger = logging.getLogger("doktok.chat.agentic.pai")
 
@@ -149,6 +152,71 @@ class _Deps:
     cache: dict[str, ToolResult] = field(default_factory=dict)
     records: dict[str, tuple[bool, int, int, str]] = field(default_factory=dict)
     tool_calls: int = 0
+    max_tool_calls: int = 12
+    max_llm_calls: int = 12
+    structured_totals: list[dict[str, Any]] = field(default_factory=list)
+    budget_exhausted: bool = False
+
+
+class _RequestCounter:
+    """Thread-safe cumulative counter of attempted agent and judge model requests."""
+
+    def __init__(self, limit: int) -> None:
+        self.lock = threading.Lock()
+        self.limit = limit
+        self.count = 0
+        self.judge_count = 0
+
+    def try_consume(self, *, judge: bool = False) -> bool:
+        with self.lock:
+            if self.count + self.judge_count >= self.limit:
+                return False
+            if judge:
+                self.judge_count += 1
+            else:
+                self.count += 1
+            return True
+
+    def total(self) -> int:
+        with self.lock:
+            return self.count + self.judge_count
+
+
+class _BudgetModel(WrapperModel):
+    """Count every attempted model request (stream or not) against the cumulative budget."""
+
+    counter: _RequestCounter
+
+    def __init__(self, wrapped: PaiModel, counter: _RequestCounter) -> None:
+        super().__init__(wrapped)
+        self.counter = counter
+
+    def _consume_or_raise(self) -> None:
+        if not self.counter.try_consume():
+            raise UsageLimitExceeded("Model call budget exhausted for this answer.")
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        self._consume_or_raise()
+        return await super().request(messages, model_settings, model_request_parameters)
+
+    @contextlib.asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context: RunContext[Any] | None = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        self._consume_or_raise()
+        async with self.wrapped.request_stream(
+            messages, model_settings, model_request_parameters, run_context
+        ) as stream:
+            yield stream
 
 
 def _now_iso() -> str:
@@ -199,16 +267,32 @@ def _invoke_domain_tool(ctx: RunContext[_Deps], name: str, raw_kwargs: dict[str,
     with d.lock:
         result = d.cache.get(cache_key)
     if result is None:
-        try:
-            result = d.gateway.invoke(d.tenant_id, name, dict(raw_kwargs))
-        except Exception as exc:  # noqa: BLE001 - ToolGateway catches too; double safety
-            logger.debug("tool invoke raised", exc_info=True)
-            result = ToolResult(tool=name, summary=f"{type(exc).__name__}", ok=False)
+        over_tool_budget = False
         with d.lock:
-            d.cache[cache_key] = result
+            if d.tool_calls >= d.max_tool_calls:
+                d.budget_exhausted = True
+                over_tool_budget = True
+            else:
+                d.tool_calls += 1
+        if over_tool_budget:
+            result = ToolResult(
+                tool=name,
+                summary="Tool call budget exhausted for this answer.",
+                ok=False,
+                data={"budget_exhausted": True, "refused": True},
+            )
+        else:
+            try:
+                result = d.gateway.invoke(d.tenant_id, name, dict(raw_kwargs))
+            except Exception as exc:  # noqa: BLE001 - ToolGateway catches too; double safety
+                logger.debug("tool invoke raised", exc_info=True)
+                result = ToolResult(tool=name, summary=f"{type(exc).__name__}", ok=False)
+            with d.lock:
+                d.cache[cache_key] = result
 
     duration_ms = round((time.monotonic() - t0) * 1000)
     with d.lock:
+        effective_ok = is_tool_ok(result)
         global_indices = d.gc.add_many(result.citations)
         renumbered = d.gc.renumber_summary(result.summary, result.citations)
         for pos, (g, cit) in enumerate(zip(global_indices, result.citations, strict=True), start=1):
@@ -224,8 +308,26 @@ def _invoke_domain_tool(ctx: RunContext[_Deps], name: str, raw_kwargs: dict[str,
         body = (
             renumbered if result.citations and _CITATION_RE.search(renumbered) else result.summary
         )[:7000]
-        if name in _NUMERIC_TOOLS and result.ok:
+        if name in _NUMERIC_TOOLS and effective_ok:
             d.tool_facts.append(result.summary)
+        totals_data = result.data.get("totals")
+        total_count = result.data.get("total_count")
+        has_totals = isinstance(totals_data, list) and bool(totals_data)
+        want_totals = has_totals or isinstance(total_count, int)
+        if effective_ok and want_totals and len(d.structured_totals) < 50:
+            d.structured_totals.append(
+                {
+                    "tool": name,
+                    "operation": result.data.get("operation"),
+                    "totals": totals_data if isinstance(totals_data, list) else [],
+                    "total_count": total_count if isinstance(total_count, int) else None,
+                    "scope": {
+                        k: result.data[k]
+                        for k in ("direction", "merchant", "date_from", "date_to")
+                        if k in result.data
+                    },
+                }
+            )
         map_lines: list[str] = []
         seen_g: set[int] = set()
         for g, cit in zip(global_indices, result.citations, strict=True):
@@ -244,7 +346,7 @@ def _invoke_domain_tool(ctx: RunContext[_Deps], name: str, raw_kwargs: dict[str,
                 map_lines
             )
         d.records[call_id] = (
-            result.ok,
+            effective_ok,
             len(result.citations),
             duration_ms,
             _compact_args(raw_kwargs),
@@ -311,11 +413,13 @@ def _judge_evidence_corpus(
     citations: Sequence[Citation],
     tool_facts: Sequence[str],
     evidence: dict[int, str],
+    structured_totals: Sequence[dict[str, Any]] | None = None,
 ) -> str:
     """Exact source/fact text shown to the judge (quote check must match this)."""
     sources = _judge_sources_text(citations, evidence) or "(none)"
     facts = "\n".join(f"- {s[:600]}" for s in tool_facts)[-4000:] or "(none)"
-    return sources + "\n" + facts
+    totals_txt = json.dumps(list(structured_totals or []), ensure_ascii=False)
+    return sources + "\n" + facts + "\n" + totals_txt
 
 
 def _normalize_for_quote(text: str) -> str:
@@ -340,29 +444,141 @@ def _quote_supported(ev_quote: str, haystack: str) -> bool:
     return bool(segments) and all(s in norm_hay for s in segments)
 
 
+_MONEY_NUM_PATTERN = r"\d{1,3}(?:\.\d{3})+,\d{1,2}|\d+(?:[.,]\d{1,2})?"
+_MONEY_CLAIM_RE = re.compile(
+    rf"(\d{{1,3}}(?:\.\d{{3}})+,\d{{1,2}}|\d+(?:[.,]\d{{1,2}})?)\s*"
+    rf"(?:€|\$|£|EUR\b|euro\w*|USD\b|GBP\b|CHF\b|RON\b|lei\b)"
+    rf"|(?:€|\$|£)\s*({_MONEY_NUM_PATTERN})"
+    rf"|\b(\d{{1,3}}(?:\.\d{{3}})+,\d{{1,2}}|\d+[.,]\d{{1,2}})(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def _parse_decimal_amount(raw: str) -> float | None:
+    t = raw.strip()
+    if not t:
+        return None
+    if "," in t and "." in t:
+        if t.rfind(",") > t.rfind("."):
+            t = t.replace(".", "").replace(",", ".")
+        else:
+            t = t.replace(",", "")
+    elif "," in t:
+        head, _, tail = t.partition(",")
+        t = head.replace(".", "") + "." + tail if len(tail) <= 2 else t.replace(",", "")
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def _draft_supported_by_structured_totals(
+    text: str, structured_totals: Sequence[dict[str, Any]] | None
+) -> bool:
+    """Conservative fallback for numeric drafts whose judge omitted an evidence quote.
+
+    Requires at least one exact structured match and NO unsupported currency/decimal money token.
+    """
+    if not structured_totals:
+        return False
+    body = _CITATION_RE.sub("", text)
+    money_claims: list[float] = []
+    money_spans: list[tuple[int, int]] = []
+    for m in _MONEY_CLAIM_RE.finditer(body):
+        raw = next((g for g in m.groups() if g), "")
+        val = _parse_decimal_amount(raw)
+        if val is not None:
+            money_claims.append(val)
+            money_spans.append(m.span())
+
+    money_values: list[float] = []
+    count_values: set[int] = set()
+    for entry in structured_totals:
+        if not isinstance(entry, dict):
+            continue
+        tc = entry.get("total_count")
+        if isinstance(tc, int) and not isinstance(tc, bool):
+            count_values.add(tc)
+        top_amt = entry.get("amount_minor")
+        if isinstance(top_amt, (int, float)) and not isinstance(top_amt, bool):
+            money_values.append(float(top_amt) / 100.0)
+        totals = entry.get("totals")
+        if not isinstance(totals, list):
+            continue
+        for b in totals:
+            if not isinstance(b, dict):
+                continue
+            am = b.get("amount_minor")
+            if isinstance(am, (int, float)) and not isinstance(am, bool):
+                money_values.append(float(am) / 100.0)
+            cnt = b.get("count")
+            if isinstance(cnt, int) and not isinstance(cnt, bool):
+                count_values.add(cnt)
+            val = b.get("value")
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                count_values.add(int(val))
+
+    def _money_hit(m: float) -> bool:
+        return any(abs(v - m) <= 0.01 for v in money_values)
+
+    money_ok = all(_money_hit(m) for m in money_claims)
+    money_matched = any(_money_hit(m) for m in money_claims)
+
+    rest_parts: list[str] = []
+    prev = 0
+    for start, end in money_spans:
+        rest_parts.append(body[prev:start])
+        rest_parts.append(" ")
+        prev = end
+    rest_parts.append(body[prev:])
+    rest = "".join(rest_parts)
+    count_matched = False
+    for n_str in re.findall(r"(?<![\w.,])\d+(?![\w.,])", rest):
+        n = int(n_str)
+        if len(n_str) == 4 and 1900 <= n <= 2099:
+            continue
+        if n in count_values:
+            count_matched = True
+            break
+    return (money_matched or count_matched) and money_ok
+
+
+def _is_transient_judge_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    for attr in ("status_code", "status"):
+        code = getattr(exc, attr, None)
+        if isinstance(code, int) and code in (429, 500, 502, 503, 504):
+            return True
+    return False
+
+
 def _judge_prompt(
     question: str,
     draft: str,
     citations: Sequence[Citation],
     tool_facts: Sequence[str],
     evidence: dict[int, str],
+    structured_totals: Sequence[dict[str, Any]] | None = None,
 ) -> str:
     cited_in_draft = {int(n) for n in _CITATION_RE.findall(draft)}
     ordered = sorted(citations, key=lambda c: (0 if c.index in cited_in_draft else 1, c.index))
     sources_block = _judge_sources_text(ordered, evidence)
     facts = "\n".join(f"- {s[:600]}" for s in tool_facts)[-4000:] or "(none)"
+    totals_json = json.dumps(list(structured_totals or []), ensure_ascii=False)
     return (
         "You are a strict factual reviewer of a draft answer. Verify: (a) claims are supported by "
-        "the cited excerpts or exact tool facts below, (b) every specific amount/number/date in "
-        "the draft appears literally in those current-turn excerpts or tool facts, and (c) the "
-        "number matches the EXACT scope asked (e.g. annual total PAID vs monthly rate or estimate, "
-        "correct person/contract). Do not require citations for personal preferences or general "
-        "framing.\n"
+        "the cited excerpts, exact tool facts or structured SQL totals below, (b) every specific "
+        "amount/number/date in the draft appears literally in those current-turn excerpts, tool "
+        "facts or structured totals, and (c) the number matches the EXACT scope asked (e.g. "
+        "annual total PAID vs monthly rate or estimate, correct person/contract). Do not require "
+        "citations for personal preferences or general framing.\n"
         'Return ONLY JSON: {"verdict": "pass"|"revise", "grounded": true|false, "issues": "...", '
         '"evidence_quote": "short verbatim quote with the main number '
         '(use … to join non-adjacent parts)"}\n\n'
         f"Question: {question}\n\nDraft answer:\n{draft}\n\n"
-        f"Sources:\n{sources_block or '(none)'}\n\nExact tool facts:\n{facts}\n"
+        f"Sources:\n{sources_block or '(none)'}\n\nExact tool facts:\n{facts}\n\n"
+        f"Structured SQL totals (JSON):\n{totals_json}\n"
     )
 
 
@@ -415,11 +631,23 @@ async def _drive(
         _enqueue_nonblocking(out_q, ev)
 
     t0 = time.monotonic()
+    deadline = t0 + budget.max_wall_seconds
+
+    def remaining_wall() -> float:
+        return max(0.0, deadline - time.monotonic())
+
+    counter = _RequestCounter(budget.max_llm_calls)
+
+    def total_requests_used() -> int:
+        return counter.total()
+
     deps = _Deps(
         tenant_id=tenant_id,
         gateway=gateway,
         tool_names={t.name for t in tools},
         gc=GlobalCitations(),
+        max_tool_calls=max(int(budget.max_tool_rounds) * 4, 12),
+        max_llm_calls=budget.max_llm_calls,
     )
     from doktok_core.chat.language import LANG_NAMES, refusal_for_language
 
@@ -437,7 +665,7 @@ async def _drive(
         )
 
     agent: Agent[_Deps, str] = Agent(
-        model=model,
+        model=_BudgetModel(model, counter),
         deps_type=_Deps,
         instructions=instructions,
         retries=2,
@@ -475,7 +703,6 @@ async def _drive(
 
     prompt_tokens = answer_tokens = reasoning_tokens = 0
     estimated = False
-    requests_used = 0
     messages_so_far: list[ModelMessage] = []
     final_text = ""
     interrupted = False
@@ -484,107 +711,114 @@ async def _drive(
 
     current_user_text = user_prompt
     while True:
-        remaining_llm = max(1, budget.max_llm_calls - requests_used)
-        usage_limits = UsageLimits(
-            request_limit=remaining_llm,
-            tool_calls_limit=max(budget.max_tool_rounds * 4, 12),
-        )
+        final_text = ""
         draft_step: TraceStep | None = None
         draft_start = time.monotonic()
         open_tools: dict[str, tuple[TraceStep, float]] = {}
 
-        try:
-            async with agent.run_stream_events(
-                current_user_text,
-                deps=deps,
-                message_history=messages_so_far or None,
-                model_settings=settings,
-                usage_limits=usage_limits,
-                timeout=budget.max_wall_seconds,
-            ) as stream:
-                async for ev in stream:
-                    if isinstance(ev, FunctionToolCallEvent):
-                        call_id = str(ev.part.tool_call_id or uuid.uuid4().hex)
-                        name = ev.part.tool_name
-                        args = ev.part.args if isinstance(ev.part.args, dict) else {}
-                        t_base = _tool_label(name, args)
-                        ts = _make_trace(
-                            t_base.kind,
-                            t_base.label,
-                            detail=t_base.detail or _compact_args(args),
-                            status="running",
-                        )
-                        open_tools[call_id] = (ts, time.monotonic())
-                        emit(step_start_event(ts))
-                    elif isinstance(ev, FunctionToolResultEvent):
-                        call_id = str(ev.part.tool_call_id or "")
-                        prior = open_tools.pop(call_id, None)
-                        rec = deps.records.get(call_id)
-                        ok = rec[0] if rec else (ev.part.outcome == "success")
-                        hits_n = rec[1] if rec else 0
-                        dur_ms = (
-                            rec[2]
-                            if rec
-                            else (round((time.monotonic() - prior[1]) * 1000) if prior else 0)
-                        )
-                        t_base = prior[0] if prior else _tool_label(ev.part.tool_name)
-                        out_sum = str(ev.part.content or "")[:550]
-                        emit(
-                            step_event(
-                                t_base.model_copy(
-                                    update={
-                                        "status": "done" if ok else "failed",
-                                        "duration_ms": dur_ms,
-                                        "output_summary": out_sum,
-                                        "hit_count": (
-                                            hits_n if t_base.kind in ("retrieve", "graph") else None
-                                        ),
-                                    }
+        if remaining_wall() <= 0 or total_requests_used() >= budget.max_llm_calls:
+            interrupted = True
+            budget_cut = True
+            logger.info("agentic pass skipped: cumulative budget or deadline exhausted")
+        else:
+            remaining_llm = max(1, budget.max_llm_calls - total_requests_used())
+            usage_limits = UsageLimits(
+                request_limit=remaining_llm,
+                tool_calls_limit=max(1, deps.max_tool_calls - deps.tool_calls),
+            )
+            try:
+                async with agent.run_stream_events(
+                    current_user_text,
+                    deps=deps,
+                    message_history=messages_so_far or None,
+                    model_settings=settings,
+                    usage_limits=usage_limits,
+                    timeout=max(0.05, remaining_wall()),
+                ) as stream:
+                    async for ev in stream:
+                        if isinstance(ev, FunctionToolCallEvent):
+                            call_id = str(ev.part.tool_call_id or uuid.uuid4().hex)
+                            name = ev.part.tool_name
+                            args = ev.part.args if isinstance(ev.part.args, dict) else {}
+                            t_base = _tool_label(name, args)
+                            ts = _make_trace(
+                                t_base.kind,
+                                t_base.label,
+                                detail=t_base.detail or _compact_args(args),
+                                status="running",
+                            )
+                            open_tools[call_id] = (ts, time.monotonic())
+                            emit(step_start_event(ts))
+                        elif isinstance(ev, FunctionToolResultEvent):
+                            call_id = str(ev.part.tool_call_id or "")
+                            prior = open_tools.pop(call_id, None)
+                            rec = deps.records.get(call_id)
+                            ok = rec[0] if rec else (ev.part.outcome == "success")
+                            hits_n = rec[1] if rec else 0
+                            dur_ms = (
+                                rec[2]
+                                if rec
+                                else (round((time.monotonic() - prior[1]) * 1000) if prior else 0)
+                            )
+                            t_base = prior[0] if prior else _tool_label(ev.part.tool_name)
+                            out_sum = str(ev.part.content or "")[:550]
+                            emit(
+                                step_event(
+                                    t_base.model_copy(
+                                        update={
+                                            "status": "done" if ok else "failed",
+                                            "duration_ms": dur_ms,
+                                            "output_summary": out_sum,
+                                            "hit_count": (
+                                                hits_n
+                                                if t_base.kind in ("retrieve", "graph")
+                                                else None
+                                            ),
+                                        }
+                                    )
                                 )
                             )
-                        )
-                    elif isinstance(ev, PartStartEvent):
-                        part = ev.part
-                        if isinstance(part, ThinkingPart) and part.content:
-                            emit(ChatEvent(type="reasoning", delta=part.content))
-                        elif isinstance(part, TextPart) and part.content:
-                            if draft_step is None:
-                                draft_step = _make_trace(
-                                    "draft", "Drafting answer", role="researcher"
-                                )
-                                draft_start = time.monotonic()
-                                emit(step_start_event(draft_step))
-                            emit(step_progress_event(draft_step.id, part.content))
-                    elif isinstance(ev, PartDeltaEvent):
-                        delta = ev.delta
-                        if isinstance(delta, ThinkingPartDelta) and delta.content_delta:
-                            emit(ChatEvent(type="reasoning", delta=delta.content_delta))
-                        elif isinstance(delta, TextPartDelta) and delta.content_delta:
-                            if draft_step is None:
-                                draft_step = _make_trace(
-                                    "draft", "Drafting answer", role="researcher"
-                                )
-                                draft_start = time.monotonic()
-                                emit(step_start_event(draft_step))
-                            emit(step_progress_event(draft_step.id, delta.content_delta))
-                    elif isinstance(ev, AgentRunResultEvent):
-                        res = ev.result
-                        final_text = str(res.output or final_text or "").strip()
-                        messages_so_far = list(res.all_messages())
-                        u = res.usage
-                        rt = int(getattr(u, "output_reasoning_tokens", 0) or 0)
-                        prompt_tokens += int(u.input_tokens)
-                        reasoning_tokens += rt
-                        answer_tokens += max(0, int(u.output_tokens) - rt)
-                        requests_used += max(0, int(u.requests))
-        except UsageLimitExceeded as exc:
-            logger.info("agentic usage limit reached: %s", exc)
-            budget_cut = True
-            interrupted = True
-        except Exception as exc:  # noqa: BLE001 - timeout / provider error handled gracefully
-            logger.warning("agentic framework run interrupted (%s)", type(exc).__name__)
-            interrupted = True
-            budget_cut = budget_cut or "timeout" in type(exc).__name__.lower()
+                        elif isinstance(ev, PartStartEvent):
+                            part = ev.part
+                            if isinstance(part, ThinkingPart) and part.content:
+                                emit(ChatEvent(type="reasoning", delta=part.content))
+                            elif isinstance(part, TextPart) and part.content:
+                                if draft_step is None:
+                                    draft_step = _make_trace(
+                                        "draft", "Drafting answer", role="researcher"
+                                    )
+                                    draft_start = time.monotonic()
+                                    emit(step_start_event(draft_step))
+                                emit(step_progress_event(draft_step.id, part.content))
+                        elif isinstance(ev, PartDeltaEvent):
+                            delta = ev.delta
+                            if isinstance(delta, ThinkingPartDelta) and delta.content_delta:
+                                emit(ChatEvent(type="reasoning", delta=delta.content_delta))
+                            elif isinstance(delta, TextPartDelta) and delta.content_delta:
+                                if draft_step is None:
+                                    draft_step = _make_trace(
+                                        "draft", "Drafting answer", role="researcher"
+                                    )
+                                    draft_start = time.monotonic()
+                                    emit(step_start_event(draft_step))
+                                emit(step_progress_event(draft_step.id, delta.content_delta))
+                        elif isinstance(ev, AgentRunResultEvent):
+                            res = ev.result
+                            final_text = str(res.output or "").strip()
+                            messages_so_far = list(res.all_messages())
+                            u = res.usage
+                            rt = int(getattr(u, "output_reasoning_tokens", 0) or 0)
+                            prompt_tokens += int(u.input_tokens)
+                            reasoning_tokens += rt
+                            answer_tokens += max(0, int(u.output_tokens) - rt)
+            except UsageLimitExceeded as exc:
+                logger.info("agentic usage limit reached: %s", exc)
+                budget_cut = True
+                interrupted = True
+            except Exception as exc:  # noqa: BLE001 - timeout / provider error handled gracefully
+                logger.warning("agentic framework run interrupted (%s)", type(exc).__name__)
+                interrupted = True
+                budget_cut = budget_cut or "timeout" in type(exc).__name__.lower()
         if draft_step is not None:
             emit(
                 step_event(
@@ -599,20 +833,22 @@ async def _drive(
             )
             draft_step = None
 
-        if not final_text:
+        if interrupted or not final_text:
             final_text = refusal_txt
 
         # Judge phase (skipped on honest abstention; never forces a refusal into a guess).
-        verdict = "pass"
+        verdict = "fail"
         issues = ""
-        parsed_judge = False
+        judge_completed = False
+        judge_error = False
+        judge_obj: dict[str, Any] | None = None
         j_grounded: bool | None = None
         quote_ok = True
         is_refusal = _is_refusal(final_text)
         can_judge = (
             not is_refusal
             and not interrupted
-            and llm_remaining_ok(requests_used, budget.max_llm_calls)
+            and llm_remaining_ok(total_requests_used(), budget.max_llm_calls)
             and (time.monotonic() - t0) < budget.max_wall_seconds * 0.85
         )
         if is_refusal or interrupted:
@@ -635,86 +871,147 @@ async def _drive(
                     )
                 )
             )
-            parsed_judge = True
             j_grounded = False
         elif can_judge:
             vs = _make_trace("verification", "Checking answer against sources", role="verifier")
             emit(step_start_event(vs))
             j_start = time.monotonic()
-            try:
-                raw = await asyncio.to_thread(
-                    judge_model.complete,
-                    _judge_prompt(
-                        question,
-                        final_text,
+            judge_prompt_txt = _judge_prompt(
+                question,
+                final_text,
+                deps.gc.citations(),
+                deps.tool_facts,
+                deps.evidence,
+                deps.structured_totals,
+            )
+            for attempt in range(2):
+                if remaining_wall() <= 0.5 or total_requests_used() >= budget.max_llm_calls:
+                    break
+                if not counter.try_consume(judge=True):
+                    break
+                try:
+                    raw = await asyncio.wait_for(
+                        asyncio.to_thread(judge_model.complete, judge_prompt_txt),
+                        timeout=max(0.05, remaining_wall()),
+                    )
+                    _accum_judge = get_usage(judge_model)
+                    if _accum_judge is not None:
+                        prompt_tokens += _accum_judge.prompt_tokens
+                        answer_tokens += _accum_judge.answer_tokens
+                        reasoning_tokens += _accum_judge.reasoning_tokens
+                        estimated = estimated or _accum_judge.estimated
+                    obj = parse_first_json(raw)
+                    v_raw = obj.get("verdict") if isinstance(obj, dict) else None
+                    v_norm = str(v_raw).strip().lower() if isinstance(v_raw, str) else ""
+                    if (
+                        isinstance(obj, dict)
+                        and v_norm in ("pass", "revise")
+                        and (v_norm != "pass" or isinstance(obj.get("grounded"), bool))
+                    ):
+                        judge_obj = obj
+                        judge_completed = True
+                        judge_error = False
+                        verdict = v_norm
+                        g = obj.get("grounded")
+                        j_grounded = (
+                            (g if isinstance(g, bool) else None)
+                            if v_norm == "pass"
+                            else (g is True)
+                        )
+                        issues = str(obj.get("issues") or "")
+                    else:
+                        judge_completed = False
+                        judge_error = False
+                        verdict = "fail"
+                    break
+                except Exception as exc:  # noqa: BLE001 - handled per transient policy below
+                    judge_completed = False
+                    judge_error = True
+                    logger.warning("agentic judge attempt failed (%s)", type(exc).__name__)
+                    if not (
+                        attempt == 0
+                        and _is_transient_judge_error(exc)
+                        and remaining_wall() > 1.0
+                        and total_requests_used() < budget.max_llm_calls
+                    ):
+                        break
+            if judge_completed and verdict == "pass" and judge_obj is not None:
+                body_only = _CITATION_RE.sub("", final_text)
+                if any(ch.isdigit() for ch in body_only):
+                    ev_quote = str(judge_obj.get("evidence_quote") or "").strip()
+                    corpus = _judge_evidence_corpus(
                         deps.gc.citations(),
                         deps.tool_facts,
                         deps.evidence,
-                    ),
+                        deps.structured_totals,
+                    )
+                    if ev_quote:
+                        quote_ok = _quote_supported(ev_quote, corpus)
+                    else:
+                        quote_ok = _draft_supported_by_structured_totals(
+                            final_text, deps.structured_totals
+                        )
+                    if not quote_ok:
+                        verdict = "revise"
+                        issues = issues or "Numeric claim lacks verbatim supporting quote"
+            judge_explicit = judge_completed and verdict == "pass" and j_grounded is True
+            trace_verdict = (
+                "pass"
+                if judge_explicit
+                else ("revise" if judge_completed and verdict == "revise" else "fail")
+            )
+            trace_status = "failed" if (judge_error and not judge_completed) else "done"
+            unverified_note = "Judge unavailable — answer unverified"
+            out_summary = issues or (unverified_note if not judge_completed else trace_verdict)
+            emit(
+                step_event(
+                    vs.model_copy(
+                        update={
+                            "status": trace_status,
+                            "verdict": trace_verdict,
+                            "duration_ms": round((time.monotonic() - j_start) * 1000),
+                            "output_summary": out_summary,
+                        }
+                    )
                 )
-                _accum_judge = get_usage(judge_model)
-                if _accum_judge is not None:
-                    prompt_tokens += _accum_judge.prompt_tokens
-                    answer_tokens += _accum_judge.answer_tokens
-                    reasoning_tokens += _accum_judge.reasoning_tokens
-                    estimated = estimated or _accum_judge.estimated
-                requests_used += 1
-                obj = parse_first_json(raw)
-                if isinstance(obj, dict) and "verdict" in obj:
-                    parsed_judge = True
-                    verdict = "revise" if str(obj.get("verdict")).lower() == "revise" else "pass"
-                    issues = str(obj.get("issues") or "")
-                    g = obj.get("grounded")
-                    j_grounded = g if isinstance(g, bool) else None
-                    body_only = _CITATION_RE.sub("", final_text)
-                    if any(ch.isdigit() for ch in body_only):
-                        ev_quote = str(obj.get("evidence_quote") or "").strip()
-                        v_indices = {c.index for c in deps.gc.citations()}
-                        has_vc_now = any(
-                            int(n) in v_indices for n in _CITATION_RE.findall(final_text)
-                        )
-                        corpus = _judge_evidence_corpus(
-                            deps.gc.citations(), deps.tool_facts, deps.evidence
-                        )
-                        if ev_quote:
-                            quote_ok = _quote_supported(ev_quote, corpus)
-                        else:
-                            # Missing optional quote field: rely on judge pass+grounded verdict and
-                            # valid citations rather than forcing a spurious revise loop.
-                            quote_ok = has_vc_now or bool(deps.tool_facts)
-                        if not quote_ok and verdict == "pass":
-                            verdict = "revise"
-                            issues = issues or "Numeric claim lacks verbatim supporting quote"
-            except Exception:  # noqa: BLE001 - judge failure never blocks answer
-                logger.warning("agentic judge failed", exc_info=True)
+            )
+        else:
+            vs = _make_trace("verification", "Checking answer against sources", role="verifier")
+            emit(step_start_event(vs))
             emit(
                 step_event(
                     vs.model_copy(
                         update={
                             "status": "done",
-                            "verdict": verdict,
-                            "duration_ms": round((time.monotonic() - j_start) * 1000),
-                            "output_summary": issues or verdict,
+                            "verdict": "fail",
+                            "duration_ms": 1,
+                            "output_summary": (
+                                "Verification skipped: model budget or wall-time limit"
+                            ),
                         }
                     )
                 )
             )
 
+        judge_explicit_pass = judge_completed and verdict == "pass" and j_grounded is True
         valid_indices = {c.index for c in deps.gc.citations()}
         has_valid_cite = any(int(n) in valid_indices for n in _CITATION_RE.findall(final_text))
         has_support = has_valid_cite or bool(deps.tool_facts)
-        if interrupted or budget_cut:
-            final_grounded = False
-        elif parsed_judge:
-            jg = (j_grounded if j_grounded is not None else has_valid_cite) and verdict == "pass"
-            final_grounded = (not is_refusal) and bool(jg) and has_support and quote_ok
-        else:
-            final_grounded = (not is_refusal) and has_valid_cite
+        final_grounded = (
+            (not is_refusal)
+            and (not interrupted)
+            and (not budget_cut)
+            and judge_explicit_pass
+            and has_support
+            and quote_ok
+        )
 
         can_revise = (
-            verdict == "revise"
+            judge_completed
+            and verdict == "revise"
             and revisions_used < budget.max_revisions
-            and llm_remaining_ok(requests_used, budget.max_llm_calls)
+            and llm_remaining_ok(total_requests_used(), budget.max_llm_calls)
+            and remaining_wall() > 0
             and (time.monotonic() - t0) < budget.max_wall_seconds * 0.80
             and not interrupted
         )
@@ -769,7 +1066,7 @@ async def _drive(
 
 
 def llm_remaining_ok(used: int, limit: int) -> bool:
-    return used + 1 < limit
+    return used < limit
 
 
 def _run_async_thread(

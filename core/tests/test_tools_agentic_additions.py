@@ -154,3 +154,68 @@ def test_build_default_registry_registers_new_tools() -> None:
     )
     assert "read_document_pages" in reg.names()
     assert "memory_search" in reg.names()
+
+
+# --- Group 5.5: tool refusals and structured totals ----------------------------------------------
+
+
+def test_aggregate_transactions_refusal_is_non_ok_with_refused_flag() -> None:
+    from doktok_contracts.schemas import AggregationBucket, AggregationResult
+    from doktok_core.tools.base import is_tool_ok, is_tool_refusal
+    from doktok_core.tools.library import AggregateArgs, AggregateTransactionsTool
+
+    class _Records:
+        def aggregate(self, tenant_id: str, intent: object) -> AggregationResult:
+            return AggregationResult(
+                operation="sum",
+                count=3,
+                by_currency=[AggregationBucket(currency="EUR", total_minor=4200, count=3)],
+            )
+
+    tool = AggregateTransactionsTool(
+        cast(RecordRepository, _Records()), cast(DocumentRepository, object())
+    )
+    refused = tool.run("t1", AggregateArgs(operation="sum", direction="debit"))
+    assert refused.ok is False
+    assert refused.data["refused"] is True
+    assert is_tool_ok(refused) is False and is_tool_refusal(refused) is True
+    assert "merchant" in refused.summary.lower()
+
+    by_merchant = tool.run(
+        "t1", AggregateArgs(operation="sum", merchant="Hoefner", direction="debit")
+    )
+    assert by_merchant.ok is True and is_tool_ok(by_merchant) is True
+    assert is_tool_refusal(by_merchant) is False
+    assert by_merchant.data["totals"] == [{"currency": "EUR", "amount_minor": 4200, "count": 3}]
+    assert by_merchant.data["direction"] == "debit"
+    assert by_merchant.data["merchant"] == "Hoefner"
+    assert by_merchant.data["date_from"] is None and by_merchant.data["date_to"] is None
+
+    by_count = tool.run("t1", AggregateArgs(operation="count", merchant="Hoefner"))
+    assert by_count.ok is True and by_count.data["total_count"] == 3
+    assert by_count.data["totals"] == [{"currency": "EUR", "amount_minor": 4200, "count": 3}]
+
+
+def test_count_documents_exposes_total_count_and_totals() -> None:
+    from doktok_core.tools.library import CountArgs, CountDocumentsTool
+
+    class _Docs:
+        def list_document_ids(
+            self, tenant_id: str, **kwargs: object
+        ) -> tuple[list[str], int, bool]:
+            return ["d1", "d2"], 2, False
+
+        def get(self, tenant_id: str, doc_id: str) -> None:
+            return None
+
+    class _Entities:
+        def mention_document_ids(self, tenant_id: str, term: str) -> tuple[list[str], int, bool]:
+            return ["d1"], 1, False
+
+    tool = CountDocumentsTool(
+        cast(DocumentRepository, _Docs()), cast(EntityRepository, _Entities())
+    )
+    res = tool.run("t1", CountArgs(entity="m-net"))
+    assert res.ok is True
+    assert res.data["total_count"] == 2
+    assert res.data["totals"] == [{"count": 2}, {"count": 1}]

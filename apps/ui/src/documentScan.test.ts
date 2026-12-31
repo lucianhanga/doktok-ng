@@ -319,6 +319,26 @@ describe("sharpness constants and measurePageSharpness", () => {
     };
     expect(measurePageSharpness(document.createElement("canvas"), tinyQuad)).toBeNull();
   });
+
+  it("uses videoWidth/videoHeight intrinsic size for live HTMLVideoElement sources", () => {
+    const { drawImage } = mockCanvasPixels(200, 200, makeRgbaBuffer(200, 200, () => 128));
+    const video = document.createElement("video");
+    Object.defineProperty(video, "videoWidth", { value: 1280, configurable: true });
+    Object.defineProperty(video, "videoHeight", { value: 960, configurable: true });
+    const quad: Corners = {
+      topLeft: { x: 64, y: 48 },
+      topRight: { x: 1216, y: 48 },
+      bottomLeft: { x: 64, y: 912 },
+      bottomRight: { x: 1216, y: 912 },
+    };
+    expect(measurePageSharpness(video, quad, 200)).toBe(0);
+    expect(drawImage).toHaveBeenCalledTimes(1);
+    const [, sx, sy, sw, sh] = drawImage.mock.calls[0] as unknown as [unknown, number, number, number, number];
+    expect(sx).toBeGreaterThanOrEqual(0);
+    expect(sy).toBeGreaterThanOrEqual(0);
+    expect(sx + sw).toBeLessThanOrEqual(1280);
+    expect(sy + sh).toBeLessThanOrEqual(960);
+  });
 });
 
 describe("nextFocusSharpness", () => {

@@ -13759,6 +13759,99 @@ button.ov-warn-line:hover {
   color: var(--accent);
 }
 
+/* Scanner Option B compact footer (task 1.1): nowrap pill row, text focus chip, MF strip below. */
+.scan-vf-foot.foot-compact {
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 7px 8px;
+}
+.scan-vf-foot .scan-vf-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.scan-vf-foot .scan-vf-status .st-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.scan-vf-foot .foot-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.fs-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.fs-chip[data-state="focused"] {
+  color: var(--success);
+  border-color: var(--success);
+}
+.fs-chip[data-state="focusing"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.fs-chip[data-state="manual"] {
+  color: var(--warning);
+  border-color: var(--warning);
+}
+.scan-vf-foot .pill-afmf {
+  min-height: 34px;
+  min-width: 44px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.scan-vf-foot .pill-auto-compact {
+  min-height: 34px;
+  min-width: 0;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+.mf-row-below {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 8px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.mf-row-below .mf-lbl {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.mf-row-below .mf-range {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  accent-color: var(--accent);
+}
+.mf-row-below .mf-val {
+  font-size: 10.5px;
+  color: var(--muted);
+  min-width: 30px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.scan-blur-hint {
+  color: var(--warning);
+  background: var(--track-fill);
+  border-left: 3px solid var(--warning);
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+
 /* Insights topInner nav, KG Connections & phone graph-first sheets, Memory grouped cards (#1036). */
 .insights-page {
   display: flex;

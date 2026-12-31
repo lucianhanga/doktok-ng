@@ -316,18 +316,25 @@ export interface FocusSharpnessState {
  * interior quad ROI (vertices shrunk 18% toward the quad centroid so borders/shadows do not
  * dominate), rendered to a small offscreen canvas capped at maxSide (default 200 px, longest
  * side within the 160-240 px budget for page-sized ROIs). Uses pure typed-array scalar loops
- * and allocates ZERO OpenCV Mats. Returns null when dimensions are degenerate, the 2D context
- * is unavailable, or drawImage/getImageData throws (e.g. jsdom or tainted canvas).
+ * and allocates ZERO OpenCV Mats. Accepts a still canvas/image or live video (using videoWidth/
+ * videoHeight). Returns null when dimensions are degenerate, the 2D context is unavailable,
+ * or drawImage/getImageData throws (e.g. jsdom or tainted canvas).
  */
 export function measurePageSharpness(
-  source: HTMLCanvasElement | HTMLImageElement,
+  source: HTMLCanvasElement | HTMLImageElement | HTMLVideoElement,
   corners: Corners,
   maxSide = 200,
 ): number | null {
   const srcW =
-    ("naturalWidth" in source ? source.naturalWidth : 0) || source.width || 0;
+    ("videoWidth" in source ? source.videoWidth : 0) ||
+    ("naturalWidth" in source ? source.naturalWidth : 0) ||
+    source.width ||
+    0;
   const srcH =
-    ("naturalHeight" in source ? source.naturalHeight : 0) || source.height || 0;
+    ("videoHeight" in source ? source.videoHeight : 0) ||
+    ("naturalHeight" in source ? source.naturalHeight : 0) ||
+    source.height ||
+    0;
   if (srcW < 8 || srcH < 8) return null;
 
   const vertices: Point[] = [

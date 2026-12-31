@@ -73,7 +73,14 @@ from doktok_core.chat.quick import run_quick_stream
 from doktok_core.chat.summary import compact_history as compact_history
 from doktok_core.chat.summary import prepare_context
 from doktok_core.chat.title import generate_thread_title
-from doktok_core.memory.service import parse_explicit_memory_request, schedule_turn_learning
+from doktok_core.memory.service import (
+    evaluate_turn_learning_eligibility,
+    message_turn_key,
+    parse_explicit_memory_request,
+    principal_key,
+    schedule_turn_learning,
+    turn_key_for,
+)
 from doktok_core.security.roles import Role, role_at_least
 from doktok_core.tools import ToolGateway
 from doktok_core.tools.library import QueryDocumentsTool
@@ -414,17 +421,21 @@ def _recall_fn_for(
         return None
     settings = http_request.app.state.settings
     svc = get_long_term_memory_service(http_request)
+    cached_texts: list[str] | None = None
 
     def _recall(query: str) -> list[str]:
-        found = svc.recall(
-            tenant_id,
-            user_id,
-            query,
-            limit=settings.chat_memory_recall_limit,
-            min_score=settings.chat_memory_min_similarity,
-        )
-        captured[:] = [MemorySource(id=m.id, text=m.text, score=m.score) for m in found]
-        return [m.text for m in found]
+        nonlocal cached_texts
+        if cached_texts is None:
+            found = svc.recall(
+                tenant_id,
+                user_id,
+                query,
+                limit=settings.chat_memory_recall_limit,
+                min_score=settings.chat_memory_min_similarity,
+            )
+            cached_texts = [m.text for m in found]
+            captured[:] = [MemorySource(id=m.id, text=m.text, score=m.score) for m in found]
+        return list(cached_texts)
 
     return _recall
 
@@ -465,9 +476,16 @@ def _schedule_learning(
     question: str,
     answer: str,
     thread_id: str | None,
-) -> None:
+    *,
+    source_message_id: str | None = None,
+    turn_key: str | None = None,
+    eligibility_ok: bool = True,
+    learning_origin: str | None = None,
+    status_writer: Callable[[str], None] | None = None,
+) -> str | None:
+    """Synchronous request-time handoff to ``schedule_turn_learning`` (no Request captured)."""
     tracker = get_memory_status_tracker(http_request)
-    schedule_turn_learning(
+    result = schedule_turn_learning(
         get_long_term_memory_service(http_request),
         tracker,
         tenant_id,
@@ -475,7 +493,171 @@ def _schedule_learning(
         question,
         answer,
         thread_id,
+        source_message_id=source_message_id,
+        turn_key=turn_key,
+        eligibility_ok=eligibility_ok,
+        learning_origin=learning_origin,
+        status_writer=status_writer,
     )
+    return result if isinstance(result, str) else None
+
+
+def _store_for_service(service: Any) -> Any:
+    getter = getattr(service, "memory_store", None)
+    if callable(getter):
+        try:
+            return getter()
+        except Exception:  # noqa: BLE001 - legacy test doubles without store accessor
+            return None
+    return None
+
+
+def _post_persist_learning(
+    http_request: Request,
+    threads: ChatThreadRepository,
+    tenant: TenantContext,
+    *,
+    thread_user_id: str | None,
+    is_admin: bool,
+    persisted: ChatMessage | None,
+    thread_id: str | None,
+    question: str,
+    answer_text: str,
+    grounded: bool,
+    answer_origin: str | None,
+    citations: list[Citation],
+    explicit_text: str | None,
+    saved_sources: list[MemorySource],
+    learning_enabled: bool,
+    incognito: bool,
+    failed: bool = False,
+    stopped: bool = False,
+    is_retry: bool = False,
+    answer_language: str | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """Post-persist learning step; returns (message_id, learning_status, answer_origin).
+
+    Background callbacks capture only ``threads`` and plain IDs/scope — never ``http_request``.
+    ``_schedule_learning`` is called ONLY for fully eligible turns so scheduling spies count real
+    learning submissions. ``learning_status`` is ``disabled``/``skipped``/``suppressed`` for
+    immediate non-submission outcomes, or the latest ``status_writer`` state after submission.
+    """
+    if persisted is None:
+        return None, None, answer_origin
+    tenant_id = tenant.tenant_id
+    message_id = persisted.id
+    principal_user = memory_principal(tenant)
+    store_scope = principal_key(tenant_id, principal_user)
+    tk = message_turn_key(store_scope, message_id)
+
+    svc = get_long_term_memory_service(http_request)
+    store = _store_for_service(svc)
+
+    if store is not None and saved_sources:
+        try:
+            store.link_turn_explicit_items(
+                tenant_id,
+                store_scope,
+                [s.id for s in saved_sources],
+                message_id,
+                tk,
+            )
+        except Exception:  # noqa: BLE001 - explicit tag link is best-effort, never breaks answer
+            logger.debug("link_turn_explicit_items failed", exc_info=True)
+
+    if is_retry and store is not None:
+        try:
+            store.delete_turn_auto_items_atomic(
+                tenant_id,
+                store_scope,
+                message_id=message_id,
+                turn_key=tk,
+            )
+            store.set_turn_suppression(
+                tenant_id,
+                store_scope,
+                message_id,
+                False,
+                thread_id=thread_id,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("manual retry memory cleanup failed", exc_info=True)
+        try:
+            tracker = get_memory_status_tracker(http_request)
+            tracker.unsuppress_turn(tenant_id, tk)
+            tracker.unsuppress_turn(tenant_id, turn_key_for(question, answer_text))
+        except Exception:  # noqa: BLE001
+            logger.debug("manual retry RAM unsuppress failed", exc_info=True)
+
+    written: list[str] = []
+
+    def _status_writer(status: str) -> None:
+        written.append(status)
+        try:
+            threads.set_message_learning_status(
+                tenant_id,
+                message_id,
+                status,
+                user_id=thread_user_id,
+                is_admin=is_admin,
+            )
+        except Exception:  # noqa: BLE001 - background status write must never crash worker
+            logger.debug("set_message_learning_status failed", exc_info=True)
+
+    db_suppressed = False
+    if store is not None and hasattr(store, "is_message_turn_suppressed"):
+        try:
+            db_suppressed = bool(
+                store.is_message_turn_suppressed(tenant_id, store_scope, message_id)
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("pre-schedule DB suppression check failed", exc_info=True)
+
+    elig, _reason = evaluate_turn_learning_eligibility(
+        question,
+        answer_text,
+        learning_enabled=learning_enabled,
+        incognito=incognito,
+        explicit_text=explicit_text,
+        message_id=message_id,
+        failed=failed,
+        stopped=stopped,
+        grounded=grounded,
+        answer_origin=answer_origin,
+        citations=citations,
+        lang=answer_language,
+    )
+
+    if db_suppressed:
+        final_status = "suppressed"
+        _status_writer(final_status)
+        return message_id, final_status, answer_origin
+    if not learning_enabled or incognito:
+        final_status = "disabled"
+        _status_writer(final_status)
+        return message_id, final_status, answer_origin
+    if explicit_text is not None or failed or stopped or not answer_text.strip() or not elig:
+        final_status = "skipped"
+        _status_writer(final_status)
+        return message_id, final_status, answer_origin
+
+    ret = _schedule_learning(
+        http_request,
+        tenant_id,
+        principal_user,
+        question,
+        answer_text,
+        thread_id,
+        source_message_id=message_id,
+        turn_key=tk,
+        eligibility_ok=True,
+        learning_origin=answer_origin,
+        status_writer=_status_writer,
+    )
+    final_status = written[-1] if written else (ret or "pending")
+    if not written:
+        _status_writer(final_status)
+    return message_id, final_status, answer_origin
 
 
 class _ScopedSummaryThreads:
@@ -950,7 +1132,7 @@ def chat(
             )
 
         read_mem = _memory_read_enabled(request) and not request.incognito
-        write_mem = _memory_write_enabled(request) and not request.incognito
+        learning_toggle = _memory_write_enabled(request)
         explicit_text, saved_sources = _save_explicit_command(
             http_request,
             tenant_id,
@@ -985,47 +1167,66 @@ def chat(
                         tenant_id, request.thread_id, user_id=user_id, is_admin=is_admin
                     )
                 )
+        pipeline_failed = False
+        done_origin: str | None = None
         if structured is not None:
             structured_steps = _structured_trace_steps(structured)
+            origin = "structured"
             answer = structured.model_copy(
-                update={"memories": recalled, "saved_memories": saved_sources}
+                update={
+                    "memories": recalled,
+                    "saved_memories": saved_sources,
+                    "answer_origin": origin,
+                }
             )
         else:
+            origin = None
             recall_fn = _recall_fn_for(
                 http_request, tenant_id, memory_principal(tenant), read_mem, recalled
             )
+
+            def _tracking_events(ev_iter: Iterator[ChatEvent]) -> Iterator[ChatEvent]:
+                nonlocal pipeline_failed, done_origin
+                for ev in ev_iter:
+                    if ev.type == "error":
+                        pipeline_failed = True
+                    elif ev.type == "done" and ev.answer_origin is not None:
+                        done_origin = ev.answer_origin
+                    yield ev
+
             answer = drain_answer(
-                _level_events(
-                    level,
-                    request,
-                    http_request,
-                    tenant_id,
-                    question,
-                    history,
-                    recall_fn,
-                    agentic_budget=agentic_budget,
-                    exclude_document_ids=exclude_ids,
-                    feedback_notes=feedback_notes,
-                    agentic_ran=agentic_ran,
+                _tracking_events(
+                    _level_events(
+                        level,
+                        request,
+                        http_request,
+                        tenant_id,
+                        question,
+                        history,
+                        recall_fn,
+                        agentic_budget=agentic_budget,
+                        exclude_document_ids=exclude_ids,
+                        feedback_notes=feedback_notes,
+                        agentic_ran=agentic_ran,
+                    )
                 )
             )
-            answer = answer.model_copy(
-                update={"memories": list(recalled), "saved_memories": saved_sources}
+            origin = done_origin or (
+                "document_rag" if (answer.grounded and answer.citations) else None
             )
-        if write_mem and not request.incognito and explicit_text is None and answer.answer:
-            _schedule_learning(
-                http_request,
-                tenant_id,
-                memory_principal(tenant),
-                question,
-                answer.answer,
-                request.thread_id,
+            answer = answer.model_copy(
+                update={
+                    "memories": list(recalled),
+                    "saved_memories": saved_sources,
+                    "answer_origin": origin,
+                }
             )
         effective_agent_mode = (
             "structured" if structured is not None else ("agentic" if agentic_ran else level)
         )
+        persisted: ChatMessage | None = None
         if request.thread_id and not request.incognito:
-            threads.append_message(
+            persisted = threads.append_message(
                 tenant_id,
                 request.thread_id,
                 "assistant",
@@ -1036,10 +1237,39 @@ def chat(
                 steps=structured_steps,
                 memories=list(recalled),
                 agent_mode=effective_agent_mode,
+                grounded=answer.grounded,
+                learning_status="pending" if learning_toggle else "disabled",
+                answer_origin=origin,
                 user_id=user_id,
                 is_admin=is_admin,
             )
-        return answer
+        msg_id, final_ls, final_origin = _post_persist_learning(
+            http_request,
+            threads,
+            tenant,
+            thread_user_id=user_id,
+            is_admin=is_admin,
+            persisted=persisted,
+            thread_id=request.thread_id,
+            question=question,
+            answer_text=answer.answer,
+            grounded=answer.grounded,
+            answer_origin=origin,
+            citations=list(answer.citations),
+            explicit_text=explicit_text,
+            saved_sources=saved_sources,
+            learning_enabled=learning_toggle,
+            incognito=request.incognito,
+            failed=pipeline_failed,
+            answer_language=answer_language,
+        )
+        return answer.model_copy(
+            update={
+                "message_id": msg_id,
+                "learning_status": final_ls,
+                "answer_origin": final_origin,
+            }
+        )
     finally:
         http_request.app.state.chat_semaphore.release()
 
@@ -1200,7 +1430,7 @@ def chat_stream(
             or (prior_has_assistant and is_rejection_feedback(question))
         )
         read_mem = _memory_read_enabled(request) and not request.incognito
-        write_mem = _memory_write_enabled(request) and not request.incognito
+        learning_toggle = _memory_write_enabled(request)
         explicit_text: str | None = None
         saved_sources: list[MemorySource] = []
         if not is_retry:
@@ -1239,6 +1469,7 @@ def chat_stream(
                 memory_event_sent = False
                 grounded = False
                 failed = False
+                stream_done_origin: str | None = None
                 agentic_ran: list[bool] = []
                 if structured is not None:
                     yield _sse(ChatEvent(type="meta", agent_mode=meta_agent_mode))
@@ -1275,6 +1506,8 @@ def chat_stream(
                         ):
                             if event.type == "done":
                                 grounded = event.grounded
+                                if event.answer_origin is not None:
+                                    stream_done_origin = event.answer_origin
                                 continue
                             if event.type == "error":
                                 failed = True
@@ -1338,89 +1571,75 @@ def chat_stream(
                         )
                     )
                 answer_text = "".join(parts).strip()
+                origin = (
+                    "structured"
+                    if structured is not None
+                    else (
+                        stream_done_origin or ("document_rag" if (grounded and citations) else None)
+                    )
+                )
                 # Persist BEFORE emitting final done so a disconnect right after done never loses
                 # a completed answer; failed/aborted/empty retries never clobber the prior answer.
-                if not failed and answer_text:
-                    if write_mem and not request.incognito and explicit_text is None:
-                        _schedule_learning(
-                            http_request,
+                persisted: ChatMessage | None = None
+                if not failed and answer_text and request.thread_id and not request.incognito:
+                    persist_kw: dict[str, Any] = {
+                        "content": answer_text,
+                        "reasoning": "".join(reason_parts).strip(),
+                        "citations": citations,
+                        "ranking": ranking,
+                        "metrics": metrics,
+                        "steps": steps,
+                        "memories": list(captured_memories),
+                        "agent_mode": effective_agent_mode,
+                        "grounded": grounded,
+                        "learning_status": "pending" if learning_toggle else "disabled",
+                        "answer_origin": origin,
+                        "user_id": user_id,
+                        "is_admin": is_admin,
+                    }
+                    replaced: ChatMessage | None = None
+                    if is_retry and target_assistant_id is not None:
+                        replaced = threads.replace_message_with_version(
                             tenant_id,
-                            memory_principal(tenant),
-                            question,
-                            answer_text,
                             request.thread_id,
+                            target_assistant_id,
+                            **persist_kw,
                         )
-                    if request.thread_id and not request.incognito:
-                        if is_retry:
-                            if target_assistant_id is not None:
-                                replaced = threads.replace_message_with_version(
-                                    tenant_id,
-                                    request.thread_id,
-                                    target_assistant_id,
-                                    content=answer_text,
-                                    reasoning="".join(reason_parts).strip(),
-                                    citations=citations,
-                                    ranking=ranking,
-                                    metrics=metrics,
-                                    steps=steps,
-                                    memories=list(captured_memories),
-                                    agent_mode=effective_agent_mode,
-                                    user_id=user_id,
-                                    is_admin=is_admin,
-                                )
-                                if replaced is None:
-                                    threads.append_message(
-                                        tenant_id,
-                                        request.thread_id,
-                                        "assistant",
-                                        answer_text,
-                                        reasoning="".join(reason_parts).strip(),
-                                        citations=citations,
-                                        ranking=ranking,
-                                        metrics=metrics,
-                                        steps=steps,
-                                        memories=list(captured_memories),
-                                        agent_mode=effective_agent_mode,
-                                        user_id=user_id,
-                                        is_admin=is_admin,
-                                    )
-                            else:
-                                threads.append_message(
-                                    tenant_id,
-                                    request.thread_id,
-                                    "assistant",
-                                    answer_text,
-                                    reasoning="".join(reason_parts).strip(),
-                                    citations=citations,
-                                    ranking=ranking,
-                                    metrics=metrics,
-                                    steps=steps,
-                                    memories=list(captured_memories),
-                                    agent_mode=effective_agent_mode,
-                                    user_id=user_id,
-                                    is_admin=is_admin,
-                                )
-                        else:
-                            threads.append_message(
-                                tenant_id,
-                                request.thread_id,
-                                "assistant",
-                                answer_text,
-                                reasoning="".join(reason_parts).strip(),
-                                citations=citations,
-                                ranking=ranking,
-                                metrics=metrics,
-                                steps=steps,
-                                memories=list(captured_memories),
-                                agent_mode=effective_agent_mode,
-                                user_id=user_id,
-                                is_admin=is_admin,
-                            )
+                    if replaced is not None:
+                        persisted = replaced
+                    else:
+                        persisted = threads.append_message(
+                            tenant_id, request.thread_id, "assistant", **persist_kw
+                        )
+                msg_id, final_ls, final_origin = _post_persist_learning(
+                    http_request,
+                    threads,
+                    tenant,
+                    thread_user_id=user_id,
+                    is_admin=is_admin,
+                    persisted=persisted,
+                    thread_id=request.thread_id,
+                    question=question,
+                    answer_text=answer_text,
+                    grounded=grounded,
+                    answer_origin=origin,
+                    citations=list(citations),
+                    explicit_text=explicit_text,
+                    saved_sources=saved_sources,
+                    learning_enabled=learning_toggle,
+                    incognito=request.incognito,
+                    failed=failed or not bool(answer_text),
+                    is_retry=is_retry,
+                    answer_language=answer_language,
+                )
                 yield _sse(
                     ChatEvent(
                         type="done",
                         grounded=grounded if (not failed and answer_text) else False,
                         agent_mode=effective_agent_mode,
+                        message_id=msg_id,
+                        learning_status=final_ls,
+                        answer_origin=final_origin,
                     )
                 )
             finally:

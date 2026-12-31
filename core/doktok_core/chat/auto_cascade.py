@@ -431,7 +431,11 @@ def _stream_agentic_stage(
         metrics=inner_metrics
         or turn_metrics(t0, overhead_tokens=overhead_tokens, rewritten_query=rewritten),
     )
-    yield ChatEvent(type="done", grounded=inner_grounded)
+    yield ChatEvent(
+        type="done",
+        grounded=inner_grounded,
+        answer_origin="agentic_verified" if inner_grounded else "unverified_fallback",
+    )
 
 
 def run_auto_cascade_stream(
@@ -617,7 +621,7 @@ def run_auto_cascade_stream(
     mem_sufficient = False
     mem_usage = None
     is_dynamic_aggregate = passes_aggregate_gate(question)
-    if mem_texts and not is_dynamic_aggregate and not recency_intent:
+    if mem_texts and not is_dynamic_aggregate and not recency_intent and streak == 0:
         mem_prompt = _MEM_PROMPT.format(
             lang=answer_language or "the question's language",
             memories="\n".join(f"- {m}" for m in mem_texts[:8]),
@@ -646,6 +650,10 @@ def run_auto_cascade_stream(
             "Dynamic aggregate question → skipped stale-memory direct answer; "
             "exact SQL/tools path required."
         )
+    elif streak > 0:
+        s2_lines.append(
+            f"Memory LLM check skipped (rejection streak {streak} > 0) — verifying from sources."
+        )
     elif mem_sufficient:
         s2_lines.append("LLM memory-check: direct answer found in memory → answering immediately.")
     elif recency_intent:
@@ -666,7 +674,7 @@ def run_auto_cascade_stream(
         yield ChatEvent(type="ranking", ranking=[])
         yield ChatEvent(type="sources", citations=[])
         yield ChatEvent(type="metrics", metrics=m_mem)
-        yield ChatEvent(type="done", grounded=True)
+        yield ChatEvent(type="done", grounded=True, answer_origin="memory_only")
         return
 
     # ---- Stage 3: build context from memory ----
@@ -861,7 +869,7 @@ def run_auto_cascade_stream(
                 t0, usage=fast_usage, overhead_tokens=overhead_tokens, rewritten_query=rewritten
             ),
         )
-        yield ChatEvent(type="done", grounded=True)
+        yield ChatEvent(type="done", grounded=True, answer_origin="document_rag")
         return
 
     # ---- Stage 6: Deep / RAG sources + rerank & try again ----
@@ -1038,7 +1046,7 @@ def run_auto_cascade_stream(
                 t0, usage=deep_usage, overhead_tokens=overhead_tokens, rewritten_query=rewritten
             ),
         )
-        yield ChatEvent(type="done", grounded=True)
+        yield ChatEvent(type="done", grounded=True, answer_origin="document_rag")
         return
 
     # ---- Stage 7: Agentic (tools, web, judge) ----
@@ -1070,16 +1078,19 @@ def run_auto_cascade_stream(
     else:
         yield ChatEvent(type="token", delta=fallback_ans)
     rel_fb = rel6
+    fb_grounded = _looks_sufficient(fallback_ans, answer_language)
     yield ChatEvent(type="ranking", ranking=build_ranking(deep_hits, rag_pool_raw, rel_fb))
     yield ChatEvent(
         type="sources",
-        citations=citations_for_answer(fallback_ans, deep_hits, rel_fb)
-        if _looks_sufficient(fallback_ans, answer_language)
-        else [],
+        citations=citations_for_answer(fallback_ans, deep_hits, rel_fb) if fb_grounded else [],
     )
     yield step_event(tr.end(a7, detail="Agentic model unavailable — returned best RAG answer."))
     yield ChatEvent(
         type="metrics",
         metrics=turn_metrics(t0, overhead_tokens=overhead_tokens, rewritten_query=rewritten),
     )
-    yield ChatEvent(type="done", grounded=_looks_sufficient(fallback_ans, answer_language))
+    yield ChatEvent(
+        type="done",
+        grounded=fb_grounded,
+        answer_origin="document_rag" if fb_grounded else "unverified_fallback",
+    )

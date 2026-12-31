@@ -28,6 +28,7 @@ from doktok_contracts.schemas import (
     ApiToken,
     AuditEventType,
     ChatEvent,
+    Citation,
     MemoryRecall,
     Tenant,
     TenantContext,
@@ -377,14 +378,24 @@ def test_chat_recall_learn_and_tool_use_same_principal(
         question: str,
         answer: str,
         thread_id: str | None,
-    ) -> None:
+        **kwargs: Any,
+    ) -> str:
         learned_calls.append((user_id, thread_id))
+        return "pending"
 
     def fake_deep(tenant_id: str, question: str, **kw: Any) -> Iterator[ChatEvent]:
         recall = kw.get("recall_memories")
         if recall is not None:
             recall(question)
-        yield ChatEvent(type="token", delta="Answer about preferences in detail")
+        yield ChatEvent(type="token", delta="Answer about preferences in detail [1].")
+        yield ChatEvent(
+            type="sources",
+            citations=[
+                Citation(
+                    index=1, document_id="doc-mempriv-pref", chunk_id="c1", snippet="preference"
+                )
+            ],
+        )
         yield ChatEvent(type="done", grounded=True)
 
     monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
@@ -414,12 +425,14 @@ def test_chat_recall_learn_and_tool_use_same_principal(
         )
     assert scope == principal_key(TENANT_A, principal_t1)
 
-    # Non-explicit turn schedules learning with the same principal key.
+    # Non-explicit turn in a persisted thread with cited grounded answer schedules learning.
+    tok_thread = c.post("/api/v1/chat/threads", json={}, headers=t1).json()["id"]
     r2 = c.post(
         "/api/v1/chat/stream",
         json={
             "question": "I generally prefer concise bullet answers please",
             "agent_mode": "deep",
+            "thread_id": tok_thread,
             "memory_read": True,
             "memory_write": True,
             "remember": True,

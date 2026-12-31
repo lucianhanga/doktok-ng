@@ -1,5 +1,6 @@
 import os
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from doktok_api.main import create_app
@@ -7,6 +8,7 @@ from doktok_contracts.ports import (
     AuditLogRepository,
     ChatModelProvider,
     ChatThreadRepository,
+    LongTermMemoryService,
     RagAnswerer,
 )
 from doktok_contracts.schemas import ChatEvent, Citation, RagAnswer
@@ -509,3 +511,214 @@ def test_agent_stream_persists_reasoning_and_metrics_without_step_duplicates(
     assert assistant["steps"][0]["input_tokens"] == 30
     assert assistant["reasoning"] == "agent thought"
     assert assistant["metrics"] is not None and assistant["metrics"]["prompt_tokens"] == 30
+
+
+def _build_mem_svc_client(
+    monkeypatch: pytest.MonkeyPatch,
+    mem_svc: object,
+    events: list[ChatEvent] | None = None,
+    structured: RagAnswer | None = None,
+) -> TestClient:
+    from doktok_api.routers import chat as chat_mod
+
+    monkeypatch.setattr(chat_mod, "run_quick_stream", lambda *a, **k: iter(events or []))
+    monkeypatch.setattr(chat_mod, "run_deep_stream", lambda *a, **k: iter(events or []))
+    monkeypatch.setattr(chat_mod, "run_agentic_pai_stream", lambda *a, **k: iter(events or []))
+    monkeypatch.setattr(chat_mod, "_try_structured", lambda *a, **k: structured)
+    registry = build_registry()
+    registry.register(ChatThreadRepository, InMemoryChatThreadRepository())  # type: ignore[type-abstract]
+    registry.register(AuditLogRepository, InMemoryAuditLogRepository())  # type: ignore[type-abstract]
+    registry.register(ChatModelProvider, _SemanticChat())  # type: ignore[type-abstract]
+    registry.register(LongTermMemoryService, mem_svc)
+    settings = Settings(env="test", tenant_tokens=TOKENS, _env_file=None)  # type: ignore[call-arg]
+    return TestClient(create_app(settings=settings, registry=registry))
+
+
+@pytest.mark.parametrize("learning_on", [True, False])
+def test_non_stream_explicit_remember_saves_once_and_links_message(
+    monkeypatch: pytest.MonkeyPatch, learning_on: bool
+) -> None:
+    from doktok_core.memory.inmemory_store import InMemoryLongTermMemoryStore
+    from doktok_core.memory.service import Mem0LongTermMemoryService
+
+    store = InMemoryLongTermMemoryStore()
+
+    class _CountLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, prompt: str) -> str:
+            self.calls += 1
+            return '{"memory": [{"text": "Auto extracted should never run"}]}'
+
+    llm = _CountLLM()
+    svc = Mem0LongTermMemoryService(store=store, llm_factory=lambda: llm, embedder=_DummyEmbedder())
+    auth = {"Authorization": "Bearer tok-a"}
+    events = [
+        ChatEvent(type="token", delta="Saved as requested."),
+        ChatEvent(type="done", grounded=True, answer_origin="document_rag"),
+    ]
+    client = _build_mem_svc_client(monkeypatch, svc, events=events)
+    tid = client.post("/api/v1/chat/threads", json={}, headers=auth).json()["id"]
+
+    resp = client.post(
+        "/api/v1/chat",
+        json={
+            "question": "Remember this: I drink my coffee black every morning",
+            "thread_id": tid,
+            "agent_mode": "quick",
+            "remember": True,
+            "memory_write": learning_on,
+        },
+        headers=auth,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    mid = body["message_id"]
+    expected_ls = "skipped" if learning_on else "disabled"
+    assert mid and body["learning_status"] == expected_ls
+    assert body["saved_memories"] and body["saved_memories"][0]["text"] == (
+        "I drink my coffee black every morning"
+    )
+    assert llm.calls == 0  # explicit save never schedules extraction LLM
+
+    items, total = svc.list_memories_page("tenant-a", "tenant-a", limit=10)
+    assert total == 1 and len(items) == 1
+    store_hit = store.vector_get("tenant-a", items[0].id)
+    assert store_hit is not None
+    assert store_hit.payload["origin"] == "explicit"
+    assert store_hit.payload["superseded"] is False
+    assert store_hit.payload["source_message_id"] == mid
+    assert len(str(store_hit.payload.get("turn_key") or "")) == 24
+    adds = [r for r in store.history_get("tenant-a", items[0].id) if r["event"] == "ADD"]
+    assert len(adds) == 1
+
+
+@pytest.mark.parametrize("case", ["cited_ok", "question_short", "ungrounded", "incognito_remember"])
+def test_non_stream_learning_gate_and_incognito(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from doktok_api.routers import chat as chat_mod
+    from doktok_core.memory.inmemory_store import InMemoryLongTermMemoryStore
+    from doktok_core.memory.service import Mem0LongTermMemoryService
+
+    store = InMemoryLongTermMemoryStore()
+
+    class _CountLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, prompt: str) -> str:
+            self.calls += 1
+            return '{"memory": [{"text": "learned background fact"}]}'
+
+    llm = _CountLLM()
+    svc = Mem0LongTermMemoryService(store=store, llm_factory=lambda: llm, embedder=_DummyEmbedder())
+    scheduled: list[dict[str, Any]] = []
+
+    def fake_sched(*args: Any, **kwargs: Any) -> str:
+        scheduled.append(kwargs)
+        return "pending"
+
+    monkeypatch.setattr(chat_mod, "schedule_turn_learning", fake_sched)
+    cit = Citation(index=1, document_id="d1", chunk_id="c1", snippet="s", cited=True)
+    if case == "ungrounded":
+        events = [
+            ChatEvent(type="token", delta="Ungrounded draft answer with enough chars"),
+            ChatEvent(type="sources", citations=[cit]),
+            ChatEvent(type="done", grounded=False),
+        ]
+        q = "Tell me a verified fact about the documents"
+        extra: dict[str, Any] = {"remember": True}
+    elif case == "question_short":
+        events = [
+            ChatEvent(type="token", delta="A grounded answer citing doc [1]"),
+            ChatEvent(type="sources", citations=[cit]),
+            ChatEvent(type="done", grounded=True),
+        ]
+        q = "short?"
+        extra = {"remember": True}
+    elif case == "incognito_remember":
+        events = []
+        q = "Remember this: my secret incognito password preference"
+        extra = {"remember": True, "incognito": True}
+    else:
+        events = [
+            ChatEvent(type="token", delta="A verified cited answer from docs [1]"),
+            ChatEvent(type="sources", citations=[cit]),
+            ChatEvent(type="done", grounded=True, answer_origin="document_rag"),
+        ]
+        q = "Tell me a verified fact about the documents"
+        extra = {"remember": True}
+
+    client = _build_mem_svc_client(monkeypatch, svc, events=events)
+    auth = {"Authorization": "Bearer tok-a"}
+    tid = client.post("/api/v1/chat/threads", json={}, headers=auth).json()["id"]
+    resp = client.post(
+        "/api/v1/chat",
+        json={
+            "question": q,
+            "thread_id": tid,
+            "agent_mode": "quick",
+            **extra,
+        },
+        headers=auth,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    if case == "cited_ok":
+        assert len(scheduled) == 1
+        assert scheduled[0]["source_message_id"] == body["message_id"]
+        assert body["learning_status"] == "pending"
+        assert body["answer_origin"] == "document_rag"
+    elif case in ("ungrounded", "question_short"):
+        assert scheduled == []
+        assert body["learning_status"] == "skipped" and body["message_id"]
+    elif case == "incognito_remember":
+        assert scheduled == [] and body["message_id"] is None
+        assert svc.list_memories("tenant-a", "tenant-a") == []
+        msgs = client.get(f"/api/v1/chat/threads/{tid}/messages", headers=auth).json()
+        assert msgs == []
+
+
+def test_non_stream_structured_shortcut_origin_and_skipped_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doktok_core.memory.inmemory_store import InMemoryLongTermMemoryStore
+    from doktok_core.memory.service import Mem0LongTermMemoryService
+
+    svc = Mem0LongTermMemoryService(
+        store=InMemoryLongTermMemoryStore(),
+        llm_factory=_DummyLLM,
+        embedder=_DummyEmbedder(),
+    )
+    scheduled: list[dict[str, Any]] = []
+    from doktok_api.routers import chat as chat_mod
+
+    def fake_sched(*args: Any, **kwargs: Any) -> str:
+        scheduled.append(kwargs)
+        return "pending"
+
+    monkeypatch.setattr(chat_mod, "schedule_turn_learning", fake_sched)
+    client = _build_mem_svc_client(
+        monkeypatch,
+        svc,
+        structured=RagAnswer(answer="Total spend is 1200 EUR.", citations=[], grounded=True),
+    )
+    auth = {"Authorization": "Bearer tok-a"}
+    tid = client.post("/api/v1/chat/threads", json={}, headers=auth).json()["id"]
+    resp = client.post(
+        "/api/v1/chat",
+        json={
+            "question": "how much did I spend in total?",
+            "thread_id": tid,
+            "agent_mode": "deep",
+            "remember": True,
+        },
+        headers=auth,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["answer_origin"] == "structured"
+    assert body["learning_status"] == "skipped"
+    assert body["message_id"]
+    assert scheduled == []

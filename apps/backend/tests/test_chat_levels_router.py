@@ -229,11 +229,19 @@ def test_quick_folds_overflow_into_rolling_summary(
     assert len(last_result) == 9  # 1 summary turn + keep_recent 8 messages
 
 
+def _grounded_cited_stream(*args: Any, **kwargs: Any) -> Iterator[ChatEvent]:
+    for ev in _fake_stream():
+        if ev.type == "done":
+            yield ChatEvent(type="done", grounded=True, answer_origin="document_rag")
+        else:
+            yield ev
+
+
 def test_memory_recall_and_background_consolidation(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recalls: list[dict[str, Any]] = []
-    scheduled: list[tuple[str, str, str | None]] = []
+    scheduled: list[tuple[str, str, str | None, dict[str, Any]]] = []
 
     class _FakeMemSvc:
         def recall(self, tid: str, uid: Any, q: str, *, limit: int, min_score: float) -> list[Any]:
@@ -243,9 +251,19 @@ def test_memory_recall_and_background_consolidation(
             return [MemoryRecall(id="r1", text="User likes tea", score=0.9)]
 
     def fake_sched(
-        service: Any, tracker: Any, tid: str, uid: Any, q: str, ans: str, thread_id: str | None
-    ) -> None:
-        scheduled.append((tid, q, thread_id))
+        service: Any,
+        tracker: Any,
+        tid: str,
+        uid: Any,
+        q: str,
+        ans: str,
+        thread_id: str | None,
+        **kwargs: Any,
+    ) -> str:
+        scheduled.append((tid, q, thread_id, kwargs))
+        if kwargs.get("status_writer") is not None:
+            kwargs["status_writer"]("pending")
+        return "pending"
 
     monkeypatch.setattr(chat_mod, "get_long_term_memory_service", lambda r: _FakeMemSvc())
     monkeypatch.setattr(chat_mod, "schedule_turn_learning", fake_sched)
@@ -254,12 +272,12 @@ def test_memory_recall_and_background_consolidation(
         recall = k.get("recall_memories")
         if recall is not None:
             assert recall("tea preference?") == ["User likes tea"]
-        yield from _fake_stream()
+        yield from _grounded_cited_stream()
 
     monkeypatch.setattr(chat_mod, "run_quick_stream", fake_quick)
     monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
 
-    # Incognito (remember omitted/false): neither recall nor consolidation runs.
+    # Memory write toggle off / Incognito: no auto-learning scheduled.
     r0 = client.post(
         "/api/v1/chat",
         json={"question": "question without memory here?", "agent_mode": "quick"},
@@ -268,26 +286,63 @@ def test_memory_recall_and_background_consolidation(
     assert r0.status_code == 200
     assert recalls == [] and scheduled == []
 
+    tid = client.post("/api/v1/chat/threads", headers=AUTH).json()["id"]
+    r_inc = client.post(
+        "/api/v1/chat",
+        json={
+            "question": "incognito tea preference question?",
+            "agent_mode": "quick",
+            "remember": True,
+            "incognito": True,
+        },
+        headers=AUTH,
+    )
+    assert r_inc.status_code == 200 and scheduled == []
+
     r1 = client.post(
         "/api/v1/chat",
-        json={"question": "remember my tea preference?", "agent_mode": "quick", "remember": True},
+        json={
+            "question": "remember my tea preference?",
+            "agent_mode": "quick",
+            "remember": True,
+            "thread_id": tid,
+        },
         headers=AUTH,
     )
     assert r1.status_code == 200
     assert recalls and "min_score" in recalls[0] and "limit" in recalls[0]
-    assert scheduled == [("tenant-a", "remember my tea preference?", None)]
+    assert len(scheduled) == 1
+    assert scheduled[0][:3] == ("tenant-a", "remember my tea preference?", tid)
+    assert scheduled[0][3]["source_message_id"]
+    assert r1.json()["message_id"] == scheduled[0][3]["source_message_id"]
+    assert r1.json()["learning_status"] == "pending"
+    assert r1.json()["answer_origin"] == "document_rag"
+
+    # Stateless (no thread_id) turns never auto-learn even when cited and grounded.
+    r_stateless = client.post(
+        "/api/v1/chat",
+        json={
+            "question": "another tea preference question?",
+            "agent_mode": "quick",
+            "remember": True,
+        },
+        headers=AUTH,
+    )
+    assert r_stateless.status_code == 200
+    assert r_stateless.json()["message_id"] is None
+    assert len(scheduled) == 1
 
 
 def test_persists_completed_steps_once_and_memory_after_stream(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scheduled: list[str] = []
-    monkeypatch.setattr(chat_mod, "run_deep_stream", lambda *a, **k: _fake_stream())
+    monkeypatch.setattr(chat_mod, "run_deep_stream", lambda *a, **k: _grounded_cited_stream())
     monkeypatch.setattr(chat_mod, "_try_structured", lambda *a: None)
     monkeypatch.setattr(
         chat_mod,
         "schedule_turn_learning",
-        lambda service, tracker, tid, uid, q, ans, thread_id: scheduled.append(ans),
+        lambda *a, **k: scheduled.append(a[5]),
     )
     tid = client.post("/api/v1/chat/threads", headers=AUTH).json()["id"]
     resp = client.post(
@@ -307,6 +362,7 @@ def test_persists_completed_steps_once_and_memory_after_stream(
     assert len(assistant["steps"]) == 1 and assistant["steps"][0]["id"] == "s1"
     assert assistant["reasoning"] == "thought" and assistant["metrics"]["prompt_tokens"] == 10
     assert scheduled == ["Hello world [1]"]
+    assert assistant["learning_status"] == "pending"
 
 
 def test_structured_shortcut_skips_level_pipeline(

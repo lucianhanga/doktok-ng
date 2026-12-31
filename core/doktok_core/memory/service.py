@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import builtins
 import hashlib
+import json
 import logging
 import os
+import re
 import tempfile
 import threading
 from collections.abc import Callable, Sequence
@@ -39,6 +41,7 @@ from doktok_contracts.ports import (
 from doktok_contracts.schemas import Memory, MemoryRecall, MemoryRevision, VectorHit
 
 from doktok_core.chat.language import is_refusal_text
+from doktok_core.chat.pipeline_common import parse_first_json
 
 # Force-disable Mem0 telemetry BEFORE importing mem0 (constant is bound at import time).
 os.environ["MEM0_TELEMETRY"] = "false"
@@ -60,6 +63,36 @@ logger = logging.getLogger("doktok.memory.mem0")
 _VectorHits = list[VectorHit]
 
 CATEGORIES = ("preference", "profile", "instruction", "explicit", "general")
+MAX_AUTO_ITEMS_PER_TURN = 5
+_EXCLUDED_LEARNING_ORIGINS = frozenset(
+    {"memory_only", "structured", "refusal", "unverified_fallback"}
+)
+_TOKEN_STOPWORDS = frozenset(
+    {
+        "that",
+        "this",
+        "with",
+        "from",
+        "have",
+        "has",
+        "been",
+        "were",
+        "will",
+        "would",
+        "should",
+        "their",
+        "they",
+        "them",
+        "about",
+        "user",
+        "users",
+        "the",
+        "and",
+        "for",
+        "are",
+        "not",
+    }
+)
 
 DEFAULT_MEMORY_INSTRUCTIONS = """Domain rules for a personal document-assistant chatbot:
 - Extract ONLY durable facts about the USER as a person, their standing preferences, or standing
@@ -96,6 +129,91 @@ def turn_key_for(question: str, answer: str) -> str:
     q = (question or "").strip()[:2000]
     a = (answer or "").strip()[:4000]
     return hashlib.sha256(f"{q}\n{a}".encode()).hexdigest()[:24]
+
+
+def message_turn_key(scope_user_id: str, message_id: str) -> str:
+    """Canonical per-principal turn key derived from assistant ``message_id`` (24 hex chars)."""
+    return hashlib.sha256(f"{scope_user_id}\n{message_id}".encode()).hexdigest()[:24]
+
+
+def _citation_field(item: Any, key: str, default: Any = None) -> Any:
+    if isinstance(item, dict):
+        return item.get(key, default)
+    return getattr(item, key, default)
+
+
+def evaluate_turn_learning_eligibility(
+    question: str,
+    answer: str,
+    *,
+    learning_enabled: bool = True,
+    incognito: bool = False,
+    explicit_text: str | None = None,
+    message_id: str | None = None,
+    failed: bool = False,
+    stopped: bool = False,
+    grounded: bool | None = None,
+    answer_origin: str | None = None,
+    learning_origin: str | None = None,
+    citations: Sequence[Any] = (),
+    lang: str | None = None,
+) -> tuple[bool, str]:
+    """Pure auto-learning eligibility check returning ``(eligible, reason)``.
+
+    First two positional args are ``(question, answer)``; all policy inputs are keyword-only:
+    ``learning_enabled`` (memory_write/learning toggle), ``incognito``, ``explicit_text``
+    (non-None when an explicit Remember command was parsed), ``message_id`` (persisted assistant
+    message id — None blocks learning for stateless turns), ``failed``, ``stopped``, ``grounded``
+    (must be exactly True), ``answer_origin`` / ``learning_origin`` (either non-None value in
+    ``memory_only``/``structured``/``refusal``/``unverified_fallback`` is rejected), ``citations``
+    (``Citation`` objects or dicts; needs >=1 with ``cited`` true, ``index`` >=1 and non-blank
+    ``document_id``) and ``lang`` for refusal detection.
+    """
+    if not learning_enabled:
+        return False, "learning disabled"
+    if incognito:
+        return False, "incognito"
+    if explicit_text is not None:
+        return False, "explicit save command"
+    if message_id is None or not str(message_id).strip():
+        return False, "missing message_id"
+    if failed or stopped:
+        return False, "failed or stopped turn"
+    q = (question or "").strip()
+    a = (answer or "").strip()
+    if len(q) < 12 or len(a) < 12:
+        return False, "question or answer under 12 chars"
+    if is_refusal_text(a, lang):
+        return False, "refusal answer"
+    if grounded is not True:
+        return False, "answer not grounded"
+    for origin in (answer_origin, learning_origin):
+        if origin is not None and origin in _EXCLUDED_LEARNING_ORIGINS:
+            return False, f"excluded origin {origin}"
+    for c in citations:
+        cited = _citation_field(c, "cited", False)
+        idx = _citation_field(c, "index", 0)
+        doc = _citation_field(c, "document_id", "")
+        if cited and isinstance(idx, int) and idx >= 1 and str(doc or "").strip():
+            return True, "eligible"
+    return False, "no cited in-range document evidence"
+
+
+def _lexical_tokens(text: str) -> set[str]:
+    return {
+        w
+        for w in re.findall(r"\w+", (text or "").casefold(), flags=re.UNICODE)
+        if len(w) >= 4 and w not in _TOKEN_STOPWORDS
+    }
+
+
+def _is_protected_memory(payload: dict[str, Any]) -> bool:
+    return (
+        payload.get("origin") != "auto"
+        or payload.get("category") == "explicit"
+        or bool(payload.get("edited_by_user"))
+        or payload.get("superseded") is True
+    )
 
 
 def session_scope_for_principal(principal: str) -> str:
@@ -463,6 +581,10 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
     def tracker(self) -> MemoryStatusTracker:
         return self._tracker
 
+    def memory_store(self) -> LongTermMemoryStore:
+        """Underlying store for atomic turn-cleanup / link operations."""
+        return self._store
+
     def _engine_for(self, tenant_id: str, user_id: str | None) -> tuple[Any, str]:
         principal = principal_key(tenant_id, user_id)
         engine = _make_mem0_engine(
@@ -523,7 +645,7 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
             raw = engine.search(
                 q,
                 top_k=max(1, min(20, limit)),
-                filters={"user_id": principal},
+                filters={"user_id": principal, "superseded": False},
                 threshold=min_score,
                 rerank=False,
             )
@@ -531,12 +653,14 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
             out: list[MemoryRecall] = []
             seen: set[str] = set()
             for item in items:
+                meta = item.get("metadata") or {}
+                if meta.get("superseded") is True or item.get("superseded") is True:
+                    continue
                 text = str(item.get("memory") or item.get("data") or "").strip()
                 key = " ".join(text.casefold().split())
                 if not key or key in seen:
                     continue
                 seen.add(key)
-                meta = item.get("metadata") or {}
                 cat = str(meta.get("category") or classify_memory_category(text, default="general"))
                 out.append(
                     MemoryRecall(
@@ -573,7 +697,7 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
         if len(clean) > 2000:
             raise ValueError("memory text must be at most 2000 characters")
         cat = category if category in CATEGORIES else "explicit"
-        metadata: dict[str, Any] = {"category": cat, "origin": "explicit"}
+        metadata: dict[str, Any] = {"category": cat, "origin": "explicit", "superseded": False}
         if thread_id:
             metadata["thread_id"] = thread_id
         engine, principal = self._engine_for(tenant_id, user_id)
@@ -606,15 +730,72 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
         learning_origin: str | None = None,
         status_writer: Callable[[str], None] | None = None,
     ) -> list[Memory]:
+        """Extract durable user facts in background, enforcing cap, DB suppression and tags.
+
+        ``source_message_id`` links learned items and message ``turn_key`` (``turn_key`` kwarg
+        overrides the computed key when supplied). ``learning_origin`` is the answer's origin
+        label for exclusion sanity checks. ``status_writer`` receives terminal ``completed``
+        (including 0 surviving facts), ``skipped`` (ineligible/error) or ``suppressed``.
+        """
+
+        def _status(s: str) -> None:
+            if status_writer is not None:
+                try:
+                    status_writer(s)
+                except Exception:  # noqa: BLE001 - status reporting must never break learning
+                    logger.debug("memory status_writer failed", exc_info=True)
+
         q = (question or "").strip()
         a = (answer or "").strip()
+        principal = principal_key(tenant_id, user_id)
+        legacy_tk = turn_key_for(q, a)
+        tk = turn_key or (
+            message_turn_key(principal, source_message_id) if source_message_id else legacy_tk
+        )
+
+        def _ram_suppressed() -> bool:
+            return self._tracker.is_turn_suppressed(
+                tenant_id, tk
+            ) or self._tracker.is_turn_suppressed(tenant_id, legacy_tk)
+
+        def _db_suppressed() -> bool:
+            if not source_message_id:
+                return False
+            try:
+                return self._store.is_message_turn_suppressed(
+                    tenant_id, principal, source_message_id
+                )
+            except Exception:  # noqa: BLE001 - fail closed on suppression store errors
+                logger.warning("DB suppression check failed; skipping learning", exc_info=True)
+                return True
+
+        def _purge_turn_auto() -> None:
+            try:
+                self._store.delete_turn_auto_items_atomic(
+                    tenant_id, principal, message_id=source_message_id, turn_key=tk
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning("suppressed turn auto cleanup failed", exc_info=True)
+
+        if learning_origin is not None and learning_origin in _EXCLUDED_LEARNING_ORIGINS:
+            _status("skipped")
+            return []
         if len(q) < 12 or len(a) < 12 or is_refusal_text(a):
+            _status("skipped")
             return []
-        turn_key = turn_key_for(q, a)
-        if self._tracker.is_turn_suppressed(tenant_id, turn_key):
+        if _db_suppressed() or _ram_suppressed():
+            _purge_turn_auto()
+            _status("suppressed")
             return []
+
         try:
-            metadata: dict[str, Any] = {"origin": "auto", "turn_key": turn_key}
+            metadata: dict[str, Any] = {
+                "origin": "auto",
+                "turn_key": tk,
+                "superseded": False,
+            }
+            if source_message_id:
+                metadata["source_message_id"] = source_message_id
             if thread_id:
                 metadata["thread_id"] = thread_id
             engine, principal = self._engine_for(tenant_id, user_id)
@@ -628,37 +809,230 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
                 infer=True,
             )
             items = raw.get("results", []) if isinstance(raw, dict) else []
-            saved: list[Memory] = []
+            owned: list[tuple[str, str]] = []
             for item in items:
+                if not isinstance(item, dict):
+                    continue
                 mid = str(item.get("id") or "")
-                text = str(item.get("memory") or "").strip()
+                text = str(item.get("memory") or item.get("data") or "").strip()
                 if not mid or not text:
                     continue
-                if is_low_quality_auto_memory(text):
-                    # Remove low-quality auto-extractions so "User is interested in..." noise
-                    # never persists even when the local model ignores the prompt rule.
-                    self._store.vector_delete(tenant_id, mid)
+                hit = self._store.vector_get(tenant_id, mid)
+                if hit is None or str(hit.payload.get("user_id") or "") != principal:
                     continue
+                p = hit.payload
+                if p.get("origin") != "auto":
+                    continue
+                if p.get("turn_key") != tk and not (
+                    source_message_id and p.get("source_message_id") == source_message_id
+                ):
+                    continue
+                owned.append((mid, text))
+
+            low_ids = [mid for mid, text in owned if is_low_quality_auto_memory(text)]
+            if low_ids:
+                self._store.delete_items_with_tombstones(
+                    tenant_id, low_ids, allowed_scope=principal
+                )
+            good = [(mid, text) for mid, text in owned if not is_low_quality_auto_memory(text)]
+            survivors = good[:MAX_AUTO_ITEMS_PER_TURN]
+            excess_ids = [mid for mid, _t in good[MAX_AUTO_ITEMS_PER_TURN:]]
+            if excess_ids:
+                self._store.delete_items_with_tombstones(
+                    tenant_id, excess_ids, allowed_scope=principal
+                )
+
+            prepared: list[VectorHit] = []
+            for mid, text in survivors:
                 hit = self._store.vector_get(tenant_id, mid)
                 if hit is None:
                     continue
-                cat = classify_memory_category(text)
                 payload = dict(hit.payload)
-                payload["category"] = cat
+                payload.update(
+                    {
+                        "category": classify_memory_category(text),
+                        "origin": "auto",
+                        "turn_key": tk,
+                        "superseded": False,
+                        "user_id": principal,
+                    }
+                )
+                if source_message_id:
+                    payload["source_message_id"] = source_message_id
                 self._store.vector_update(tenant_id, mid, payload=payload)
-                saved.append(self._to_memory(tenant_id, VectorHit(id=mid, payload=payload)))
-                if len(saved) >= 5:
-                    break
-            if self._tracker.is_turn_suppressed(tenant_id, turn_key):
-                for m in saved:
-                    self.delete_memory(tenant_id, user_id, m.id)
+                prepared.append(VectorHit(id=mid, payload=payload))
+
+            if _db_suppressed() or _ram_suppressed():
+                _purge_turn_auto()
+                _status("suppressed")
                 return []
+
+            active_hits = self._reconcile_supersessions(tenant_id, principal, prepared)
+
+            if _db_suppressed() or _ram_suppressed():
+                _purge_turn_auto()
+                _status("suppressed")
+                return []
+
+            saved: list[Memory] = []
+            for h in active_hits:
+                live = self._store.vector_get(tenant_id, h.id)
+                if live is None or live.payload.get("superseded") is True:
+                    continue
+                if (
+                    live.payload.get("origin") != "auto"
+                    or str(live.payload.get("user_id") or "") != principal
+                ):
+                    continue
+                saved.append(self._to_memory(tenant_id, live))
             self._tracker.record_success(len(saved))
+            _status("completed")
             return saved
         except Exception as exc:  # noqa: BLE001 - background learning must not break the turn
             self._tracker.record_error(str(exc))
             logger.warning("Mem0 memory consolidation failed: %s", exc)
+            _status("skipped")
             return []
+
+    def _reconcile_supersessions(
+        self, tenant_id: str, principal: str, candidates: list[VectorHit]
+    ) -> list[VectorHit]:
+        """One background reconciliation pass (D5): server-allowlisted auto targets only.
+
+        Protected memories are never superseded or deleted. LLM/parse failures are a no-op.
+        Returns live, non-superseded candidate hits that survived any ``drop`` decisions.
+        """
+        if not candidates:
+            return candidates
+        contexts: list[dict[str, Any]] = []
+        allowed_by_cand: dict[str, dict[str, str]] = {}
+        protected_map: dict[str, dict[str, Any]] = {}
+        for cand in candidates:
+            text = str(cand.payload.get("data") or "").strip()
+            ccat = str(cand.payload.get("category") or classify_memory_category(text))
+            if not text:
+                continue
+            try:
+                vec = self._embedder.embed([text])[0]
+                neighbors = self._store.vector_search(
+                    tenant_id, principal, vec, top_k=8, filters={"user_id": principal}
+                )
+            except Exception:  # noqa: BLE001 - neighbor search failure skips this candidate
+                logger.debug("supersession neighbor search failed", exc_info=True)
+                continue
+            c_tokens = _lexical_tokens(text)
+            targets: list[dict[str, Any]] = []
+            allowed_targets: dict[str, str] = {}
+            for nb in neighbors:
+                if nb.id == cand.id or nb.payload.get("superseded") is True:
+                    continue
+                if str(nb.payload.get("user_id") or "") != principal:
+                    continue
+                p = nb.payload
+                t_text = str(p.get("data") or "").strip()
+                if not t_text:
+                    continue
+                if _is_protected_memory(p):
+                    protected_map.setdefault(
+                        nb.id, {"id": nb.id, "category": p.get("category"), "text": t_text}
+                    )
+                    continue
+                tcat = str(p.get("category") or "profile")
+                same_cat = bool(ccat) and tcat == ccat
+                shared = bool(c_tokens & _lexical_tokens(t_text))
+                if not (same_cat or shared):
+                    continue
+                targets.append({"id": nb.id, "text": t_text})
+                allowed_targets[nb.id] = t_text
+            if targets:
+                contexts.append(
+                    {
+                        "candidate_id": cand.id,
+                        "candidate_category": ccat,
+                        "candidate_text": text,
+                        "auto_targets": targets,
+                    }
+                )
+                allowed_by_cand[cand.id] = allowed_targets
+
+        if not contexts:
+            return candidates
+
+        prompt = (
+            "Reconcile new auto-learned user facts against nearby prior auto facts and protected "
+            "user-managed memories. Return ONE JSON object only: "
+            '{"decisions": [{"candidate_id": "...", "action": "keep"|"supersede"|"drop", '
+            '"target_ids": ["..."], "conflicts_protected": true|false}]}. '
+            "Use 'supersede' with target_ids of contradictory prior AUTO facts replaced by "
+            "the new candidate. Use 'drop' (or conflicts_protected=true) when the new "
+            "candidate contradicts a protected explicit/user-edited memory. Never list "
+            "protected memories in target_ids.\n"
+            + json.dumps(
+                {
+                    "candidates_to_check": contexts,
+                    "protected_memories": list(protected_map.values())[:30],
+                },
+                ensure_ascii=False,
+            )
+        )
+        try:
+            raw = self._llm_factory().complete(prompt)
+            parsed = parse_first_json(raw)
+        except Exception as exc:  # noqa: BLE001 - reconciliation errors never fail learning
+            logger.debug("memory reconciliation LLM failed (no-op): %s", exc)
+            return candidates
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("decisions"), list):
+            return candidates
+
+        cand_ids = {h.id for h in candidates}
+        dropped: set[str] = set()
+        for dec in parsed["decisions"]:
+            if not isinstance(dec, dict):
+                continue
+            cand_id = str(dec.get("candidate_id") or "")
+            if cand_id not in cand_ids or cand_id in dropped:
+                continue
+            action = str(dec.get("action") or "keep").strip().lower()
+            try:
+                if action == "drop" or dec.get("conflicts_protected") is True:
+                    cand_hit = self._owned_hit(tenant_id, principal, cand_id)
+                    expected_tk = next(
+                        (h.payload.get("turn_key") for h in candidates if h.id == cand_id), None
+                    )
+                    if (
+                        cand_hit is not None
+                        and cand_hit.payload.get("origin") == "auto"
+                        and cand_hit.payload.get("turn_key") == expected_tk
+                    ):
+                        self._store.delete_items_with_tombstones(
+                            tenant_id, [cand_id], allowed_scope=principal
+                        )
+                        dropped.add(cand_id)
+                elif action == "supersede":
+                    raw_tids = dec.get("target_ids")
+                    tids_list = raw_tids if isinstance(raw_tids, list) else []
+                    allowed = allowed_by_cand.get(cand_id, {})
+                    valid = list(dict.fromkeys(str(t) for t in tids_list if str(t) in allowed))
+                    if valid:
+                        old_map = {t: allowed[t] for t in valid}
+                        self._store.apply_supersessions_atomic(
+                            tenant_id,
+                            cand_id,
+                            old_map,
+                            {"origin": "auto", "superseded": False},
+                        )
+            except Exception as exc:  # noqa: BLE001 - keep learning resilient per decision
+                logger.debug("supersession decision apply failed: %s", exc)
+                continue
+
+        out: list[VectorHit] = []
+        for h in candidates:
+            if h.id in dropped:
+                continue
+            live = self._store.vector_get(tenant_id, h.id)
+            if live is not None and live.payload.get("superseded") is not True:
+                out.append(live)
+        return out
 
     def turn_memories(self, tenant_id: str, user_id: str | None, turn_key: str) -> list[Memory]:
         principal = principal_key(tenant_id, user_id)
@@ -666,7 +1040,9 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
             tenant_id, principal, filters={"turn_key": turn_key}, top_k=20
         )
         return [
-            self._to_memory(tenant_id, h) for h in hits if str(h.payload.get("data") or "").strip()
+            self._to_memory(tenant_id, h)
+            for h in hits
+            if str(h.payload.get("data") or "").strip() and h.payload.get("superseded") is not True
         ]
 
     def list_memories(
@@ -695,13 +1071,15 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
     ) -> tuple[list[Memory], int]:
         engine, principal = self._engine_for(tenant_id, user_id)
         top_k = min(max((offset + limit) * 2, 500), 100_000)
-        raw = engine.get_all(filters={"user_id": principal}, top_k=top_k)
+        raw = engine.get_all(filters={"user_id": principal, "superseded": False}, top_k=top_k)
         items = raw.get("results", []) if isinstance(raw, dict) else list(raw)
         needle = (query or "").strip().casefold()
         out: list[Memory] = []
         for item in items:
-            text = str(item.get("memory") or "")
             meta = item.get("metadata") or {}
+            if meta.get("superseded") is True or item.get("superseded") is True:
+                continue
+            text = str(item.get("memory") or "")
             cat = str(meta.get("category") or classify_memory_category(text, default="general"))
             if category and category != "all" and cat != category:
                 continue
@@ -801,27 +1179,112 @@ def schedule_turn_learning(
     question: str,
     answer: str,
     thread_id: str | None,
-) -> None:
-    """Run Mem0 turn learning on a bounded background pool.
+    *,
+    source_message_id: str | None = None,
+    turn_key: str | None = None,
+    eligibility_ok: bool = True,
+    learning_origin: str | None = None,
+    status_writer: Callable[[str], None] | None = None,
+) -> str:
+    """Queue Mem0 turn learning on the 2-worker/16-slot bounded pool; return initial status.
 
-    Uses already-resolved service/provider objects only — never touches FastAPI Request objects
-    after the HTTP response completes. Failures are logged at WARNING and recorded in tracker.
+    First 7 positional args are unchanged. DB suppression and ``eligibility_ok`` are checked
+    before semaphore acquire and again on the worker. ``status_writer`` receives ``pending``
+    only once submitted, ``skipped`` on drop/ineligible, ``suppressed`` when DB-suppressed;
+    worker terminal status is reported by ``learn_from_turn``.
     """
+    store: Any = None
+    store_getter = getattr(service, "memory_store", None)
+    if callable(store_getter):
+        try:
+            store = store_getter()
+        except Exception:  # noqa: BLE001 - legacy test doubles
+            store = None
+    principal = principal_key(tenant_id, user_id)
+    tk = turn_key or (
+        message_turn_key(principal, source_message_id)
+        if source_message_id
+        else turn_key_for(question or "", answer or "")
+    )
+
+    def _status(s: str) -> None:
+        if status_writer is not None:
+            try:
+                status_writer(s)
+            except Exception:  # noqa: BLE001 - status repo hiccups never break scheduling
+                logger.debug("schedule status_writer failed", exc_info=True)
+
+    def _db_suppressed() -> bool:
+        if not source_message_id or store is None:
+            return False
+        checker = getattr(store, "is_message_turn_suppressed", None)
+        if not callable(checker):
+            return False
+        try:
+            return bool(checker(tenant_id, principal, source_message_id))
+        except Exception:  # noqa: BLE001
+            logger.debug("scheduler DB suppression check failed", exc_info=True)
+            return False
+
+    def _ram_suppressed() -> bool:
+        try:
+            return bool(
+                tracker.is_turn_suppressed(tenant_id, tk)
+                or tracker.is_turn_suppressed(tenant_id, turn_key_for(question or "", answer or ""))
+            )
+        except Exception:  # noqa: BLE001 - non-tracker test doubles
+            return False
+
     q = (question or "").strip()
     a = (answer or "").strip()
-    if len(q) < 12 or len(a) < 12 or is_refusal_text(a):
-        return
+    if (
+        not eligibility_ok
+        or len(q) < 12
+        or len(a) < 12
+        or is_refusal_text(a)
+        or (learning_origin is not None and learning_origin in _EXCLUDED_LEARNING_ORIGINS)
+    ):
+        _status("skipped")
+        return "skipped"
+    if _db_suppressed() or _ram_suppressed():
+        _status("suppressed")
+        return "suppressed"
     if not _LEARN_SEM.acquire(blocking=False):
         tracker.record_error("memory learning queue is full; skipped background save")
         logger.warning("memory learning backlog full; dropping turn for tenant %s", tenant_id)
-        return
+        _status("skipped")
+        return "skipped"
+
+    start_gate = threading.Event()
 
     def _run() -> None:
+        start_gate.wait(timeout=5.0)
         try:
-            service.learn_from_turn(tenant_id, user_id, q, a, thread_id=thread_id)
+            if _db_suppressed() or _ram_suppressed():
+                if store is not None and hasattr(store, "delete_turn_auto_items_atomic"):
+                    try:
+                        store.delete_turn_auto_items_atomic(
+                            tenant_id, principal, message_id=source_message_id, turn_key=tk
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.debug("worker pre-extraction cleanup failed", exc_info=True)
+                _status("suppressed")
+                return
+            service.learn_from_turn(
+                tenant_id,
+                user_id,
+                q,
+                a,
+                thread_id=thread_id,
+                source_message_id=source_message_id,
+                turn_key=tk,
+                learning_origin=learning_origin,
+                status_writer=status_writer,
+            )
         except Exception as exc:  # noqa: BLE001 - never propagate in background worker
             tracker.record_error(str(exc))
             logger.warning("background memory learning crashed: %s", exc, exc_info=True)
+            _status("skipped")
         finally:
             _LEARN_SEM.release()
 
@@ -829,5 +1292,11 @@ def schedule_turn_learning(
         _LEARN_EXECUTOR.submit(_run)
     except Exception as exc:  # noqa: BLE001
         _LEARN_SEM.release()
+        start_gate.set()
         tracker.record_error(str(exc))
         logger.warning("memory learning submit failed: %s", exc)
+        _status("skipped")
+        return "skipped"
+    _status("pending")
+    start_gate.set()
+    return "pending"

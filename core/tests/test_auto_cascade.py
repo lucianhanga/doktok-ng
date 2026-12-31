@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator, Sequence
 
+import pytest
 from doktok_contracts.media import ChatChunk, LlmUsage
 from doktok_contracts.schemas import (
     ChatEvent,
+    ChatTurn,
     Citation,
     GraphRetrieval,
     GraphTriple,
@@ -253,3 +255,82 @@ def test_no_memories_recall_disabled_still_cascades() -> None:
     events = _run(ans, memories=None)
     assert len(_completed_labels(events)) == 5
     assert _final_tokens(events).startswith("Direct fast answer")
+
+
+def test_stage2_done_origin_and_early_pass_origin_tags() -> None:
+    ans = _AnswerModel("Viviana became a German citizen on 14 May 2018.\n[[MEMORY_ANSWER:yes]]", [])
+    done = [e for e in _run(ans) if e.type == "done"]
+    assert len(done) == 1 and done[0].grounded is True and done[0].answer_origin == "memory_only"
+
+    ans5 = _AnswerModel(
+        "[[MEMORY_ANSWER:no]]",
+        ["Viviana Cotirlea became a German citizen on 14 May 2018 [1].\n[[SUFFICIENT:yes]]"],
+    )
+    done5 = [e for e in _run(ans5) if e.type == "done"]
+    assert len(done5) == 1 and done5[0].answer_origin == "document_rag"
+
+    ans6 = _AnswerModel(
+        "[[MEMORY_ANSWER:no]]",
+        [
+            "Too vague draft.\n[[SUFFICIENT:no]]",
+            "Viviana Cotirlea was naturalised on 14 May 2018 in Berlin [1].\n[[SUFFICIENT:yes]]",
+        ],
+    )
+    done6 = [e for e in _run(ans6) if e.type == "done"]
+    assert len(done6) == 1 and done6[0].answer_origin == "document_rag"
+
+    def _ok_agent() -> Iterator[ChatEvent]:
+        yield ChatEvent(type="token", delta="Verified answer [1]")
+        yield ChatEvent(
+            type="sources",
+            citations=[Citation(index=1, document_id="d1", chunk_id="c1", snippet="x")],
+        )
+        yield ChatEvent(type="done", grounded=True)
+
+    ans7 = _AnswerModel(
+        "[[MEMORY_ANSWER:no]]",
+        ["Draft one weak.\n[[SUFFICIENT:no]]", "Draft two still weak.\n[[SUFFICIENT:no]]"],
+    )
+    done7 = [e for e in _run(ans7, agent_runner=_ok_agent) if e.type == "done"]
+    assert len(done7) == 1 and done7[0].answer_origin == "agentic_verified"
+
+
+@pytest.mark.parametrize("prior_rejections", [1, 3])
+def test_stage2_memory_llm_skipped_when_streak_positive(prior_rejections: int) -> None:
+    history: list[ChatTurn] = []
+    for _ in range(prior_rejections):
+        history.append(ChatTurn(role="user", content="this is the german one"))
+        history.append(ChatTurn(role="assistant", content="Wrong answer"))
+    history.append(ChatTurn(role="assistant", content="Prior assistant context"))
+
+    answer = _AnswerModel(
+        "Viviana became a German citizen on 14 May 2018.\n[[MEMORY_ANSWER:yes]]",
+        ["weak draft"],
+    )
+    events = list(
+        run_auto_cascade_stream(
+            "t1",
+            "this is not Magdalena, I want Viviana",
+            understand_model=_Understand(),
+            answer_model=answer,
+            retriever=_Retriever(_hits()),
+            reranker=_Reranker(),
+            recall_memories=lambda q: ["Viviana wohnt seit 2014 in Berlin."],
+            history=history,
+            answer_language="en",
+            agent_runner=None,
+        )
+    )
+    # Zero LLM calls to the memory-check prompt.
+    assert not any("SAVED MEMORY ALONE" in p for p in answer.complete_prompts)
+    done = [e for e in events if e.type == "done"]
+    assert len(done) == 1
+    assert "Viviana became a German citizen on 14 May 2018" not in _final_tokens(events)
+    s2 = [
+        e.trace_step
+        for e in events
+        if e.type == "step"
+        and e.trace_step
+        and e.trace_step.label == "Check memory for a direct answer"
+    ]
+    assert len(s2) == 1 and "streak" in (s2[0].detail or "") and "skipped" in (s2[0].detail or "")

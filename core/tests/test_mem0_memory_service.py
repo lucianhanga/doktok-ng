@@ -2,14 +2,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
+from typing import Any
 
 import mem0.memory.telemetry as mem0_telemetry
+import pytest
+from doktok_contracts.schemas import Citation
+from doktok_core.chat.pipeline_common import REFUSAL
+from doktok_core.memory import service as mem_service_mod
 from doktok_core.memory.inmemory_store import InMemoryLongTermMemoryStore
 from doktok_core.memory.service import (
+    MAX_AUTO_ITEMS_PER_TURN,
     Mem0LongTermMemoryService,
     MemoryStatusTracker,
+    evaluate_turn_learning_eligibility,
     is_low_quality_auto_memory,
+    message_turn_key,
     parse_explicit_memory_request,
+    principal_key,
+    schedule_turn_learning,
 )
 
 
@@ -421,3 +432,523 @@ def test_inmemory_superseded_false_filter_and_atomic_supersessions() -> None:
         and old.payload["superseded_by"] == "none-filter-check"
     )
     assert store.history_get("t1", "active-1")[-1]["event"] == "UPDATE"
+
+
+# ---- Wave 1 Group 2: eligibility, cap honesty, supersession, queue ----
+
+_Q = "What is a good standing preference to remember for my profile?"
+_A = "Please always remember this preference for my future answers."
+
+
+def test_message_turn_key_formula_and_uniqueness() -> None:
+    expected = hashlib.sha256(b"scope-u1\nmsg-abc").hexdigest()[:24]
+    assert message_turn_key("scope-u1", "msg-abc") == expected
+    assert len(expected) == 24
+    assert message_turn_key("scope-u1", "msg-1") != message_turn_key("scope-u1", "msg-2")
+    assert message_turn_key("scope-u1", "msg-1") != message_turn_key("scope-u2", "msg-1")
+
+
+@pytest.mark.parametrize(
+    "overrides,expected_substr",
+    [
+        ({}, ""),
+        ({"learning_enabled": False}, "learning disabled"),
+        ({"incognito": True}, "incognito"),
+        ({"explicit_text": "my coffee order"}, "explicit save"),
+        ({"message_id": None}, "message_id"),
+        ({"message_id": "  "}, "message_id"),
+        ({"failed": True}, "failed or stopped"),
+        ({"stopped": True}, "failed or stopped"),
+        ({"question": "short?"}, "under 12"),
+        ({"answer": "tiny [1]"}, "under 12"),
+        ({"answer": REFUSAL}, "refusal"),
+        ({"grounded": False}, "not grounded"),
+        ({"grounded": None}, "not grounded"),
+        ({"answer_origin": "memory_only"}, "excluded origin"),
+        ({"answer_origin": "structured"}, "excluded origin"),
+        ({"answer_origin": "refusal"}, "excluded origin"),
+        ({"answer_origin": "unverified_fallback"}, "excluded origin"),
+        ({"learning_origin": "memory_only"}, "excluded origin"),
+        ({"learning_origin": "structured"}, "excluded origin"),
+        ({"citations": []}, "no cited"),
+        (
+            {
+                "citations": [
+                    Citation(index=1, document_id="d1", chunk_id="c1", snippet="s", cited=False)
+                ]
+            },
+            "no cited",
+        ),
+        (
+            {
+                "citations": [
+                    Citation(index=0, document_id="d1", chunk_id="c1", snippet="s", cited=True)
+                ]
+            },
+            "no cited",
+        ),
+        (
+            {
+                "citations": [
+                    Citation(index=1, document_id="  ", chunk_id="c1", snippet="s", cited=True)
+                ]
+            },
+            "no cited",
+        ),
+    ],
+)
+def test_evaluate_turn_learning_eligibility_branches(
+    overrides: dict[str, Any], expected_substr: str
+) -> None:
+    kwargs: dict[str, Any] = {
+        "learning_enabled": True,
+        "incognito": False,
+        "message_id": "m-123",
+        "grounded": True,
+        "answer_origin": "document_rag",
+        "citations": [Citation(index=1, document_id="d1", chunk_id="c1", snippet="s", cited=True)],
+    }
+    q = kwargs.pop("question", _Q)
+    a = kwargs.pop("answer", _A)
+    kwargs.update(overrides)
+    q = kwargs.pop("question", q)
+    a = kwargs.pop("answer", a)
+    ok, reason = evaluate_turn_learning_eligibility(q, a, **kwargs)
+    if not expected_substr:
+        assert ok is True and reason == "eligible"
+    else:
+        assert ok is False and expected_substr in reason
+
+
+def test_learn_from_turn_cap_five_low_quality_and_redacted_tombstones() -> None:
+    store = InMemoryLongTermMemoryStore()
+    texts = [
+        "User is interested in corporate tax filings",  # low-quality prefix
+        "tiny",  # low-quality short
+        *[f"Standing preference number {i} for household brewing style" for i in range(8)],
+    ]
+    llm = _LearnThenReconcileLLM(texts)
+    svc = Mem0LongTermMemoryService(
+        store=store,
+        llm_factory=lambda: llm,
+        embedder=_FakeEmbedder(),
+    )
+    statuses: list[str] = []
+    saved = svc.learn_from_turn(
+        "t1",
+        "u1",
+        _Q,
+        _A,
+        thread_id="th-cap",
+        source_message_id="m-cap",
+        status_writer=statuses.append,
+    )
+    principal = principal_key("t1", "u1")
+    tk = message_turn_key(principal, "m-cap")
+    assert len(saved) == MAX_AUTO_ITEMS_PER_TURN == 5
+    active = store.vector_list("t1", principal, top_k=50)
+    assert len(active) == 5
+    assert statuses[-1] == "completed"
+
+    deletes: list[dict[str, Any]] = []
+    for row in store._history:
+        if row[2]["event"] == "DELETE":
+            deletes.append(row[2])
+    assert len(deletes) == 5  # 2 low-quality + 3 excess above cap of 5
+    for d in deletes:
+        assert d["old_memory"] is None and d["new_memory"] is None and d["is_deleted"] == 1
+
+    for h in active:
+        assert h.payload["origin"] == "auto"
+        assert h.payload["source_message_id"] == "m-cap"
+        assert h.payload["turn_key"] == tk
+        assert h.payload["superseded"] is False
+        assert h.payload.get("category")
+
+    # Zero surviving facts after extraction is still terminal completed (not skipped).
+    empty_llm = _LearnThenReconcileLLM([])
+    svc_empty = Mem0LongTermMemoryService(
+        store=store, llm_factory=lambda: empty_llm, embedder=_FakeEmbedder()
+    )
+    st2: list[str] = []
+    out2 = svc_empty.learn_from_turn(
+        "t1", "u1", _Q, _A, source_message_id="m-empty", status_writer=st2.append
+    )
+    assert out2 == [] and st2[-1] == "completed"
+
+
+class _LearnThenReconcileLLM:
+    def __init__(
+        self,
+        texts: list[str],
+        decide: Callable[[str], dict[str, Any]] | None = None,
+        *,
+        reconcile_error: bool = False,
+        on_extract: Callable[[], None] | None = None,
+    ) -> None:
+        self.texts = texts
+        self.decide = decide
+        self.reconcile_error = reconcile_error
+        self.on_extract = on_extract
+        self.extract_calls = 0
+        self.reconcile_calls = 0
+
+    def complete(self, prompt: str) -> str:
+        if prompt.startswith("Reconcile new auto-learned user facts"):
+            self.reconcile_calls += 1
+            if self.reconcile_error:
+                raise RuntimeError("reconciliation model offline")
+            payload = self.decide(prompt) if self.decide is not None else {"decisions": []}
+            return json.dumps(payload)
+        self.extract_calls += 1
+        if self.on_extract is not None:
+            self.on_extract()
+        return json.dumps({"memory": [{"text": t} for t in self.texts]})
+
+
+def _candidate_id_from_reconcile_prompt(prompt: str) -> str:
+    obj = json.loads(prompt[prompt.rindex("\n{") + 1 :])
+    return str(obj["candidates_to_check"][0]["candidate_id"])
+
+
+def test_db_suppression_mid_run_wipes_all_turn_auto_items_with_fresh_ram_tracker() -> None:
+    store = InMemoryLongTermMemoryStore()
+    principal = principal_key("t1", "u1")
+    holder: dict[str, Any] = {}
+
+    def _suppress_in_db() -> None:
+        # Simulates a different worker committing Not good to Postgres mid-extraction.
+        store.set_turn_suppression("t1", principal, "m-mid", True, thread_id="th")
+
+    texts = [f"Distinct durable household preference number {i} always" for i in range(8)]
+    llm = _LearnThenReconcileLLM(texts, on_extract=_suppress_in_db)
+    svc = Mem0LongTermMemoryService(store=store, llm_factory=lambda: llm, embedder=_FakeEmbedder())
+    statuses: list[str] = []
+    out = svc.learn_from_turn(
+        "t1",
+        "u1",
+        _Q,
+        _A,
+        source_message_id="m-mid",
+        status_writer=statuses.append,
+    )
+    assert holder == {}
+    assert out == []
+    assert statuses[-1] == "suppressed"
+    assert store.vector_list("t1", principal, top_k=50) == []
+    assert llm.reconcile_calls == 0
+
+    # Pre-suppressed in DB with a brand-new RAM tracker: no extraction call at all.
+    store.set_turn_suppression("t1", principal, "m-pre", True)
+    llm2 = _LearnThenReconcileLLM(texts)
+    svc2 = Mem0LongTermMemoryService(
+        store=store, llm_factory=lambda: llm2, embedder=_FakeEmbedder()
+    )
+    st2: list[str] = []
+    assert (
+        svc2.learn_from_turn(
+            "t1", "u1", _Q, _A, source_message_id="m-pre", status_writer=st2.append
+        )
+        == []
+    )
+    assert llm2.extract_calls == 0 and st2 == ["suppressed"]
+
+
+def _seed_store_row(
+    store: InMemoryLongTermMemoryStore,
+    scope: str,
+    row_id: str,
+    payload: dict[str, Any],
+) -> None:
+    vec = _FakeEmbedder().embed([str(payload["data"])])
+    store.vector_insert("t1", scope, vec, [row_id], [payload])
+
+
+def test_supersession_replaces_auto_and_excludes_from_recall_and_list() -> None:
+    store = InMemoryLongTermMemoryStore()
+    principal = principal_key("t1", "u1")
+    _seed_store_row(
+        store,
+        principal,
+        "old-auto",
+        {
+            "data": "User prefers tea in the morning",
+            "origin": "auto",
+            "category": "preference",
+            "turn_key": "tk-old",
+            "superseded": False,
+            "created_at": "2026-12-01T10:00:00+00:00",
+        },
+    )
+
+    def decide(prompt: str) -> dict[str, Any]:
+        cid = _candidate_id_from_reconcile_prompt(prompt)
+        return {
+            "decisions": [
+                {
+                    "candidate_id": cid,
+                    "action": "supersede",
+                    "target_ids": ["old-auto", "explicit-never"],
+                }
+            ]
+        }
+
+    llm = _LearnThenReconcileLLM(["User prefers coffee in the morning"], decide)
+    svc = Mem0LongTermMemoryService(store=store, llm_factory=lambda: llm, embedder=_FakeEmbedder())
+    learned = svc.learn_from_turn("t1", "u1", _Q, _A, source_message_id="m-sup")
+    assert len(learned) == 1 and llm.reconcile_calls == 1
+    new_id = learned[0].id
+
+    old_hit = store.vector_get("t1", "old-auto")
+    new_hit = store.vector_get("t1", new_id)
+    assert old_hit is not None and old_hit.payload["superseded"] is True
+    assert old_hit.payload["superseded_by"] == new_id
+    assert new_hit is not None and new_hit.payload.get("supersedes") == ["old-auto"]
+    assert new_hit.payload["origin"] == "auto" and new_hit.payload["superseded"] is False
+
+    # Direct neighbor search must not touch usage stats on the old item.
+    assert old_hit.payload.get("use_count") in (None, 0)
+    hist = store.history_get("t1", "old-auto")
+    assert hist[-1]["event"] == "UPDATE" and hist[-1]["is_deleted"] == 0
+
+    recalled = svc.recall("t1", "u1", "morning coffee tea", min_score=0.0, limit=10)
+    assert all("tea" not in m.text for m in recalled)
+    assert any("coffee" in m.text for m in recalled)
+
+    listed, total = svc.list_memories_page("t1", "u1", limit=20)
+    assert total == 1 and [m.id for m in listed] == [new_id]
+
+    # turn_memories also hides superseded rows sharing its turn_key.
+    _seed_store_row(
+        store,
+        principal,
+        "other-active-same-tk",
+        {
+            "data": "Another active morning fact",
+            "origin": "auto",
+            "category": "profile",
+            "turn_key": "tk-old",
+            "superseded": False,
+        },
+    )
+    tk_items = svc.turn_memories("t1", "u1", "tk-old")
+    assert [m.id for m in tk_items] == ["other-active-same-tk"]
+
+
+@pytest.mark.parametrize("mode", ["target_ids_supersede", "conflicts_protected", "drop_action"])
+def test_supersession_never_harms_protected_memories(mode: str) -> None:
+    store = InMemoryLongTermMemoryStore()
+    principal = principal_key("t1", "u1")
+    protected = {
+        "p-exp": {
+            "data": "User prefers milk in tea daily",
+            "origin": "explicit",
+            "category": "explicit",
+            "superseded": False,
+        },
+        "p-expcat": {
+            "data": "User prefers oat milk category",
+            "origin": "auto",
+            "category": "explicit",
+            "superseded": False,
+        },
+        "p-edited": {
+            "data": "User prefers almond milk edited",
+            "origin": "auto",
+            "category": "preference",
+            "edited_by_user": True,
+            "superseded": False,
+        },
+        "p-noorig": {
+            "data": "User prefers soy milk originless",
+            "category": "preference",
+            "superseded": False,
+        },
+    }
+    for rid, payload in protected.items():
+        _seed_store_row(store, principal, rid, dict(payload))
+    # An ordinary auto neighbor ensures overlap context exists alongside the protected rows.
+    _seed_store_row(
+        store,
+        principal,
+        "plain-auto",
+        {
+            "data": "User prefers rice milk sometimes",
+            "origin": "auto",
+            "category": "preference",
+            "superseded": False,
+        },
+    )
+
+    def decide(prompt: str) -> dict[str, Any]:
+        cid = _candidate_id_from_reconcile_prompt(prompt)
+        if mode == "target_ids_supersede":
+            return {
+                "decisions": [
+                    {
+                        "candidate_id": cid,
+                        "action": "supersede",
+                        "target_ids": list(protected),
+                    }
+                ]
+            }
+        if mode == "conflicts_protected":
+            return {
+                "decisions": [
+                    {
+                        "candidate_id": cid,
+                        "action": "supersede",
+                        "target_ids": ["plain-auto"],
+                        "conflicts_protected": True,
+                    }
+                ]
+            }
+        return {"decisions": [{"candidate_id": cid, "action": "drop", "target_ids": []}]}
+
+    llm = _LearnThenReconcileLLM(["User prefers coconut milk daily"], decide)
+    svc = Mem0LongTermMemoryService(store=store, llm_factory=lambda: llm, embedder=_FakeEmbedder())
+    learned = svc.learn_from_turn("t1", "u1", _Q, _A, source_message_id=f"m-{mode}")
+
+    assert llm.reconcile_calls == 1
+    for rid in protected:
+        hit = store.vector_get("t1", rid)
+        assert hit is not None and hit.payload.get("superseded") is not True
+        assert "superseded_by" not in hit.payload
+        assert store.history_get("t1", rid) == []
+
+    if mode == "target_ids_supersede":
+        assert len(learned) == 1
+        assert store.vector_get("t1", "plain-auto") is not None
+    else:
+        assert learned == []
+        cand_rows = [
+            h
+            for h in store.vector_list("t1", principal, top_k=50)
+            if "coconut" in str(h.payload.get("data"))
+        ]
+        assert cand_rows == []
+        plain = store.vector_get("t1", "plain-auto")
+        assert plain is not None and plain.payload.get("superseded") is not True
+
+
+def test_supersession_zero_llm_calls_for_unrelated_and_resilient_to_llm_error() -> None:
+    store = InMemoryLongTermMemoryStore()
+    principal = principal_key("t1", "u1")
+    _seed_store_row(
+        store,
+        principal,
+        "astro-old",
+        {
+            "data": "Astronomy telescope aperture calibration values",
+            "origin": "auto",
+            "category": "general",
+            "superseded": False,
+        },
+    )
+    llm = _LearnThenReconcileLLM(["Always respond in Romanian language please"])
+    svc = Mem0LongTermMemoryService(store=store, llm_factory=lambda: llm, embedder=_FakeEmbedder())
+    learned = svc.learn_from_turn("t1", "u1", _Q, _A, source_message_id="m-unrel")
+    assert len(learned) == 1 and llm.extract_calls == 1 and llm.reconcile_calls == 0
+
+    # Overlapping candidate where reconciliation model raises -> conservative no-op.
+    llm2 = _LearnThenReconcileLLM(
+        ["Astronomy telescope aperture new calibration"], reconcile_error=True
+    )
+    svc2 = Mem0LongTermMemoryService(
+        store=store, llm_factory=lambda: llm2, embedder=_FakeEmbedder()
+    )
+    st: list[str] = []
+    learned2 = svc2.learn_from_turn(
+        "t1", "u1", _Q, _A, source_message_id="m-err", status_writer=st.append
+    )
+    assert len(learned2) == 1 and llm2.reconcile_calls == 1 and st[-1] == "completed"
+    old = store.vector_get("t1", "astro-old")
+    assert old is not None and old.payload.get("superseded") is not True
+
+
+def test_schedule_turn_learning_queue_full_and_ineligible_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    sem = threading.BoundedSemaphore(16)
+    monkeypatch.setattr(mem_service_mod, "_LEARN_SEM", sem)
+
+    class _FakeExec:
+        def __init__(self) -> None:
+            self.fns: list[Callable[[], None]] = []
+
+        def submit(self, fn: Callable[[], None]) -> object:
+            self.fns.append(fn)
+            return object()
+
+    fake_exec = _FakeExec()
+    monkeypatch.setattr(mem_service_mod, "_LEARN_EXECUTOR", fake_exec)
+
+    class _Svc:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        def learn_from_turn(self, *args: Any, **kwargs: Any) -> list[Any]:
+            self.calls.append(kwargs)
+            if kwargs.get("status_writer"):
+                kwargs["status_writer"]("completed")
+            return []
+
+    svc = _Svc()
+    tracker = MemoryStatusTracker()
+
+    # Ineligible eligibility_ok=False never acquires a slot or submits to pool.
+    st_inelig: list[str] = []
+    r1 = schedule_turn_learning(
+        svc,  # type: ignore[arg-type]
+        tracker,
+        "t1",
+        "u1",
+        _Q,
+        _A,
+        "th",
+        eligibility_ok=False,
+        status_writer=st_inelig.append,
+    )
+    assert r1 == "skipped" and st_inelig == ["skipped"] and fake_exec.fns == []
+
+    # Occupy all 16 slots -> non-blocking drop with preserved queue-full warning message.
+    acquired = sum(1 for _ in range(16) if sem.acquire(blocking=False))
+    assert acquired == 16
+    st_full: list[str] = []
+    try:
+        r2 = schedule_turn_learning(
+            svc,  # type: ignore[arg-type]
+            tracker,
+            "t1",
+            "u1",
+            _Q,
+            _A,
+            "th",
+            status_writer=st_full.append,
+        )
+        assert r2 == "skipped" and st_full == ["skipped"] and fake_exec.fns == []
+        assert "memory learning queue is full" in str(tracker.snapshot()["last_error"])
+    finally:
+        for _ in range(acquired):
+            sem.release()
+
+    # Submitted job emits pending only once submitted, then worker completion status.
+    st_ok: list[str] = []
+    r3 = schedule_turn_learning(
+        svc,  # type: ignore[arg-type]
+        tracker,
+        "t1",
+        "u1",
+        _Q,
+        _A,
+        "th",
+        source_message_id="m-q",
+        status_writer=st_ok.append,
+    )
+    assert r3 == "pending" and st_ok == ["pending"] and len(fake_exec.fns) == 1
+    for fn in fake_exec.fns:
+        fn()
+    assert st_ok == ["pending", "completed"] and len(svc.calls) == 1
+    assert svc.calls[0]["source_message_id"] == "m-q"

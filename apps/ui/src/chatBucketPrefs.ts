@@ -49,11 +49,18 @@ function sanitizeState(raw: unknown): BucketPrefsState {
   const p = raw as Partial<BucketPrefsState>;
   const good: Record<string, boolean> = {};
   if (p.good && typeof p.good === "object") {
-    for (const [k, v] of Object.entries(p.good)) if (typeof v === "boolean") good[k] = v;
+    for (const [k, v] of Object.entries(p.good)) {
+      if (k.startsWith("msg:") && typeof v === "boolean") good[k] = v;
+    }
   }
   const notGood: Record<string, boolean> = {};
   if (p.notGood && typeof p.notGood === "object") {
-    for (const [k, v] of Object.entries(p.notGood)) if (typeof v === "boolean") notGood[k] = v;
+    for (const [k, v] of Object.entries(p.notGood)) {
+      if (k.startsWith("msg:") && typeof v === "boolean") notGood[k] = v;
+    }
+  }
+  for (const k of Object.keys(notGood)) {
+    if (notGood[k]) delete good[k];
   }
   const favorites: FavoriteBucket[] = [];
   const seen = new Set<string>();
@@ -126,7 +133,20 @@ function ensureMigrated(): void {
 
 function readState(): BucketPrefsState {
   ensureMigrated();
-  return sanitizeState(loadJSON<unknown>(bucketPrefsStorageKey(), null));
+  const raw = loadJSON<unknown>(bucketPrefsStorageKey(), null);
+  const clean = sanitizeState(raw);
+  if (raw && typeof raw === "object") {
+    const p = raw as Partial<BucketPrefsState>;
+    const hasLegacy =
+      (p.good &&
+        typeof p.good === "object" &&
+        Object.keys(p.good).some((k) => !k.startsWith("msg:"))) ||
+      (p.notGood &&
+        typeof p.notGood === "object" &&
+        Object.keys(p.notGood).some((k) => !k.startsWith("msg:")));
+    if (hasLegacy) saveJSON(bucketPrefsStorageKey(), clean);
+  }
+  return clean;
 }
 
 function writeState(s: BucketPrefsState): void {
@@ -138,8 +158,34 @@ export function bucketKeyForDocs(docIds: string[]): string {
   return [...docIds].sort().join("|");
 }
 
+export function messageRatingKey(messageId: string): string {
+  return `msg:${messageId}`;
+}
+
 export function isBucketGood(key: string): boolean {
-  return Boolean(readState().good[key]);
+  const s = readState();
+  if (key.startsWith("msg:")) return Boolean(s.good[key]);
+  return Boolean(s.favorites.find((f) => f.key === key)?.good);
+}
+
+export function getMessageRating(messageId: string): "good" | "bad" | null {
+  const s = readState();
+  const key = messageRatingKey(messageId);
+  if (s.notGood[key]) return "bad";
+  if (s.good[key]) return "good";
+  return null;
+}
+
+export function isMessageRatedGood(messageId: string): boolean {
+  return getMessageRating(messageId) === "good";
+}
+
+export function isMessageRatedNotGood(messageId: string): boolean {
+  return getMessageRating(messageId) === "bad";
+}
+
+export function setMessageRating(messageId: string, rating: "good" | "bad" | null): void {
+  setBucketRating(messageRatingKey(messageId), rating);
 }
 
 export function isBucketFavorite(key: string): boolean {
@@ -200,15 +246,26 @@ export function toggleBucketGood(key: string): void {
 }
 
 export function isBucketNotGood(key: string): boolean {
-  return Boolean(readState().notGood[key]);
+  return key.startsWith("msg:") ? Boolean(readState().notGood[key]) : false;
 }
 
-/** Mutually exclusive Good / Not good rating for a bucket (#1124). */
+/** Mutually exclusive Good / Not good rating. Answer ratings live under `msg:` keys only;
+ * favorite-level Good toggles on legacy keys update `FavoriteBucket.good` without entering maps. */
 export function setBucketRating(key: string, rating: "good" | "bad" | null): void {
   const s = readState();
   const isGood = rating === "good";
-  s.good[key] = isGood;
-  s.notGood[key] = rating === "bad";
+  if (key.startsWith("msg:")) {
+    if (rating === "good") {
+      s.good[key] = true;
+      delete s.notGood[key];
+    } else if (rating === "bad") {
+      s.notGood[key] = true;
+      delete s.good[key];
+    } else {
+      delete s.good[key];
+      delete s.notGood[key];
+    }
+  }
   s.favorites = s.favorites.map((f) => (f.key === key ? { ...f, good: isGood } : f));
   writeState(s);
 }

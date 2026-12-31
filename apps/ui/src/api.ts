@@ -2364,6 +2364,9 @@ export interface RagAnswer {
   metrics?: TurnMetrics | null;
   memories?: MemorySource[];
   saved_memories?: MemorySource[];
+  message_id?: string | null;
+  learning_status?: string | null;
+  answer_origin?: string | null;
 }
 
 export interface ChatTurn {
@@ -2459,6 +2462,9 @@ export interface ChatEvent {
   step_id?: string;
   memories?: MemorySource[];
   saved_memories?: MemorySource[];  agent_mode?: string | null;
+  message_id?: string | null;
+  learning_status?: string | null;
+  answer_origin?: string | null;
 }
 
 /** Coerce a `step` SSE frame to a TraceStep, tolerating older delta-only frames (label = delta). */
@@ -2588,7 +2594,15 @@ export async function chatStream(
     forceAgentic?: boolean;
     targetUserMessageId?: string;
   },
-): Promise<{ grounded: boolean; agentMode: string | null; completed: boolean; error?: string }> {
+): Promise<{
+  grounded: boolean;
+  agentMode: string | null;
+  completed: boolean;
+  error?: string;
+  messageId?: string | null;
+  learningStatus?: string | null;
+  answerOrigin?: string | null;
+}> {
   const response = await fetch("/api/v1/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2634,6 +2648,9 @@ export async function chatStream(
   let sawDone = false;
   let sawError = false;
   let errorMessage: string | undefined;
+  let messageId: string | null | undefined;
+  let learningStatus: string | null | undefined;
+  let answerOrigin: string | null | undefined;
 
   const handleEvent = (event: ChatEvent) => {
     switch (event.type) {
@@ -2683,6 +2700,9 @@ export async function chatStream(
         sawDone = true;
         grounded = event.grounded ?? false;
         if (event.agent_mode) agentMode = event.agent_mode;
+        if (event.message_id !== undefined) messageId = event.message_id;
+        if (event.learning_status !== undefined) learningStatus = event.learning_status;
+        if (event.answer_origin !== undefined) answerOrigin = event.answer_origin;
         break;
     }
   };
@@ -2713,6 +2733,9 @@ export async function chatStream(
     grounded: completed ? grounded : false,
     agentMode,
     completed,
+    ...(messageId !== undefined ? { messageId } : {}),
+    ...(learningStatus !== undefined ? { learningStatus } : {}),
+    ...(answerOrigin !== undefined ? { answerOrigin } : {}),
     ...(failureText ? { error: failureText } : {}),
   };
 }
@@ -2790,6 +2813,9 @@ export interface ChatMessage {
   agent_mode?: string | null;
   // Oldest -> newest prior answer snapshots; active answer is the top-level fields (#1152).
   previous_answers?: ChatAnswerVersion[];
+  grounded?: boolean | null;
+  learning_status?: string | null;
+  answer_origin?: string | null;
 }
 
 export interface MemorySource {
@@ -2897,27 +2923,133 @@ export async function fetchTurnMemorySaves(body: {
   return (await r.json()) as MemorySource[];
 }
 
-export async function forgetTurnMemories(body: {
-  question: string;
-  answer: string;
-}): Promise<Memory[]> {
+export interface TurnStatus {
+  message_id: string;
+  items: MemorySource[];
+  rating: "good" | "bad" | null;
+  suppressed: boolean;
+  learning_status: string | null;
+  answer_origin?: string | null;
+  grounded?: boolean | null;
+}
+
+export function normalizeTurnStatusItems(raw: unknown): MemorySource[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MemorySource[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as { id?: unknown; text?: unknown; content?: unknown; score?: unknown };
+    if (typeof rec.id !== "string" || !rec.id) continue;
+    const text =
+      typeof rec.text === "string"
+        ? rec.text
+        : typeof rec.content === "string"
+          ? rec.content
+          : "";
+    if (!text) continue;
+    out.push({
+      id: rec.id,
+      text,
+      ...(typeof rec.score === "number" ? { score: rec.score } : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeTurnStatus(messageId: string, raw: unknown): TurnStatus {
+  const obj = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const rating = obj.rating === "good" || obj.rating === "bad" ? obj.rating : null;
+  return {
+    message_id: typeof obj.message_id === "string" && obj.message_id ? obj.message_id : messageId,
+    items: normalizeTurnStatusItems(obj.items),
+    rating,
+    suppressed: Boolean(obj.suppressed),
+    learning_status: typeof obj.learning_status === "string" ? obj.learning_status : null,
+    ...(typeof obj.answer_origin === "string" || obj.answer_origin === null
+      ? { answer_origin: obj.answer_origin as string | null }
+      : {}),
+    ...(typeof obj.grounded === "boolean" ? { grounded: obj.grounded } : {}),
+  };
+}
+
+export async function fetchTurnStatus(
+  body: { message_id: string },
+  signal?: AbortSignal,
+): Promise<TurnStatus> {
+  const r = await fetch("/api/v1/chat/memories/turn-status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!r.ok) throw friendlyHttpError(r.status);
+  return normalizeTurnStatus(body.message_id, await r.json());
+}
+
+export async function setTurnRating(
+  body: { message_id: string; thread_id?: string | null; rating: "good" | "bad" | null },
+  signal?: AbortSignal,
+): Promise<TurnStatus> {
+  const r = await fetch("/api/v1/chat/memories/turn-rating", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!r.ok) throw friendlyHttpError(r.status);
+  return normalizeTurnStatus(body.message_id, await r.json());
+}
+
+export async function restoreTurnMemories(
+  body: { message_id: string; previous_rating?: "good" | null },
+  signal?: AbortSignal,
+): Promise<Memory[]> {
+  const r = await fetch("/api/v1/chat/memories/restore-turn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!r.ok) throw friendlyHttpError(r.status);
+  const data: unknown = await r.json();
+  return Array.isArray(data) ? (data as Memory[]) : [];
+}
+
+export async function forgetTurnMemories(
+  body: {
+    question?: string;
+    answer?: string;
+    message_id?: string;
+    thread_id?: string | null;
+    explicit_memory_ids?: string[];
+  },
+  signal?: AbortSignal,
+): Promise<Memory[]> {
   const r = await fetch("/api/v1/chat/memories/forget-turn", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!r.ok) throw friendlyHttpError(r.status);
-  return (await r.json()) as Memory[];
+  const data: unknown = await r.json();
+  return Array.isArray(data) ? (data as Memory[]) : [];
 }
 
-export async function unsuppressTurnMemories(body: {
-  question: string;
-  answer: string;
-}): Promise<void> {
+export async function unsuppressTurnMemories(
+  body: {
+    question?: string;
+    answer?: string;
+    message_id?: string;
+    thread_id?: string | null;
+  },
+  signal?: AbortSignal,
+): Promise<void> {
   const r = await fetch("/api/v1/chat/memories/unsuppress-turn", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!r.ok) throw friendlyHttpError(r.status);
 }

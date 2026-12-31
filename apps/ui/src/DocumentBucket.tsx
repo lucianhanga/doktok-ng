@@ -1,15 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ActionToast } from "./ActionToast";
 import { AuthImg } from "./AuthImg";
 import {
-  createMemory,
-  deleteMemory,
   documentThumbnailUrl,
-  fetchTurnMemorySaves,
-  forgetTurnMemories,
-  unsuppressTurnMemories,
   type Citation,
-  type Memory,
   type MemorySource,
 } from "./api";
 import { aggregateCitations } from "./DocumentsUsedBar";
@@ -23,14 +17,12 @@ import {
   bucketKeyForDocs,
   getBucketViewMode,
   getFavoriteBucketByKey,
-  isBucketGood,
-  isBucketNotGood,
   removeFavoriteBucket,
   saveFavoriteFromChat,
-  setBucketRating,
   setBucketViewMode,
   subscribeBucketPrefs,
 } from "./chatBucketPrefs";
+import { TurnRatingControls } from "./TurnRatingControls";
 
 const IC_LIST = (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -42,17 +34,6 @@ const IC_GRID = (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
     <rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" />
     <rect x="3" y="14" width="7" height="7" /><rect x="14" y="14" width="7" height="7" />
-  </svg>
-);
-const IC_THUMB = (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M7 10v11H3V10h4zm0 0l4-7a2.4 2.4 0 0 1 2.3 2.4V9h4.7a2 2 0 0 1 1.9 2.6l-1.8 7A2 2 0 0 1 16.4 21H7" />
-  </svg>
-);
-const IC_THUMB_DOWN = (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M17 14V2" />
-    <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z" />
   </svg>
 );
 const IC_DOC = (
@@ -73,6 +54,11 @@ export function DocumentBucket({
   question,
   answer,
   savedMemories = [],
+  recalledMemories,
+  messageId,
+  answerOrigin = null,
+  threadId = null,
+  learningEnabled = true,
   onOpenDocument,
 }: {
   citations: Citation[];
@@ -80,6 +66,11 @@ export function DocumentBucket({
   question?: string;
   answer?: string;
   savedMemories?: MemorySource[];
+  recalledMemories?: MemorySource[];
+  messageId?: string;
+  answerOrigin?: string | null;
+  threadId?: string | null;
+  learningEnabled?: boolean;
   onOpenDocument?: (id: string) => void;
 }) {
   const rows = aggregateCitations(citations);
@@ -111,12 +102,6 @@ export function DocumentBucket({
   const [descDraft, setDescDraft] = useState(defaultDesc);
   const [descOpen, setDescOpen] = useState(false);
   const [toast, setToast] = useState<{ id: number; message: string; detail?: string | null; actionLabel?: string; undo?: () => void } | null>(null);
-  const [learnedAuto, setLearnedAuto] = useState<MemorySource[]>([]);
-  const [removedExplicitIds, setRemovedExplicitIds] = useState<Set<string>>(new Set());
-  const [memListOpen, setMemListOpen] = useState(false);
-  const notifiedIdsRef = useRef<Set<string>>(new Set());
-  const initialPollDoneRef = useRef(false);
-  const lastRemovedTextsRef = useRef<string[]>([]);
   const qText = (question || title || "").trim();
   const aText = (answer || "").trim();
 
@@ -137,115 +122,9 @@ export function DocumentBucket({
     return cs[0]?.snippet ?? "";
   }
 
-  useEffect(() => {
-    if (!qText || !aText) return;
-    const body = { question: qText, answer: aText };
-    if (isBucketNotGood(key)) {
-      // Clean any late background auto-learn that may have completed after Not good.
-      void forgetTurnMemories(body).catch(() => undefined);
-      setLearnedAuto([]);
-      return;
-    }
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let nonEmptyStreak = 0;
-    const poll = async () => {
-      try {
-        const rawItems = await fetchTurnMemorySaves(body);
-        if (cancelled) return;
-        const items = Array.isArray(rawItems) ? rawItems : [];
-        if (items.length > 0) nonEmptyStreak += 1;
-        else nonEmptyStreak = 0;
-        setLearnedAuto((prev) => {
-          const map = new Map(prev.map((m) => [m.id, m]));
-          for (const it of items) map.set(it.id, it);
-          return Array.from(map.values());
-        });
-        if (initialPollDoneRef.current) {
-          const fresh = items.filter((it) => !notifiedIdsRef.current.has(it.id));
-          if (fresh.length > 0) {
-            for (const f of fresh) notifiedIdsRef.current.add(f.id);
-            setToast({
-              id: Date.now(),
-              message: `Saved to memory (${fresh.length} ${fresh.length === 1 ? "item" : "items"})`,
-              detail: fresh[0].text.slice(0, 140),
-              actionLabel: "Undo",
-              undo: () => runNotGood(),
-            });
-          }
-        } else {
-          initialPollDoneRef.current = true;
-          for (const it of items) notifiedIdsRef.current.add(it.id);
-        }
-      } catch {
-        // Polling is best-effort; ignore transient network errors until retry budget ends.
-      }
-      if (cancelled || nonEmptyStreak >= 2) return;
-      timer = setTimeout(() => void poll(), 3500);
-    };
-    void poll();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [key, qText, aText, isBucketNotGood(key)]);
-
   if (rows.length === 0) return null;
 
   const savedFav = getFavoriteBucketByKey(key);
-  const good = isBucketGood(key);
-  const notGood = isBucketNotGood(key);
-  const goodAction = () => setBucketRating(key, good ? null : "good");
-  const visibleExplicit = savedMemories.filter((m) => !removedExplicitIds.has(m.id));
-  const allSaved: MemorySource[] = (() => {
-    const map = new Map<string, MemorySource>();
-    for (const m of visibleExplicit) map.set(m.id, m);
-    for (const m of learnedAuto) if (!map.has(m.id)) map.set(m.id, m);
-    return Array.from(map.values());
-  })();
-
-  function runNotGood() {
-    if (notGood) {
-      setBucketRating(key, null);
-      return;
-    }
-    const prevRating: "good" | null = good ? "good" : null;
-    const explicitItems = visibleExplicit;
-    const prevAuto = learnedAuto;
-    setBucketRating(key, "bad");
-    setRemovedExplicitIds(new Set(savedMemories.map((m) => m.id)));
-    setLearnedAuto([]);
-    setMemListOpen(false);
-    const body = { question: qText || "Question", answer: aText || plainAnswerForDescription(answer || "") || qText || "Answer" };
-    const baseTexts = Array.from(new Set([
-      ...prevAuto.map((m) => m.text),
-      ...explicitItems.map((m) => m.text),
-    ]));
-    lastRemovedTextsRef.current = baseTexts;
-    const restore = () => {
-      const texts = lastRemovedTextsRef.current.length ? lastRemovedTextsRef.current : baseTexts;
-      setBucketRating(key, prevRating);
-      setRemovedExplicitIds(new Set());
-      setLearnedAuto(prevAuto);
-      void unsuppressTurnMemories(body).catch(() => undefined);
-      void Promise.all(texts.map((t) => createMemory(t).catch(() => null)));
-    };
-    setToast({
-      id: Date.now(),
-      message: baseTexts.length > 0
-        ? `Not good — removing ${baseTexts.length} memory item${baseTexts.length === 1 ? "" : "s"}`
-        : "Not good — memory from this answer won't be kept",
-      actionLabel: "Undo",
-      undo: restore,
-    });
-    void Promise.all([
-      forgetTurnMemories(body).catch(() => [] as Memory[]),
-      ...explicitItems.map((m) => deleteMemory(m.id).catch(() => undefined)),
-    ]).then(([del]) => {
-      const backendDeleted = Array.isArray(del) ? del.map((d) => d.text) : [];
-      lastRemovedTextsRef.current = Array.from(new Set([...baseTexts, ...backendDeleted]));
-    });
-  }
 
   function toggleSelect(id: string) {
     setSelected((prev) => {
@@ -494,51 +373,25 @@ export function DocumentBucket({
         </div>
       </div>
 
-      <div className="cdb-subrow">
-        <span className="cdb-hint muted">
-          {mode === "big" ? "Click a page to inspect full-size" : `${rows.length} source documents`}
-        </span>
-        <div className="cdb-actions">
-          <button
-            type="button"
-            className={`cdb-abtn${good ? " is-on-good" : ""}`}
-            aria-pressed={good}
-            title={good ? "Marked as good" : "Mark bucket as good"}
-            onClick={goodAction}
-          >
-            {IC_THUMB} <span>Good</span>
-          </button>
-          <button
-            type="button"
-            className={`cdb-abtn cdb-notgood-btn${notGood ? " is-on-notgood" : ""}`}
-            aria-pressed={notGood}
-            title={notGood ? "Marked as not good — click to undo rating" : "Not good — don't keep this answer's info in memory"}
-            onClick={runNotGood}
-          >
-            {IC_THUMB_DOWN} <span>Not good</span>
-          </button>
-        </div>
-      </div>
-
-      {!notGood && allSaved.length > 0 && (
-        <div className="cdb-mem-wrap">
-          <button
-            type="button"
-            className="cdb-mem-chip"
-            aria-expanded={memListOpen}
-            title="Memory items saved from this answer — click to view"
-            onClick={() => setMemListOpen((v) => !v)}
-          >
-            <span className="cdb-mem-dot" aria-hidden="true" />
-            Saved to memory ({allSaved.length})
-          </button>
-          {memListOpen && (
-            <ul className="cdb-mem-list">
-              {allSaved.map((m) => (
-                <li key={m.id}>{m.text}</li>
-              ))}
-            </ul>
-          )}
+      {messageId ? (
+        <TurnRatingControls
+          messageId={messageId}
+          question={qText}
+          answer={aText}
+          savedMemories={savedMemories}
+          recalledMemories={recalledMemories ?? []}
+          answerOrigin={answerOrigin}
+          citationsCount={citations.length}
+          layout="bucket"
+          learningEnabled={learningEnabled}
+          threadId={threadId}
+          bucketHint={mode === "big" ? "Click a page to inspect full-size" : `${rows.length} source documents`}
+        />
+      ) : (
+        <div className="cdb-subrow">
+          <span className="cdb-hint muted">
+            {mode === "big" ? "Click a page to inspect full-size" : `${rows.length} source documents`}
+          </span>
         </div>
       )}
 
@@ -688,14 +541,6 @@ export function DocumentBucket({
               <p className="cdb-lightbox-snip">{bestSnippet(zoomRow.document_id)}</p>
             )}
             <div className="cdb-lightbox-foot">
-              <button
-                type="button"
-                className={`cdb-abtn${good ? " is-on-good" : ""}`}
-                aria-pressed={good}
-                onClick={goodAction}
-              >
-                {IC_THUMB} <span>Good</span>
-              </button>
               {onOpenDocument && (
                 <button
                   type="button"

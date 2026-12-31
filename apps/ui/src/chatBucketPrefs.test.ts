@@ -119,3 +119,49 @@ test("saveFavoriteFromChat upserts by key preserving createdAt and stores descri
   m.updateFavoriteBucketDescription("turn-key", "Edited description");
   expect(m.getFavoriteBucketByKey("turn-key")?.description).toBe("Edited description");
 });
+
+test("messageRatingKey isolates message IDs and legacy doc-set rating keys drop on load (#1390)", async () => {
+  localStorage.clear();
+  const m = await import("./chatBucketPrefs");
+  const key = m.bucketPrefsStorageKey();
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      good: { "docA|docB": true, [m.messageRatingKey("m1")]: true },
+      notGood: { "docB|docC": true, [m.messageRatingKey("m2")]: true },
+      favorites: [
+        { key: "docA|docB", title: "Fav", docIds: ["docA", "docB"], good: true, createdAt: 10 },
+      ],
+    }),
+  );
+  localStorage.setItem(`${key}.migrated`, "1");
+  m.setBucketViewMode("list");
+
+  expect(m.messageRatingKey("m1")).toBe("msg:m1");
+  expect(m.getMessageRating("m1")).toBe("good");
+  expect(m.getMessageRating("m2")).toBe("bad");
+  expect(m.getMessageRating("m3")).toBeNull();
+  expect(m.isMessageRatedGood("m1")).toBe(true);
+  expect(m.isMessageRatedNotGood("m2")).toBe(true);
+  expect(m.getFavoriteBuckets()).toHaveLength(1);
+  expect(m.getBucketViewMode()).toBe("list");
+  expect(m.getFavoriteBuckets()[0].docIds).toEqual(["docA", "docB"]);
+
+  // Legacy non-msg: keys are also stripped from persisted storage on load.
+  const persisted = JSON.parse(localStorage.getItem(key) || "{}");
+  expect(Object.keys(persisted.good)).toEqual([m.messageRatingKey("m1")]);
+  expect(Object.keys(persisted.notGood)).toEqual([m.messageRatingKey("m2")]);
+  expect(persisted.favorites).toHaveLength(1);
+
+  // Good and Not good remain mutually exclusive per message key.
+  m.setMessageRating("m1", "bad");
+  expect(m.getMessageRating("m1")).toBe("bad");
+  expect(m.isMessageRatedGood("m1")).toBe(false);
+  m.setMessageRating("m1", "good");
+  expect(m.getMessageRating("m1")).toBe("good");
+  expect(m.isMessageRatedNotGood("m1")).toBe(false);
+  m.setMessageRating("m1", null);
+  expect(m.getMessageRating("m1")).toBeNull();
+  expect(m.getMessageRating("m2")).toBe("bad");
+  m.setBucketViewMode("big");
+});

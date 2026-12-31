@@ -19154,3 +19154,76 @@ button.ov-kpi-cell:hover {
     padding-right: 10px;
   }
 }
+
+/* Message-bound turn rating controls & memory-only review (#1390) */
+.trc-standalone .trc-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.trc-standalone .cdb-mem-wrap {
+  text-align: right;
+}
+.trc-adv-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.trc-adv-footer > .chat-mem-strip,
+.trc-adv-footer > .chat-s1-sources {
+  margin: 0;
+}
+.trc-review {
+  margin-top: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px 9px;
+  font-size: 0.74rem;
+  color: var(--text);
+}
+.trc-review-title {
+  font-weight: 600;
+  font-size: 0.74rem;
+  margin-bottom: 5px;
+  color: var(--text);
+}
+.trc-rev-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+}
+.trc-rev-item label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+}
+.trc-rev-item input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.trc-review-note {
+  margin-top: 4px;
+  font-size: 0.72rem;
+}
+.trc-review-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+.trc-adv-footer > .trc-review {
+  flex: 0 0 100%;
+  margin-top: 2px;
+}

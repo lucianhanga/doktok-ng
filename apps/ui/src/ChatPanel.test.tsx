@@ -1627,18 +1627,46 @@ test("ChatPanel defaults to advanced for existing callers", () => {
 function stubOneSourceAnswer() {
   vi.stubGlobal(
     "fetch",
-    stubChat(() =>
-      sseResponse([
-        frame("meta", {}),
-        frame("token", { delta: "See the invoice [1]." }),
-        frame("sources", {
-          citations: [
-            { index: 1, document_id: "d1", chunk_id: "c1", original_filename: "invoice.txt", snippet: "total 42" },
-          ],
-        }),
-        frame("done", { grounded: true }),
-      ]),
-    ),
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/chat/memories/turn-status")) {
+        return new Response(
+          JSON.stringify({
+            message_id: "m-bucket-1",
+            items: [],
+            rating: null,
+            suppressed: false,
+            learning_status: "completed",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/chat/memories/turn-rating")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { rating?: string | null };
+        return new Response(
+          JSON.stringify({
+            message_id: "m-bucket-1",
+            items: [],
+            rating: body.rating ?? null,
+            suppressed: false,
+            learning_status: "completed",
+          }),
+          { status: 200 },
+        );
+      }
+      return stubChat(() =>
+        sseResponse([
+          frame("meta", {}),
+          frame("token", { delta: "See the invoice [1]." }),
+          frame("sources", {
+            citations: [
+              { index: 1, document_id: "d1", chunk_id: "c1", original_filename: "invoice.txt", snippet: "total 42" },
+            ],
+          }),
+          frame("done", { grounded: true, message_id: "m-bucket-1", learning_status: "completed" }),
+        ]),
+      )(input, init);
+    }),
   );
 }
 
@@ -2076,10 +2104,11 @@ test("Bucket Good and R2 bucket tabs save one named favorite with Update (#1118)
   await userEvent.type(nameIn, "Invoice proof");
   await userEvent.click(within(bucket).getByRole("button", { name: "Save favorite (1)" }));
 
-  const { getFavoriteBuckets } = await import("./chatBucketPrefs");
+  const { getFavoriteBuckets, getMessageRating } = await import("./chatBucketPrefs");
   const favs = getFavoriteBuckets();
   expect(favs).toHaveLength(1);
-  expect(favs[0].good).toBe(true);
+  expect(getMessageRating("m-bucket-1")).toBe("good");
+  expect(favs[0].good).toBe(false); // message rating is separate from favorite doc-set flag
   expect(favs[0].docIds).toEqual(["d1"]);
   expect(favs[0].title).toBe("Invoice proof");
   expect(favs[0].description).toBeTruthy();
@@ -2450,4 +2479,246 @@ test("AnswerBlock inline [92] calls onOpenDocument with the document mapped to c
   expect(opened).toEqual(["doc-6904"]);
   await userEvent.click(screen.getByTitle("Open source [32]"));
   expect(opened).toEqual(["doc-6904", "doc-5894"]);
+});
+
+interface MemoryMockState {
+  items: { id: string; text: string }[];
+  rating: "good" | "bad" | null;
+  suppressed: boolean;
+}
+
+function stubTurnMemoryEndpoints(opts?: { turnStatusCalls?: string[]; forgetCalls?: Record<string, unknown>[] }) {
+  const states = new Map<string, MemoryMockState>();
+  const getState = (mid: string): MemoryMockState => {
+    let s = states.get(mid);
+    if (!s) {
+      s = { items: [], rating: null, suppressed: false, };
+      states.set(mid, s);
+    }
+    return s;
+  };
+  return (input: RequestInfo | URL, init?: RequestInit): Response | null => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (!url.includes("/api/v1/chat/memories/")) return null;
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    if (url.endsWith("/memories/turn-status")) {
+      opts?.turnStatusCalls?.push(String(body.message_id));
+      const mid = String(body.message_id);
+      const st = getState(mid);
+      return new Response(
+        JSON.stringify({
+          message_id: mid,
+          items: st.items,
+          rating: st.rating,
+          suppressed: st.suppressed,
+          learning_status: "completed",
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/memories/turn-rating")) {
+      const st = getState(String(body.message_id));
+      st.rating = (body.rating as "good" | "bad" | null) ?? null;
+      return new Response(
+        JSON.stringify({ message_id: body.message_id, items: st.items, rating: st.rating, suppressed: st.suppressed, learning_status: "completed" }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/memories/forget-turn")) {
+      opts?.forgetCalls?.push(body);
+      const mid = String(body.message_id);
+      const st = getState(mid);
+      st.items = [];
+      st.rating = "bad";
+      st.suppressed = true;
+      return new Response("[]", { status: 200 });
+    }
+    if (url.endsWith("/memories/restore-turn")) {
+      const st = getState(String(body.message_id));
+      st.suppressed = false;
+      st.rating = (body.previous_rating as "good" | null) ?? null;
+      return new Response("[]", { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  };
+}
+
+test("Not good is available once on zero-citation, memory-only and cited answers in both Simple and Advanced", async () => {
+  for (const uiMode of ["simple", "advanced"] as const) {
+    const memHandle = stubTurnMemoryEndpoints();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const handled = memHandle(input, init);
+      if (handled) return handled;
+      if (url.endsWith("/api/v1/chat/threads") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ id: `thr-${uiMode}`, title: "", message_count: 0 }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/v1/chat/threads")) return new Response("[]", { status: 200 });
+      const body = JSON.parse(String(init?.body ?? "{}")) as { question?: string };
+      const q = body.question ?? "";
+      if (q.includes("zero")) {
+        return sseResponse([
+          frame("token", { delta: "Zero citation answer" }),
+          frame("sources", { citations: [] }),
+          frame("done", { grounded: true, message_id: "m-zero", learning_status: "disabled" }),
+        ]);
+      }
+      if (q.includes("memory")) {
+        return sseResponse([
+          frame("memory", { memories: [{ id: "mr-1", text: "Lives in Munich" }], saved_memories: [] }),
+          frame("token", { delta: "Memory shortcut answer" }),
+          frame("sources", { citations: [] }),
+          frame("done", { grounded: true, message_id: "m-mem", learning_status: "skipped", answer_origin: "memory_only" }),
+        ]);
+      }
+      return sseResponse([
+        frame("token", { delta: "Cited document answer [1]." }),
+        frame("sources", {
+          citations: [{ index: 1, document_id: "d-cite", chunk_id: "c1", original_filename: "cite.pdf", snippet: "s", cited: true }],
+        }),
+        frame("done", { grounded: true, message_id: "m-cite", learning_status: "completed" }),
+      ]);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { unmount } = render(<ChatPanel mode={uiMode} />);
+    for (const q of ["zero question", "memory question", "cited question"]) {
+      await userEvent.type(screen.getByLabelText("Question"), q);
+      await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+    }
+    await waitFor(() => expect(screen.getByText(/Cited document answer/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Not good" })).toHaveLength(3));
+
+    for (const text of [/Zero citation answer/, /Memory shortcut answer/, /Cited document answer/]) {
+      const container = screen.getByText(text).closest(".chat-b-turn") as HTMLElement;
+      expect(container).toBeTruthy();
+      expect(within(container).getAllByRole("button", { name: "Good" })).toHaveLength(1);
+      expect(within(container).getAllByRole("button", { name: "Not good" })).toHaveLength(1);
+    }
+
+    const memContainer = screen.getByText(/Memory shortcut answer/).closest(".chat-b-turn") as HTMLElement;
+    const savedNote = within(memContainer).queryByText("Answered from memory");
+    if (uiMode === "simple") {
+      expect(savedNote).not.toBeNull();
+      expect(savedNote!.classList.contains("cs-memory-note")).toBe(true);
+    }
+    unmount();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    sessionStorage.clear();
+  }
+});
+
+test("Shared-document turns rate independently by message_id and reload never re-fires forget-turn", async () => {
+  const forgetBodies: Record<string, unknown>[] = [];
+  const turnStatusIds: string[] = [];
+  const memHandle = stubTurnMemoryEndpoints({ turnStatusCalls: turnStatusIds, forgetCalls: forgetBodies });
+  const sharedCite = { index: 1, document_id: "doc-shared", chunk_id: "cs1", original_filename: "shared.pdf", snippet: "s", cited: true };
+
+  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input.toString();
+    const handled = memHandle(input, init);
+    if (handled) return handled;
+    if (url.includes("/api/v1/chat/threads/thr-shared-docs/messages")) {
+      return new Response(
+        JSON.stringify([
+          { id: "u-a", role: "user", content: "Question A", created_at: "2026-06-01T10:00:00Z" },
+          { id: "a-msg-A", role: "assistant", content: "Answer A from shared doc [1].", citations: [sharedCite], grounded: true, learning_status: "completed", created_at: "2026-06-01T10:00:05Z" },
+          { id: "u-b", role: "user", content: "Question B", created_at: "2026-06-01T11:00:00Z" },
+          { id: "a-msg-B", role: "assistant", content: "Answer B from shared doc [1].", citations: [sharedCite], grounded: true, learning_status: "completed", created_at: "2026-06-01T11:00:05Z" },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/api/v1/chat/threads")) {
+      return new Response(JSON.stringify([{ id: "thr-shared-docs", title: "Shared", message_count: 4 }]), { status: 200 });
+    }
+    return new Response("[]", { status: 200 });
+  };
+
+  vi.stubGlobal("fetch", vi.fn(fetchImpl));
+  window.location.hash = "#/chat?thread=thr-shared-docs";
+  try {
+    const first = render(<ChatPanel mode="simple" />);
+    await waitFor(() => expect(screen.getByText(/Answer A from shared doc/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Answer B from shared doc/)).toBeInTheDocument());
+
+    const boxA = () => screen.getByText(/Answer A from shared doc/).closest(".chat-b-turn") as HTMLElement;
+    const boxB = () => screen.getByText(/Answer B from shared doc/).closest(".chat-b-turn") as HTMLElement;
+
+    fireEvent.click(within(boxA()).getByRole("button", { name: "Not good" }));
+    await waitFor(() => expect(forgetBodies).toHaveLength(1));
+    expect(forgetBodies[0]).toMatchObject({ message_id: "a-msg-A" });
+    expect(within(boxA()).getByRole("button", { name: "Not good" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(boxB()).getByRole("button", { name: "Not good" })).toHaveAttribute("aria-pressed", "false");
+    expect(turnStatusIds).toContain("a-msg-A");
+    expect(turnStatusIds).toContain("a-msg-B");
+
+    // Remount / reopen the thread later: no new forget-turn POST, A reflects server bad rating, B untouched.
+    first.unmount();
+    render(<ChatPanel mode="simple" />);
+    await waitFor(() => expect(screen.getByText(/Answer B from shared doc/)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(within(boxA()).getByRole("button", { name: "Not good" })).toHaveAttribute("aria-pressed", "true"),
+    );
+    expect(forgetBodies).toHaveLength(1);
+    expect(within(boxB()).getByRole("button", { name: "Not good" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getAllByRole("button", { name: "Good" })).toHaveLength(2);
+  } finally {
+    window.location.hash = "";
+    vi.unstubAllGlobals();
+  }
+});
+
+test("Reloaded grounded=false renders ungrounded banner and previous_answers snapshots get no rating controls", async () => {
+  const memHandle = stubTurnMemoryEndpoints();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const handled = memHandle(input, init);
+      if (handled) return handled;
+      if (url.includes("/api/v1/chat/threads/thr-grounded/messages")) {
+        return new Response(
+          JSON.stringify([
+            { id: "u1", role: "user", content: "Q1", created_at: "2026-06-01T10:00:00Z" },
+            {
+              id: "a-ung",
+              role: "assistant",
+              content: "Ungrounded reload answer",
+              citations: [],
+              grounded: false,
+              created_at: "2026-06-01T10:00:05Z",
+              previous_answers: [
+                { content: "Earlier archived snapshot answer", citations: [], created_at: "2026-06-01T09:59:00Z" },
+              ],
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/v1/chat/threads")) {
+        return new Response(JSON.stringify([{ id: "thr-grounded", title: "G", message_count: 2 }]), { status: 200 });
+      }
+      return new Response("[]", { status: 200 });
+    }),
+  );
+
+  window.location.hash = "#/chat?thread=thr-grounded";
+  try {
+    render(<ChatPanel mode="simple" />);
+    await waitFor(() => expect(screen.getByText(/Ungrounded reload answer/)).toBeInTheDocument());
+    const currentBox = screen.getByText(/Ungrounded reload answer/).closest(".chat-b-turn") as HTMLElement;
+    expect(within(currentBox).getByText(/isn't grounded in your documents/i)).toBeInTheDocument();
+    const snapshotBox = screen.getByText(/Earlier archived snapshot answer/).closest(".chat-b-turn") as HTMLElement;
+    expect(within(currentBox).getAllByRole("button", { name: "Not good" })).toHaveLength(1);
+    expect(within(snapshotBox).queryByRole("button", { name: "Not good" })).toBeNull();
+    expect(within(snapshotBox).queryByRole("button", { name: "Good" })).toBeNull();
+  } finally {
+    window.location.hash = "";
+    vi.unstubAllGlobals();
+  }
 });

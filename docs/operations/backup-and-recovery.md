@@ -1,5 +1,54 @@
 # Backup & recovery (DRP runbook)
 
+## Overview — DRP and restore drills in plain language
+
+**DRP** stands for *Disaster Recovery Plan*: how we get DokTok back if the server disk dies, the machine is lost, or files and data are accidentally deleted or corrupted.
+
+A backup alone is not enough — you only know a backup works when you have **successfully restored it**. That is what the restore drill does.
+
+### What gets backed up, and where
+
+| Where | How often | What is saved | What it protects against |
+| --- | --- | --- | --- |
+| **Local** (on the server itself) | Every **4 hours** | Database dump plus document files (originals and searchable PDFs, with thumbnails) in restic repositories | Deleted/corrupted files or data, recent rollback, very fast restore on the same server |
+| **Azure offsite** (separate from your machine) | Once a **day** | Document files as individual **versioned** objects, plus one **encrypted database archive** with a checksum manifest and recovery kit | Losing or damaging the whole server/disk, and unwanted overwrites (older object versions are kept for a retention period) |
+
+Thumbnails are **not** backed up to Azure because they are cheap to regenerate from the documents.
+
+#### Secrets you need to restore
+
+A backup you cannot decrypt is not a backup. Keep these in an offline password manager, not only on the server:
+
+- **`DOKTOK_ARCHIVE_KEY`** — passphrase that decrypts the Azure database archive.
+- **Azure SAS token (read + list is enough for recovery)** — temporary permission slip that lets a recovery machine read the backup container without changing or deleting anything in it.
+- **`DOKTOK_SECRETS_KEY`** (from `.env` on the server) — needed if you also want to boot DokTok from a restored database, so encrypted settings inside the database remain readable.
+
+For a complete new-server replacement (booting DokTok permanently on a new host), see the **[full new-host secrets checklist](recovery-another-machine.md#secrets-checklist-for-a-new-host-that-will-run-doktok-full-server-replacement)** — or pull the daily encrypted **Recovery Kit** from Azure with just `DOKTOK_ARCHIVE_KEY` and a read-only SAS (it packs both `.env` and `backup.env`).
+
+### What a restore drill is
+
+Think of a **fire drill for backups**. Instead of touching your real data, DokTok:
+
+1. Starts a **separate, throwaway database container** with a fresh random password (nothing is exposed to your network).
+2. Restores the **latest local backup** and/or the **daily Azure backup** into it.
+3. **Checks the result**: restored table row counts against the backup manifest, and sample file hashes against the real files.
+4. **Deletes the temporary database container and scratch files when finished** — pass or fail.
+
+Your **live database is never restored into**, and your **live files are never modified** (read-only access only for hash comparison).
+
+#### How drills run
+
+- **On demand (you trigger it):** in the app open **Admin → DRP** and press **Run drill** (`all`, `local`, or `azure`). It is limited to **one run every 10 minutes** so it cannot pile up on the server. The page shows "running" while the systemd service restores, then tells you **passed** or **failed**.
+- **Automatic weekly drill:** a systemd timer (`doktok-restore-drill.timer`) runs it every **Sunday around 03:00**.
+- **Where results are recorded:** the DRP status card (for example `Protected` or `Last restore drill failed`), the tamper-evident DRP event log shown in Admin → DRP, and the audit log (`drill_completed` / `backup_failed`).
+
+If a drill fails, the failure reason is recorded in `drill.json` and in the systemd journal — see the troubleshooting commands in the full runbook.
+
+### Want to go further?
+
+- **Try restoring onto another machine yourself:** [Recovery HOWTO on a different machine](recovery-another-machine.md) — step-by-step, non-destructive, works on a Mac or a fresh Linux box.
+- **Full technical details, timers, retention and legacy notes:** see **Active strategy** and the detailed runbook sections below in this document, plus the [systemd README](../../deploy/systemd/README.md).
+
 ## Active strategy: local 4h restic + daily Azure versioned objects/ + daily encrypted DB archive
 
 > **Status (2026-12+):** this is the current production strategy. It replaces scheduled pgBackRest
@@ -23,9 +72,13 @@ and **exit 0 cleanly** ("skipping this cycle") if another backup/restore holds i
 ### Browser DRP controls (Admin › DRP, Epic #1344; moved from Settings to Admin in Epic #1365)
 
 `Admin → DRP` renders one consistent DRP layout on phone and laptop (no Simple/Advanced switch). For a
-plain-language summary and a cross-machine recovery test, see [drp-overview.md](drp-overview.md) and
-[recovery-another-machine.md](recovery-another-machine.md). Sections below describe the legacy
-Simple/Advanced variants from before #1365:
+plain-language summary and a cross-machine recovery test, see the
+[Overview — DRP and restore drills in plain language](#overview--drp-and-restore-drills-in-plain-language)
+above and [recovery-another-machine.md](recovery-another-machine.md). The `Admin → DRP` page mounts
+`DrpPanel` with fixed `mode="advanced"` and no Simple/Advanced toggle; non-operators (`canOperate`
+false from server-reported `drp_operator`) see a read-only panel with action buttons hidden.
+The bullets below document the DRP controls and operator gates (some labels mirror pre-#1365
+Simple/Advanced prototypes):
 
 - **Simple** (read-only monitoring + one safe action): overall status headline, 2×2 tiles (`Local (4h)`,
   `Azure (24h)`, `Drill`, `Next local`), and `Back up now` (runs a local backup). Restore and export
@@ -75,7 +128,7 @@ Simple/Advanced variants from before #1365:
 - **Files leg:** lists non-empty `/data/files/<tenant>/docs.active` directories inside
   `backup-runner` (the compose service mounts `doktok-files:/data/files:ro` and backups at `/backups`)
   and snapshots them into the **existing local files restic repo `/backups/files`** with
-  `--tag files_root --host doktok --exclude=thumbnails` (plus `.DS_Store`/`Thumbs.db`).
+  `--tag files_root --host doktok` (thumbnails **included** locally; `.DS_Store`/`Thumbs.db` excluded).
   Transient folders (`in.process`, `ingest`, `quarantine`, `duplicates`) are never snapshotted and
   thumbnails are excluded. Retention after success: `restic forget --keep-last 12 --keep-daily 7
   --keep-weekly 4 --prune`.
@@ -438,12 +491,19 @@ All restore modes refuse production by default:
 
 ### Thumbnails note
 
-Thumbnails (~0.40 GiB of the ~11.43 GiB volume; `docs.active` ~11.03 GiB) are cheap to regenerate and
-are excluded from both local restic snapshots (`--exclude=thumbnails`) and Azure `objects/` sync
-(`--exclude-regex '(^|/)thumbnails(/|$)'`). After a restore, regenerate missing thumbnails by
-re-running the `thumbnail` feature processor (feature re-run / reprocess API or normal document
-reprocessing from the backend). Original PDFs and normalized/searchable PDFs **are** backed up in
-both `objects/` and local files restic snapshots.
+Local 4-hour restic snapshots **include** thumbnails (`deploy/backup-local.sh` excludes only
+`.DS_Store`/`Thumbs.db`); Azure `objects/` sync **excludes** thumbnails
+(`--exclude-regex '(^|/)thumbnails(/|$)'`), because they are cheap to regenerate. After an Azure-only
+restore, regenerate missing thumbnails by re-running the `thumbnail` feature processor (feature
+re-run / reprocess API or normal document reprocessing from the backend). Original PDFs and
+normalized/searchable PDFs **are** backed up in both `objects/` and local files restic snapshots.
+
+> **Known security gap — plaintext files in Azure ([#1364](https://github.com/lucianhanga/doktok-ng/issues/1364)):**
+> `objects/<tenant>/docs.active/...` blobs are uploaded **without client-side encryption** (plain PDFs,
+> `content.md`/`content.json` and filenames are readable by anyone holding the `rcwl` `DOKTOK_AZURE_SAS`
+> token; versioning protects against loss, not disclosure). Only `db/` database archives and `kit/`
+> Recovery Kits are client-side encrypted today with `DOKTOK_ARCHIVE_KEY`. Until #1364 lands, store the
+> upload SAS with extreme care and treat SAS read access as read access to the document corpus.
 
 ---
 

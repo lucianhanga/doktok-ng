@@ -91,6 +91,7 @@ test("DocumentBucket shows only cited docs under Relevant with [index] badges an
       citations={mixed}
       title="Brief"
       answer="Antwort mit [92] und [93]."
+      messageId="msg-bucket-docs"
       onOpenDocument={(id) => opened.push(id)}
     />,
   );
@@ -108,4 +109,24 @@ test("DocumentBucket shows only cited docs under Relevant with [index] badges an
   fireEvent.click(screen.getByRole("button", { name: "List" }));
   fireEvent.click(screen.getByRole("button", { name: /0006904\.pdf/ }));
   expect(opened).toEqual(["doc-6904"]);
+});
+
+test("DocumentBucket renders message-bound ratings only with messageId and keeps single pair inside bucket", async () => {
+  localStorage.setItem(
+    (await import("./chatBucketPrefs")).bucketPrefsStorageKey(),
+    JSON.stringify({ good: {}, notGood: { "doc-bucket-1": true }, favorites: [] }),
+  );
+  const without = render(<DocumentBucket citations={[citation]} title="Invoices" />);
+  expect(screen.queryByRole("button", { name: "Good" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Not good" })).toBeNull();
+  without.unmount();
+
+  render(<DocumentBucket citations={[citation]} title="Invoices" messageId="msg-bucket-docs" />);
+  expect(screen.getAllByRole("button", { name: "Good" })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Not good" })).toHaveLength(1);
+
+  // Lightbox preview no longer carries a stray second Good button.
+  fireEvent.click(screen.getByRole("button", { name: "Inspect bucket-invoice.pdf" }));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  expect(screen.getAllByRole("button", { name: "Good" })).toHaveLength(1);
 });

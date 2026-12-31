@@ -37,6 +37,7 @@ test("DocumentBucket R2: Relevant tab default, All sources checkboxes, single na
       title="fallback"
       question="When did Viviana become a German citizen, and what proves it?"
       answer={ANSWER_TEXT}
+      messageId="msg-fav-r2"
     />,
   );
   const bucket = screen.getByRole("group", { name: /Document bucket:/ });

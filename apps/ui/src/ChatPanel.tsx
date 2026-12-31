@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ApiError,
@@ -39,6 +39,11 @@ import { NarrationToggleButton } from "./NarrationToggleButton";
 import { CopyAnswerButton } from "./CopyAnswerButton";
 import { ChatSpineLadder } from "./ChatSpineLadder";
 import { DocumentBucket } from "./DocumentBucket";
+import { TurnRatingControls } from "./TurnRatingControls";
+import {
+  TurnMemoryPollerRegistry,
+  TurnMemoryPollingContext,
+} from "./turnMemoryPolling";
 import { PhoneConversationsFull } from "./PhoneConversationsFull";
 import { useBackLayer } from "./backLayers";
 import { AdvancedChatFavorite } from "./FavoriteInlineSelector";
@@ -187,6 +192,9 @@ interface Exchange {
   superseded?: boolean; // historical previous_answers snapshot; edit/delete disabled
   userTurnIndex?: number; // 0-based ordinal of the backing user message in the thread
   keyId?: string;
+  messageId?: string;
+  learningStatus?: string | null;
+  answerOrigin?: string | null;
 }
 
 /** The in-progress turn while tokens stream in. */
@@ -233,6 +241,10 @@ interface TurnView {
   startedAt?: number; // epoch-ms when the question was submitted
   failed?: boolean;
   errorMessage?: string;
+  messageId?: string;
+  learningStatus?: string | null;
+  answerOrigin?: string | null;
+  superseded?: boolean;
 }
 
 function exchangeHasAgentic(ex: Exchange): boolean {
@@ -259,15 +271,19 @@ function exchangesFromMessages(messages: ChatMessage[]): Exchange[] {
         memories?: MemorySource[];
         agent_mode?: string | null;
         created_at?: string | null;
+        grounded?: boolean | null;
+        learning_status?: string | null;
+        answer_origin?: string | null;
       },
       suffix: string,
       superseded: boolean,
+      messageId?: string,
     ): Exchange => ({
       question: userMsg.content,
       answer: {
         answer: v.content,
         citations: v.citations ?? [],
-        grounded: true,
+        grounded: v.grounded ?? ((v.citations?.length ?? 0) > 0),
         memories: v.memories ?? [],
       },
       reasoning: v.reasoning || undefined,
@@ -279,6 +295,9 @@ function exchangesFromMessages(messages: ChatMessage[]): Exchange[] {
       userTurnIndex,
       superseded,
       keyId: `${userMsg.id || userTurnIndex}-${suffix}`,
+      messageId: superseded ? undefined : messageId,
+      learningStatus: v.learning_status ?? null,
+      answerOrigin: v.answer_origin ?? null,
     });
     (reply?.previous_answers ?? []).forEach((v, vi) => {
       restored.push(makeExchange(v, `prev-${vi}`, true));
@@ -295,9 +314,13 @@ function exchangesFromMessages(messages: ChatMessage[]): Exchange[] {
           memories: reply?.memories,
           agent_mode: reply?.agent_mode,
           created_at: reply?.created_at,
+          grounded: reply?.grounded,
+          learning_status: reply?.learning_status,
+          answer_origin: reply?.answer_origin,
         },
         "current",
         false,
+        reply?.id,
       ),
     );
     if (reply) i++;
@@ -641,6 +664,8 @@ export function AnswerBlock({
   showDeepDive = false,
   deepDiveDisabled = false,
   onDeepDive,
+  learningEnabled = true,
+  threadId = null,
 }: {
   turn: TurnView;
   onOpenDocument?: (id: string) => void;
@@ -654,6 +679,8 @@ export function AnswerBlock({
   showDeepDive?: boolean;
   deepDiveDisabled?: boolean;
   onDeepDive?: () => void;
+  learningEnabled?: boolean;
+  threadId?: string | null;
 }) {
   const [questionExpanded, setQuestionExpanded] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -668,6 +695,16 @@ export function AnswerBlock({
   const citationIndices = new Set(turn.citations.map((c) => c.index));
   const isFailed = Boolean(turn.failed) && !turn.streaming;
   const ungrounded = !turn.grounded && turn.citations.length === 0 && turn.ranking.length === 0;
+  const canRate =
+    Boolean(turn.messageId) &&
+    !turn.streaming &&
+    !isFailed &&
+    !turn.stopped &&
+    !turn.superseded;
+  const bucketDocCount =
+    mode === "simple" && turn.citations.length > 0
+      ? aggregateCitations(turn.citations).length
+      : 0;
   const onCitationClick =
     onOpenDocument && citeMap.size > 0
       ? (index: number) => {
@@ -869,16 +906,49 @@ export function AnswerBlock({
                   question={turn.question}
                   answer={turn.answer}
                   savedMemories={turn.savedMemories}
+                  recalledMemories={turn.memories}
+                  messageId={canRate ? turn.messageId : undefined}
+                  answerOrigin={turn.answerOrigin}
+                  threadId={threadId}
+                  learningEnabled={learningEnabled}
                   onOpenDocument={onOpenDocument}
                 />
               )}
               {!turn.streaming && turn.citations.length === 0 && turn.memories.length > 0 && (
                 <p className="cs-memory-note muted">Answered from memory</p>
               )}
+              {canRate && (turn.citations.length === 0 || bucketDocCount === 0) && (
+                <TurnRatingControls
+                  messageId={turn.messageId!}
+                  question={turn.question}
+                  answer={turn.answer}
+                  savedMemories={turn.savedMemories}
+                  recalledMemories={turn.memories}
+                  answerOrigin={turn.answerOrigin}
+                  citationsCount={turn.citations.length}
+                  layout="row"
+                  learningEnabled={learningEnabled}
+                  threadId={threadId}
+                />
+              )}
             </>
           ) : (
-            <>
+            <div className="trc-adv-footer">
               <MemorySourcesStrip memories={turn.memories} savedMemories={turn.savedMemories} />
+              {canRate && (
+                <TurnRatingControls
+                  messageId={turn.messageId!}
+                  question={turn.question}
+                  answer={turn.answer}
+                  savedMemories={turn.savedMemories}
+                  recalledMemories={turn.memories}
+                  answerOrigin={turn.answerOrigin}
+                  citationsCount={turn.citations.length}
+                  layout="advanced"
+                  learningEnabled={learningEnabled}
+                  threadId={threadId}
+                />
+              )}
               {!turn.streaming && <InlineSourcesS1 citations={turn.citations} onOpenDocument={onOpenDocument} />}
               {!turn.streaming && turn.citations.length > 0 && (
                 <AdvancedChatFavorite
@@ -887,7 +957,7 @@ export function AnswerBlock({
                   answer={turn.answer}
                 />
               )}
-            </>
+            </div>
           )}
           {mode === "advanced" && !turn.streaming && turn.metrics && metricsTotalTokens(turn.metrics) > 0 && (
             <p
@@ -957,7 +1027,7 @@ function MemorySourcesStrip({
         <div className="chat-mem-panel" role="region" aria-label="Memory sources">
           {memories.length > 0 && (
             <div>
-              <h5 className="chat-mem-panel-title">Memories used as personal context</h5>
+              <h5 className="chat-mem-panel-title">Recalled personal context (not cited document evidence)</h5>
               <ul>
                 {memories.map((m) => (
                   <li key={m.id}>{m.text}</li>
@@ -1368,6 +1438,9 @@ export function ChatPanel({
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [threadsLoaded, setThreadsLoaded] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(null);
+  const activePollerKey = threadId ?? "local";
+  const turnPollerRegistry = useMemo(() => new TurnMemoryPollerRegistry(), [activePollerKey]);
+  useEffect(() => () => turnPollerRegistry.dispose(), [turnPollerRegistry]);
   const activeDraftKey = chatDraftStorageKey(tenantId, principalId, threadId);
   const draftKeyRef = useRef(activeDraftKey);
   // Persist composer draft per (tenant, principal, thread); switch to that thread's own saved draft
@@ -1541,7 +1614,12 @@ export function ChatPanel({
     if (key === currentKey()) setStreaming(next);
   }
 
-  function appendExchange(s: Streaming, grounded: boolean, agentMode: string | null = null) {
+  function appendExchange(
+    s: Streaming,
+    grounded: boolean,
+    agentMode: string | null = null,
+    completion?: { messageId?: string | null; learningStatus?: string | null; answerOrigin?: string | null },
+  ) {
     const isFailed = Boolean(s.failed);
     const draftText = Object.values(s.stepLiveText ?? {}).join("\n\n").trim();
     const answerText = s.answer.trim() ? s.answer : s.stopped ? draftText : s.answer;
@@ -1571,6 +1649,9 @@ export function ChatPanel({
           userTurnIndex: nextUserTurnIndex,
           superseded: false,
           keyId: `live-${s.startedAt}-${nextUserTurnIndex}`,
+          messageId: completion?.messageId ?? undefined,
+          learningStatus: completion?.learningStatus ?? null,
+          answerOrigin: completion?.answerOrigin ?? null,
           answer: {
             answer: answerText,
             citations: s.citations,
@@ -1579,6 +1660,9 @@ export function ChatPanel({
             saved_memories: s.savedMemories,
             rewritten_query: s.rewrittenQuery,
             filters: s.filters,
+            message_id: completion?.messageId ?? null,
+            learning_status: completion?.learningStatus ?? null,
+            answer_origin: completion?.answerOrigin ?? null,
           },
         },
       ];
@@ -1679,6 +1763,7 @@ export function ChatPanel({
     grounded: boolean,
     agentMode: string | null,
     controller: AbortController,
+    completion?: { messageId?: string | null; learningStatus?: string | null; answerOrigin?: string | null },
   ) {
     // Per-run identity guard: an older completing stream must never delete a newer stream's entries.
     if (controllersRef.current.get(key) !== controller) return;
@@ -1690,7 +1775,7 @@ export function ChatPanel({
     if (!mountedRef.current) return;
     const isFailed = Boolean(acc?.failed);
     if (key === currentKey()) {
-      if (acc) appendExchange(acc, isFailed ? false : grounded, agentMode);
+      if (acc) appendExchange(acc, isFailed ? false : grounded, agentMode, completion);
       setStreaming(null);
     } else if (!isFailed && acc?.answer.trim() && !key.startsWith("__local__:")) {
       setFlag(setUnreadThreads, key, true); // finished in the background -> unread badge
@@ -1855,6 +1940,9 @@ export function ChatPanel({
           agentMode: doneAgentMode,
           completed,
           error: streamError,
+          messageId,
+          learningStatus,
+          answerOrigin,
         } = await chatStream(
           q,
           history,
@@ -1913,7 +2001,11 @@ export function ChatPanel({
             errorMessage: s.errorMessage || streamError || "Answer stream ended before completion.",
           }));
         }
-        completeStream(key, completed && grounded, doneAgentMode, controller);
+        completeStream(key, completed && grounded, doneAgentMode, controller, {
+          messageId,
+          learningStatus,
+          answerOrigin,
+        });
       } catch (err) {
         if (controllersRef.current.get(key) !== controller) return;
         if (controller.signal.aborted) {
@@ -2218,6 +2310,9 @@ export function ChatPanel({
         agentMode: doneAgentMode,
         completed,
         error: streamError,
+        messageId,
+        learningStatus,
+        answerOrigin,
       } = await chatStream(
         q,
         priorHistory,
@@ -2279,7 +2374,11 @@ export function ChatPanel({
         }
         return;
       }
-      completeStream(key, grounded, doneAgentMode ?? "agentic", controller);
+      completeStream(key, grounded, doneAgentMode ?? "agentic", controller, {
+        messageId,
+        learningStatus,
+        answerOrigin,
+      });
     } catch (err) {
       if (controllersRef.current.get(key) !== controller) return;
       if (controller.signal.aborted) {
@@ -2452,6 +2551,10 @@ export function ChatPanel({
     startedAt: ex.startedAt,
     failed: ex.failed,
     errorMessage: ex.errorMessage,
+    messageId: ex.messageId ?? ex.answer.message_id ?? undefined,
+    learningStatus: ex.learningStatus ?? ex.answer.learning_status ?? null,
+    answerOrigin: ex.answerOrigin ?? ex.answer.answer_origin ?? null,
+    superseded: ex.superseded,
   }));
   let turns: TurnView[] = completedTurns;
   if (streaming) {
@@ -2656,6 +2759,7 @@ export function ChatPanel({
             </div>
           </div>
 
+          <TurnMemoryPollingContext.Provider value={turnPollerRegistry}>
           <ol
             ref={transcriptRef}
             onScroll={handleTranscriptScroll}
@@ -2686,10 +2790,13 @@ export function ChatPanel({
                   showDeepDive={!turn.streaming && exchanges[i] ? !exchangeHasAgentic(exchanges[i]) || Boolean(exchanges[i].failed) : false}
                   deepDiveDisabled={streaming !== null}
                   onDeepDive={() => void runDeepDive(i)}
+                  learningEnabled={memoryWrite && !incognito}
+                  threadId={threadId}
                 />
               </li>
             ))}
           </ol>
+          </TurnMemoryPollingContext.Provider>
           {!atBottom && turns.length > 0 && (
             <button
               type="button"

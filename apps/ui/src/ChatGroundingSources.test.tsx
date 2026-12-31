@@ -45,3 +45,55 @@ test("genuinely source-less ungrounded refusal still shows the ungrounded notice
   render(<AnswerBlock turn={baseTurn({ citations: [], answer: "Ich konnte keine Belege finden." })} mode="simple" />);
   expect(screen.getByText(/isn't grounded in your documents/i)).toBeInTheDocument();
 });
+
+test("AnswerBlock renders exactly one message-bound Good/Not good pair on finished non-superseded turns with messageId", () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          message_id: "m-ab-rate",
+          items: [],
+          rating: null,
+          suppressed: false,
+          learning_status: "completed",
+        }),
+        { status: 200 },
+      ),
+    ),
+  );
+  const { unmount } = render(
+    <AnswerBlock turn={baseTurn({ messageId: "m-ab-rate", grounded: true })} mode="simple" />,
+  );
+  expect(screen.getAllByRole("button", { name: "Good" })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Not good" })).toHaveLength(1);
+  unmount();
+
+  render(
+    <AnswerBlock
+      turn={baseTurn({ messageId: "m-ab-rate", grounded: true, citations: [cite] })}
+      mode="advanced"
+    />,
+  );
+  expect(screen.getAllByRole("button", { name: "Good" })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Not good" })).toHaveLength(1);
+  vi.unstubAllGlobals();
+});
+
+test("AnswerBlock omits rating controls while streaming, failed, stopped, superseded or missing messageId", () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+  const cases = [
+    baseTurn({ messageId: "m-s", streaming: true }),
+    baseTurn({ messageId: "m-f", failed: true }),
+    baseTurn({ messageId: "m-st", stopped: true }),
+    baseTurn({ messageId: "m-sup", superseded: true }),
+    baseTurn({ messageId: undefined }),
+  ];
+  for (const turn of cases) {
+    const { unmount } = render(<AnswerBlock turn={turn} mode="simple" />);
+    expect(screen.queryByRole("button", { name: "Good" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not good" })).toBeNull();
+    unmount();
+  }
+  vi.unstubAllGlobals();
+});

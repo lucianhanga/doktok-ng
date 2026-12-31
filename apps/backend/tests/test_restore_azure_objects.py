@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -91,7 +92,7 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.fixture
-def fake_azure() -> FakeAzure:
+def fake_azure() -> Iterator[FakeAzure]:
     blobs = {
         f"objects/dev/docs.active/doc{i:02d}/original.pdf": (f"pdf-bytes-{i}" * (i + 5)).encode()
         for i in range(10)

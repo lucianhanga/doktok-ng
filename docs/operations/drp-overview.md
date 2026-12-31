@@ -21,6 +21,8 @@ A backup you cannot decrypt is not a backup. Keep these in an offline password m
 - **Azure SAS token (read + list is enough for recovery)** — temporary permission slip that lets a recovery machine read the backup container without changing or deleting anything in it.
 - **`DOKTOK_SECRETS_KEY`** (from `.env` on the server) — needed if you also want to boot DokTok from a restored database, so encrypted settings inside the database remain readable.
 
+For a complete new-server replacement (booting DokTok permanently on a new host), see the **[full new-host secrets checklist](recovery-another-machine.md#secrets-checklist-for-a-new-host-that-will-run-doktok-full-server-replacement)** — or pull the daily encrypted **Recovery Kit** from Azure with just `DOKTOK_ARCHIVE_KEY` and a read-only SAS (it packs both `.env` and `backup.env`).
+
 ## What a restore drill is
 
 Think of a **fire drill for backups**. Instead of touching your real data, DokTok:

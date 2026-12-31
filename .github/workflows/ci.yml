@@ -139,6 +139,25 @@ jobs:
         continue-on-error: true # informational for now; tighten to a gate once the tree is clean
         run: pnpm audit --audit-level high
 
+  openspec-specs:
+    name: OpenSpec specs
+    # Always runs on every PR/push (no job-level skip) so required-check semantics stay simple
+    # and spec changes never slip in unvalidated, including Python-only or docs-only PRs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Validate OpenSpec specs and changes (strict)
+        run: pnpm run spec:validate
+
   security:
     name: Security scans
     needs: changes

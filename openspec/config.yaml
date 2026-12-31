@@ -1,0 +1,35 @@
+schema: spec-driven
+skillsScope: project
+context: |
+  DokTok NG is a self-hosted, local-first document-intelligence and AI conversational-search system (paperless-like document management + local RAG/KAG + knowledge graph + voice).
+  - Monorepo: Python 3.12 (uv workspace: contracts, core, apps/backend, apps/worker, apps/mcp, storage/postgres, storage/filesystem, providers/*, retrieval/hybrid, modalities/files, tools/*) and React 18 + TypeScript + Vite in apps/ui (pnpm workspace) plus Expo mobile in apps/mobile (outside pnpm workspace).
+  - Architecture: modular monolith with hexagonal ports & adapters (import-linter enforced). PostgreSQL 17 + pgvector is the storage spine; per-tenant isolation (tenant_id) and per-principal user scoping (user_id / memory_principal) for personal data (chats, memory, favorites, search/history, preferences, document favorites).
+  - Privacy/security defaults: local-first (Ollama / local GLiNER / local reranker), no_egress policy for tenant AI purposes, write-only API keys encrypted with DOKTOK_SECRETS_KEY, viewer < editor < admin RBAC plus host/platform-operator tier for DRP and console actions.
+  - UI/UX: spartan, minimal design tokens; Simple mode shows minimal primary actions (details, metrics and complex settings belong to Advanced). EXCEPTION: Admin pages (Users, DRP, Model Stack) have ONE layout with no Simple/Advanced split and use full phone width on mobile. Toasts with Undo auto-dismiss after 5 seconds; progress is shown as thin hairline bars; UI changes follow an interactive browser mockup review with the user before coding.
+  - DRP: local restic backups every 4h; daily Azure offsite with versioned objects/ files and AES-256-CBC encrypted pg_dump archives plus encrypted Recovery Kit. Restore drills run into isolated throwaway Postgres containers via root systemd path/oneshot units, never inside the backend process.
+  - Workflow: Spec-Driven Development (SDD) via OpenSpec is required for feature and behavior changes. Track work with GitHub issues on Project #16 (Roadmap) and reference the issue number in proposals and PR bodies. Write all artifacts in English.
+rules:
+  proposal:
+    - "Keep the proposal concise (1-2 pages): Why, What Changes, Capabilities (exact existing spec paths or kebab-case new capability paths), Impact, and Out of scope."
+    - "State the GitHub issue number(s) being addressed (e.g. 'GitHub: #1234') and any manual test or rollout steps the user must run on production (never deploy to prod from CI/agents)."
+    - "Reuse an existing capability under openspec/specs/ when requirements change instead of inventing a near-duplicate capability name. Pure refactors, tooling or docs with no behavior change must set skip_specs: true in the change's .openspec.yaml."
+  specs:
+    - "Spec files MUST pass `pnpm exec openspec validate --all --strict` with zero warnings."
+    - "`## Purpose` must be at least 50 characters (1-2 sentences)."
+    - "Each requirement uses `### Requirement: <name>` and a single-behavior description of at most 480 characters (hard strict limit is 500) with SHALL or MUST."
+    - "Each requirement has at least one `#### Scenario: <name>` (exactly 4 #) whose steps are bullet lines `- **GIVEN** ...` / `- **WHEN** ...` / `- **THEN** ...` (must include a WHEN or GIVEN trigger and a THEN outcome; optional `- **AND** ...` only after THEN)."
+    - "Write observable behavior contracts (inputs, outputs, states, permissions, errors, limits). Do NOT put internal class names, function names, SQL table names, file paths or library/framework names inside spec requirements or scenarios. Concrete user-visible values (timeouts, limits, thresholds, cooldowns, roles) belong in requirements."
+    - "Never invent requirements from unimplemented tickets: specs describe what the system currently does or what a reviewed change delta proposes to add/modify."
+  design:
+    - "Explain architecture fit (ports/adapters, tenancy/principal scope, DB migrations, background jobs vs HTTP request work, failure/rollback handling, security/egress impact)."
+  tasks:
+    - "Use numbered checkbox items (`- [ ] 1.1 ...`) grouped by section; include concrete unit/integration/UI tests for every requirement and explicit commands to verify."
+operations:
+  apply:
+    guidance:
+      - "Implement in a dedicated git branch/worktree off latest main; never commit directly on main."
+      - "Run the relevant checks before opening/updating the PR: ruff check, ruff format --check, mypy, pytest, import-linter, UI pnpm typecheck/eslint/vitest/build, detect-secrets check, and `pnpm run spec:validate`."
+      - "If implementation reveals behavior that differs from the delta spec, update the delta spec first and re-validate instead of letting code and spec drift apart."
+  archive:
+    guidance:
+      - "Run archive (or sync specs into openspec/specs/) as part of the same PR before merging once all tasks are complete and tests pass, so main specs never lag behind shipped code."

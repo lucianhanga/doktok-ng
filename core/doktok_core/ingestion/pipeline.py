@@ -282,6 +282,11 @@ def _new_id() -> str:
     return uuid.uuid4().hex
 
 
+# Inline non-staged indexing embeds body-only before doc_metadata runs. Record the pre-contextual
+# version (v3 = contextual title/summary vectors) so the reconciler backfills contextual embeddings.
+_INLINE_BODY_ONLY_CHUNK_EMBED_VERSION = ChunkEmbedFeature.version - 1
+
+
 def _record_features_done(services: IngestionServices, document_id: str) -> None:
     """Record the features that ran inline at activation so the reconciler can backfill the rest."""
     repo = services.feature_repo
@@ -290,7 +295,10 @@ def _record_features_done(services: IngestionServices, document_id: str) -> None
     repo.record_done(services.tenant_id, document_id, "extract", 1)
     if services.chunk_repo is not None:
         repo.record_done(
-            services.tenant_id, document_id, ChunkEmbedFeature.name, ChunkEmbedFeature.version
+            services.tenant_id,
+            document_id,
+            ChunkEmbedFeature.name,
+            _INLINE_BODY_ONLY_CHUNK_EMBED_VERSION,
         )
     if services.entity_repo is not None:
         repo.record_done(

@@ -30,7 +30,8 @@ Two specific gaps left from #1240 still cause avoidable misses and wrong "latest
 
 - Backend/worker Python feature logic (`ChunkEmbedFeature` input construction & dependencies/version; Ollama and OpenAI metadata prompts/schema descriptions). No UI changes, no SQL migrations, no API contract changes.
 - Background compute: after deploy and worker restart, reconciler marks previously completed chunk-embedding rows pending (`feature_version < 3`) and drains them in background (up to the existing embed lane limit and reconciler thread pool against local Ollama embeddings). Old and new vectors share the same embedding model and dimension, so search stays live and valid throughout the backfill.
-- Tests: unit tests for embedder input vs stored text/dependencies/version and both provider prompts; real-Postgres retrieval regression tests on an isolated scratch Postgres container; manual verification on the previously misdated ID-card document.
+- Non-staged inline & eval consistency: legacy non-staged inline ingest embeds body-only before `doc_metadata`, so it records `chunk_embed` ledger v2 (re-queued by the v3 backfill) rather than stamping body-only vectors as v3. `scripts/_rag_eval.py` runs `doc_metadata` + contextual `ChunkEmbedFeature` synchronously and records honest `chunk_embed` v3. Default `embedding_num_ctx` (`DOKTOK_EMBEDDING_NUM_CTX`) rises from 1024 to 2048 so the context header plus chunk body is not tail-truncated by Ollama (still far below the 32k model max; ~0.3–0.5 GB KV-cache impact class is unchanged for a ~0.7 GB embedder).
+- Tests: unit tests for embedder input vs stored text/dependencies/version, inline v2 ledger vs contextual v3 recording, eval contextual helper, `embedding_num_ctx` default/option passthrough, and both provider prompts; real-Postgres retrieval regression tests on an isolated scratch Postgres container; manual verification on the previously misdated ID-card document.
 
 ## Out of scope
 

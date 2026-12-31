@@ -32,3 +32,9 @@ The system SHALL run initial chunk embedding for a new document only after autom
 - **WHEN** the worker starts with the higher chunk-embedding version
 - **THEN** those completed rows are marked pending and re-embedded in background batches within existing lane and thread concurrency limits
 - **AND** document metadata extraction is not re-run for those backfilled documents and search requests continue returning hits during backfill
+
+#### Scenario: Non-staged inline body-only vectors stay eligible for contextual backfill
+- **GIVEN** legacy non-staged ingestion that embeds body-only chunks inline before `doc_metadata` runs
+- **WHEN** inline feature ledger rows are recorded at activation
+- **THEN** `chunk_embed` is recorded done at the prior pre-contextual feature version rather than the contextual version
+- **AND** the next reconciler pass re-queues it for contextual re-embedding after metadata extraction

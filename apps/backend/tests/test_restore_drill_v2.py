@@ -149,6 +149,14 @@ def handle_exec_cmd(cmd, label, ctr):
         return 0
     head = cmd[0]
     if head == "pg_isready":
+        if os.environ.get("SIMULATE_DEAD_SCRATCH") == "1":
+            sys.stderr.write("Error response from daemon: container is not running\n")
+            return 1
+        pfile = log_file + ".pgpass"
+        pw = open(pfile, encoding="utf-8").read() if os.path.exists(pfile) else ""
+        if not pw:
+            sys.stderr.write("container exited during postgres init\n")
+            return 1
         return 0
     if head == "psql":
         if "-f" in cmd:
@@ -264,14 +272,30 @@ if args and args[0] == "compose":
 
 if args and args[0] == "inspect":
     joined = " ".join(args)
-    if ".Mounts" in joined:
+    if ".State.Running" in joined:
+        print("false" if os.environ.get("SIMULATE_DEAD_SCRATCH") == "1" else "true")
+    elif ".Mounts" in joined:
         print(os.environ.get("LIVE_FILES_SRC", ""))
     else:
         print("pgvector/pgvector:pg17")
     sys.exit(0)
 
+if args and args[0] == "logs":
+    sys.stderr.write("Error: Database is uninitialized and superuser password is not specified.\n")
+    sys.exit(0)
+
 if args and args[0] == "run" and "-d" in args:
     log("DOCKER_RUN_D " + " ".join(args))
+    cpass = ""
+    for idx, tok in enumerate(args):
+        if tok == "-e" and idx + 1 < len(args):
+            spec = args[idx + 1]
+            if spec == "POSTGRES_PASSWORD":
+                cpass = os.environ.get("POSTGRES_PASSWORD", "")
+            elif spec.startswith("POSTGRES_PASSWORD="):
+                cpass = spec.split("=", 1)[1]
+    with open(log_file + ".pgpass", "w", encoding="utf-8") as fh:
+        fh.write(cpass)
     print("fake-scratch-cid")
     sys.exit(0)
 
@@ -588,3 +612,37 @@ def test_drill_consumer_to_script_end_to_end(drill_env: dict[str, Any]) -> None:
     p = _run_drill(drill_env["env"], "--request-json", str(dest))
     assert p.returncode == 0, p.stdout + p.stderr
     assert _drill_json(drill_env)["scope"] == "local"
+
+
+def test_drill_scratch_postgres_receives_password_and_starts(drill_env: dict[str, Any]) -> None:
+    """Regression (#1373): name-only -e POSTGRES_PASSWORD must forward DRILL_PG_PASS via exported
+    POSTGRES_PASSWORD env, never blank. Stub models real Postgres entrypoint (blank password exits
+    container so pg_isready fails)."""
+    env = dict(drill_env["env"], DOKTOK_DRILL_PG_WAIT_SLEEP="0.05")
+    p = _run_drill(env, "--scope", "local")
+    assert p.returncode == 0, p.stderr[-1500:] + "\n" + _drill_json(drill_env)["detail"]
+    assert _drill_json(drill_env)["ok"] is True
+    log = drill_env["docker_log"].read_text(encoding="utf-8")
+    run_line = next(ln for ln in log.splitlines() if ln.startswith("DOCKER_RUN_D"))
+    assert "-e POSTGRES_PASSWORD " in run_line and "POSTGRES_PASSWORD=" not in run_line
+    assert Path(str(drill_env["docker_log"]) + ".pgpass").read_text(encoding="utf-8") != ""
+
+
+def test_drill_scratch_exited_container_fails_fast_with_specific_reason(
+    drill_env: dict[str, Any],
+) -> None:
+    """Regression (#1373): dead scratch container must not spin pg_isready for all 60 attempts,
+    and drill.json detail must carry the specific reason."""
+    env = dict(
+        drill_env["env"],
+        SIMULATE_DEAD_SCRATCH="1",
+        DOKTOK_DRILL_PG_WAIT_SLEEP="0.05",
+    )
+    p = _run_drill(env, "--scope", "local")
+    assert p.returncode != 0
+    st = _drill_json(drill_env)
+    assert st["ok"] is False
+    assert "exited before ready" in st["detail"], st["detail"]
+    log = drill_env["docker_log"].read_text(encoding="utf-8")
+    ready_attempts = sum(1 for ln in log.splitlines() if "cmd0=pg_isready" in ln)
+    assert ready_attempts < 10, f"pg_isready attempted {ready_attempts} times on a dead container"

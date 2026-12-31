@@ -173,8 +173,10 @@ trap 'exit 143' TERM
 
 PG_IMAGE=""
 SCRATCH_STARTED=0
+SCRATCH_SETUP_REASON=""
 
 setup_scratch() {
+    SCRATCH_SETUP_REASON=""
     PG_IMAGE="${DOKTOK_DRILL_PG_IMAGE:-}"
     if [ -z "$PG_IMAGE" ]; then
         PG_IMAGE="$(docker inspect --format '{{.Config.Image}}' doktok-prod-db 2>/dev/null | head -1 || true)"
@@ -188,37 +190,60 @@ setup_scratch() {
     fi
     PG_IMAGE="${PG_IMAGE:-pgvector/pgvector:pg17}"
 
-    # Export random password; -e POSTGRES_PASSWORD (name only) forwards env to docker CLI without
-    # putting the password on process argv.
+    # Name-only -e POSTGRES_PASSWORD keeps the password off docker argv; docker CLI forwards the
+    # shell's POSTGRES_PASSWORD variable, so export it explicitly from DRILL_PG_PASS and unset
+    # right after docker run.
     DRILL_PG_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
-    export DRILL_PG_PASS
-    docker run -d --name "$SCRATCH_NAME" \
+    POSTGRES_PASSWORD="$DRILL_PG_PASS"
+    export POSTGRES_PASSWORD
+    if ! docker run -d --name "$SCRATCH_NAME" \
         -e POSTGRES_USER=postgres \
         -e POSTGRES_PASSWORD \
         -e POSTGRES_DB=postgres \
-        "$PG_IMAGE" >/dev/null || return 1
+        "$PG_IMAGE" >/dev/null; then
+        unset POSTGRES_PASSWORD
+        SCRATCH_SETUP_REASON="scratch container start failed"
+        return 1
+    fi
+    unset POSTGRES_PASSWORD
     SCRATCH_STARTED=1
 
-    local ready=0 _attempt
+    local ready=0 _attempt running
     for _attempt in $(seq 1 60); do
         if docker exec "$SCRATCH_NAME" pg_isready -U postgres >/dev/null 2>&1; then
             ready=1
             break
         fi
+        running="$(docker inspect --format '{{.State.Running}}' "$SCRATCH_NAME" 2>/dev/null | tr -d '[:space:]' || true)"
+        if [ "$running" = "false" ]; then
+            SCRATCH_SETUP_REASON="scratch postgres exited before ready"
+            docker logs --tail 30 "$SCRATCH_NAME" >&2 || true
+            return 1
+        fi
         sleep "${DOKTOK_DRILL_PG_WAIT_SLEEP:-1}"
     done
-    [ "$ready" = "1" ] || return 1
+    if [ "$ready" != "1" ]; then
+        SCRATCH_SETUP_REASON="scratch postgres not ready within timeout"
+        docker logs --tail 30 "$SCRATCH_NAME" >&2 || true
+        return 1
+    fi
 
     local dbname
     if [ "$SCOPE" != "azure" ]; then
         dbname="drill_local"
-        docker exec "$SCRATCH_NAME" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
-            -c "CREATE DATABASE $dbname" >/dev/null 2>&1 || return 1
+        if ! docker exec "$SCRATCH_NAME" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE $dbname" >/dev/null 2>&1; then
+            SCRATCH_SETUP_REASON="create database $dbname failed"
+            return 1
+        fi
     fi
     if [ "$SCOPE" != "local" ]; then
         dbname="drill_azure"
-        docker exec "$SCRATCH_NAME" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
-            -c "CREATE DATABASE $dbname" >/dev/null 2>&1 || return 1
+        if ! docker exec "$SCRATCH_NAME" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE $dbname" >/dev/null 2>&1; then
+            SCRATCH_SETUP_REASON="create database $dbname failed"
+            return 1
+        fi
     fi
     return 0
 }
@@ -535,7 +560,7 @@ files_checked=$(( LOCAL_FILES_COUNT + AZURE_OBJECTS_CHECKED ))
 
 detail_parts=()
 if [ "$setup_ok" != "1" ]; then
-    detail_parts+=("scratch setup failed")
+    detail_parts+=("scratch setup failed: ${SCRATCH_SETUP_REASON:-unknown}")
 else
     if [ "$SCOPE" = "local" ] || [ "$SCOPE" = "all" ]; then
         if [ "$local_passed" = "1" ]; then

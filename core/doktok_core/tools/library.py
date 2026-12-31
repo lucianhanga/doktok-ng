@@ -118,6 +118,8 @@ class CountDocumentsTool:
                 {"label": lens.label, "count": lens.count, "truncated": lens.truncated}
                 for lens in report.lenses
             ],
+            "total_count": report.lenses[0].count if report.lenses else 0,
+            "totals": [{"count": lens.count} for lens in report.lenses],
         }
         if answer is None:
             return ToolResult(self.name, summary="No matching documents found.", data=data)
@@ -453,6 +455,7 @@ class AggregateTransactionsTool:
                 ),
                 data={"count": 0, "operation": args.operation, "refused": True},
                 citations=[],
+                ok=False,
             )
         intent = AggregationIntent(
             operation="count" if args.operation == "count" else "sum",
@@ -464,10 +467,24 @@ class AggregateTransactionsTool:
         )
         result = self._records.aggregate(tenant_id, intent)
         answer = aggregation_answer(intent, result, self._documents, tenant_id)
+        data: dict[str, object] = {
+            "count": result.count,
+            "operation": result.operation,
+            "totals": [
+                {"currency": b.currency, "amount_minor": b.total_minor, "count": b.count}
+                for b in result.by_currency
+            ],
+            "direction": intent.direction,
+            "merchant": intent.merchant,
+            "date_from": intent.date_from.isoformat() if intent.date_from else None,
+            "date_to": intent.date_to.isoformat() if intent.date_to else None,
+        }
+        if intent.operation == "count":
+            data["total_count"] = result.count
         return ToolResult(
             self.name,
             summary=answer.answer,
-            data={"count": result.count, "operation": result.operation},
+            data=data,
             citations=answer.citations,
         )
 

@@ -180,7 +180,7 @@ def test_aggregate_transactions_tool_refuses_unscoped_global_sum() -> None:
     result = gateway.invoke(
         "t", "aggregate_transactions", {"operation": "sum", "direction": "debit"}
     )
-    assert result.ok and result.data.get("refused") is True
+    assert not result.ok and result.data.get("refused") is True
     assert "merchant" in result.summary.lower() or "date" in result.summary.lower()
 
     wide = gateway.invoke(
@@ -188,7 +188,7 @@ def test_aggregate_transactions_tool_refuses_unscoped_global_sum() -> None:
         "aggregate_transactions",
         {"operation": "sum", "date_from": "2025-01-01", "date_to": "2026-12-31"},
     )
-    assert wide.ok and wide.data.get("refused") is True
+    assert not wide.ok and wide.data.get("refused") is True
 
 
 def test_aggregate_transactions_tool_allows_merchant_or_bounded_dates() -> None:

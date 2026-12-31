@@ -182,8 +182,25 @@ PY
 
 Then on the new host:
 1. Copy values from `./recovered-secrets/doktok.env` into the new host's `.env` (the `DOKTOK_SECRETS_KEY`, `DOKTOK_DB_PASSWORD`, `DOKTOK_PGBACKREST_CIPHER_PASS`, `DOKTOK_AUTH_JWT_SECRET`, `DOKTOK_TENANT_TOKENS`, `DOKTOK_PG_ARCHIVE_MODE=off` values are already there).
-2. Copy `./recovered-secrets/backup.env` to `/etc/doktok/backup.env` (`chmod 600`) — its `DOKTOK_AZURE_SAS` already has upload permissions for ongoing daily backups. Confirm `DOKTOK_BACKUP_DIR` matches your new host's backup path.
+2. Copy `./recovered-secrets/backup.env` to `/etc/doktok/backup.env` (`chmod 600`) — its `DOKTOK_AZURE_SAS` has upload permissions for ongoing daily backups **as of when the kit was uploaded**. If that SAS has expired by the time you recover, replace that line with a fresh upload-capable SAS (see below). Confirm `DOKTOK_BACKUP_DIR` matches your new host's backup path.
 3. **Securely delete** `./recovered-secrets/` from the temporary recovery folder once you've placed the secrets safely (`rm -rf ./recovered-secrets`), and **never** commit them to git or paste them in chat/tickets.
+
+### What if the Azure SAS has expired?
+
+**First, relax about encryption:** `DOKTOK_ARCHIVE_KEY`, `DOKTOK_RESTIC_PASSWORD` and `DOKTOK_SECRETS_KEY` are **passphrases/keys — they never expire** (unless you rotate them yourself). Only the **Azure SAS token** has an expiry date. An expired SAS never prevents decrypting data you already downloaded.
+
+What to do depends on which step fails:
+
+1. **You cannot even download the Recovery Kit or DB archive from Azure** (Azure returns `HTTP 403` / `AuthenticationFailed` — signature expired):
+   - Log in to the **Azure Portal** with permission on the storage account (your Entra ID user with a `Storage Blob Data ...` role, or the **Storage Account Key**) — **you do not need the old SAS to mint a new SAS**.
+   - Go to **Storage account → Containers → your backup container → Shared access signature** and generate a **new SAS**:
+     - For downloading the kit and running the recovery steps above: **`Read` + `List` (`rl`)**.
+     - For the new server's ongoing `/etc/doktok/backup.env`: **`Read, List, Add, Create, Write`** (upload-capable).
+2. **You already unpacked the Recovery Kit (with a fresh SAS), but `DOKTOK_AZURE_SAS` *inside* the kit's `backup.env` is old/expired:**
+   - Keep **everything else** from the unpacked `backup.env` and `doktok.env` (all passwords, `DOKTOK_SECRETS_KEY`, `DOKTOK_ARCHIVE_KEY`, `DOKTOK_RESTIC_PASSWORD`, etc. are still valid).
+   - **Only replace the `DOKTOK_AZURE_SAS=` line** in the new host's `/etc/doktok/backup.env` (and `.env` if present there) with your **fresh upload-capable SAS**. Done — ongoing backups and restore scripts will authenticate again.
+3. **No one can log in to Azure Portal / Azure account at all AND every SAS expired:**
+   - Then nobody can read the Azure blobs — Azure requires a valid SAS or account credential. This is why you should keep an offline break-glass Azure credential in your password manager (either a **Storage Account Key** — never expires unless you rotate it, though it grants full storage access so store it offline only — or a second Entra/RBAC admin on the subscription). Also note SAS expiry dates in your password manager next to the SAS so you replace them before they expire.
 
 
 ---
@@ -396,7 +413,7 @@ Alternative single-file option: `Admin → DRP` also offers a **portable encrypt
 | --- | --- |
 | `zstd: command not found` | Install `zstd` (`brew install zstd` on Mac, `sudo apt-get install zstd` on Debian/Ubuntu) and re-run Step 4. |
 | `openssl: Unknown option: -pbkdf2` | Old openssl on PATH. On Mac run `brew install openssl@3` and use `/opt/homebrew/opt/openssl@3/bin/openssl` (or prepend it to `PATH` in a wrapper if needed — check `which openssl`). |
-| `Azure HTTP 401` or `403` on list/download | SAS lacks `Read`/`List` or has expired. Re-generate a fresh `rl` SAS for the container (not the account-only service scope mismatch). |
+| `Azure HTTP 401` or `403` on list/download | SAS lacks `Read`/`List` or has expired. Generate a fresh SAS in Azure Portal (old SAS not needed for that) — `rl` for recovery, upload-capable for ongoing backups on new host. See "What if the Azure SAS has expired?". |
 | `ValueError` / `no manifest found` | Wrong `DOKTOK_AZURE_ACCOUNT` or `DOKTOK_AZURE_CONTAINER` name — check them in `/etc/doktok/backup.env` on prod. |
 | `DOKTOK_ARCHIVE_KEY ... is required` or decrypt `bad decrypt` | Wrong or stale `DOKTOK_ARCHIVE_KEY` passphrase. Copy the exact current value from prod `backup.env` or your offline vault. |
 | `safety guard: pass --confirm-restore-to ...` | `--confirm-restore-to` must exactly match `--pg-container`. |

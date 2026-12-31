@@ -2129,7 +2129,8 @@ class LongTermMemoryStore(Protocol):
     ) -> tuple[str, list[VectorHit]]:
         """Single transaction: upsert ``rating='bad', suppressed=true``; lock and delete owned
         auto rows for this message (or legacy ``turn_key``+``thread_id``) and owned supplied
-        ``origin='explicit'`` ids (matching ``thread_id`` when both known); write redacted DELETE
+        ``origin='explicit'`` ids linked to ``message_id`` or unlinked in ``thread_id``;
+        redacted DELETE
         tombstones; insert journal snapshots.
 
         Repeated call finding 0 rows and an existing unrestored latest journal returns that

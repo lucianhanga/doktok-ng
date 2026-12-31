@@ -13,23 +13,31 @@ memory text: ``admin_router`` exposes only a count-only purge of a target user's
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
-from doktok_contracts.ports import AuditLogRepository, TenantRegistry
+from doktok_contracts.ports import AuditLogRepository, ChatThreadRepository, TenantRegistry
 from doktok_contracts.schemas import AuditEventType, Memory, MemoryRevision, MemorySource
 from doktok_core.audit.logger import actor_identity, record_activity
-from doktok_core.memory.service import Mem0LongTermMemoryService, turn_key_for
+from doktok_core.memory.service import (
+    Mem0LongTermMemoryService,
+    message_turn_key,
+    principal_key,
+    turn_key_for,
+)
+from doktok_core.security.roles import Role, role_at_least
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from doktok_api.dependencies import (
     AdminUser,
     Tenant,
     get_audit_repository,
+    get_chat_thread_repository,
     get_long_term_memory_service,
     get_memory_status_tracker,
     get_tenant_registry,
     memory_principal,
+    resolve_caller_role,
 )
 
 router = APIRouter(prefix="/api/v1/chat", tags=["memory"])
@@ -37,6 +45,7 @@ admin_router = APIRouter(prefix="/admin", tags=["memory"])
 
 Registry = Annotated[TenantRegistry, Depends(get_tenant_registry)]
 Audit = Annotated[AuditLogRepository, Depends(get_audit_repository)]
+Threads = Annotated[ChatThreadRepository, Depends(get_chat_thread_repository)]
 
 
 class MemoryCreateBody(BaseModel):
@@ -49,8 +58,159 @@ class MemoryUpdateBody(BaseModel):
 
 
 class TurnMemoryBody(BaseModel):
-    question: Annotated[str, Field(min_length=1, max_length=4000)]
-    answer: Annotated[str, Field(min_length=1, max_length=8000)]
+    question: str = Field(default="", max_length=4000)
+    answer: str = Field(default="", max_length=8000)
+    message_id: str | None = Field(default=None, max_length=128)
+    thread_id: str | None = Field(default=None, max_length=128)
+    explicit_memory_ids: list[str] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def _require_target(self) -> TurnMemoryBody:
+        has_msg = bool(self.message_id and self.message_id.strip())
+        has_qa = bool(self.question.strip() and self.answer.strip())
+        if not (has_msg or has_qa):
+            raise ValueError("message_id or non-blank question and answer required")
+        return self
+
+
+class TurnStatusBody(BaseModel):
+    message_id: str = Field(min_length=1, max_length=128)
+
+
+class TurnRatingBody(BaseModel):
+    message_id: str = Field(min_length=1, max_length=128)
+    thread_id: str | None = Field(default=None, max_length=128)
+    rating: Literal["good", "bad"] | None = None
+
+
+class TurnRestoreBody(BaseModel):
+    message_id: str = Field(min_length=1, max_length=128)
+    previous_rating: Literal["good"] | None = None
+
+
+class TurnStatusView(BaseModel):
+    message_id: str
+    items: list[MemorySource] = Field(default_factory=list)
+    rating: str | None = None
+    suppressed: bool = False
+    learning_status: str | None = None
+    answer_origin: str | None = None
+    grounded: bool | None = None
+
+
+def _thread_access_scope(http_request: Request, tenant: Tenant) -> tuple[str | None, bool]:
+    """Same thread visibility scope as chat router's _thread_scope (no cross-router import)."""
+    user_id = tenant.user_id if tenant.user_id else None
+    is_admin = user_id is not None and role_at_least(
+        resolve_caller_role(http_request, tenant), Role.ADMIN
+    )
+    return user_id, is_admin
+
+
+def _store_scope(tenant: Tenant) -> str:
+    return principal_key(tenant.tenant_id, memory_principal(tenant))
+
+
+def _store_for_request(http_request: Request) -> Any | None:
+    svc = get_long_term_memory_service(http_request)
+    if isinstance(svc, Mem0LongTermMemoryService):
+        return svc.memory_store()
+    return None
+
+
+def _message_item_sources(
+    store: Any | None,
+    tenant_id: str,
+    scope: str,
+    message_id: str,
+    *,
+    legacy_turn_key: str | None = None,
+    legacy_thread_id: str | None = None,
+) -> list[MemorySource]:
+    if store is None:
+        return []
+    hits = store.turn_items_by_message(
+        tenant_id,
+        scope,
+        message_id,
+        legacy_turn_key=legacy_turn_key,
+        legacy_thread_id=legacy_thread_id,
+        limit=20,
+    )
+    out: list[MemorySource] = []
+    for h in hits:
+        text = str(h.payload.get("data") or "").strip()
+        if text:
+            out.append(MemorySource(id=h.id, text=text, score=h.score))
+    return out
+
+
+def _turn_status_view(
+    http_request: Request,
+    threads: ChatThreadRepository,
+    tenant: Tenant,
+    message_id: str,
+) -> TurnStatusView:
+    user_id, is_admin = _thread_access_scope(http_request, tenant)
+    state = threads.get_message_learning_state(
+        tenant.tenant_id, message_id, user_id=user_id, is_admin=is_admin
+    )
+    if state is None:
+        raise HTTPException(status_code=404, detail="message not found")
+    scope = _store_scope(tenant)
+    store = _store_for_request(http_request)
+    items = _message_item_sources(store, tenant.tenant_id, scope, message_id)
+    feedback = (
+        store.get_turn_feedback(tenant.tenant_id, scope, message_id)
+        if store is not None
+        else {"rating": None, "suppressed": False}
+    )
+    raw_rating = feedback.get("rating")
+    return TurnStatusView(
+        message_id=message_id,
+        items=items,
+        rating=raw_rating if isinstance(raw_rating, str) else None,
+        suppressed=bool(feedback.get("suppressed")),
+        learning_status=state.learning_status,
+        answer_origin=state.answer_origin,
+        grounded=state.grounded,
+    )
+
+
+def _forget_for_message(
+    http_request: Request,
+    tenant: Tenant,
+    message_id: str,
+    thread_id: str | None,
+    explicit_memory_ids: list[str] | None,
+) -> list[Memory]:
+    svc = get_long_term_memory_service(http_request)
+    scope = _store_scope(tenant)
+    tk = message_turn_key(scope, message_id)
+    deleted: list[Memory] = []
+    if isinstance(svc, Mem0LongTermMemoryService):
+        deleted = svc.forget_turn_for_message(
+            tenant.tenant_id,
+            memory_principal(tenant),
+            message_id,
+            thread_id,
+            explicit_memory_ids,
+        )
+    get_memory_status_tracker(http_request).suppress_turn(tenant.tenant_id, tk)
+    record_activity(
+        get_audit_repository(http_request),
+        tenant.tenant_id,
+        AuditEventType.CHAT_MEMORY_DELETED,
+        actor=actor_identity(tenant),
+        actor_kind="user",
+        details={
+            "reason": "chat_not_good",
+            "turn_key": tk,
+            "message_id": message_id,
+            "count": len(deleted),
+        },
+    )
+    return deleted
 
 
 def _turn_memories(
@@ -240,15 +400,117 @@ def admin_purge_user_memories(
 
 
 @router.post("/memories/turn-saves", response_model=list[MemorySource])
-def turn_saves(body: TurnMemoryBody, tenant: Tenant, http_request: Request) -> list[MemorySource]:
-    """Memory items learned from this specific Q&A turn (explicit + background auto-learn)."""
+def turn_saves(
+    body: TurnMemoryBody, tenant: Tenant, http_request: Request, threads: Threads
+) -> list[MemorySource]:
+    """Saved memory items for this message (or legacy Q&A), scoped to caller principal."""
+    if body.message_id:
+        user_id, is_admin = _thread_access_scope(http_request, tenant)
+        state = threads.get_message_learning_state(
+            tenant.tenant_id, body.message_id, user_id=user_id, is_admin=is_admin
+        )
+        if state is None:
+            return []
+        scope = _store_scope(tenant)
+        legacy_qa = bool(body.question.strip() and body.answer.strip())
+        legacy_tk = turn_key_for(body.question, body.answer) if legacy_qa else None
+        return _message_item_sources(
+            _store_for_request(http_request),
+            tenant.tenant_id,
+            scope,
+            body.message_id,
+            legacy_turn_key=legacy_tk,
+            legacy_thread_id=(state.thread_id or body.thread_id) if legacy_tk else None,
+        )
     _, items = _turn_memories(http_request, tenant, body)
     return [MemorySource(id=m.id, text=m.text, score=m.score) for m in items]
 
 
+@router.post("/memories/turn-status", response_model=TurnStatusView)
+def turn_status(
+    body: TurnStatusBody, tenant: Tenant, http_request: Request, threads: Threads
+) -> TurnStatusView:
+    """Message-bound items, DB rating/suppression and learning/grounding status (404 if hidden)."""
+    return _turn_status_view(http_request, threads, tenant, body.message_id)
+
+
+@router.post("/memories/turn-rating", response_model=TurnStatusView)
+def turn_rating(
+    body: TurnRatingBody, tenant: Tenant, http_request: Request, threads: Threads
+) -> TurnStatusView:
+    """Set Good/None without deleting items or lifting suppression; Bad runs forget flow."""
+    user_id, is_admin = _thread_access_scope(http_request, tenant)
+    state = threads.get_message_learning_state(
+        tenant.tenant_id, body.message_id, user_id=user_id, is_admin=is_admin
+    )
+    if state is None:
+        raise HTTPException(status_code=404, detail="message not found")
+    thread_id = state.thread_id or body.thread_id
+    if body.rating == "bad":
+        _forget_for_message(http_request, tenant, body.message_id, thread_id, None)
+    else:
+        store = _store_for_request(http_request)
+        if store is not None:
+            store.set_turn_rating(
+                tenant.tenant_id,
+                _store_scope(tenant),
+                body.message_id,
+                thread_id,
+                body.rating,
+            )
+    return _turn_status_view(http_request, threads, tenant, body.message_id)
+
+
+@router.post("/memories/restore-turn", response_model=list[Memory])
+def restore_turn(body: TurnRestoreBody, tenant: Tenant, http_request: Request) -> list[Memory]:
+    """Restore from caller's server journal only; 200 [] (no changes) when no journal matches."""
+    svc = get_long_term_memory_service(http_request)
+    restored: list[Memory] = []
+    if isinstance(svc, Mem0LongTermMemoryService):
+        restored = svc.restore_turn_for_message(
+            tenant.tenant_id,
+            memory_principal(tenant),
+            body.message_id,
+            previous_rating=body.previous_rating,
+        )
+    if restored:
+        scope = _store_scope(tenant)
+        tk = message_turn_key(scope, body.message_id)
+        get_memory_status_tracker(http_request).unsuppress_turn(tenant.tenant_id, tk)
+        record_activity(
+            get_audit_repository(http_request),
+            tenant.tenant_id,
+            AuditEventType.CHAT_MEMORY_DELETED,
+            actor=actor_identity(tenant),
+            actor_kind="user",
+            details={
+                "reason": "chat_not_good_undo",
+                "count": len(restored),
+                "message_id": body.message_id,
+            },
+        )
+    return restored
+
+
 @router.post("/memories/forget-turn", response_model=list[Memory])
-def forget_turn(body: TurnMemoryBody, tenant: Tenant, http_request: Request) -> list[Memory]:
-    """Suppress this turn's pending background learning and delete its saved auto memories."""
+def forget_turn(
+    body: TurnMemoryBody, tenant: Tenant, http_request: Request, threads: Threads
+) -> list[Memory]:
+    """Message-bound durable Not good (atomic) or legacy Q&A suppression/delete."""
+    if body.message_id:
+        user_id, is_admin = _thread_access_scope(http_request, tenant)
+        state = threads.get_message_learning_state(
+            tenant.tenant_id, body.message_id, user_id=user_id, is_admin=is_admin
+        )
+        if state is None:
+            raise HTTPException(status_code=404, detail="message not found")
+        return _forget_for_message(
+            http_request,
+            tenant,
+            body.message_id,
+            state.thread_id or body.thread_id,
+            body.explicit_memory_ids,
+        )
     tk, items = _turn_memories(http_request, tenant, body)
     get_memory_status_tracker(http_request).suppress_turn(tenant.tenant_id, tk)
     svc = get_long_term_memory_service(http_request)
@@ -270,10 +532,41 @@ def forget_turn(body: TurnMemoryBody, tenant: Tenant, http_request: Request) -> 
 
 
 @router.post("/memories/unsuppress-turn")
-def unsuppress_turn(body: TurnMemoryBody, tenant: Tenant, http_request: Request) -> dict[str, bool]:
-    tk = turn_key_for(body.question, body.answer)
-    get_memory_status_tracker(http_request).unsuppress_turn(tenant.tenant_id, tk)
+def unsuppress_turn(
+    body: TurnMemoryBody, tenant: Tenant, http_request: Request, threads: Threads
+) -> dict[str, bool]:
+    """Clear DB suppression for message_id (and RAM mirror), or legacy RAM turn_key; no deletes."""
+    tracker = get_memory_status_tracker(http_request)
     svc = get_long_term_memory_service(http_request)
+    scope = _store_scope(tenant)
+    if body.message_id:
+        tk = message_turn_key(scope, body.message_id)
+        user_id, is_admin = _thread_access_scope(http_request, tenant)
+        state = threads.get_message_learning_state(
+            tenant.tenant_id, body.message_id, user_id=user_id, is_admin=is_admin
+        )
+        tracker.unsuppress_turn(tenant.tenant_id, tk)
+        if isinstance(svc, Mem0LongTermMemoryService):
+            svc.tracker.unsuppress_turn(tenant.tenant_id, tk)
+        if body.question.strip() and body.answer.strip():
+            legacy_tk = turn_key_for(body.question, body.answer)
+            tracker.unsuppress_turn(tenant.tenant_id, legacy_tk)
+            if isinstance(svc, Mem0LongTermMemoryService):
+                svc.tracker.unsuppress_turn(tenant.tenant_id, legacy_tk)
+        if state is not None:
+            store = _store_for_request(http_request)
+            if store is not None:
+                store.set_turn_suppression(
+                    tenant.tenant_id,
+                    scope,
+                    body.message_id,
+                    False,
+                    thread_id=state.thread_id or body.thread_id,
+                )
+        return {"ok": True}
+
+    tk = turn_key_for(body.question, body.answer)
+    tracker.unsuppress_turn(tenant.tenant_id, tk)
     if isinstance(svc, Mem0LongTermMemoryService):
         svc.tracker.unsuppress_turn(tenant.tenant_id, tk)
     return {"ok": True}

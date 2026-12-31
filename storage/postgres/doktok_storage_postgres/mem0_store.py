@@ -684,8 +684,9 @@ class PostgresLongTermMemoryStore:
                 "AND payload->>'turn_key' = %s AND payload->>'thread_id' = %s))) "
                 "OR (cardinality(%s::text[]) > 0 AND id = ANY(%s::text[]) "
                 "AND payload->>'origin' = 'explicit' "
-                "AND (%s::text IS NULL OR payload->>'thread_id' IS NULL "
-                "OR payload->>'thread_id' = %s))"
+                "AND (payload->>'source_message_id' = %s "
+                "OR (%s::text IS NOT NULL AND payload->>'source_message_id' IS NULL "
+                "AND payload->>'thread_id' = %s)))"
                 ") ORDER BY id FOR UPDATE",
                 (
                     tenant_id,
@@ -697,6 +698,7 @@ class PostgresLongTermMemoryStore:
                     thread_id,
                     explicit_ids,
                     explicit_ids,
+                    message_id,
                     thread_id,
                     thread_id,
                 ),

@@ -644,3 +644,70 @@ def test_apply_supersessions_atomic_rechecks_edited_and_protected_rows(db: Datab
     assert len(hist) == 1 and hist[0]["event"] == "UPDATE"
     assert hist[0]["old_memory"] == "Old auto value" and hist[0]["new_memory"] == "New value"
     assert hist[0]["is_deleted"] == 0
+
+
+def test_forget_turn_explicit_ids_require_message_or_thread_link(db: Database) -> None:
+    store = PostgresLongTermMemoryStore(db)
+    scope, msg, th = "scope-explicit-filter", "msg-explicit-filter", "th-explicit-filter"
+    other_th = "th-other-explicit"
+    store.vector_insert(
+        TENANT_A,
+        scope,
+        [[1.0, 0.0, 0.0, 0.0]] * 4,
+        ["e-linked", "e-unlinked-same-th", "e-other-th", "e-no-th"],
+        [
+            {
+                "data": "linked to msg",
+                "origin": "explicit",
+                "category": "explicit",
+                "source_message_id": msg,
+                "thread_id": th,
+            },
+            {
+                "data": "unlinked same thread",
+                "origin": "explicit",
+                "category": "explicit",
+                "thread_id": th,
+            },
+            {
+                "data": "other thread",
+                "origin": "explicit",
+                "category": "explicit",
+                "thread_id": other_th,
+            },
+            {"data": "no thread untagged", "origin": "explicit", "category": "explicit"},
+        ],
+    )
+    also_exp = ["e-other-th", "e-no-th", "e-linked"]
+    _tok, deleted = store.forget_turn_atomic(
+        TENANT_A, scope, msg, th, "tk-f", explicit_memory_ids=also_exp
+    )
+    assert {h.id for h in deleted} == {"e-linked"}
+    assert store.vector_get(TENANT_A, "e-unlinked-same-th") is not None
+    assert store.vector_get(TENANT_A, "e-other-th") is not None
+    assert store.vector_get(TENANT_A, "e-no-th") is not None
+
+    # Unlinked same-thread explicit ID CAN be supplied explicitly; linked-to-other-message cannot.
+    store.vector_insert(
+        TENANT_A,
+        scope,
+        [[0.0, 1.0, 0.0, 0.0]],
+        ["e-linked-other-msg"],
+        [
+            {
+                "data": "other msg",
+                "origin": "explicit",
+                "source_message_id": "msg-other",
+                "thread_id": th,
+            }
+        ],
+    )
+    _t2, deleted2 = store.forget_turn_atomic(
+        TENANT_A,
+        scope,
+        msg,
+        th,
+        "tk-f",
+        explicit_memory_ids=["e-unlinked-same-th", "e-linked-other-msg"],
+    )
+    assert {h.id for h in deleted2} == {"e-unlinked-same-th"}

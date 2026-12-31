@@ -508,9 +508,12 @@ class InMemoryLongTermMemoryStore:
                     vid in explicit_ids
                     and origin == "explicit"
                     and (
-                        thread_id is None
-                        or p.get("thread_id") is None
-                        or p.get("thread_id") == thread_id
+                        p.get("source_message_id") == message_id
+                        or (
+                            thread_id is not None
+                            and p.get("source_message_id") is None
+                            and p.get("thread_id") == thread_id
+                        )
                     )
                 )
                 if is_auto or is_explicit:

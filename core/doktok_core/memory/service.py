@@ -26,6 +26,7 @@ import os
 import re
 import tempfile
 import threading
+import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -1033,6 +1034,83 @@ class Mem0LongTermMemoryService(LongTermMemoryService):
             if live is not None and live.payload.get("superseded") is not True:
                 out.append(live)
         return out
+
+    def forget_turn_for_message(
+        self,
+        tenant_id: str,
+        user_id: str | None,
+        message_id: str,
+        thread_id: str | None = None,
+        explicit_memory_ids: list[str] | None = None,
+    ) -> list[Memory]:
+        """Atomically suppress and delete this principal's turn auto + verified explicit items.
+
+        Returns deleted ``Memory`` snapshots preserving original category and metadata tags
+        (``origin``, ``turn_key``, ``source_message_id``, ``thread_id``). Server journal row is
+        persisted by the store in the same transaction for Undo restore.
+        """
+        scope = principal_key(tenant_id, user_id)
+        tk = message_turn_key(scope, message_id)
+        _token, deleted_hits = self._store.forget_turn_atomic(
+            tenant_id,
+            scope,
+            message_id,
+            thread_id,
+            tk,
+            "chat_not_good",
+            list(explicit_memory_ids or []),
+        )
+        try:
+            self._tracker.suppress_turn(tenant_id, tk)
+        except Exception:  # noqa: BLE001 - RAM mirror optional; DB suppression authoritative
+            logger.debug("RAM suppress mirror failed", exc_info=True)
+        return [self._to_memory(tenant_id, h) for h in deleted_hits]
+
+    def restore_turn_for_message(
+        self,
+        tenant_id: str,
+        user_id: str | None,
+        message_id: str,
+        previous_rating: str | None = None,
+        forget_token: str | None = None,
+    ) -> list[Memory]:
+        """Idempotently restore the target (or latest) server-journal row for this caller's pool.
+
+        Computes embeddings OUTSIDE the DB transaction and deterministic UUID5 IDs from
+        ``f"{forget_token}:{old_id}"``. Already-restored rows are returned without re-embedding
+        or creating duplicates. No matching journal for this principal -> returns ``[]`` and
+        changes nothing (cross-principal safe).
+        """
+        scope = principal_key(tenant_id, user_id)
+        journal = self._store.get_latest_forget_journal(
+            tenant_id, scope, message_id, forget_token=forget_token
+        )
+        if journal is None:
+            return []
+        token = str(journal["forget_token"])
+        if journal.get("restored_at") is not None:
+            _ids, hits, _created = self._store.restore_turn_atomic(
+                tenant_id, scope, message_id, [], [], previous_rating, token
+            )
+            return [self._to_memory(tenant_id, h) for h in hits]
+
+        snaps = [dict(s) for s in (journal.get("snapshots") or [])]
+        texts = [str(s.get("data") or "") for s in snaps]
+        vectors = self._embedder.embed(texts) if texts else []
+        new_ids = [uuid.uuid5(uuid.NAMESPACE_URL, f"{token}:{s['id']}").hex for s in snaps]
+        _rids, hits, _created = self._store.restore_turn_atomic(
+            tenant_id, scope, message_id, vectors, new_ids, previous_rating, token
+        )
+        try:
+            self._tracker.unsuppress_turn(tenant_id, message_turn_key(scope, message_id))
+        except Exception:  # noqa: BLE001
+            logger.debug("RAM unsuppress mirror failed", exc_info=True)
+        return [self._to_memory(tenant_id, h) for h in hits]
+
+    def is_turn_suppressed(self, tenant_id: str, user_id: str | None, message_id: str) -> bool:
+        """DB-backed durable suppression flag for this principal's message (restart-safe)."""
+        scope = principal_key(tenant_id, user_id)
+        return self._store.is_message_turn_suppressed(tenant_id, scope, message_id)
 
     def turn_memories(self, tenant_id: str, user_id: str | None, turn_key: str) -> list[Memory]:
         principal = principal_key(tenant_id, user_id)

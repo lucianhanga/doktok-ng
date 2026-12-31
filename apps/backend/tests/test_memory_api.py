@@ -19,6 +19,7 @@ from doktok_contracts.ports import (
     TenantRegistry,
 )
 from doktok_contracts.schemas import (
+    AuditEventType,
     ChatEvent,
     Citation,
     MemoryRecall,
@@ -359,3 +360,314 @@ def test_memories_pagination_and_server_filter_beyond_200() -> None:
 
     prof = client.get("/api/v1/chat/memories?category=profile&limit=10", headers=h1).json()
     assert prof["total"] == 1 and len(prof["items"]) == 1
+
+
+def _seed_msg_auto(
+    store: InMemoryLongTermMemoryStore,
+    scope: str,
+    mid: str,
+    tid: str,
+    row_id: str,
+    text: str,
+) -> None:
+    from doktok_core.memory.service import message_turn_key
+
+    store.vector_insert(
+        "tenant-a",
+        scope,
+        [[1.0, 0.0, 0.0, 0.0]],
+        [row_id],
+        [
+            {
+                "data": text,
+                "category": "preference",
+                "origin": "auto",
+                "turn_key": message_turn_key(scope, mid),
+                "source_message_id": mid,
+                "thread_id": tid,
+                "superseded": False,
+                "created_at": "2026-12-10T10:00:00+00:00",
+            }
+        ],
+    )
+
+
+def test_message_bound_feedback_isolates_turns_and_explicit_ids_and_audits_without_text() -> None:
+    from doktok_core.memory.service import message_turn_key, principal_key
+
+    store = InMemoryLongTermMemoryStore()
+    msvc = Mem0LongTermMemoryService(store=store, llm_factory=_Chat, embedder=_HashEmbedder())
+    client, threads = _client(msvc_override=msvc)
+    h1 = _bearer("u1")
+    h2 = _bearer("u2")
+    scope1 = principal_key("tenant-a", "u1")
+
+    th1 = threads.create_thread("tenant-a", "T1", user_id="u1")
+    threads.append_message("tenant-a", th1.id, "user", "Same question text here?", user_id="u1")
+    m1 = threads.append_message(
+        "tenant-a", th1.id, "assistant", "Same answer text here [1]", user_id="u1"
+    )
+    threads.append_message("tenant-a", th1.id, "user", "Same question text here?", user_id="u1")
+    m2 = threads.append_message(
+        "tenant-a", th1.id, "assistant", "Same answer text here [1]", user_id="u1"
+    )
+    threads.set_message_learning_status("tenant-a", m1.id, "completed", user_id="u1")
+    threads.set_message_learning_status("tenant-a", m2.id, "pending", user_id="u1")
+
+    _seed_msg_auto(store, scope1, m1.id, th1.id, "auto-m1-secret", "AutoOneSecretPhraseTea")
+    _seed_msg_auto(store, scope1, m2.id, th1.id, "auto-m2-secret", "AutoTwoSecretPhraseCoffee")
+    exp1 = msvc.add_explicit("tenant-a", "u1", "ExpOneSecretExplicitTag", thread_id=th1.id)
+    exp2 = msvc.add_explicit("tenant-a", "u1", "ExpTwoSecretExplicitTag", thread_id=th1.id)
+    store.link_turn_explicit_items(
+        "tenant-a", scope1, [exp1.id], m1.id, message_turn_key(scope1, m1.id)
+    )
+    store.link_turn_explicit_items(
+        "tenant-a", scope1, [exp2.id], m2.id, message_turn_key(scope1, m2.id)
+    )
+    # Explicit items NOT linked to m2 (untagged threadless, another thread, or another message).
+    exp_free = msvc.add_explicit("tenant-a", "u1", "FreeUnlinkedExplicitKeepMe")
+    th_other = threads.create_thread("tenant-a", "Other thread", user_id="u1")
+    exp_other_th = msvc.add_explicit(
+        "tenant-a", "u1", "OtherThreadExplicitKeepMe", thread_id=th_other.id
+    )
+
+    # turn-saves message-bound ignores identical Q&A on m1 and hides cross-user message.
+    r_saves1 = client.post(
+        "/api/v1/chat/memories/turn-saves", json={"message_id": m1.id}, headers=h1
+    )
+    assert r_saves1.status_code == 200
+    assert {x["id"] for x in r_saves1.json()} == {"auto-m1-secret", exp1.id}
+    r_saves2 = client.post(
+        "/api/v1/chat/memories/turn-saves", json={"message_id": m2.id}, headers=h1
+    )
+    assert {x["id"] for x in r_saves2.json()} == {"auto-m2-secret", exp2.id}
+    assert (
+        client.post(
+            "/api/v1/chat/memories/turn-saves", json={"message_id": m1.id}, headers=h2
+        ).json()
+        == []
+    )
+
+    # Cross-user turn-status/rating/forget on m2 -> 404 and no change to u1.
+    assert (
+        client.post(
+            "/api/v1/chat/memories/turn-status", json={"message_id": m2.id}, headers=h2
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/chat/memories/turn-rating",
+            json={"message_id": m2.id, "rating": "bad"},
+            headers=h2,
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/chat/memories/forget-turn",
+            json={"message_id": m2.id, "explicit_memory_ids": [exp2.id]},
+            headers=h2,
+        ).status_code
+        == 404
+    )
+    assert not store.is_message_turn_suppressed("tenant-a", scope1, m2.id)
+    assert store.vector_get("tenant-a", "auto-m2-secret") is not None
+
+    # u1 forgets m2 passing also unlinked/other-thread explicit IDs -> only m2's own items deleted.
+    rf = client.post(
+        "/api/v1/chat/memories/forget-turn",
+        json={
+            "message_id": m2.id,
+            "explicit_memory_ids": [exp2.id, exp_free.id, exp_other_th.id, "auto-m1-secret"],
+        },
+        headers=h1,
+    )
+    assert rf.status_code == 200 and len(rf.json()) == 2
+    assert store.vector_get("tenant-a", "auto-m1-secret") is not None
+    assert store.vector_get("tenant-a", exp1.id) is not None
+    assert store.vector_get("tenant-a", exp_free.id) is not None
+    assert store.vector_get("tenant-a", exp_other_th.id) is not None
+    assert store.vector_get("tenant-a", "auto-m2-secret") is None
+    assert store.vector_get("tenant-a", exp2.id) is None
+    assert store.is_message_turn_suppressed("tenant-a", scope1, m2.id) is True
+    assert not store.is_message_turn_suppressed("tenant-a", scope1, m1.id)
+
+    # turn-status shape and learning_status/rating values.
+    st = client.post(
+        "/api/v1/chat/memories/turn-status", json={"message_id": m2.id}, headers=h1
+    ).json()
+    assert st["message_id"] == m2.id and st["rating"] == "bad" and st["suppressed"] is True
+    assert st["learning_status"] == "pending" and st["items"] == []
+    assert set(st) >= {"message_id", "items", "rating", "suppressed", "learning_status"}
+    for ls in ("pending", "completed", "disabled", "suppressed"):
+        threads.set_message_learning_status("tenant-a", m1.id, ls, user_id="u1")
+        sv = client.post(
+            "/api/v1/chat/memories/turn-status", json={"message_id": m1.id}, headers=h1
+        ).json()
+        assert sv["learning_status"] == ls
+
+    # Audit rows contain reason/count/IDs and NO memory text anywhere in serialized rows.
+    app_any: Any = client.app
+    audit_repo: Any = app_any.state.registry.resolve(AuditLogRepository)
+    events = [
+        e
+        for e in audit_repo.list_events("tenant-a", limit=100)
+        if e.event_type == AuditEventType.CHAT_MEMORY_DELETED.value
+    ]
+    forget_audits = [e for e in events if e.metadata.get("reason") == "chat_not_good"]
+    assert len(forget_audits) == 1
+    det = forget_audits[0].metadata
+    assert det["count"] == 2 and det["message_id"] == m2.id and det["turn_key"]
+    blob = json.dumps([e.model_dump(mode="json") for e in events], default=str)
+    for secret in (
+        "AutoTwoSecretPhraseCoffee",
+        "ExpTwoSecretExplicitTag",
+        "Same question text here?",
+        "Same answer text here",
+    ):
+        assert secret not in blob
+
+    # unsuppress-turn lifts DB suppression only (does not restore items or touch m1).
+    ru = client.post(
+        "/api/v1/chat/memories/unsuppress-turn", json={"message_id": m2.id}, headers=h1
+    )
+    assert ru.status_code == 200 and ru.json() == {"ok": True}
+    assert not store.is_message_turn_suppressed("tenant-a", scope1, m2.id)
+    assert store.vector_get("tenant-a", "auto-m2-secret") is None
+    # restore-turn after unsuppress lifts / keeps suppression false and restores provenance.
+    rr = client.post(
+        "/api/v1/chat/memories/restore-turn",
+        json={"message_id": m2.id, "previous_rating": "good"},
+        headers=h1,
+    )
+    assert rr.status_code == 200 and len(rr.json()) == 2
+    restored_ids = {m["id"] for m in rr.json()}
+    assert "auto-m2-secret" not in restored_ids and exp2.id not in restored_ids
+    restored_meta = {m["metadata"]["origin"]: m for m in rr.json()}
+    assert restored_meta["auto"]["category"] == "preference"
+    assert restored_meta["explicit"]["category"] == "explicit"
+    for m in rr.json():
+        assert m["metadata"]["source_message_id"] == m2.id
+        assert m["metadata"]["thread_id"] == th1.id
+    st_after = client.post(
+        "/api/v1/chat/memories/turn-status", json={"message_id": m2.id}, headers=h1
+    ).json()
+    assert st_after["rating"] == "good" and st_after["suppressed"] is False
+    assert {x["id"] for x in st_after["items"]} == restored_ids
+
+    # Sequential second restore returns identical IDs, no new items; cross-principal restore 200 [].
+    rr2 = client.post(
+        "/api/v1/chat/memories/restore-turn",
+        json={"message_id": m2.id, "previous_rating": "good"},
+        headers=h1,
+    )
+    assert rr2.status_code == 200 and {m["id"] for m in rr2.json()} == restored_ids
+    b_restore = client.post(
+        "/api/v1/chat/memories/restore-turn",
+        json={"message_id": m2.id, "previous_rating": "good"},
+        headers=h2,
+    )
+    assert b_restore.status_code == 200 and b_restore.json() == []
+
+    # Restore audit also content-free.
+    all_audits = audit_repo.list_events("tenant-a", limit=100)
+    undo_audits = [e for e in all_audits if e.metadata.get("reason") == "chat_not_good_undo"]
+    assert undo_audits and undo_audits[0].metadata["message_id"] == m2.id
+    blob2 = json.dumps([e.model_dump(mode="json") for e in all_audits], default=str)
+    assert "AutoTwoSecretPhraseCoffee" not in blob2 and "ExpTwoSecretExplicitTag" not in blob2
+
+
+def test_turn_rating_preserves_suppression_and_bodies_validate_422() -> None:
+    from doktok_core.memory.service import principal_key
+
+    store = InMemoryLongTermMemoryStore()
+    msvc = Mem0LongTermMemoryService(store=store, llm_factory=_Chat, embedder=_HashEmbedder())
+    client, threads = _client(msvc_override=msvc)
+    h1 = _bearer("u1")
+    scope = principal_key("tenant-a", "u1")
+    th = threads.create_thread("tenant-a", "T", user_id="u1")
+    m = threads.append_message("tenant-a", th.id, "assistant", "Answer text here", user_id="u1")
+    _seed_msg_auto(store, scope, m.id, th.id, "auto-r1", "Some auto preference fact")
+    store.set_turn_suppression("tenant-a", scope, m.id, True, thread_id=th.id)
+
+    # Good updates rating WITHOUT clearing suppression or deleting items.
+    r_good = client.post(
+        "/api/v1/chat/memories/turn-rating",
+        json={"message_id": m.id, "rating": "good"},
+        headers=h1,
+    )
+    assert r_good.status_code == 200
+    assert r_good.json()["rating"] == "good" and r_good.json()["suppressed"] is True
+    assert len(r_good.json()["items"]) == 1
+    assert store.vector_get("tenant-a", "auto-r1") is not None
+
+    # null sets rating None, still keeps suppression.
+    r_null = client.post(
+        "/api/v1/chat/memories/turn-rating",
+        json={"message_id": m.id, "rating": None},
+        headers=h1,
+    )
+    assert r_null.status_code == 200 and r_null.json()["rating"] is None
+    assert r_null.json()["suppressed"] is True
+
+    # rating='bad' delegates to full forget flow -> TurnStatusView bad/suppressed/items=[].
+    r_bad = client.post(
+        "/api/v1/chat/memories/turn-rating",
+        json={"message_id": m.id, "thread_id": th.id, "rating": "bad"},
+        headers=h1,
+    )
+    assert r_bad.status_code == 200
+    assert r_bad.json()["rating"] == "bad" and r_bad.json()["suppressed"] is True
+    assert r_bad.json()["items"] == []
+    assert store.vector_get("tenant-a", "auto-r1") is None
+
+    # Validation: empty / partial bodies 422 on turn endpoints; unknown message 404 as specified.
+    for path in ("turn-saves", "forget-turn", "unsuppress-turn"):
+        assert client.post(f"/api/v1/chat/memories/{path}", json={}, headers=h1).status_code == 422
+        assert (
+            client.post(
+                f"/api/v1/chat/memories/{path}", json={"question": "only q"}, headers=h1
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                f"/api/v1/chat/memories/{path}",
+                json={"question": "   ", "answer": "also blank q"},
+                headers=h1,
+            ).status_code
+            == 422
+        )
+    assert (
+        client.post(
+            "/api/v1/chat/memories/turn-status", json={"message_id": "nope"}, headers=h1
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/chat/memories/turn-rating",
+            json={"message_id": "nope", "rating": "good"},
+            headers=h1,
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/chat/memories/forget-turn", json={"message_id": "nope"}, headers=h1
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/chat/memories/turn-saves", json={"message_id": "nope"}, headers=h1
+        ).json()
+        == []
+    )
+    assert (
+        client.post(
+            "/api/v1/chat/memories/restore-turn", json={"message_id": "nope"}, headers=h1
+        ).json()
+        == []
+    )

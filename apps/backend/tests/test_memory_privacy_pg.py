@@ -8,6 +8,7 @@ content-free admin purge + audit/canary checks.
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from collections.abc import Iterator
@@ -20,6 +21,7 @@ from doktok_api.main import create_app
 from doktok_api.routers import chat as chat_mod
 from doktok_contracts.ports import (
     AuditLogRepository,
+    ChatThreadRepository,
     EmbeddingProvider,
     LongTermMemoryService,
     TenantRegistry,
@@ -42,6 +44,7 @@ from doktok_core.security.sessions import issue_access_token
 from doktok_storage_postgres import (
     Database,
     PostgresAuditLogRepository,
+    PostgresChatThreadRepository,
     PostgresLongTermMemoryStore,
     PostgresTenantRegistry,
 )
@@ -106,6 +109,8 @@ def _clean(database: Database) -> None:
             "mem0_memories",
             "mem0_memory_history",
             "mem0_session_messages",
+            "chat_turn_feedback",
+            "chat_turn_memory_forgets",
             "document_activity",
             "user_search_history",
             "chat_messages",
@@ -214,6 +219,7 @@ def env(db: Database) -> Iterator[Env]:
     registry.register(LongTermMemoryService, msvc)  # type: ignore[type-abstract]
     registry.register(EmbeddingProvider, _HashEmbedder())  # type: ignore[type-abstract]
     registry.register(AuditLogRepository, audit_repo)  # type: ignore[type-abstract]
+    registry.register(ChatThreadRepository, PostgresChatThreadRepository(db))  # type: ignore[type-abstract]
     settings = Settings(
         env="test",
         database_url=DSN,
@@ -642,3 +648,420 @@ def test_admin_purge_count_only_isolation_audit_and_canary_privacy(env: Env) -> 
         resp = c.get(url, headers=hadm)
         assert resp.status_code == 200
         assert CANARY_ALICE not in resp.text and CANARY_ALICE_2 not in resp.text
+
+
+# ---- Wave 1 Group 3: durable feedback, restore, restart/multi-worker and principal isolation ----
+
+
+def _assert_pg_55439() -> None:
+    assert ":55439/" in os.environ["DOKTOK_TEST_DATABASE_URL"]
+
+
+def _seed_pg_turn_auto(
+    store: PostgresLongTermMemoryStore,
+    scope: str,
+    mid: str,
+    tid: str,
+    row_id: str,
+    text: str,
+    category: str = "preference",
+) -> None:
+    from doktok_core.memory.service import message_turn_key
+
+    vec = _HashEmbedder().embed([text])[0]
+    store.vector_insert(
+        TENANT_A,
+        scope,
+        [vec],
+        [row_id],
+        [
+            {
+                "data": text,
+                "category": category,
+                "origin": "auto",
+                "turn_key": message_turn_key(scope, mid),
+                "source_message_id": mid,
+                "thread_id": tid,
+                "superseded": False,
+                "created_at": "2026-12-12T10:00:00+00:00",
+            }
+        ],
+    )
+
+
+def test_pg_durable_suppression_survives_restart_and_multiworker(env: Env) -> None:
+    from doktok_core.memory.service import (
+        MemoryStatusTracker,
+        message_turn_key,
+        schedule_turn_learning,
+    )
+
+    _assert_pg_55439()
+    threads_repo = PostgresChatThreadRepository(env.db)
+    th = threads_repo.create_thread(TENANT_A, "Alice thread", user_id=ALICE)
+    m = threads_repo.append_message(
+        TENANT_A, th.id, "assistant", "Grounded detailed answer [1]", user_id=ALICE
+    )
+    store1 = PostgresLongTermMemoryStore(env.db)
+    scope_a = principal_key(TENANT_A, ALICE)
+    _seed_pg_turn_auto(store1, scope_a, m.id, th.id, f"pg-a1-{uuid.uuid4().hex[:6]}", CANARY_ALICE)
+    _seed_pg_turn_auto(
+        store1, scope_a, m.id, th.id, f"pg-a2-{uuid.uuid4().hex[:6]}", CANARY_ALICE_2
+    )
+
+    r = env.client.post(
+        "/api/v1/chat/memories/forget-turn", json={"message_id": m.id}, headers=_jwt(ALICE)
+    )
+    assert r.status_code == 200 and len(r.json()) == 2
+    with env.db.connection() as conn:
+        row = conn.execute(
+            "SELECT rating, suppressed FROM chat_turn_feedback "
+            "WHERE tenant_id=%s AND scope_user_id=%s AND message_id=%s",
+            (TENANT_A, scope_a, m.id),
+        ).fetchone()
+        journal_cnt = _one_val(
+            conn,
+            "SELECT count(*) FROM chat_turn_memory_forgets "
+            "WHERE tenant_id=%s AND scope_user_id=%s AND message_id=%s",
+            (TENANT_A, scope_a, m.id),
+        )
+    assert row is not None and row[0] == "bad" and row[1] is True
+    assert journal_cnt >= 1
+
+    # Simulate backend restart + a second worker process with fresh RAM tracker and store instance.
+    env.app.state._principal_memory_trackers = {}
+    store2 = PostgresLongTermMemoryStore(env.db)
+
+    class _CountingLLM:
+        def __init__(self, on_extract: Any = None) -> None:
+            self.calls = 0
+            self.on_extract = on_extract
+
+        def complete(self, prompt: str) -> str:
+            self.calls += 1
+            if self.on_extract is not None:
+                self.on_extract()
+            return '{"memory": [{"text": "Should never persist while suppressed durable fact"}]}'
+
+    llm1 = _CountingLLM()
+    tracker2 = MemoryStatusTracker()
+    svc2 = Mem0LongTermMemoryService(
+        store=store2, llm_factory=lambda: llm1, embedder=_HashEmbedder(), tracker=tracker2
+    )
+    tk = message_turn_key(scope_a, m.id)
+    out = svc2.learn_from_turn(
+        TENANT_A,
+        ALICE,
+        "What standing preference should I use?",
+        "Use concise bullet answers.",
+        source_message_id=m.id,
+        turn_key=tk,
+    )
+    assert out == [] and llm1.calls == 0  # DB pre-extraction suppression blocks model call
+
+    st_sched: list[str] = []
+    st_result = schedule_turn_learning(
+        svc2,
+        tracker2,
+        TENANT_A,
+        ALICE,
+        "What standing preference should I use?",
+        "Use concise bullet answers.",
+        th.id,
+        source_message_id=m.id,
+        turn_key=tk,
+        status_writer=st_sched.append,
+    )
+    assert st_result == "suppressed" and st_sched == ["suppressed"] and llm1.calls == 0
+
+    # Mid-run race: another worker flips DB suppression while this worker's extraction runs.
+    store1.set_turn_suppression(TENANT_A, scope_a, m.id, False, thread_id=th.id)
+
+    def _other_worker_not_good() -> None:
+        store2.set_turn_suppression(TENANT_A, scope_a, m.id, True, thread_id=th.id)
+
+    llm3 = _CountingLLM(on_extract=_other_worker_not_good)
+    svc3 = Mem0LongTermMemoryService(
+        store=PostgresLongTermMemoryStore(env.db),
+        llm_factory=lambda: llm3,
+        embedder=_HashEmbedder(),
+        tracker=MemoryStatusTracker(),
+    )
+    out3 = svc3.learn_from_turn(
+        TENANT_A,
+        ALICE,
+        "What standing preference should I use?",
+        "Use concise bullet answers.",
+        source_message_id=m.id,
+        turn_key=tk,
+    )
+    assert out3 == [] and llm3.calls == 1
+    live_left = store1.turn_items_by_message(TENANT_A, scope_a, m.id)
+    assert live_left == []
+
+
+def test_pg_principal_isolation_feedback_restore_and_identical_qa(env: Env) -> None:
+    _assert_pg_55439()
+    threads_repo = PostgresChatThreadRepository(env.db)
+    th_a = threads_repo.create_thread(TENANT_A, "A", user_id=ALICE)
+    th_b = threads_repo.create_thread(TENANT_A, "B", user_id=BOB)
+    m_a = threads_repo.append_message(
+        TENANT_A, th_a.id, "assistant", "Identical answer text [1]", user_id=ALICE
+    )
+    m_b = threads_repo.append_message(
+        TENANT_A, th_b.id, "assistant", "Identical answer text [1]", user_id=BOB
+    )
+    threads_repo.set_message_learning_status(TENANT_A, m_a.id, "completed", user_id=ALICE)
+    threads_repo.set_message_learning_status(TENANT_A, m_b.id, "completed", user_id=BOB)
+
+    store = PostgresLongTermMemoryStore(env.db)
+    scope_a, scope_b = principal_key(TENANT_A, ALICE), principal_key(TENANT_A, BOB)
+    a_row = f"a-auto-{uuid.uuid4().hex[:6]}"
+    b_row = f"b-auto-{uuid.uuid4().hex[:6]}"
+    _seed_pg_turn_auto(store, scope_a, m_a.id, th_a.id, a_row, "Alice unique auto preference text")
+    _seed_pg_turn_auto(store, scope_b, m_b.id, th_b.id, b_row, "Bob unique auto preference text")
+
+    ha, hb = _jwt(ALICE), _jwt(BOB)
+    # Bob cannot read/rate/forget/restore A's message; restore/unsuppress lift nothing of A's.
+    assert (
+        env.client.post(
+            "/api/v1/chat/memories/turn-saves", json={"message_id": m_a.id}, headers=hb
+        ).json()
+        == []
+    )
+    assert (
+        env.client.post(
+            "/api/v1/chat/memories/turn-status", json={"message_id": m_a.id}, headers=hb
+        ).status_code
+        == 404
+    )
+    assert (
+        env.client.post(
+            "/api/v1/chat/memories/turn-rating",
+            json={"message_id": m_a.id, "rating": "bad"},
+            headers=hb,
+        ).status_code
+        == 404
+    )
+    assert (
+        env.client.post(
+            "/api/v1/chat/memories/forget-turn", json={"message_id": m_a.id}, headers=hb
+        ).status_code
+        == 404
+    )
+
+    # A forgets own message (passing also B's non-linked data cannot touch B).
+    rf = env.client.post(
+        "/api/v1/chat/memories/forget-turn",
+        json={"message_id": m_a.id, "explicit_memory_ids": [b_row]},
+        headers=ha,
+    )
+    assert rf.status_code == 200 and [m["id"] for m in rf.json()] == [a_row]
+    assert store.is_message_turn_suppressed(TENANT_A, scope_a, m_a.id) is True
+    assert store.vector_get(TENANT_A, b_row) is not None
+
+    before_b_items = len(store.vector_list(TENANT_A, scope_b, top_k=50))
+    assert (
+        env.client.post(
+            "/api/v1/chat/memories/restore-turn", json={"message_id": m_a.id}, headers=hb
+        ).json()
+        == []
+    )
+    assert env.client.post(
+        "/api/v1/chat/memories/unsuppress-turn", json={"message_id": m_a.id}, headers=hb
+    ).json() == {"ok": True}
+    # User B un-suppressing own different message leaves A's suppression untouched.
+    store.set_turn_suppression(TENANT_A, scope_b, m_b.id, True, thread_id=th_b.id)
+    assert (
+        env.client.post(
+            "/api/v1/chat/memories/unsuppress-turn", json={"message_id": m_b.id}, headers=hb
+        ).status_code
+        == 200
+    )
+    assert store.is_message_turn_suppressed(TENANT_A, scope_a, m_a.id) is True
+    assert store.is_message_turn_suppressed(TENANT_A, scope_b, m_b.id) is False
+    assert len(store.vector_list(TENANT_A, scope_b, top_k=50)) == before_b_items
+
+    # A's turn-saves never show B's items and vice versa on own messages.
+    assert [
+        x["id"]
+        for x in env.client.post(
+            "/api/v1/chat/memories/turn-saves", json={"message_id": m_b.id}, headers=hb
+        ).json()
+    ] == [b_row]
+    assert (
+        env.client.post(
+            "/api/v1/chat/memories/turn-saves", json={"message_id": m_a.id}, headers=ha
+        ).json()
+        == []
+    )
+
+    # Cross-principal restore text-free audit rows check on document_activity.
+    with env.db.connection() as conn:
+        rows = conn.execute(
+            "SELECT detail, description FROM document_activity "
+            "WHERE tenant_id=%s AND event_type='chat.memory_deleted'",
+            (TENANT_A,),
+        ).fetchall()
+    blob = json.dumps([[r[0], r[1]] for r in rows], default=str)
+    assert "Alice unique auto preference text" not in blob
+    assert "Bob unique auto preference text" not in blob
+    assert "chat_not_good" in blob
+
+    # Audit cleanup also remove feedback/journal in _clean runs after test.
+
+
+def test_pg_forget_all_and_admin_purge_wipe_feedback_and_journal_rows(env: Env) -> None:
+    _assert_pg_55439()
+    threads_repo = PostgresChatThreadRepository(env.db)
+    th_a = threads_repo.create_thread(TENANT_A, "A", user_id=ALICE)
+    m_a = threads_repo.append_message(TENANT_A, th_a.id, "assistant", "Answer for A", user_id=ALICE)
+    th_b = threads_repo.create_thread(TENANT_A, "B", user_id=BOB)
+    m_b = threads_repo.append_message(TENANT_A, th_b.id, "assistant", "Answer for B", user_id=BOB)
+    scope_a, scope_b = principal_key(TENANT_A, ALICE), principal_key(TENANT_A, BOB)
+    store = PostgresLongTermMemoryStore(env.db)
+
+    def _counts() -> tuple[tuple[int, int], tuple[int, int]]:
+        with env.db.connection() as conn:
+            a_fb = _one_val(
+                conn,
+                "SELECT count(*) FROM chat_turn_feedback WHERE tenant_id=%s AND scope_user_id=%s",
+                (TENANT_A, scope_a),
+            )
+            a_j = _one_val(
+                conn,
+                "SELECT count(*) FROM chat_turn_memory_forgets "
+                "WHERE tenant_id=%s AND scope_user_id=%s",
+                (TENANT_A, scope_a),
+            )
+            b_fb = _one_val(
+                conn,
+                "SELECT count(*) FROM chat_turn_feedback WHERE tenant_id=%s AND scope_user_id=%s",
+                (TENANT_A, scope_b),
+            )
+            b_j = _one_val(
+                conn,
+                "SELECT count(*) FROM chat_turn_memory_forgets "
+                "WHERE tenant_id=%s AND scope_user_id=%s",
+                (TENANT_A, scope_b),
+            )
+        return (a_fb, a_j), (b_fb, b_j)
+
+    ha, hb = _jwt(ALICE), _jwt(BOB)
+    for _ in range(2):
+        assert (
+            env.client.post(
+                "/api/v1/chat/memories/forget-turn", json={"message_id": m_a.id}, headers=ha
+            ).status_code
+            == 200
+        )
+    assert (
+        env.client.post(
+            "/api/v1/chat/memories/forget-turn", json={"message_id": m_b.id}, headers=hb
+        ).status_code
+        == 200
+    )
+    a_before, b_before = _counts()
+    assert a_before[0] >= 1 and a_before[1] >= 1 and b_before[0] >= 1
+
+    # Self forget-all wipes only caller's feedback + journal pools.
+    assert env.client.delete("/api/v1/chat/memories", headers=ha).status_code == 204
+    a_after, b_after = _counts()
+    assert a_after == (0, 0) and b_after == b_before
+    assert store.is_message_turn_suppressed(TENANT_A, scope_a, m_a.id) is False
+
+    # Re-create Alice feedback/journal and wipe via admin purge endpoint.
+    assert (
+        env.client.post(
+            "/api/v1/chat/memories/forget-turn", json={"message_id": m_a.id}, headers=ha
+        ).status_code
+        == 200
+    )
+    a_mid, _ = _counts()
+    assert a_mid[0] >= 1 and a_mid[1] >= 1
+    rp = env.client.delete(f"/api/v1/admin/users/{ALICE}/memories", headers=_jwt(ADMIN))
+    assert rp.status_code == 200
+    a_final, b_final = _counts()
+    assert a_final == (0, 0) and b_final == b_before
+
+
+def test_pg_concurrent_double_restore_turn_endpoints_idempotent(env: Env) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    _assert_pg_55439()
+    threads_repo = PostgresChatThreadRepository(env.db)
+    th = threads_repo.create_thread(TENANT_A, "Concurrent restore", user_id=ALICE)
+    m = threads_repo.append_message(
+        TENANT_A, th.id, "assistant", "Concurrent test answer", user_id=ALICE
+    )
+    scope_a = principal_key(TENANT_A, ALICE)
+    store = PostgresLongTermMemoryStore(env.db)
+    _seed_pg_turn_auto(
+        store, scope_a, m.id, th.id, f"cr-auto-{uuid.uuid4().hex[:6]}", "Concurrent auto fact text"
+    )
+    from doktok_core.memory.service import message_turn_key
+
+    exp_c = env.msvc.add_explicit(
+        TENANT_A, ALICE, "Concurrent explicit fact text", category="explicit"
+    )
+    store.link_turn_explicit_items(
+        TENANT_A, scope_a, [exp_c.id], m.id, message_turn_key(scope_a, m.id)
+    )
+
+    ha = _jwt(ALICE)
+    rf = env.client.post(
+        "/api/v1/chat/memories/forget-turn",
+        json={"message_id": m.id, "explicit_memory_ids": [exp_c.id]},
+        headers=ha,
+    )
+    assert rf.status_code == 200 and len(rf.json()) == 2
+
+    def _restore_once(_i: int) -> tuple[int, list[str]]:
+        resp = env.client.post(
+            "/api/v1/chat/memories/restore-turn",
+            json={"message_id": m.id, "previous_rating": "good"},
+            headers=ha,
+        )
+        data = resp.json()
+        return resp.status_code, sorted(str(m["id"]) for m in data)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_restore_once, range(8)))
+
+    assert all(status == 200 for status, _ids in results)
+    id_sets = {tuple(ids) for _s, ids in results}
+    assert len(id_sets) == 1
+    restored_ids = list(next(iter(id_sets)))
+    assert len(restored_ids) == 2
+    assert store.is_message_turn_suppressed(TENANT_A, scope_a, m.id) is False
+
+    with env.db.connection() as conn:
+        live_cnt = _one_val(
+            conn,
+            "SELECT count(*) FROM mem0_memories WHERE tenant_id=%s AND scope_user_id=%s",
+            (TENANT_A, scope_a),
+        )
+        add_hist = conn.execute(
+            "SELECT memory_id, count(*) FROM mem0_memory_history "
+            "WHERE tenant_id=%s AND memory_id = ANY(%s::text[]) AND event='ADD' "
+            "GROUP BY memory_id",
+            (TENANT_A, restored_ids),
+        ).fetchall()
+        fb_row = conn.execute(
+            "SELECT rating, suppressed FROM chat_turn_feedback "
+            "WHERE tenant_id=%s AND scope_user_id=%s AND message_id=%s",
+            (TENANT_A, scope_a, m.id),
+        ).fetchone()
+    assert fb_row is not None
+    rating, suppressed = fb_row
+    assert live_cnt == 2  # restored once each, zero duplicates despite 8 concurrent calls
+    assert len(add_hist) == 2 and all(cnt == 1 for _mid, cnt in add_hist)
+    assert rating == "good" and suppressed is False
+
+    # Sequential double-click Undo also returns same IDs and adds nothing.
+    seq2 = env.client.post(
+        "/api/v1/chat/memories/restore-turn",
+        json={"message_id": m.id, "previous_rating": "good"},
+        headers=ha,
+    )
+    assert seq2.status_code == 200 and sorted(x["id"] for x in seq2.json()) == restored_ids

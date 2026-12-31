@@ -952,3 +952,109 @@ def test_schedule_turn_learning_queue_full_and_ineligible_guards(
         fn()
     assert st_ok == ["pending", "completed"] and len(svc.calls) == 1
     assert svc.calls[0]["source_message_id"] == "m-q"
+
+
+def test_service_forget_and_restore_for_message_provenance_and_idempotency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = InMemoryLongTermMemoryStore()
+    embedder = _FakeEmbedder()
+    llm = _LearnThenReconcileLLM([])
+    svc = Mem0LongTermMemoryService(store=store, llm_factory=lambda: llm, embedder=embedder)
+
+    scope = principal_key("t1", "u1")
+    mid, th = "m-svc-1", "th-svc-1"
+    tk = message_turn_key(scope, mid)
+
+    # Auto preference learned/linked to this message.
+    store.vector_insert(
+        "t1",
+        scope,
+        embedder.embed(["User prefers green tea every morning"]),
+        ["auto-pref-old"],
+        [
+            {
+                "data": "User prefers green tea every morning",
+                "category": "preference",
+                "origin": "auto",
+                "turn_key": tk,
+                "source_message_id": mid,
+                "thread_id": th,
+                "superseded": False,
+                "created_at": "2026-12-05T08:00:00+00:00",
+            }
+        ],
+    )
+    exp_mem = svc.add_explicit(
+        "t1", "u1", "My standing oat milk order", category="explicit", thread_id=th
+    )
+    store.link_turn_explicit_items("t1", scope, [exp_mem.id], mid, tk)
+
+    # Explicit items that must NEVER be deleted by this turn's forget:
+    exp_free = svc.add_explicit(
+        "t1", "u1", "Unthreaded explicit standing fact", category="explicit"
+    )
+    exp_other_thread = svc.add_explicit(
+        "t1", "u1", "Explicit fact in another thread", category="explicit", thread_id="th-other"
+    )
+    exp_other_msg = svc.add_explicit(
+        "t1", "u1", "Explicit linked to different message", category="explicit", thread_id=th
+    )
+    store.link_turn_explicit_items("t1", scope, [exp_other_msg.id], "m-other-msg", "tk-other")
+
+    deleted = svc.forget_turn_for_message(
+        "t1",
+        "u1",
+        mid,
+        th,
+        [exp_mem.id, exp_free.id, exp_other_thread.id, exp_other_msg.id],
+    )
+    assert len(deleted) == 2
+    del_by_text = {m.text: m for m in deleted}
+    assert del_by_text["User prefers green tea every morning"].metadata["origin"] == "auto"
+    assert del_by_text["My standing oat milk order"].metadata["origin"] == "explicit"
+
+    assert svc.is_turn_suppressed("t1", "u1", mid) is True
+    assert store.get_turn_feedback("t1", scope, mid) == {"rating": "bad", "suppressed": True}
+    for protected_id in (exp_free.id, exp_other_thread.id, exp_other_msg.id):
+        assert store.vector_get("t1", protected_id) is not None
+    assert store.vector_get("t1", exp_mem.id) is None
+    assert store.vector_get("t1", "auto-pref-old") is None
+
+    restored = svc.restore_turn_for_message("t1", "u1", mid, previous_rating="good")
+    assert len(restored) == 2
+    new_ids = {m.id for m in restored}
+    assert exp_mem.id not in new_ids and "auto-pref-old" not in new_ids
+
+    r_by_text = {m.text: m for m in restored}
+    auto_r = r_by_text["User prefers green tea every morning"]
+    exp_r = r_by_text["My standing oat milk order"]
+    assert auto_r.category == "preference"  # NOT reclassified to explicit
+    assert auto_r.metadata["origin"] == "auto"
+    assert auto_r.metadata["turn_key"] == tk and auto_r.metadata["source_message_id"] == mid
+    assert auto_r.metadata["thread_id"] == th and auto_r.metadata["superseded"] is False
+    assert exp_r.category == "explicit" and exp_r.metadata["origin"] == "explicit"
+    assert exp_r.metadata["source_message_id"] == mid
+
+    assert svc.is_turn_suppressed("t1", "u1", mid) is False
+    assert store.get_turn_feedback("t1", scope, mid) == {"rating": "good", "suppressed": False}
+
+    # Repeat restore (already restored): same IDs, no re-embed, no duplicates.
+    orig_embed = embedder.embed
+    emb_calls = [0]
+
+    def spy_embed(texts: list[str]) -> list[list[float]]:
+        emb_calls[0] += 1
+        return orig_embed(texts)
+
+    monkeypatch.setattr(embedder, "embed", spy_embed)
+    again = svc.restore_turn_for_message("t1", "u1", mid, previous_rating=None)
+    assert {m.id for m in again} == new_ids and emb_calls[0] == 0
+    active_count = len(store.vector_list("t1", scope, top_k=50))
+    # 3 protected explicit + 2 restored = 5 active rows (and 2 deleted originals gone).
+    assert active_count == 5
+
+    # Cross-principal restore returns [] and changes nothing in either pool.
+    b_cross = svc.restore_turn_for_message("t1", "u2", mid, previous_rating="good")
+    assert b_cross == []
+    assert len(store.vector_list("t1", scope, top_k=50)) == active_count
